@@ -149,6 +149,11 @@ spire_federates_with: []                 # one entry per partner trust domain:
 spire_federation_bundle_endpoint_port: 8443
 ```
 
+Phase 2 bundle export is **built**. With SPIRE peering disabled, the export
+reports the skip and writes no bundle. Ansible resolves the skipped bundle-read
+task's delegate to the inventory host. With SPIRE peering enabled, the export
+requires a declared SPIRE server host and reads the bundle from that host.
+
 Three mechanisms:
 1. **`server.conf` federation block** — renders `federation { bundle_endpoint {…}
    federates_with "<td>" {…} }` from `spire_federates_with`, configuring SPIRE to serve our public
