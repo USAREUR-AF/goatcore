@@ -161,6 +161,28 @@ class MinimalShape(unittest.TestCase):
         }]
         self.assertEqual(validate.errors_for(c), [])
 
+    def _forwarder(self, **more):
+        c = with_sites()
+        c["peerings"] = [{
+            "with": "xab", "environment": "dev", "site": "alpha", "edge_class": "edge",
+            "forwarder": {"endpoint": "203.0.113.7", **more},
+        }]
+        return validate.errors_for(c)
+
+    def test_a_forwarder_declares_the_machines_own_values(self):
+        # The user the play reaches it as, the interface partners reach it on, and the
+        # sources it admits SSH from: the forwarder machine's values, declared with it.
+        self.assertEqual(self._forwarder(ansible_user="goat", public_interface="eth1",
+                                         ssh_sources=["198.51.100.9", "192.0.2.0/24"]), [])
+
+    def test_a_malformed_forwarder_host_value_is_refused(self):
+        for bad in ({"ansible_user": "Goat User"}, {"public_interface": "eth1; rm"},
+                    {"public_interface": "an-interface-name-too-long"},
+                    {"ssh_sources": []}, {"ssh_sources": ["any"]}, {"ssh_sources": ["198.51.100.9/33x"]},
+                    {"ssh_sources": "198.51.100.9"}):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self._forwarder(**bad), [])
+
 
 class EdgeReservedUdp(unittest.TestCase):
     """environments[].peering_edge_reserved_udp is per environment, where the
@@ -405,6 +427,18 @@ class ProjectValues(unittest.TestCase):
 
     def gen(self, project, posture=None):
         return gen_config.generate(self.pins, self.ladder, project, posture or self.none)
+
+    def test_a_pinned_goatnet_off_the_ladder_is_an_environment_but_never_a_stage(self):
+        self.pins = self._write("pins.yaml", "components:\n  example-service:\n    var: example_service_image\n"
+                                "goatnets:\n  dev:\n    members: [dev_hosts]\n"
+                                "  bench:\n    members: [bench_hosts, bench_obs_hosts]\n"
+                                "  empty:\n    description: listed, no members yet\n")
+        cfg = self.gen(self.none)
+        envs = {e["name"]: e for e in cfg["environments"]}
+        self.assertEqual([e["name"] for e in cfg["environments"]], ["dev", "bench"])
+        self.assertEqual(envs["bench"]["groups"], ["bench_hosts", "bench_obs_hosts"])
+        self.assertEqual([s["environment"] for s in cfg["promotion"]["path"]], ["dev"])
+        self.assertEqual(validate.errors_for(cfg), [])
 
     def test_no_project_file_names_no_one(self):
         cfg = self.gen(self.none)

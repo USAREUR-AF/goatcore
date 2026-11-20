@@ -13,10 +13,16 @@ help-flag-offline = An islanded site: do not fetch the trunk; judge the checkout
 help-flag-mock = Run against a fixture directory instead of hosts: no registry, no transport, deterministic (goatbuilder-conformance.md §"The fixture")
 help-flag-lang = Language for help and error explanations (a tag such as fr, uk, de); output a pipeline reads stays English. Default: the OS locale
 help-flag-color = Color the table's ok/FAIL glyph and verdict (auto|always|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored
-help-flag-verbose = Log what a run does — the external commands it shells out to, and the network phase of `update` — to stderr, so `-o json|yaml` stays a clean document. Or set RUST_LOG=goatbuilder=debug
+help-flag-verbose = Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json|yaml stays a clean document at every level. RUST_LOG still sets the trace filter
+help-flag-quiet = Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level
 help-flag-timeout = Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT
 help-cmd-validate = Check a config against the versioned schema and the cross-field rules, offline
 help-cmd-doctor = Probe what a run needs before anything is cut: deps, checkout freshness, each environment's transport, and that every component's playbook resolves to a definite target mode
+help-cmd-image = Build a model's golden path one proven step at a time (rpi5: ops/rpi-base-image)
+help-cmd-image-long =
+    Build a model's golden path one proven step at a time (rpi5: ops/rpi-base-image)
+
+    The model's own builder runs each step, or its directions are printed where a person is needed; each step runs only once the step before it is proven, and its own result is read after. A step whose result holds already runs nothing. With no --step, every proof that can be read is read and the next step is named; nothing is changed, and it exits 3 until the last step's proof holds. A step that is refused or fails exits 1.
 help-cmd-status = Declared against recorded, per machine: converged, pending or unknown (C7, C8). Reads only. Exit 3 while any machine is not converged
 help-cmd-deploy = Put the pin main declares onto one environment and prove it: resolve the component and the environment's groups from the pins, the play and its target mode, every secret the play templates, the transport; run the play through ansible-preflight; read the deploy ledger back from every host and call it done only when the newest row names the declared digest with action=deploy (C7). On a fixture (`--mock`) the scripted converger stands in for the hosts
 help-cmd-preflight = Before a rollout, the readiness and reversibility readout (ADR 1211): three facts — State (stateless | stateful), Rollback (pin-revert | restore-required | none) and Scope (single | coupled) — declared per component and FAIL-CLOSED when undeclared, with the readiness half the other verbs prove (ref pullable, pins --check, the secrets gate, fresh source, the declared end state) and a validation of the rollback fact (rollback --dry-run for pin-revert, the retention window for restore-required). `deploy` runs it first; honesty-graded, never a false green. Reads only; exit 3 when not clean
@@ -26,6 +32,7 @@ help-cmd-fastlane = One command from a merged commit to every goatnet (ADR 1127)
 help-cmd-standup = A site from nothing to verified: the standup's phases in the doctrine's order with a fail-closed gate at each end, the observability host as a parallel leg, the rescue classes and the cross-goatnet surfaces last (ADR 1183). Replaces ops/scripts/goat-standup.sh step for step. On a fixture (`--mock`) every component of every class is converged by the scripted converger and the declared → verified time is the one-hour goatnet's measure
 help-cmd-teardown = A site from verified to nothing — standup's mirror, records kept (a burn-down appends teardown rows, never erases). On a fixture (`--mock`) it rehearses the burn-down in reverse phase order; on real hosts it prints the order and refuses to execute until each phase declares its teardown play (docs/design/goatbuilder-speed.md)
 help-cmd-join-node = One more machine of a class at a live site, declared → converged → verified: the node-addition sequence of docs/tutorials/02-first-federated-node.md as numbered phases with its gates (reach, key, repo work first, baseline, kernel WireGuard before and after enrolment, the kernel ACL plane as the enrolment gate, the class's converge, acceptance)
+help-cmd-bundle = Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. The package mirror and the binaries are not in it yet
 help-cmd-grow = Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown into ops/goatbuilder/goatbuilder.yaml with the same values, the generated headers taken off the files its render wrote, and goatlite.yaml removed. Shows the difference first; --dry-run stops there
 help-cmd-federate = A sovereign peering declared, converged and verified (ADR 1157): our half measured, the packages exchanged through the peering directory, one agreement composed and verified, the leaves minted from it, the rules rendered by the one writer, the edge deployed, the transport the agreement chose opened, acceptance in all four tiers. Replaces ops/scripts/peering-standup.sh step for step
 help-cmd-federate-long =
@@ -41,6 +48,9 @@ help-cmd-tutor = Lessons, vimtutor-style: each names the exact command to run ag
 help-cmd-make = Hidden (src/fun.rs)
 help-cmd-argan = Hidden (src/fun.rs)
 help-cmd-acceptance-result = Hidden: the signer and verifier of a phase 14 acceptance result, which `federate test --bilateral` gives acceptance.sh (src/federate/acceptance.rs)
+help-cmd-source-play = Hidden: a component's play from its source repository, for ops/scripts/deploy-component.sh (src/source.rs)
+help-cmd-type-source = Hidden: a target type's kept source held to its commit again, just before a phase runs one of its plays (src/targets.rs)
+help-cmd-release-file = Hidden: a release component's fetch and verify, and the verdict on a host's installed file, for ops/scripts/deploy-component.sh, so both avenues run one implementation (src/release_deploy.rs)
 help-cmd-secrets = The declared secrets posture (ADR 1204): which store is in force (1password, openbao, sops, git-crypt, env-file, env), what is available, how to supply what is missing, and the store's own checks. `init --env <goatnet>` writes the zero-SaaS quickstart's env file: a strong random value for every variable the goatnet's plays template, 0600, gitignored, never rotating a value already there. Same module as ops/scripts/with-secrets
 help-cmd-verify = Read every host's newest deploy-ledger row for one component and say whether it names the ref main declares (C7). Reads only; exit 3 while any host is pending or unknown. The same check `deploy --verify-only` runs
 help-cmd-diff = What is different from main right now (C8): main's declared ref against each host's newest ledger row, for one component or, without one, every component of the environment, read in one pass per member group. Reads only; exit 3 on any drift or unreadable host
@@ -166,7 +176,13 @@ tutor-l10-title = Tutorial 1: build a new goatnet's first site
 tutor-l10-text =
     This lesson builds a whole goatnet in a practice copy. The example goatnet is `zagros`. Its first site, `alpha`, has two core machines, one monitoring machine and one rescue machine.
 
-    The goatbuilder `standup` command sets up every machine in a fixed order and checks every record. Its last line says the site is done. On real machines, that line also shows how long it took.
+    The goatbuilder `standup` command sets up every machine in a fixed order and checks every record. On real machines it first draws its graph; `--mode sequential` (the default) runs one step at a time, easiest to follow, and `--mode max-speed` runs side by side what the graph allows. Its last line says the site is done. On real machines, that line also shows how long it took.
+
+    On real machines, `standup` first prints where it keeps its log, then one line when each step starts and one when it ends, with its time. You choose how much more it shows:
+    - `-q` shows only failures. Pick it in a script.
+    - `-v` adds the full output of Ansible and the scripts. Pick it to watch a long step work.
+    - `-vv` also shows every command and each setting it reads. Pick it to see exactly what runs.
+    A failure prints the same at every level: what failed, why, the fix and the log. The log always holds everything.
 
     The full tutorial is `docs/tutorials/01-new-goatnet.md`.
 tutor-l10-s1 = Build the first site, alpha

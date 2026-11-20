@@ -123,6 +123,9 @@ fn site(prepared: bool) -> Site {
         &checkout.join("ops/goatbuilder/endstate"),
     );
     std::fs::create_dir_all(checkout.join("ops/scripts")).unwrap();
+    // The data router's play: a run is refused without it (GB-377). ansible is
+    // a stand-in, so an empty one is enough.
+    std::fs::write(checkout.join("ops/ansible/zenoh-deploy.yml"), "---\n").unwrap();
     std::fs::create_dir_all(checkout.join("ops/secrets")).unwrap();
     std::fs::create_dir_all(checkout.join("ops/federation/standup")).unwrap();
     for s in [
@@ -144,6 +147,15 @@ fn site(prepared: bool) -> Site {
         "ops/ansible/time-health-deploy.yml",
         "ops/ansible/consistency-health-deploy.yml",
         "ops/ansible/fabric-crawler-deploy.yml",
+        // The core type's site services (phase 13).
+        "ops/ansible/decoy-deploy.yml",
+        "ops/ansible/deadman-watch-deploy.yml",
+        "ops/ansible/traefik-compression-metrics-deploy.yml",
+        "ops/ansible/node-exporter-deploy.yml",
+        "ops/ansible/budget-notify-deploy.yml",
+        "ops/ansible/names-collector-deploy.yml",
+        "ops/ansible/oci-substrate-deploy.yml",
+        "ops/ansible/host-net-publish-deploy.yml",
         // The real phone scripts and the class's declarations.
         "ops/scripts/phone-node-ssh.sh",
         // Phase 1: the phone answers over USB.
@@ -791,7 +803,7 @@ fn a_phone_joins_over_usb_from_phase_1_to_15() {
     assert!(
         lines.contains(
             &format!(
-                "ssh operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer",
+                "ssh operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer",
                 s.mesh
             )
             .as_str()

@@ -269,16 +269,16 @@ The doctor reads your `goatlite.yaml`. With `--all` it prints every row; without
 goatbuilder standup pasture
 ```
 
-`goatbuilder` first writes the goatnet's configuration files into your checkout from your four facts, then runs the phases. What each prints, in plain words:
+`goatbuilder` first draws the run's graph (one step at a time, the default sequential mode), writes the goatnet's configuration files into your checkout from your four facts, then runs the phases. It prints the path of its log first, then each phase's heading and how long it took. That is the default; [chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows) lists the levels that show less or more. The log always holds everything, and a phase that fails prints what failed, why, the fix and the log. The table says what each phase does and what its output says when it worked: that output is in the log, or on the screen at the verbose level (-v).
 
-| Phase | What happens                                                                                                   | What you see when it worked                                                                                                   |
+| Phase | What happens                                                                                                   | What its output says when it worked                                                                                           |
 | ----- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | 1     | Gates: the configuration files are written from your four facts, including the goatnet's access policy; the local secrets file is created; the configuration is checked; every input the phases before the browser step need is set, or is named with the later phase that produces it; the box is measured, and what phase 2 will set on a fresh box is named as pending, not failed | `secrets init: .envrc.local.d/secrets.env (mode 0600, gitignored)`, `OK: all standup-config checks pass`, lines ending `produced by phase 4 of this run (mint leaf certs)`, `OK: 'pasture' declares its ACL`, lines ending `set by phase 2 of this run`, then `READY` |
 | 2     | The box is baselined; the data disk is encrypted if you asked for it                                           | the container engine's data lives on the declared disk                                                                        |
 | 3     | The rest of the secrets the goatnet needs are generated into the same local file                               | a line ending "no value was printed"; only you can read the file, and git ignores it                                         |
 | 4     | The goatnet's certificate authority is minted on the box and every service certificate is issued from it       | every certificate present                                                                                                     |
 | 5     | The management stack comes up, up to the account seed, which needs the identity service                        | `failed=0`; the phase ends with exit 0                                                                                        |
-| 6     | The identity service comes up, then the management stack finishes: it waits for its database schema, seeds the account and prints a single-use setup key | `failed=0` and the setup key, which you save                                                                                |
+| 6     | The identity service comes up, then the management stack finishes: it waits for its database schema, seeds the account and makes a single-use setup key | `failed=0`; the key is in no log, and shown only on request (section 6)                                                     |
 | 7, 8  | Not part of a LAN goatnet: they set up the public certificate, the relays and the mesh enrolment an internet goatnet needs | nothing: the run prints no line for them and goes from phase 6 to phase 9                                                     |
 | 9     | The data-fabric router and the workload-identity server come up                                                | both healthy; the router listens on the box's LAN address                                                                     |
 | 10    | The LAN services come up: the dashboard, the name server for your zone, the login pages                        | the dashboard answers on the LAN                                                                                              |
@@ -291,7 +291,9 @@ A phase that fails says which phase, what state the box is in, and the resume co
 
 ### The browser step
 
-Phase 11 needs a person, once: the goatnet's first login creates your account, and the one service token every later identity is minted from can only be made after someone has signed in. The run prints these steps with your names filled in, and skips this pause once the token is in your secrets file.
+Phase 11 makes the one service token every later identity is minted from. On a goatlite the run does it for you: it makes the goatnet's service user on the box, puts its token in your secrets file, reads it back, and only then turns it on, and nothing pauses ([ADR 1274](../adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md)). You still sign in to the dashboard afterwards to use it (steps 1 to 4 below); within a few minutes of your first sign-in, your account becomes the administrator by itself.
+
+If phase 11 stops with a code from GB-435 to GB-439 instead (goatbuilder explain with that code says why), make the token by hand with the steps below, then resume with --from 12. A run whose secrets posture keeps no copy of the token prints these steps itself, with your names filled in.
 
 1. **Make your laptop resolve the zone.** Service names have the form `<service>.<name>.<zone>`, so the goatnet `pasture` in the zone `pasture.lan` has its dashboard at `dashboard.pasture.pasture.lan`. The name repeats on purpose. The simplest way is one command that adds one line to the laptop's hosts file. It asks for your own password, and you replace `192.0.2.50` with your box's address. **On your laptop:**
 
@@ -321,7 +323,7 @@ goatbuilder standup pasture --site pasture --from 12
 
 Your laptop is almost certainly on another mesh already, and this section is where people break that setup, so read the warning before any command. ⚠️ `netbird up` without `--profile` applies to whichever profile was last used. Run it bare and you enrol your existing profile into this goatnet, overwriting its login. Every command below names its profile, so none of them can touch your other mesh.
 
-Every command here runs on your laptop. Phase 6 printed the single-use setup key this section uses.
+Every command here runs on your laptop. Phase 6 made the single-use setup key this section uses. No log keeps it and the run did not show it. Now that you need it, make one in the dashboard, under Setup Keys, or run the stand-up again with --show-setup-key from a terminal of your own: it shows the key once, at its end, to that terminal only.
 
 **First, trust the goatnet's root certificate.** `netbird up` reaches the goatnet's management service over TLS, with a certificate the goatnet's own authority issued, so the laptop must trust that authority before it enrols; until then the enrolment times out. Phase 1 wrote the root into your checkout at `ops/enrollment/ca/pasture/root-cert.pem` (with your goatnet's name in place of `pasture`). Install it once.
 

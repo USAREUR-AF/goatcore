@@ -109,7 +109,9 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
 
     // The groups and inventories.
     let site_group = format!("{site_us}_hosts");
-    let group = joinnode::group_of(site, o.class);
+    let targets = crate::targets::load(repo).ok();
+    let target = targets.as_ref().and_then(|t| t.get(o.class));
+    let group = target.map(|t| t.group(site)).unwrap_or_default();
     v.push(Input::new(
         "site_group",
         site_group.clone(),
@@ -136,23 +138,17 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
             ),
         ));
     }
-    for (class, suffix) in [
-        ("breakglass", "breakglass-nodes"),
-        ("network-jump", "network-jump"),
-    ] {
-        if o.class == class {
-            let g = format!("{site_us}_{}_hosts", class.replace('-', "_"));
-            v.push(Input::new(
-                "rescue_group",
-                g,
-                site_rule(&format!("<site>_{}_hosts", class.replace('-', "_"))),
-            ));
-            v.push(Input::new(
-                "rescue_inventory",
-                format!("inventory/{site}-{suffix}.ini"),
-                site_rule(&format!("inventory/<site>-{suffix}.ini")),
-            ));
-        }
+    if let Some((t, template)) = target.and_then(|t| Some((t, t.inventory.as_deref()?))) {
+        v.push(Input::new(
+            "rescue_group",
+            group.clone(),
+            site_rule(&t.group_template().replace("{site_us}", "<site>").replace("{site}", "<site>")),
+        ));
+        v.push(Input::new(
+            "rescue_inventory",
+            t.inventory(site).unwrap_or_default(),
+            site_rule(&template.replace("{site_us}", "<site, - as _>").replace("{site}", "<site>")),
+        ));
     }
 
     // The project's SSH user and AWS profile.
@@ -268,7 +264,7 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
             v.push(Input::new("mesh_dns_zone_dir_name", m.dir.clone(), zone_rule()));
             v.push(Input::new("mesh_coredns_smoke_test_name", m.first_name.clone(), zone_rule()));
             v.push(Input::new("netbird_nameserver_group_name", m.group_name.clone(), site_rule("<site>-mesh-dns, the site's own nameserver group (ADR 1235)")));
-            v.push(Input::new("netbird_api", m.api.clone(), Source::derived("site_dns_zone of the founder (else this site's)", "https://<zone>/api, the founder's management: the one writer")));
+            v.push(Input::new("netbird_api", m.api.clone(), Source::derived("public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's)", "https://<that name>/api, the founder's management: the one writer")));
             v.push(Input::new("mesh_dns_api_token_var", m.token.clone(), Source::derived("join_founder_site (above)", "<FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13")));
             v.push(Input::new("mesh_dns_peer_replica_group", m.peer_group.clone(), Source::derived("join_founder_site (above)", "<founder, - as _>_hosts: its first host is the second replica")));
         }
@@ -322,6 +318,14 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
     for i in fixed(site) {
         push(&mut v, i);
     }
+    // Phase 13's seed check at a joiner (GB-367): once before Spock is wired,
+    // once after.
+    for (value, why) in [
+        ("before", "phase 13 compares the joiner's seed tables with the founder's before pass 3 wires Spock"),
+        ("after", "phase 13 compares them again once the subscriptions from the founder have caught up"),
+    ] {
+        push(&mut v, Input::new(format!("seed_check_phase {value}"), value, Source::default(why.to_string())));
+    }
     // Phase 3's clock budget (join-node-clock-check.py reads it).
     let budget = "JOIN_NODE_CLOCK_BUDGET_MS";
     v.push(match set(env, budget) {
@@ -330,12 +334,6 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
     });
 
     // What the phases read from their environment.
-    let store = crate::secrets::available(repo);
-    let store_name = if store.is_empty() {
-        String::new()
-    } else {
-        crate::secrets::store(repo)
-    };
     // A phone node's phase 2 prepares the VM over the Android debug bridge;
     // it reads no first-login password.
     let mut reads: Vec<(String, bool, &str)> = vec![
@@ -361,7 +359,15 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
             "phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group",
         ));
     }
-    for (name, secret, when) in reads.into_iter().skip(usize::from(phone)) {
+    let reads: Vec<(String, bool, &str)> = reads.into_iter().skip(usize::from(phone)).collect();
+    // Asked for these names only: the probe's answer is kept in the run record.
+    let store = crate::secrets::available(repo, &reads.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>());
+    let store_name = if store.is_empty() {
+        String::new()
+    } else {
+        crate::secrets::store(repo)
+    };
+    for (name, secret, when) in reads {
         let from_store = store.contains(&name).then(|| {
             Source::derived(
                 format!("the declared secrets store ({store_name})"),
@@ -428,7 +434,7 @@ mod tests {
         let cfg = d.path().join("ops/goatbuilder/goatbuilder.yaml");
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         let none = |_: &str| None;
-        let o = Options {
+        let o = Options { ack: "",
             env: "zagros",
             site: "zagros-b",
             node: "mgmt-zagros-b-02",
@@ -438,7 +444,7 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true,
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true,
         };
         let src = |text: &str| {
             std::fs::write(&cfg, text).unwrap();
@@ -474,9 +480,9 @@ mod tests {
         let env = |_: &str| None;
         for joiner in [false, true] {
             let repo = checkout(joiner);
-            for class in joinnode::CLASSES {
+            for class in crate::targets::load(&repo).unwrap().names() {
                 for via in joinnode::VIAS {
-                    let o = Options {
+                    let o = Options { ack: "",
                         env: "zagros",
                         site: "zagros-b",
                         node: "mgmt-zagros-b-02",
@@ -486,7 +492,7 @@ mod tests {
                         via,
                         from: 1,
                         to: 15,
-                        dry_run: true,
+                        parallel: false, graph: crate::standup::GraphView::Main, dry_run: true,
                     };
                     let inputs = inputs(&repo, &o, &env);
                     let mut missing = Vec::new();
@@ -520,7 +526,7 @@ mod tests {
     fn join_node_values_name_their_line_and_hold_no_credential() {
         let repo = checkout(true);
         let env = |k: &str| (k == "ZAGROS_B_NODE_PASS").then(|| "hunter2".to_string());
-        let o = Options {
+        let o = Options { ack: "",
             env: "zagros",
             site: "zagros-b",
             node: "mgmt-zagros-b-02",
@@ -530,7 +536,7 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true,
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true,
         };
         let inputs = inputs(&repo, &o, &env);
         let render = |n: &str| {

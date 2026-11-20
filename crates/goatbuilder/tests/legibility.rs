@@ -45,6 +45,8 @@
 //! looked for anywhere under the test's own temporary root. Its fields, as this
 //! test reads them, are in docs/design/goatbuilder-legibility.md §"Run record".
 
+#[path = "common/signed_intent.rs"]
+mod signed_intent;
 mod federate_world;
 use federate_world::test_support;
 
@@ -218,10 +220,10 @@ f=$(mktemp "$d/p.XXXXXX") || exit 97
 {
   printf '%s %s
 ' "$PPID" "$$"
-  printf '%s' "$name" | od -An -tx1 | tr -d ' 
+  printf '%s' "$name" | od -v -An -tx1 | tr -d ' 
 '; printf '
 '
-  for a in "$@"; do printf '%s' "$a" | od -An -tx1 | tr -d ' 
+  for a in "$@"; do printf '%s' "$a" | od -v -An -tx1 | tr -d ' 
 '; printf '
 '; done
 } > "$f"
@@ -472,10 +474,16 @@ fn hollow() -> Hollow {
             exe(&repo.join("ops/scripts").join(e.file_name()), RECORDER);
         }
     }
+    // The release-ladder gate deploy runs first (fail-closed when missing); with
+    // no ladder.yaml, dev is not a live rung and the gate passes.
+    exe(
+        &repo.join("ops/release/ladder_gate.py"),
+        &std::fs::read_to_string(self::repo().join("ops/release/ladder_gate.py")).unwrap(),
+    );
     // deploy portal --env dev: the goatnet, the play, the inventory, the pin.
     exe(
         &repo.join("ops/pins/fleet-pins.yaml"),
-        &format!("goatnets:\n  dev:\n    members: [dev_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{PORTAL_REF}\"\n"),
+        &format!("goatnets:\n  dev:\n    members: [dev_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"{PORTAL_REF}\"\n"),
     );
     exe(
         &repo.join("ops/ansible/portal-deploy.yml"),
@@ -491,6 +499,9 @@ fn hollow() -> Hollow {
     );
     std::fs::create_dir_all(r.join("home")).unwrap();
     std::fs::create_dir_all(r.join("tmp")).unwrap();
+    // Deploy verifies the goatnet's signed intent before any host (GB-383).
+    signed_intent::prepare(&repo, &["dev_hosts"]);
+    signed_intent::sign(&repo);
     let shims = install_shims(r);
     Hollow { root, repo, shims }
 }
@@ -1349,6 +1360,9 @@ fn f5_a_failed_join_node_phase_carries_its_known_error_s_code_and_fix() {
         .env("GB_REC_SAY_WHEN", "mgmt-host-baseline.yml")
         .env("GB_REC_SAY", SSH_REFUSED)
         .env("GB_REC_SAY_EXIT", "4")
+        // A founder site's phase 13 reads it; without it the run refuses
+        // before phase 2 (GB-369) and this phase never fails.
+        .env("OWNER_EMAIL", "ops@example.org")
         .output()
         .unwrap();
     the_ssh_refusal_is_interpreted("join-node", &out, "5");
@@ -1448,7 +1462,11 @@ fn c11_join_node() {
         "2",
     ];
     let real: Vec<&str> = args.iter().copied().chain(["--yes"]).collect();
-    let (out, procs) = run_recorded(h.command(&real), &h.root.path().join("rec/real"));
+    // A founder site's phase 13 reads the bootstrap administrator's address;
+    // an operator running it supplies it (else GB-369 before phase 2).
+    let mut real_cmd = h.command(&real);
+    real_cmd.env("OWNER_EMAIL", "ops@example.org");
+    let (out, procs) = run_recorded(real_cmd, &h.root.path().join("rec/real"));
     ran("join-node", &out, &procs, &[0]);
     let dry: Vec<&str> = args.iter().copied().chain(["--dry-run"]).collect();
     let page = at_a_terminal(&h.command(&dry)).unwrap_or_else(|e| panic!("{e}"));
@@ -1648,7 +1666,7 @@ fn a_two_group_deploy_records_a_phase_per_group() {
     let r = h.repo();
     exe(
         &h.repo.join("ops/pins/fleet-pins.yaml"),
-        &format!("goatnets:\n  dev:\n    members: [dev_hosts, dev_edge]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{PORTAL_REF}\"\n"),
+        &format!("goatnets:\n  dev:\n    members: [dev_hosts, dev_edge]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"{PORTAL_REF}\"\n"),
     );
     exe(
         &h.repo.join("ops/ansible/inventory/mgmt-hosts.ini"),
@@ -1658,6 +1676,8 @@ fn a_two_group_deploy_records_a_phase_per_group() {
         &h.repo.join("ops/ansible/group_vars/dev_edge/pins.yml"),
         &format!("portal_image: \"{PORTAL_REF}\"\n"),
     );
+    signed_intent::prepare(&h.repo, &["dev_hosts", "dev_edge"]);
+    signed_intent::sign(&h.repo);
     let args = ["deploy", "-C", r, "--env", "dev", "--component", "portal", "--ack", "A Person", "--yes"];
     // dev_edge's play prints a clean recap, so its deploy succeeds and its
     // verify runs; dev_hosts's prints none, so its deploy fails.
@@ -1689,11 +1709,13 @@ fn a_two_group_deploy_records_a_phase_per_group() {
     assert_eq!(unique.len(), ids.len(), "a phase id repeats: {ids:?}");
 }
 
-/// A deploy's dry run names its four probes under two headings: the two it
-/// ran itself (the secrets posture and the mesh status, whose answers shaped
-/// the plan) and the two only a real run starts (the fresh-source check and
-/// the ledger read). Each row is the line its builder makes, as `-o json`
-/// lists it.
+/// A deploy's dry run names its probes under two headings: those it ran
+/// itself (the release-ladder gate, the mesh status, and the secrets posture when the play templates a
+/// variable, the fresh-source check and the intent's signature, whose answers shaped the plan) and the one only a real run starts
+/// (the ledger read). Each row is the line its
+/// builder makes, as `-o json` lists it. The fixture's play templates no
+/// variable, so the posture is not asked: its probe would only name the
+/// variables a run reads, and there are none.
 #[test]
 fn a_deploy_dry_run_names_its_probes_under_two_headings() {
     let h = hollow();
@@ -1713,11 +1735,17 @@ fn a_deploy_dry_run_names_its_probes_under_two_headings() {
             .collect()
     };
     let (ran, real) = (rows("probe-ran"), rows("probe"));
-    assert_eq!(ran.len(), 2, "the dry run's own probes: {ran:?}");
-    assert!(ran[0].contains("available") && ran[1].contains("netbird status"), "{ran:?}");
-    assert_eq!(real.len(), 2, "the real run's probes: {real:?}");
-    assert!(real[0].contains("fresh-source.sh"), "{real:?}");
-    assert!(real[1].starts_with("(cd ops/ansible && ") && real[1].contains("deploy-history.jsonl"), "the ledger read, runnable from the checkout: {real:?}");
+    // The release-ladder gate first (the Python it chose, then the gate for the
+    // one group), then the fresh-source check, the intent's signature, then the mesh status.
+    assert_eq!(ran.len(), 5, "the dry run's own probes: {ran:?}");
+    assert!(ran[0].contains("python3 -c") && ran[0].contains("import yaml"), "{ran:?}");
+    assert!(ran[1].contains("ops/release/ladder_gate.py component"), "{ran:?}");
+    assert!(ran[2].contains("fresh-source.sh"), "{ran:?}");
+    assert!(ran[3].contains("openssl dgst -sha256 -verify"), "{ran:?}");
+    assert!(ran[4].contains("netbird status"), "{ran:?}");
+    assert!(!ran.iter().any(|l| l.contains("posture.py")), "no variable to ask about, so no posture probe: {ran:?}");
+    assert_eq!(real.len(), 1, "the real run's probes: {real:?}");
+    assert!(real[0].starts_with("(cd ops/ansible && ") && real[0].contains("deploy-history.jsonl"), "the ledger read, runnable from the checkout: {real:?}");
     // On the page, each row sits under its own heading: after it, and before
     // the next heading of the other kind.
     let page = norm(&page);
@@ -2072,8 +2100,8 @@ fn c11_each_check_can_pass_when_the_tool_does_what_it_asks() {
     );
 }
 
-/// Under `-o json` stdout is the report alone: what a child prints goes to
-/// stderr and its log, never into the document a script parses.
+/// Under `-o json` stdout is the report alone: what a child prints goes to its
+/// log, and at `-v` also to stderr, never into the document a script parses.
 #[test]
 fn a_json_run_keeps_its_children_off_stdout() {
     let w = federate_world::world();
@@ -2085,6 +2113,7 @@ fn a_json_run_keeps_its_children_off_stdout() {
     // Every phase's own command (`bash -euo pipefail -c ...`) talks on stdout.
     const SAID: &str = "a phase's command printing on stdout";
     c.env("GB_REC_SAY_FOR", "bash -euo").env("GB_REC_SAY", SAID);
+    c.arg("-v");
     let (out, procs) = run_recorded(c, &root.join("rec/json"));
     ran("federate --to 4 -o json", &out, &procs, &[0]);
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2094,6 +2123,56 @@ fn a_json_run_keeps_its_children_off_stdout() {
     assert!(String::from_utf8_lossy(&out.stderr).contains(SAID), "the child's line is not on stderr");
     let logged = run_records(&root, "federate").iter().flat_map(|r| r["commands"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["log"].as_str().and_then(|l| std::fs::read_to_string(l).ok())).any(|l| l.contains(SAID));
     assert!(logged, "the child's line is not in its log");
+}
+
+/// The output never carries a credential value (#1586): a phase's command that
+/// prints a setup key (here a synthetic one, in the shape phase 6's
+/// mgmt-host-bootstrap prints) is run at -q, the default, -v and -vv, and the key
+/// is on neither stream and in no file under the run's directories, the run's
+/// output.log and each per-command log included. Its marker is there instead.
+#[test]
+fn no_level_and_no_log_carries_a_credential_value() {
+    const KEY: &str = "3F2A9C41-7D0B-4E55-9A1C-0B8E6D2F4A11";
+    for level in ["-q", "", "-v", "-vv"] {
+        let w = federate_world::world();
+        std::fs::write(w.work.join("keys.txt"), "xaa=QUJD\nxab=QUJE\n").unwrap();
+        let root = w.root.path().to_path_buf();
+        let shims = install_shims(&root);
+        let mut c = w.command(&["hello-ally", "--to", "4"]);
+        behind_recorder(&mut c, &shims, "pass", &elsewhere(&root));
+        c.env("GB_REC_SAY_FOR", "bash -euo").env("GB_REC_SAY", format!("plaintext:    {KEY}"));
+        if !level.is_empty() {
+            c.arg(level);
+        }
+        let (out, procs) = run_recorded(c, &root.join(format!("rec/key{level}")));
+        ran(&format!("federate --to 4 {level}"), &out, &procs, &[0]);
+        assert!(!text(&out).contains(KEY), "{level}: the key is on the screen:\n{}", text(&out));
+        let mut files = Vec::new();
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        walk(&root, &mut files);
+        let logs: Vec<&PathBuf> = files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "log") && p.components().any(|c| c.as_os_str() == "runs"))
+            .collect();
+        assert!(logs.iter().any(|p| p.ends_with("output.log")), "{level}: no run log was written: {files:?}");
+        let mut marked = false;
+        for f in &logs {
+            let t = std::fs::read_to_string(f).unwrap_or_default();
+            assert!(!t.contains(KEY), "{level}: the key is in {}", f.display());
+            marked |= t.contains("plaintext:    [setup key withheld: pass --show-setup-key");
+        }
+        assert!(marked, "{level}: no log holds the marker where the key was");
+    }
 }
 
 // --- gate row C1's evidence: the timings record of a founder run ---------------
@@ -2128,8 +2207,11 @@ fn c1_a_failed_standup_step_records_the_code_its_output_matched() {
     let (last, before) = rows.split_last().unwrap();
     assert_eq!(last.len(), 6, "{rows:?}");
     assert_eq!((last[4].as_str(), last[5].as_str()), ("4", "X-SSH-001"), "{rows:?}");
+    // The run's first row is the controller it ran from (cause `controller`).
+    let (controller, steps) = before.split_first().unwrap();
+    assert!(controller.len() == 6 && controller[2].starts_with("controller: cores=") && controller[5] == "controller", "{rows:?}");
     assert!(
-        before.iter().all(|r| r.len() == 6 && r[4] == "0" && r[5] == "ok"),
+        steps.iter().all(|r| r.len() == 6 && r[4] == "0" && r[5] == "ok"),
         "{rows:?}"
     );
 }

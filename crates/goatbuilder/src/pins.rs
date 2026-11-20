@@ -42,27 +42,28 @@ const INTENT_FORMAT: &str = "goat-intent-v1";
 const TTL_SECONDS: i64 = 2_592_000;
 const UNHASHED: [&str; 3] = ["serial", "generated_at", "content_hash"];
 const HISTORY_DEPTH: usize = 10;
-const ARTIFACT_TYPES: [&str; 6] = ["image", "config", "acl", "data", "cert", "forward-only"];
+const ARTIFACT_TYPES: [&str; 7] = ["image", "config", "acl", "data", "cert", "forward-only", "release"];
+/// The architectures a `release` component names a file for.
+const RELEASE_ARCHES: [&str; 2] = ["amd64", "arm64"];
+/// The keys of a `release:` declaration.
+const RELEASE_KEYS: [&str; 5] = ["bundle", "checksums", "files", "play", "signer"];
+/// The signature formats of `release.bundle`; the first is the default.
+const RELEASE_BUNDLES: [&str; 3] = ["cosign", "sigstore", "attestation"];
 const DEFAULT_ARTIFACT_TYPE: &str = "image";
 const TRUTHY: [&str; 3] = ["true", "yes", "on"];
 const FALSY: [&str; 3] = ["false", "no", "off"];
 
 pub const SIGNER_HINT: &str = "re-sign with ops/enrollment/cmd/intent-sign (cd ops/enrollment && go run ./cmd/intent-sign --intent <path> --root-key <ca.key.age> --age-identity <keys.txt>) and commit intent.json and intent.json.sig together";
 
-/// An authoring surface is not usable as one (the package's SchemaError):
-/// the CLI turns it into `ERROR: …` + exit 2.
-#[derive(Debug)]
-pub struct SchemaError(pub String);
+/// The code of an authoring surface that is not usable as one (the package's
+/// SchemaError): fleet-pins.yaml, its sidecar, parity-capabilities.yaml, the
+/// unmigrated-pins list or an intent breaks the pins schema or its rules. It
+/// exits 2, as the uncoded error did.
+pub const SCHEMA_REFUSED: &str = "GB-365";
 
-impl std::fmt::Display for SchemaError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-impl std::error::Error for SchemaError {}
-
+/// Refuse a pins file that breaks the schema, with [`SCHEMA_REFUSED`].
 fn die<T>(msg: String) -> Result<T> {
-    Err(SchemaError(msg).into())
+    Err(anyhow::Error::from(goat_errors::coded(SCHEMA_REFUSED, msg)))
 }
 
 // --- where things are (paths.py) ------------------------------------------------
@@ -169,7 +170,8 @@ pub fn read_yaml(path: &Path) -> Result<Value> {
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
-    let v: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", format!("{}: {e}", path.display()))))?;
+    // The file was read; what it holds does not parse (GB-329, not GB-254).
+    let v: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-329", format!("{}: {e}", path.display()))))?;
     let j = yaml_to_json(&v);
     Ok(if j.is_object() { j } else { Value::Object(Map::new()) })
 }
@@ -246,13 +248,69 @@ pub fn load_table(path: &Path) -> Result<Table> {
         Some(c) if !c.is_empty() => c,
         _ => return die("fleet-pins.yaml: `components:` must be a non-empty mapping".into()),
     };
+    for (cname, spec) in &components {
+        if get(spec, OPTED_KEY).is_some() {
+            return die(format!("component '{cname}': `{OPTED_KEY}:` is not a key a table may set"));
+        }
+    }
     let lite = load_lite(&lite_table_for(path), &mut goatnets, &mut components)?;
+    apply_opt_in(&goatnets, &mut components)?;
     // A checkout whose only goatnet is a goatlite (an open-source export) declares
     // none in fleet-pins.yaml and one in the sidecar; the merged table must not be empty.
     if goatnets.is_empty() {
         return die("fleet-pins.yaml + lite-pins.yaml: no goatnet is declared in either table".into());
     }
     Ok(Table { goatnets, components, lite })
+}
+
+/// An opt-in component (`opt_in: true`) runs only on a goatnet that names it in
+/// its own row's `opt_in:` list (resolve.py `apply_opt_in`, same words). Every
+/// other goatnet does not resolve, deploy or verify it, and leaves it out of its
+/// intent. The loader records the goatnets that opted in under this key, which
+/// no table may write itself.
+pub const OPTED_KEY: &str = "_opted_in";
+
+pub fn apply_opt_in(goatnets: &Map<String, Value>, components: &mut Map<String, Value>) -> Result<()> {
+    for (gn, gspec) in goatnets {
+        let Some(listed) = get(gspec, "opt_in") else { continue };
+        if listed.is_null() {
+            continue;
+        }
+        let Some(names) = listed.as_array().filter(|a| a.iter().all(|v| v.is_string())) else {
+            return die(format!("goatnet '{gn}': `opt_in:` must be a list of component names"));
+        };
+        for n in names {
+            let cname = py_str(n);
+            match components.get(&cname) {
+                Some(spec) if spec.is_object() => {
+                    if get(spec, "opt_in") != Some(&Value::Bool(true)) {
+                        return die(format!("goatnet '{gn}': `opt_in:` names '{cname}', which is not an opt-in component (`opt_in: true`)"));
+                    }
+                }
+                _ => return die(format!("goatnet '{gn}': `opt_in:` names '{cname}', which is not a component")),
+            }
+        }
+    }
+    for (cname, spec) in components.iter_mut() {
+        if get(spec, "opt_in") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        let opted: Vec<Value> = goatnets
+            .iter()
+            .filter(|(_, g)| get(g, "opt_in").and_then(|l| l.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(cname.as_str()))))
+            .map(|(gn, _)| Value::String(gn.clone()))
+            .collect();
+        if let Some(o) = spec.as_object_mut() {
+            o.insert(OPTED_KEY.into(), Value::Array(opted));
+        }
+    }
+    Ok(())
+}
+
+/// True when `spec` is an opt-in component that `goatnet` did not opt in to.
+pub fn opted_out(spec: &Value, goatnet: &str) -> bool {
+    get(spec, "opt_in") == Some(&Value::Bool(true))
+        && !get(spec, OPTED_KEY).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(goatnet)))
 }
 
 /// Read the lite sidecar and merge it into the fleet table IN PLACE (resolve.py
@@ -316,7 +374,9 @@ fn load_lite(path: &Path, goatnets: &mut Map<String, Value>, components: &mut Ma
             Some(Value::Object(d)) => d.clone(),
             Some(_) => return die(format!("{where_}: component '{cname}': `deviations:` must be a mapping")),
         };
-        let target = components.get_mut(cname).and_then(|c| c.as_object_mut()).ok_or_else(|| SchemaError(format!("{table}: component '{cname}' is not a mapping")))?;
+        let Some(target) = components.get_mut(cname).and_then(|c| c.as_object_mut()) else {
+            return die(format!("{table}: component '{cname}' is not a mapping"));
+        };
         if !matches!(target.get("deviations"), Some(Value::Object(_))) {
             target.insert("deviations".into(), Value::Object(Map::new()));
         }
@@ -353,6 +413,113 @@ fn check_ref(cname: &str, where_: &str, reference: &Value, allow_mutable: bool) 
     }
     if !allow_mutable {
         return die(format!("component '{cname}' {where_}: '{r}' is a mutable/bare tag. Pins must carry a multi-arch INDEX digest (@sha256:…, F-245). A mutable tag is legal only inside a deviation stanza whose reason says why."));
+    }
+    Ok(())
+}
+
+/// A release pin: `<owner>/<repository>@<tag>@sha256:<digest>`, the digest
+/// being that of the release's checksums file, which lists every file's own.
+pub fn is_release_ref(reference: &str) -> bool {
+    let re = regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._+-]*(?:/[A-Za-z0-9][A-Za-z0-9._+-]*)*@sha256:[0-9a-f]{64}$").unwrap();
+    re.is_match(reference)
+}
+
+/// A release component's signer: the workflow that signs its releases, as
+/// GitHub names it in a certificate's SAN, without the ref (the pin's tag).
+pub fn is_release_signer(signer: &str) -> bool {
+    let re = regex::Regex::new(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$").unwrap();
+    re.is_match(signer)
+}
+
+/// A play's path inside an archive, plain and relative.
+fn release_play_path(p: &str) -> bool {
+    regex::Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_./-]*\.ya?ml\z").unwrap().is_match(p) && !p.split('/').any(|x| ["", ".", ".."].contains(&x))
+}
+
+/// A file name of a release: one path segment of `[A-Za-z0-9._+-]`, the names
+/// the `release-file` role accepts on the host, so a name it would refuse is
+/// refused here, before anything is fetched.
+fn release_file_name(v: &Value) -> bool {
+    matches!(v.as_str(), Some(s) if !s.is_empty() && s != "." && s != ".." && !s.ends_with(".attestations.json") && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)))
+}
+
+/// The `<owner>/<repository>` a release signer names: the repository whose
+/// workflow signs the release.
+pub(crate) fn signer_repository(signer: &str) -> Option<String> {
+    let rest = signer.strip_prefix("https://github.com/")?;
+    let mut parts = rest.splitn(3, '/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !repo.is_empty()).then(|| format!("{owner}/{repo}"))
+}
+
+/// A release pin's repository must be its signer's repository, without
+/// regard to case (GitHub's names are not case-sensitive).
+pub(crate) fn pin_repository_is_signers(pin_repo: &str, signer: &str) -> bool {
+    signer_repository(signer).is_some_and(|r| r.eq_ignore_ascii_case(pin_repo))
+}
+
+/// A `release` component (gate J23): its `release:` declaration and every pin
+/// it carries. Mirrors goat_consistency.resolve.check_release word for word.
+fn check_release(cname: &str, spec: &Value, fleet: &Value, devs: &Map<String, Value>) -> Result<()> {
+    let rel = match get(spec, "release") {
+        Some(Value::Object(o)) => o,
+        _ => return die(format!("component '{cname}' is artifact_type 'release' but has no `release:` mapping (checksums, files, signer)")),
+    };
+    let mut unknown: Vec<&String> = rel.keys().filter(|k| !RELEASE_KEYS.contains(&k.as_str())).collect();
+    unknown.sort();
+    if let Some(k) = unknown.first() {
+        return die(format!("component '{cname}': `release:` has an unknown key '{k}' (known: {})", RELEASE_KEYS.join(", ")));
+    }
+    if !rel.get("checksums").map(release_file_name).unwrap_or(false) {
+        return die(format!("component '{cname}': `release.checksums:` must name the release's checksums file, one file name"));
+    }
+    if rel.get("bundle").is_some_and(|b| !b.as_str().is_some_and(|b| RELEASE_BUNDLES.contains(&b))) {
+        return die(format!("component '{cname}': `release.bundle:` must be one of {} (the signature beside the checksums file)", RELEASE_BUNDLES.join(", ")));
+    }
+    if let Some(p) = rel.get("play") {
+        if !p.as_str().is_some_and(release_play_path) {
+            return die(format!("component '{cname}': `release.play:` is a play's path inside the release's archive"));
+        }
+        if ["deploy_playbook", "source"].iter().any(|k| get(spec, k).is_some()) {
+            return die(format!("component '{cname}' declares `release.play` and deploy_playbook or source; its play is in one place"));
+        }
+    }
+    let files = match rel.get("files") {
+        Some(Value::Object(f)) if !f.is_empty() => f,
+        _ => return die(format!("component '{cname}': `release.files:` must map each architecture ({}) to its file name", RELEASE_ARCHES.join(", "))),
+    };
+    let mut arches: Vec<&String> = files.keys().collect();
+    arches.sort();
+    for arch in arches {
+        if !RELEASE_ARCHES.contains(&arch.as_str()) {
+            return die(format!("component '{cname}': `release.files:` names architecture '{arch}' (known: {})", RELEASE_ARCHES.join(", ")));
+        }
+        if !release_file_name(&files[arch.as_str()]) {
+            return die(format!("component '{cname}': `release.files.{arch}:` must be one file name"));
+        }
+    }
+    if !is_release_signer(&s_of(rel.get("signer").filter(|v| v.is_string()))) {
+        return die(format!("component '{cname}': `release.signer:` is the workflow that signs the release, https://github.com/<owner>/<repository>/.github/workflows/<file>.yml, with no ref: the pin's tag is its ref"));
+    }
+    let mut refs: Vec<(String, &Value)> = Vec::new();
+    if !fleet.is_null() {
+        refs.push(("fleet".into(), fleet));
+    }
+    for (scope, dev) in devs {
+        if let Some(v) = get(dev, "value") {
+            refs.push((format!("deviation '{scope}'"), v));
+        }
+    }
+    for (where_, v) in refs {
+        let r = v.as_str().unwrap_or_default();
+        if !is_release_ref(r) {
+            return die(format!("component '{cname}' {where_}: '{}' is not a release pin <owner>/<repository>@<tag>@sha256:<digest of its checksums file>", py_str(v)));
+        }
+        let repo = r.split_once('@').map(|(repo, _)| repo).unwrap_or_default();
+        let signer = rel.get("signer").and_then(Value::as_str).unwrap_or_default();
+        if !pin_repository_is_signers(repo, signer) {
+            return die(format!("component '{cname}' {where_}: the pin's repository '{repo}' is not the repository of `release.signer:` ('{}'): a release pin's repository must be its signer's repository", signer_repository(signer).unwrap_or_default()));
+        }
     }
     Ok(())
 }
@@ -404,8 +571,21 @@ pub fn validate(p: &Paths, t: &Table) -> Result<Vec<(String, String)>> {
             Some(Value::Object(o)) => o.clone(),
             Some(_) => return die(format!("component '{cname}': `deviations:` must be a mapping")),
         };
+        check_one_host(cname, spec)?;
+        check_storage_tls(cname, spec)?;
+        if let Some(o) = get(spec, "opt_in") {
+            if !o.is_boolean() {
+                return die(format!("component '{cname}': `opt_in:` must be true or false"));
+            }
+        }
         for (scope, dev) in &devs {
             let dev = if dev.is_object() { dev.clone() } else { Value::Object(Map::new()) };
+            let owner = if t.goatnets.contains_key(scope) { Some(scope.clone()) } else { claimed(&member_of, scope) };
+            if let Some(owner) = owner {
+                if opted_out(spec, &owner) && !truthy(get(&dev, "absent")) {
+                    return die(format!("component '{cname}' is opt-in (`opt_in: true`), and '{scope}' sets a value for goatnet '{owner}', which does not list it under `opt_in:`. Add it to that goatnet's `opt_in:` list, or drop the deviation"));
+                }
+            }
             if !t.goatnets.contains_key(scope) && !member_of.iter().any(|(m, _)| m == scope) {
                 return die(format!("component '{cname}': deviation scope '{scope}' is neither a listed goatnet nor a member host-group"));
             }
@@ -448,8 +628,19 @@ pub fn validate(p: &Paths, t: &Table) -> Result<Vec<(String, String)>> {
         if !ARTIFACT_TYPES.contains(&atype.as_str()) {
             return die(format!("component '{cname}': artifact_type '{atype}' is not one of {} (ADR 1060's dispatch set — the artifact type decides whether undo means rollback, restore, rotate or refuse)", ARTIFACT_TYPES.join(", ")));
         }
+        if let Some(why) = crate::source::problem(cname, spec) {
+            return die(why);
+        }
+        if atype == "release" {
+            check_release(cname, spec, fleet, &devs)?;
+        } else if get(spec, "release").is_some() {
+            return die(format!("component '{cname}' declares `release:` but its artifact_type is '{atype}'; only a release component names a release"));
+        }
         if fleet.is_null() {
             for (gn, spec_gn) in &t.goatnets {
+                if opted_out(spec, gn) {
+                    continue;
+                }
                 for m in members_of(spec_gn) {
                     if !devs.contains_key(&m) && !devs.contains_key(gn) {
                         return die(format!("component '{cname}' has `fleet: null` but '{m}' (goatnet '{gn}') carries no deviation — the pin is unresolvable"));
@@ -575,9 +766,66 @@ fn deviations(spec: &Value) -> Map<String, Value> {
     }
 }
 
+/// `one_host_var:` names the group variable that names the one host of each
+/// member group the component runs on (push::placement); resolve.py
+/// check_one_host, same words.
+pub fn check_one_host(cname: &str, spec: &Value) -> Result<()> {
+    let Some(v) = get(spec, "one_host_var") else { return Ok(()) };
+    if !v.as_str().is_some_and(|v| regex::Regex::new(r"^[a-z_][a-z0-9_]*$").unwrap().is_match(v)) {
+        return die(format!("component '{cname}': `one_host_var:` is the name of a group variable that names one host, such as example_host"));
+    }
+    if truthy(get(spec, "single_homed_role")) {
+        return die(format!("component '{cname}' declares both `one_host_var:` and `single_homed_role:`; a component runs on one host of each group by one of them"));
+    }
+    Ok(())
+}
+
+/// The variable whose pinned image must say whether it reads audit storage over
+/// verified HTTPS only (`storage_tls:`, issue #1555).
+pub const STORAGE_TLS_VAR: &str = "portal_image";
+
+/// The reason line a tool adds when it copies the row's `storage_tls:` into a
+/// deviation it writes (rc.sh and the promote templates say the same).
+pub const STORAGE_TLS_COPIED: &str = "storage_tls copied from the fleet row: check the image label.";
+
+/// `storage_tls:` says whether the pinned image reads its audit storage over
+/// verified HTTPS only: `required` or `none`, from the image's
+/// io.goat.zenoh-portal.storage-tls label. The portal row must declare it, so a
+/// person moving that pin has to look; standup's phase-1 inputs gate reads it.
+/// resolve.py check_storage_tls, same words.
+/// A deviation may declare its own `storage_tls:` beside its value (it pins a
+/// different image); one that does not inherits the row's. The tools that write a
+/// deviation copy the row's value with a reason that says to check the label.
+pub fn check_storage_tls(cname: &str, spec: &Value) -> Result<()> {
+    let ok = |v: Option<&Value>| matches!(v, Some(Value::String(s)) if s == "required" || s == "none");
+    let bad = || die(format!("component '{cname}': `storage_tls:` is required or none, from the pinned image's io.goat.zenoh-portal.storage-tls label"));
+    let needed = get(spec, "var").and_then(|v| v.as_str()) == Some(STORAGE_TLS_VAR);
+    match get(spec, "storage_tls") {
+        Some(_) if !ok(get(spec, "storage_tls")) => return bad(),
+        None if needed => {
+            return die(format!(
+                "component '{cname}' pins {STORAGE_TLS_VAR} and declares no `storage_tls:`; set it to required or none, from the pinned image's io.goat.zenoh-portal.storage-tls label, in ops/pins/fleet-pins.yaml"
+            ))
+        }
+        None => return Ok(()),
+        Some(_) => {}
+    }
+    for (_scope, dev) in deviations(spec) {
+        if let Some(v) = get(&dev, "storage_tls") {
+            if !ok(Some(v)) {
+                return bad();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// member deviation → goatnet deviation → fleet. Returns (value, deviation|None);
 /// value None = declared absent (or `fleet: null`).
 pub fn resolve(spec: &Value, member: &str, goatnet: &str) -> (Option<Value>, Option<Value>) {
+    if opted_out(spec, goatnet) {
+        return (None, None);
+    }
     let devs = deviations(spec);
     for scope in [member, goatnet] {
         if let Some(dev) = devs.get(scope) {
@@ -603,8 +851,10 @@ pub fn deviation_scope(spec: &Value, member: &str, goatnet: &str) -> Option<Stri
     None
 }
 
-pub fn governed_vars(components: &Map<String, Value>) -> BTreeSet<String> {
-    components.values().filter_map(|spec| get(spec, "var").filter(|v| truthy(Some(v))).map(py_str)).collect()
+/// The vars the table governs for `goatnet`'s members (resolve.py
+/// governed_vars_for): an opt-in component's var only where the goatnet opted in.
+pub fn governed_vars_for(components: &Map<String, Value>, goatnet: &str) -> BTreeSet<String> {
+    components.iter().filter(|(_, spec)| !opted_out(spec, goatnet)).filter_map(|(_, spec)| get(spec, "var").filter(|v| truthy(Some(v))).map(py_str)).collect()
 }
 
 pub fn artifact_type(spec: &Value) -> String {
@@ -810,7 +1060,7 @@ pub fn load_allowlist(p: &Paths) -> Result<(BTreeSet<String>, usize, Option<usiz
     }
     let mut rows = BTreeSet::new();
     let mut baseline = None;
-    let text = std::fs::read_to_string(&path)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", format!("{}: {e}", path.display()))))?;
     for raw in text.lines() {
         if let Some(b) = raw.trim().strip_prefix("# baseline:") {
             if let Some(n) = b.split_whitespace().next().and_then(|x| x.parse::<usize>().ok()) {
@@ -951,6 +1201,9 @@ pub fn render_pins(member: &str, goatnet: &str, t: &Table) -> String {
         lines.push(String::new());
     }
     for (cname, spec) in &t.components {
+        if opted_out(spec, goatnet) {
+            continue; // an opt-in component this goatnet did not opt in to: not named
+        }
         let (value, dev) = resolve(spec, member, goatnet);
         let reason = |d: &Value| s_of(get(d, "reason")).trim().to_string();
         match value {
@@ -1152,6 +1405,10 @@ pub fn build_body(p: &Paths, goatnet: &str, t: &Table, caps: &Value, member_of: 
 
     let mut comps = Vec::new();
     for (cname, cspec) in &t.components {
+        // An opt-in component this goatnet did not opt in to is not in its intent.
+        if opted_out(cspec, goatnet) {
+            continue;
+        }
         let mut entry = Map::new();
         entry.insert("name".into(), Value::String(cname.clone()));
         entry.insert("var".into(), get(cspec, "var").cloned().unwrap_or(Value::Null));
@@ -1307,8 +1564,10 @@ pub fn self_consistent(doc: &Map<String, Value>) -> (String, String) {
 
 pub fn validate_schema(p: &Paths, doc: &Map<String, Value>, where_: &str) -> Result<()> {
     let schema_path = p.intent_schema();
-    let schema: Value = serde_json::from_str(&std::fs::read_to_string(&schema_path).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", format!("{}: {e}", schema_path.display()))))?)?;
-    let compiled = jsonschema::JSONSchema::options().with_draft(jsonschema::Draft::Draft7).compile(&schema).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", format!("{}: {e}", p.rel(&schema_path)))))?;
+    let text = std::fs::read_to_string(&schema_path).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", format!("{}: {e}", schema_path.display()))))?;
+    // Read, but not JSON, or not a draft 7 schema: the checkout's file is damaged (GB-329).
+    let schema: Value = serde_json::from_str(&text).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-329", format!("{} is not JSON: {e}", p.rel(&schema_path)))))?;
+    let compiled = jsonschema::JSONSchema::options().with_draft(jsonschema::Draft::Draft7).compile(&schema).map_err(|e| anyhow::Error::from(goat_errors::coded("GB-329", format!("{} does not compile as a draft 7 schema: {e}", p.rel(&schema_path)))))?;
     let value = Value::Object(doc.clone());
     if let Err(errors) = compiled.validate(&value) {
         if let Some(e) = errors.into_iter().next() {
@@ -1325,6 +1584,8 @@ pub fn validate_schema(p: &Paths, doc: &Map<String, Value>, where_: &str) -> Res
 pub struct Verification {
     pub state: &'static str,
     pub detail: String,
+    /// The openssl command that was started, as a dry run prints it (C11).
+    pub ran: Option<String>,
 }
 
 fn clean_spki_pem(path: &Path) -> Option<String> {
@@ -1349,7 +1610,7 @@ fn clean_spki_pem(path: &Path) -> Option<String> {
 
 pub fn verify_file(p: &Paths, path: &Path, doc: &Map<String, Value>) -> Verification {
     use base64::Engine;
-    let failed = |d: String| Verification { state: "failed", detail: d };
+    let failed = |d: String| Verification { state: "failed", detail: d, ran: None };
     let raw = match std::fs::read(path) {
         Ok(r) => r,
         Err(e) => return failed(format!("cannot read {}: {e}", path.display())),
@@ -1373,7 +1634,7 @@ pub fn verify_file(p: &Paths, path: &Path, doc: &Map<String, Value>) -> Verifica
     let openssl = std::env::var("PATH").ok().and_then(|pth| std::env::split_paths(&pth).map(|d| d.join("openssl")).find(|f| f.is_file()));
     let openssl = match openssl {
         Some(o) => o,
-        None => return Verification { state: "unavailable", detail: format!("cannot verify {}: openssl is not on PATH in this context. Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)) },
+        None => return Verification { state: "unavailable", detail: format!("cannot verify {}: openssl is not on PATH in this context. Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)), ran: None },
     };
     let sig_der = match std::fs::read_to_string(&sig_path).map_err(|e| e.to_string()).and_then(|t| base64::engine::general_purpose::STANDARD.decode(t.trim()).map_err(|e| e.to_string())) {
         Ok(b) => b,
@@ -1383,16 +1644,20 @@ pub fn verify_file(p: &Paths, path: &Path, doc: &Map<String, Value>) -> Verifica
     let _ = std::fs::create_dir_all(&tmp);
     let (tp, ts, tb) = (tmp.join("spki.pem"), tmp.join("sig.der"), tmp.join("body"));
     let written = std::fs::write(&tp, pem).and(std::fs::write(&ts, &sig_der)).and(std::fs::write(&tb, &raw));
+    // Run in the scratch directory, by file name: the line is the same each run.
+    let mut cmd = Cmd::new(&openssl);
+    cmd.current_dir(&tmp).args(["dgst", "-sha256", "-verify", "spki.pem", "-signature", "sig.der", "body"]);
+    let ran = written.is_ok().then(|| cmd.line());
     let result = match written {
-        Err(e) => Verification { state: "unavailable", detail: format!("cannot verify {}: openssl did not run ({e}). Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)) },
-        Ok(()) => match Cmd::new(&openssl).args(["dgst", "-sha256", "-verify"]).arg(&tp).arg("-signature").arg(&ts).arg(&tb).output() {
-            Err(e) => Verification { state: "unavailable", detail: format!("cannot verify {}: openssl did not run ({e}). Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)) },
+        Err(e) => Verification { state: "unavailable", detail: format!("cannot verify {}: openssl did not run ({e}). Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)), ran: None },
+        Ok(()) => match cmd.output() {
+            Err(e) => Verification { state: "unavailable", detail: format!("cannot verify {}: openssl did not run ({e}). Refusing to treat an unverifiable intent as verified (fail closed)", p.rel(path)), ran: None },
             Ok(o) if !o.status.success() => failed(format!("{} FAILED signature verification against {} — the file changed after signing, or the signature is not this artifact's. Refusing to grade against an intent nobody signed ({SIGNER_HINT})", p.rel(path), p.rel(&pubkey_path))),
-            Ok(_) => Verification { state: "verified", detail: format!("signature valid (ca {ca_id}, {})", p.rel(&pubkey_path)) },
+            Ok(_) => Verification { state: "verified", detail: format!("signature valid (ca {ca_id}, {})", p.rel(&pubkey_path)), ran: None },
         },
     };
     let _ = std::fs::remove_dir_all(&tmp);
-    result
+    Verification { ran, ..result }
 }
 
 // --- the verb ------------------------------------------------------------------------
@@ -1497,10 +1762,10 @@ pub fn run(repo: &Path, check: bool) -> Result<Report> {
         return Ok(Report::new("pins", rows, EXIT_REFUSED));
     }
 
-    let gov = governed_vars(&t.components);
     for (member, key, path) in &outside {
         let row = format!("{member}:{key}");
-        if gov.contains(key) {
+        let goatnet = member_of.iter().find(|(m, _)| m == member).map(|(_, g)| g.as_str()).unwrap_or("");
+        if governed_vars_for(&t.components, goatnet).contains(key) {
             failed = true;
             fail(&mut rows, format!("FAIL: {path} defines {key} ({member}), which is GOVERNED by ops/pins/fleet-pins.yaml."));
             note(&mut rows, "      vars.yml sorts after pins.yml, so this hand pin silently shadows the generated one. Delete it.".into());
@@ -1540,6 +1805,75 @@ pub fn run(repo: &Path, check: bool) -> Result<Report> {
     }
     note(&mut rows, format!("ok: fleet pins — {} component(s) across {} member group(s); {allow_len}/{baseline} unmigrated pins allowlisted (shrinking); intent current for {}.", t.components.len(), member_of.len(), goatnets.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
     Ok(Report::new("pins", rows, EXIT_REFUSED))
+}
+
+/// One goatnet's part of `pins --check`, as deploy runs it before any host: its
+/// members' pins.yml are what the table renders, and its committed intent is
+/// there, its content_hash is its body's, its detached signature verifies, and
+/// it is what the tree renders. No network. Each reason is in the words of `generate-pins.py --check --goatnet`,
+/// the script avenue's half.
+pub fn check_goatnet(repo: &Path, goatnet: &str) -> GoatnetCheck {
+    let mut c = GoatnetCheck::default();
+    if let Err(e) = check_goatnet_into(repo, goatnet, &mut c) {
+        c.why.push(format!("{e:#}"));
+    }
+    c
+}
+
+/// What [`check_goatnet`] found.
+#[derive(Default)]
+pub struct GoatnetCheck {
+    /// Why the intent does not verify; empty when it does.
+    pub why: Vec<String>,
+    /// What verified.
+    pub detail: String,
+    /// The command it started.
+    pub ran: Option<String>,
+}
+
+fn check_goatnet_into(repo: &Path, goatnet: &str, c: &mut GoatnetCheck) -> Result<()> {
+    let p = Paths::new(repo);
+    let t = load_table(&p.table())?;
+    let member_of = validate(&p, &t)?;
+    if !t.goatnets.contains_key(goatnet) {
+        return Err(goat_errors::coded("GB-002", format!("unknown goatnet {goatnet:?}")).into());
+    }
+    let mut members: Vec<&String> = member_of.iter().filter(|(_, g)| g == goatnet).map(|(m, _)| m).collect();
+    members.sort();
+    for m in members {
+        let path = p.group_vars().join(m).join(GENERATED_BASENAME);
+        if std::fs::read_to_string(&path).unwrap_or_default() != render_pins(m, goatnet, &t) {
+            c.why.push(format!("{} is out of date with ops/pins/fleet-pins.yaml", p.rel(&path)));
+        }
+    }
+    let path = p.intent_path(goatnet);
+    let rp = p.rel(&path);
+    let committed = read_committed(&path);
+    if committed.is_empty() {
+        c.why.push(format!("{rp} is not there, or is not a JSON object: goatnet {goatnet} has no signed intent"));
+        return Ok(());
+    }
+    let (stated, actual) = self_consistent(&committed);
+    if stated != actual {
+        c.why.push(format!("{rp} carries content_hash {stated} but its body hashes to {actual} — the file was hand-edited."));
+    }
+    let v = verify_file(&p, &path, &committed);
+    c.ran = v.ran;
+    if v.state == "verified" {
+        c.detail = v.detail;
+    } else {
+        c.why.push(v.detail);
+    }
+    validate_schema(&p, &committed, &format!("committed {rp}"))?;
+    let caps = load_caps(&p)?;
+    let (allow, _, _) = load_allowlist(&p)?;
+    let outside = scan_outside_pins(&p, &member_of)?;
+    let body = build_body(&p, goatnet, &t, &caps, &member_of, &allow, &outside)?;
+    let (text, _) = render_intent(&body, &committed, None);
+    if std::fs::read_to_string(&path).unwrap_or_default() != text {
+        c.why.push(format!("{rp} is out of date with the tree."));
+    }
+    Ok(())
 }
 
 /// Render everything without writing: what `release` and `fastlane` call to
@@ -1624,6 +1958,161 @@ mod tests {
         assert!(w.len() == 1 && w[0].starts_with("WARN pins") && w[0].contains("zagros_b_hosts"), "{w:?}");
     }
 
+    const REL: &str = "example-org/example-tool@v1.2.0@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+    /// One component in a table with no goatnet: validate() reads only the component.
+    fn release_refusal(comp: Value) -> Option<String> {
+        let t = Table { goatnets: Map::new(), components: json!({"tool": comp}).as_object().unwrap().clone(), lite: BTreeSet::new() };
+        validate(&Paths::new(Path::new("/nonexistent")), &t).err().map(coded_text)
+    }
+
+    /// "<code> <message>" of a coded refusal.
+    fn coded_text(e: anyhow::Error) -> String {
+        let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()).unwrap_or_default();
+        format!("{code} {e:#}")
+    }
+
+    #[test]
+    fn the_portal_row_says_whether_its_image_needs_storage_tls() {
+        let c = |v: Value| check_storage_tls("portal", &v).err().map(coded_text).unwrap_or_default();
+        assert_eq!(c(json!({"var": "portal_image", "storage_tls": "required"})), "");
+        assert_eq!(c(json!({"var": "portal_image", "storage_tls": "none"})), "");
+        assert_eq!(c(json!({"var": "other_image"})), "");
+        assert!(c(json!({"var": "portal_image"})).contains("component 'portal' pins portal_image and declares no `storage_tls:`; set it to required or none"));
+        for bad in [json!("yes"), json!(true), json!("")] {
+            assert!(c(json!({"var": "portal_image", "storage_tls": bad})).contains("component 'portal': `storage_tls:` is required or none"));
+        }
+        // A deviation that sets a value pins a different image and says so too.
+        let row = |dev: Value| json!({"var": "portal_image", "storage_tls": "none", "deviations": {"net1": dev}});
+        assert_eq!(c(row(json!({"value": "x@sha256:1", "reason": "r", "storage_tls": "required"}))), "");
+        assert_eq!(c(row(json!({"absent": true, "reason": "r"}))), "");
+        // A deviation that says nothing inherits the row's.
+        assert_eq!(c(row(json!({"value": "x@sha256:1", "reason": "r"}))), "");
+        assert!(c(row(json!({"value": "x@sha256:1", "reason": "r", "storage_tls": "on"}))).contains("`storage_tls:` is required or none"));
+    }
+
+    #[test]
+    fn one_host_var_is_a_variable_name_and_not_beside_a_single_homed_role() {
+        let c = |v: Value| check_one_host("map", &v).err().map(coded_text).unwrap_or_default();
+        assert_eq!(c(json!({"one_host_var": "map_host"})), "");
+        assert_eq!(c(json!({})), "");
+        for bad in [json!({"one_host_var": "Map-Host"}), json!({"one_host_var": 3}), json!({"one_host_var": ""})] {
+            assert!(c(bad).contains("component 'map': `one_host_var:` is the name of a group variable that names one host, such as example_host"));
+        }
+        assert!(c(json!({"one_host_var": "map_host", "single_homed_role": "A"})).contains("component 'map' declares both `one_host_var:` and `single_homed_role:`; a component runs on one host of each group by one of them"));
+    }
+
+    fn release_comp() -> Value {
+        json!({"var": "tool_release", "artifact_type": "release", "fleet": REL,
+               "release": {"checksums": "SHA256SUMS", "files": {"amd64": "tool-linux-amd64", "arm64": "tool-linux-arm64"}, "signer": "https://github.com/example-org/example-tool/.github/workflows/release.yml"}})
+    }
+
+    #[test]
+    fn a_release_component_with_its_declaration_and_a_release_pin_passes() {
+        assert_eq!(release_refusal(release_comp()), None);
+        let mut one_arch = release_comp();
+        one_arch["release"]["files"] = json!({"arm64": "tool-linux-arm64"});
+        assert_eq!(release_refusal(one_arch), None);
+        for format in ["cosign", "sigstore", "attestation"] {
+            let mut named = release_comp();
+            named["release"]["bundle"] = json!(format);
+            assert_eq!(release_refusal(named), None);
+        }
+        let mut carried = release_comp();
+        carried["release"]["play"] = json!("deploy/ansible/tool-deploy.yml");
+        assert_eq!(release_refusal(carried), None);
+        let mut unset = release_comp();
+        unset["fleet"] = Value::Null;
+        assert_eq!(release_refusal(unset), None, "fleet: null with no goatnet to resolve is not a release-pin question");
+        let mut slash = release_comp();
+        slash["fleet"] = json!(REL.replace("@v1.2.0@", "@tool/v1.2.0@"));
+        assert_eq!(release_refusal(slash), None, "a tag may hold a slash, as goatbuilder/v0.7.3 does");
+    }
+
+    #[test]
+    fn a_release_component_missing_or_misdeclaring_its_release_is_refused_gb365() {
+        let case = |edit: &dyn Fn(&mut Value), want: &str| {
+            let mut c = release_comp();
+            edit(&mut c);
+            let msg = release_refusal(c).unwrap_or_default();
+            assert!(msg.starts_with("GB-365") && msg.contains(want), "{want}: {msg}");
+        };
+        case(&|c| { c.as_object_mut().unwrap().remove("release"); }, "has no `release:` mapping");
+        case(&|c| c["release"] = json!("SHA256SUMS"), "has no `release:` mapping");
+        case(&|c| c["release"]["url"] = json!("x"), "unknown key 'url'");
+        case(&|c| c["release"]["bundle"] = json!("other"), "`release.bundle:` must be one of cosign, sigstore, attestation");
+        case(&|c| c["release"]["bundle"] = Value::Null, "`release.bundle:`");
+        case(&|c| c["release"]["bundle"] = json!(["cosign"]), "`release.bundle:`");
+        case(&|c| c["release"]["play"] = json!("../play.yml"), "`release.play:` is a play's path");
+        case(&|c| c["release"]["play"] = json!("deploy/play.sh"), "`release.play:` is a play's path");
+        case(&|c| c["release"]["play"] = Value::Null, "`release.play:` is a play's path");
+        case(
+            &|c| {
+                c["release"]["play"] = json!("deploy/play.yml");
+                c["deploy_playbook"] = json!("tool-deploy.yml");
+            },
+            "its play is in one place",
+        );
+        case(&|c| { c["release"].as_object_mut().unwrap().remove("checksums"); }, "`release.checksums:`");
+        case(&|c| c["release"]["checksums"] = json!("../SHA256SUMS"), "`release.checksums:`");
+        case(&|c| c["release"]["checksums"] = json!("tool.attestations.json"), "`release.checksums:`");
+        case(&|c| c["release"]["files"]["amd64"] = json!("tool-linux-arm64.attestations.json"), "`release.files.amd64:`");
+        case(&|c| c["release"]["files"] = json!({}), "`release.files:` must map");
+        case(&|c| c["release"]["files"]["riscv64"] = json!("tool"), "architecture 'riscv64'");
+        case(&|c| c["release"]["files"]["amd64"] = json!("bin/tool"), "`release.files.amd64:`");
+        case(&|c| c["release"]["signer"] = json!(" "), "`release.signer:`");
+        case(&|c| c["release"]["signer"] = json!("https://github.com/example-org/example-tool/.github/workflows/release.yml@refs/tags/v1.2.0"), "with no ref");
+        case(&|c| c["release"]["signer"] = json!("example-org/example-tool"), "`release.signer:` is the workflow");
+        case(&|c| c["fleet"] = json!("example-org/example-tool@tool//v1@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"), "is not a release pin");
+        case(&|c| c["fleet"] = json!("ghcr.io/example-org/tool@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"), "is not a release pin");
+        case(&|c| c["fleet"] = json!("example-org/example-tool@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"), "is not a release pin");
+        case(&|c| c["release"]["files"]["amd64"] = json!("tool linux amd64"), "`release.files.amd64:`");
+        case(&|c| c["release"]["checksums"] = json!("SHA256SUMS;x"), "`release.checksums:`");
+    }
+
+    /// The signer names the workflow, and its repository is the pin's: a pin
+    /// of another repository is refused even when the signer is unchanged.
+    #[test]
+    fn a_release_pin_s_repository_must_be_its_signer_s_repository() {
+        let mut other = release_comp();
+        other["fleet"] = json!(REL.replace("example-org/example-tool@", "other-org/example-tool@"));
+        let msg = release_refusal(other).unwrap_or_default();
+        assert!(msg.starts_with("GB-365") && msg.contains("the pin's repository 'other-org/example-tool' is not the repository of `release.signer:` ('example-org/example-tool')"), "{msg}");
+        let mut fork = release_comp();
+        fork["fleet"] = json!(REL.replace("/example-tool@", "/example-tool-fork@"));
+        assert!(release_refusal(fork).unwrap_or_default().contains("a release pin's repository must be its signer's repository"));
+        let mut devs = Map::new();
+        devs.insert("zagros".into(), json!({"value": REL.replace("example-org/", "other-org/"), "reason": "r"}));
+        let c = release_comp();
+        let msg = check_release("tool", &c, &c["fleet"], &devs).err().map(coded_text).unwrap_or_default();
+        assert!(msg.contains("deviation 'zagros'") && msg.contains("must be its signer's repository"), "{msg}");
+        let mut case = release_comp();
+        case["fleet"] = json!(REL.replace("example-org/example-tool@", "Example-Org/Example-Tool@"));
+        assert_eq!(release_refusal(case), None, "GitHub's names are not case-sensitive");
+    }
+
+    #[test]
+    fn a_release_deviation_carries_a_release_pin_too() {
+        let mut devs = Map::new();
+        devs.insert("zagros".into(), json!({"value": "example-org/example-tool@v1.3.0-rc.1", "reason": "r"}));
+        let c = release_comp();
+        let msg = check_release("tool", &c, &c["fleet"], &devs).err().map(coded_text).unwrap_or_default();
+        assert!(msg.starts_with("GB-365") && msg.contains("deviation 'zagros'") && msg.contains("is not a release pin"), "{msg}");
+        devs.insert("zagros".into(), json!({"value": REL.replace("v1.2.0", "v1.3.0"), "reason": "r"}));
+        assert!(check_release("tool", &c, &c["fleet"], &devs).is_ok());
+        devs.insert("zagros".into(), json!({"absent": true, "reason": "r"}));
+        assert!(check_release("tool", &c, &c["fleet"], &devs).is_ok());
+    }
+
+    #[test]
+    fn only_a_release_component_names_a_release() {
+        let mut c = release_comp();
+        c["artifact_type"] = json!("image");
+        c["fleet"] = json!(OLD);
+        let msg = release_refusal(c).unwrap_or_default();
+        assert!(msg.starts_with("GB-365") && msg.contains("declares `release:` but its artifact_type is 'image'"), "{msg}");
+    }
+
     #[test]
     fn canonical_json_sorts_keys_indents_two_and_ends_with_one_newline() {
         let v = json!({"b": 1, "a": {"d": [], "c": {}}, "s": "é\"\\\n"});
@@ -1677,6 +2166,32 @@ mod tests {
         assert_eq!(resolve(&spec, "other", "g").0, Some(json!("gv")));
         assert_eq!(resolve(&spec, "other", "h").0, Some(json!("f@sha256:0")));
         assert_eq!(deviation_scope(&spec, "other", "g").as_deref(), Some("g"));
+    }
+
+    /// An opt-in component resolves only for a goatnet whose row lists it
+    /// (resolve.py apply_opt_in / opted_out, same words).
+    #[test]
+    fn an_opt_in_component_resolves_only_where_a_goatnet_opts_in() {
+        let goatnets: Map<String, Value> = serde_json::from_value(json!({
+            "g": {"members": ["m"], "opt_in": ["map"]}, "h": {"members": ["n"]}})).unwrap();
+        let mut comps: Map<String, Value> = serde_json::from_value(json!({
+            "map": {"var": "map_image", "opt_in": true, "fleet": "f@sha256:0"},
+            "plain": {"var": "plain_image", "fleet": "p@sha256:0"}})).unwrap();
+        apply_opt_in(&goatnets, &mut comps).unwrap();
+        assert_eq!(resolve(&comps["map"], "m", "g").0, Some(json!("f@sha256:0")));
+        assert_eq!(resolve(&comps["map"], "n", "h"), (None, None));
+        assert!(opted_out(&comps["map"], "h") && !opted_out(&comps["map"], "g") && !opted_out(&comps["plain"], "h"));
+        assert_eq!(resolve(&comps["plain"], "n", "h").0, Some(json!("p@sha256:0")));
+        // Its var is governed only where a goatnet opted in (resolve.py governed_vars_for).
+        let names = |g: &str| governed_vars_for(&comps, g).into_iter().collect::<Vec<_>>();
+        assert_eq!((names("g"), names("h")), (vec!["map_image".to_string(), "plain_image".to_string()], vec!["plain_image".to_string()]));
+        let refused = |g: Value| {
+            let g: Map<String, Value> = serde_json::from_value(g).unwrap();
+            apply_opt_in(&g, &mut comps.clone()).err().map(coded_text).unwrap_or_default()
+        };
+        assert!(refused(json!({"g": {"members": ["m"], "opt_in": ["plain"]}})).contains("goatnet 'g': `opt_in:` names 'plain', which is not an opt-in component (`opt_in: true`)"));
+        assert!(refused(json!({"g": {"members": ["m"], "opt_in": ["nope"]}})).contains("which is not a component"));
+        assert!(refused(json!({"g": {"members": ["m"], "opt_in": "map"}})).contains("`opt_in:` must be a list of component names"));
     }
 
     #[test]
@@ -1770,7 +2285,16 @@ pub fn edit_set_deviation(path: &Path, comp: &str, g: &str, reference: &str, rea
     if s[start..end].contains(&format!("      {g}:\n        value: \"{reference}\"\n")) {
         return Ok(());
     }
-    let entry = format!("      {g}:\n        value: \"{reference}\"\n        reason: >-\n          {}\n", reason.split('\n').collect::<Vec<_>>().join("\n          "));
+    // A row that says whether its image needs storage TLS (the portal's) gets that
+    // fact beside the new value, copied from the row: the candidate may be a
+    // different image, so the reason says to check its label (issue #1555; rc.sh
+    // `set_deviation` holds the same rule).
+    let row_tls = table.components.get(comp).and_then(|c| get(c, "storage_tls")).and_then(|v| v.as_str()).map(str::to_string);
+    let (tls_line, reason) = match &row_tls {
+        Some(t) => (format!("        storage_tls: {t}\n"), format!("{reason}\n{STORAGE_TLS_COPIED}")),
+        None => (String::new(), reason.to_string()),
+    };
+    let entry = format!("      {g}:\n        value: \"{reference}\"\n{tls_line}        reason: >-\n          {}\n", reason.split('\n').collect::<Vec<_>>().join("\n          "));
     // An existing value deviation for `g` is replaced where it stands: re-declaring
     // the same value must leave the table byte-identical, so a re-run of a landed
     // step has nothing to land (moving it to the top reordered the map and opened
@@ -2021,6 +2545,50 @@ mod lite_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The code an error carries, if it was raised with `goat_errors::coded`.
+    fn code_of(e: &anyhow::Error) -> Option<String> {
+        e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone())
+    }
+
+    #[test]
+    fn a_table_that_breaks_the_pins_schema_is_refused_with_gb_365() {
+        let d = tree("schema-coded", Some("goatnets: []\ncomponents: {}\n"));
+        let e = match load_table(&d.join("ops/pins/fleet-pins.yaml")) {
+            Ok(_) => panic!("a sidecar whose goatnets: is a list was accepted"),
+            Err(e) => e,
+        };
+        assert!(e.to_string().contains("`goatnets:` must be a mapping"), "{e}");
+        assert_eq!(code_of(&e).as_deref(), Some("GB-365"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unmigrated_pins_list_that_cannot_be_read_is_refused_with_gb_254_and_its_path() {
+        let d = tree("allowlist-unreadable", None);
+        // A directory where the list belongs: it exists, and reading it fails.
+        std::fs::create_dir_all(d.join("ops/pins/unmigrated-pins.txt")).unwrap();
+        let e = match load_allowlist(&Paths::new(d.as_path())) {
+            Ok(_) => panic!("an unreadable unmigrated-pins list was read"),
+            Err(e) => e,
+        };
+        assert_eq!(code_of(&e).as_deref(), Some("GB-254"), "{e}");
+        assert!(e.to_string().contains("unmigrated-pins.txt"), "the refusal names the file: {e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_malformed_unmigrated_pins_row_is_refused_with_gb_365() {
+        let d = tree("allowlist-malformed", None);
+        std::fs::write(d.join("ops/pins/unmigrated-pins.txt"), "# baseline: 1\nno-colon-here\n").unwrap();
+        let e = match load_allowlist(&Paths::new(d.as_path())) {
+            Ok(_) => panic!("a row with no colon was accepted"),
+            Err(e) => e,
+        };
+        assert!(e.to_string().contains("malformed row 'no-colon-here'"), "{e}");
+        assert_eq!(code_of(&e).as_deref(), Some("GB-365"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn refuses(name: &str, lite: &str, needle: &str) {
         let d = tree(name, Some(lite));
         let err = match load_table(&d.join("ops/pins/fleet-pins.yaml")) {
@@ -2106,6 +2674,25 @@ mod edit_tests {
     }
 
     #[test]
+    fn set_deviation_copies_the_rows_storage_tls_with_the_check_the_label_reason() {
+        let d = scratch("settls");
+        let p = d.join("ops/pins/fleet-pins.yaml");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "goatnets:\n  g:\n    members: [m]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"p@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n").unwrap();
+        let r = "p@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        edit_set_deviation(&p, "portal", "g", r, "RC x").unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.contains(&format!("      g:\n        value: \"{r}\"\n        storage_tls: none\n        reason: >-\n          RC x\n          {STORAGE_TLS_COPIED}\n")), "{s}");
+        // Re-declaring the same value leaves it as it stands.
+        let before = s.clone();
+        edit_set_deviation(&p, "portal", "g", r, "RC x, a later day").unwrap();
+        assert_eq!(before, std::fs::read_to_string(&p).unwrap());
+        // And the table still passes the row rule.
+        let t = load_table(&p).unwrap();
+        check_storage_tls("portal", t.components.get("portal").unwrap()).unwrap();
+    }
+
+    #[test]
     fn set_deviation_twice_is_byte_identical_whatever_the_order() {
         let d = scratch("setidem");
         let p = table_file(&d);
@@ -2187,5 +2774,62 @@ mod fold_rungs_tests {
         // Without a hotfix record behind it, a different prod pin is kept too.
         let (fold, _) = fold_rungs(&p, "portal", "img:rc.1@sha256:bbbb", "prod", &[], &rungs).unwrap();
         assert_eq!(fold, vec!["pre".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod malformed_checkout_file_tests {
+    //! A checkout file goatbuilder reads that is not well formed stops with GB-329
+    //! (exit 1), not GB-254 ("cannot be read or written"): the file was read.
+    use super::*;
+
+    fn code_of(e: &anyhow::Error) -> Option<String> {
+        e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone())
+    }
+
+    fn exit_of(code: &str) -> Option<i32> {
+        goat_errors::explain(code).and_then(|e| e.exit)
+    }
+
+    #[test]
+    fn a_pin_table_that_is_not_yaml_is_gb_329_and_names_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("fleet-pins.yaml");
+        std::fs::write(&p, "components:\n  portal: [unclosed\n").unwrap();
+        let e = read_yaml(&p).unwrap_err();
+        assert_eq!(code_of(&e).as_deref(), Some("GB-329"), "{e:#}");
+        assert!(format!("{e:#}").contains("fleet-pins.yaml"), "{e:#}");
+        assert_eq!(exit_of("GB-329"), Some(1));
+    }
+
+    #[test]
+    fn a_missing_pin_table_is_still_gb_254() {
+        let d = tempfile::tempdir().unwrap();
+        let e = read_yaml(&d.path().join("fleet-pins.yaml")).unwrap_err();
+        assert_eq!(code_of(&e).as_deref(), Some("GB-254"), "{e:#}");
+    }
+
+    fn checkout_with_schema(text: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = Paths::new(d.path()).intent_schema();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        d
+    }
+
+    #[test]
+    fn an_intent_schema_that_does_not_compile_is_gb_329() {
+        let d = checkout_with_schema("{\"type\": 7}\n");
+        let e = validate_schema(&Paths::new(d.path()), &Map::new(), "rendered intent for 'zagros'").unwrap_err();
+        assert_eq!(code_of(&e).as_deref(), Some("GB-329"), "{e:#}");
+        assert!(format!("{e:#}").contains("intent-v1.schema.json"), "{e:#}");
+    }
+
+    #[test]
+    fn an_intent_schema_that_is_not_json_is_gb_329() {
+        let d = checkout_with_schema("{ not json\n");
+        let e = validate_schema(&Paths::new(d.path()), &Map::new(), "rendered intent for 'zagros'").unwrap_err();
+        assert_eq!(code_of(&e).as_deref(), Some("GB-329"), "{e:#}");
+        assert!(format!("{e:#}").contains("intent-v1.schema.json"), "{e:#}");
     }
 }

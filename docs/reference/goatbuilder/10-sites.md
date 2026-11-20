@@ -16,6 +16,36 @@ Phase kinds, as every plan prints them:
 | `A` | an Ansible play |
 | `MANUAL` | a person's step; the run stops and names the resume point |
 
+## What a run shows
+
+Every verb takes the same output level
+([goatbuilder-output-levels.md](../../design/goatbuilder-output-levels.md)).
+Pick one per run; the default suits a person at a terminal.
+
+| Level | Flag | Shows on stderr | Pick it |
+|---|---|---|---|
+| quiet | `-q` | failures only; the table keeps the verdict and the problems | in a script, or when only a failure matters |
+| normal | none | the run's log, then each phase's heading and `ok in <time>` | at a terminal, by default |
+| verbose | `-v` | normal, plus the full output of Ansible and the scripts | to watch a phase work, or when a harness keeps the output |
+| debug | `-vv` | verbose, plus every command and the name and source of each setting read | to see exactly what goatbuilder runs |
+
+A normal run reads:
+
+```text
+log ~/.goat/state/runs/20261129T101500Z-standup-4242/output.log
+Phase 1 · gates
+  ok in 41s
+Phase 2 · baseline
+  ok in 7m58s
+```
+
+The whole output, at debug, always goes to that log, `output.log` in the run's
+directory, so a quiet or normal run loses nothing. A run that writes a record
+keeps the log beside it; any other run keeps the newest 20 of its verb. A failed
+phase prints the same at every level: its outcome, the lines that say why, each
+matched error code with its fix, and the logs. `-o json` and `-o yaml` are the
+same document at every level.
+
 ## `standup`
 
 **Purpose.** Take a site from nothing to verified: the phases of
@@ -26,6 +56,12 @@ cross-goatnet surfaces last
 
 **Use it** to build a new goatnet's founder site, or a new joiner site of an
 existing goatnet.
+
+**Modes.** `--mode sequential` runs one step at a time, the observability host and
+the image pull included; `--mode max-speed` runs them beside the phases and phase 12
+in waves. Each run first draws its graph (`--graph main`, or `--graph detailed` for
+every step). Sequential is the default until the founder VM harness passes three runs
+in a row in maximum speed ([goatbuilder-run-graph.md](../../design/goatbuilder-run-graph.md)).
 
 ## `federate`
 

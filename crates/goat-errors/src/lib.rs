@@ -637,6 +637,88 @@ mod tests {
         assert!(i.hits[0].entry.fixes.iter().any(|f| f.contains("env -u")));
     }
 
+    /// ansible-preflight's refusal of an unresolved secret reference is its own
+    /// error (GB-368), not the stale-checkout refusal (X-ANSIBLE-005) its
+    /// `ansible-preflight: REFUSE` prefix used to make it read as.
+    #[test]
+    fn the_preflights_unresolved_reference_refusal_is_gb_368() {
+        let text = "\nansible-preflight: GB-368 REFUSE — unresolved secret references in the environment:\n    SITE_PROXY_COOKIE\n\n  The play would render each one as a literal string (a container password,\n  an oauth2-proxy cookie secret). Run through the injector so they resolve:\n    ops/scripts/with-secrets ops/scripts/ansible-preflight.sh <args>\n  or unset any variable this play does not need.\n";
+        let i = interpret(text);
+        assert_eq!(i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>(), vec!["GB-368"]);
+        assert_eq!(i.hits[0].layer, Layer::Code);
+        assert!(i.hits[0].entry.fixes.iter().any(|f| f.contains("with-secrets")), "{:?}", i.hits[0].entry.fixes);
+        // The preflight's other refusals still read as the stale checkout.
+        let stale = interpret("ansible-preflight: REFUSE — local main is 2 commit(s) behind origin/main.");
+        assert_eq!(stale.hits[0].code, "X-ANSIBLE-005");
+    }
+
+    /// bash -u's own words when a command reads a variable that is not set:
+    /// the one line a phase leaves when it stops before its program starts.
+    #[test]
+    fn bash_unbound_variable_is_gb_369() {
+        let i = interpret("bash: line 1: OWNER_EMAIL: unbound variable\n");
+        assert_eq!(i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>(), vec!["GB-369"]);
+        assert_eq!(i.hits[0].layer, Layer::Pattern);
+        assert!(i.hits[0].evidence.contains("OWNER_EMAIL"), "{}", i.hits[0].evidence);
+        // The shell named by its path, and bash 3.2, which leaves out the line.
+        for t in ["/bin/bash: line 1: OWNER_EMAIL: unbound variable\n", "bash: OWNER_EMAIL: unbound variable\n"] {
+            assert!(interpret(t).hits.iter().any(|h| h.code == "GB-369"), "{t}");
+        }
+    }
+
+    /// A start-up file's own `unbound variable` is not the phase's command: a
+    /// bash that sshd starts reads /etc/bash.bashrc, whose PS1 test under -u
+    /// prints it on every phase, so whatever stopped the phase is what to read.
+    #[test]
+    fn a_start_up_files_unbound_variable_is_not_gb_369() {
+        for rc in ["/etc/bash.bashrc: line 7: PS1: unbound variable", "/home/operator/.bashrc: line 3: PS1: unbound variable"] {
+            let text = format!("{rc}\n[ERROR]: Specified inventory, host pattern and/or --limit leaves us with no hosts to target.\n");
+            let i = interpret(&text);
+            assert!(!i.hits.iter().any(|h| h.code == "GB-369"), "{text}: {:?}", i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>());
+            // With the phase's own unbound variable beside it, that one is read.
+            let both = format!("{rc}\nbash: line 1: OWNER_EMAIL: unbound variable\n");
+            let i = interpret(&both);
+            let h = i.hits.iter().find(|h| h.code == "GB-369").expect("GB-369");
+            assert!(h.evidence.contains("OWNER_EMAIL"), "{}", h.evidence);
+        }
+    }
+
+    /// A NetBird management 404 (a token that control plane does not know) is
+    /// X-NETBIRD-003, never X-GH-001: the 404 did not come from GitHub, and
+    /// GitHub's fix sends the reader to the wrong system (#1526).
+    #[test]
+    fn a_netbird_service_identity_404_is_not_github() {
+        let text = "NetBird service identities: zagros (https://netbird.zagros.example.org), group_vars/zagros_hosts\n\
+                    identity     required             service user   token variable        state\n\
+                    peer-sync    yes: peer inventory  svc-peer-sync  NETBIRD_SYNC_TOKEN    UNVERIFIED, token does not authenticate (HTTP 404)\n\
+                    \n\
+                    FAIL: a required identity is missing or unverified. Create what is missing with\n  \
+                    ops/scripts/netbird-service-identities.py zagros --mint\n";
+        let i = interpret(text);
+        let codes: Vec<&str> = i.hits.iter().map(|h| h.code.as_str()).collect();
+        assert!(!codes.contains(&"X-GH-001"), "{codes:?}");
+        assert_eq!(codes, vec!["X-NETBIRD-003"]);
+        assert_eq!(i.hits[0].layer, Layer::Pattern);
+        assert!(i.hits[0].evidence.contains("HTTP 404"), "{}", i.hits[0].evidence);
+        assert!(i.hits[0].entry.fixes.iter().any(|f| f.contains("netbird-service-identities.py")), "{:?}", i.hits[0].entry.fixes);
+    }
+
+    /// The gh CLI's own 404 lines still read as X-GH-001.
+    #[test]
+    fn a_gh_cli_404_is_still_x_gh_001() {
+        for t in [
+            "HTTP 404: Not Found (https://api.github.com/repos/example-org/example-repo/releases/tags/v9.9.9)",
+            "gh: Not Found (HTTP 404)",
+            "GraphQL: Could not resolve to a Repository with the name 'example-org/example-repo'. (repository)",
+        ] {
+            let i = interpret(t);
+            assert_eq!(i.hits.first().map(|h| h.code.as_str()), Some("X-GH-001"), "{t}: {:?}", i.hits.iter().map(|h| &h.code).collect::<Vec<_>>());
+            assert_eq!(i.hits[0].layer, Layer::Pattern, "{t}");
+        }
+        // A bare 404 that names no GitHub is not GitHub's.
+        assert!(!interpret("GET /api/groups: HTTP 404").hits.iter().any(|h| h.code == "X-GH-001"));
+    }
+
     #[test]
     fn lexical_nearest_neighbour_hits_above_threshold() {
         let i = interpret("ssh: the host refused the key, permission denied for publickey when connecting");

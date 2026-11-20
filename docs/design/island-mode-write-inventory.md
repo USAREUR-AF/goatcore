@@ -258,15 +258,14 @@ a stale list removes peers another writer added.
 | N12 | `lifecycle-sweep.py:1371` (hold record to `/var/lib/peerview/hold-records.jsonl`, host-local `flock`), `:1373 → 705`, `:1385,1447 → 723` | `lifecycle-sweep.py --apply --lane quarantine` (manual) | JSONL append; `PUT /api/groups/{id}` into `<SITE>-PROBATION-<role>` and out of every prior group | **X6** | The hold is ledger kind `netbird.hold` (peer, prior groups); the record moves to Postgres (design §5 B3) | `cross-c3-hold-at-a-release-at-b` |
 | N13 | `lifecycle-sweep.py:1580,1698,1702` (groups), `:1585,1695,1707` (JSONL) | `--lane release`, run by the onboard-runner `ops/onboard-runner/runner.go:448` from console C17 | `PUT /api/groups/{id}` back into prior groups; JSONL rewrite | **3** | A `reinstate` row naming the hold (X14) | `cross-c3-hold-at-a-release-at-b` |
 | N14 | `ops/scripts/external-service-finish.py:612` | `external-service.yml` | `PUT /api/groups/{id}`, fresh read | **5** | — | `netbird-c5-declared-state-hub-only` |
-| N15 | `ops/ansible/netbird-acl-cutover.yml:603,647,674,776,795,1149,1159` | playbook | `POST`, `PUT` (full body), `DELETE /api/policies…`; `DELETE /api/groups/{id}` on teardown | **5** | A cut-off site may `PUT` existing policy ids only; `POST` and `DELETE` wait for heal (§9 D8) | `netbird-c5-policy-regenerate-no-duplicates` |
-| N16 | `ops/ansible/netbird-acl-bootstrap.yml:165`; `zagros-bootstrap.yml:151`; `zagros-prod-bootstrap.yml:288` | standup | `POST /api/groups` | **5** | — (hub only) | `netbird-c5-declared-state-hub-only` |
+| N15 | `ops/ansible/netbird-acl-cutover.yml:649,693,720,820,839,1204,1214` | playbook | `POST`, `PUT` (full body), `DELETE /api/policies…`; `DELETE /api/groups/{id}` on teardown | **5** | A cut-off site may `PUT` existing policy ids only; `POST` and `DELETE` wait for heal (§9 D8) | `netbird-c5-policy-regenerate-no-duplicates` |
+| N16 | `ops/ansible/netbird-acl-bootstrap.yml:195`; `zagros-bootstrap.yml:151`; `zagros-prod-bootstrap.yml:288` | standup | `POST /api/groups` | **5** | A cut-off site creates no group: `netbird-acl-bootstrap.yml -e cut_off=true` refuses a missing group with GB-295 before any write; the create waits for heal (hub only) | `netbird-c5-declared-state-hub-only` |
 | N17 | `goat-coredns.yml:246,271,346,370`, `mesh-coredns.yml:119,146`, `mgmt-host-dns.yml:132`, `nethost-dns.yml:66`; `ops/relay/deploy-relay.sh:234,240` | playbooks; relay deploy | `POST`, `PUT /api/dns/nameservers[/{id}]` | **5** | as N15 | `netbird-c5-declared-state-hub-only` |
 | N18 | `ops/scripts/netbird-service-identities.py:356,361` | `--mint`, at standup | `POST /api/users` (service user), `POST /api/users/{id}/tokens` | **1** | — | `netbird-c1-service-user-both-sides` |
 | N19 | `netbird up --setup-key` on every enrolling device, from a key goat minted (N1, N2, P10); `admin.rs:3207` PQC toggle re-login | client | gRPC Login | **X15** | Serial repair after heal; usage-limit check in `value_collisions` | `netbird-x15-enrol-both-sides-serial` |
 
 Not in the table: test harnesses that write NetBird SQL directly (`ops/wave3/*`,
-`ops/wave-33/tier-4b/inchworm.sh`, `ops/ansible/cgnat-validation.yml:223,311`) and
-`ops/time-hygiene/cmd/ntp-admit-sidecar`, which gates requests and writes nothing itself.
+`ops/wave-33/tier-4b/inchworm.sh`, `ops/ansible/cgnat-validation.yml:223,311`).
 
 ---
 
@@ -360,7 +359,9 @@ the five classes, or adds a rule the design does not yet state.
 Measured by the partition harness (PR #2083), not covered by a rule above: Kratos rewrites an
 identity's credential rows with fresh ids on every admin write, so C41, C44, K4 and K11 at two
 cut-off sites never converge (F-590);
-N15 POSTs a missing warrant policy at each cut-off site (F-591).
+N15 POSTed a missing warrant policy at each cut-off site (F-591). **Built** 2026-11-14:
+`netbird-acl-cutover.yml -e cut_off=true` only `PUT`s existing policy ids, and refuses with GB-295,
+before any write, a run that would create or delete a policy; the scenario models that mode.
 
 Found in passing, not an island-mode issue: `update_group_peers`
 (`crates/panoscope-core/src/netbird.rs:564`) sends only `{name, peers}`, and NetBird sets
@@ -383,7 +384,7 @@ All twelve were applied to `island-mode-multi-writer.md` §2.1, §3, §6, §7 an
 | D5 | §3.2: `govern_meta` local | Its marker gates a one-time migration of `govern_admins` (P38); local, every site runs it once | `govern_meta` replicates, and the migration's ids are derived (X8) |
 | D6 | §3.2: `vendor_progress` and `vendor_topic_activity` local | Both have `REFERENCES vendors(prefix) ON DELETE CASCADE` (`internal/registry/schema.sql:184,205`); a foreign key cannot cross databases. `vendor_topic_activity` has had no writer since `internal/registry/progress.go:233` | Drop the FK on `vendor_progress`; drop `vendor_topic_activity` instead of moving it |
 | D7 | §7: "Classes 1-3 and 5 do not depend on timestamps" | Class 3 orders by `at` (X14); class 5's `network_serial` is a counter (X15) | Adopt the X14 and X15 rules, or state the dependency |
-| D8 | §3 class 5: warrant ACL policies "regenerate locally while cut off" | `netbird-acl-cutover.yml:603` POSTs a missing policy and NetBird assigns the id; two sites regenerating create two copies | While cut off, regeneration only `PUT`s existing ids; `POST` and `DELETE` run at the hub after heal |
+| D8 | §3 class 5: warrant ACL policies "regenerate locally while cut off" | `netbird-acl-cutover.yml:646` POSTs a missing policy and NetBird assigns the id; two sites regenerating create two copies | While cut off, regeneration only `PUT`s existing ids; `POST` and `DELETE` run at the hub after heal. **Built** 2026-11-14: `netbird-acl-cutover.yml -e cut_off=true` (GB-295) |
 | D9 | §2.1: 10 scripts open the files, 2 write | 11 open them and 3 write (`pubsub-export` runs migrations); 2 of the 10 open nothing | §7 of this document |
 | D10 | ADR 1165 Evidence: onboarding writes a NetBird setup key from the console (`onboard_api.go`, `onboard_actions.go`) | The console never writes NetBird; the onboard-runner runs `goat admin onboard --native`, which does (N1) | The harness (design §6) runs the onboard-runner and goat-cli as the NetBird writers |
 | D11 | §3 has no Hydra row | `hydra_client` is replicated and declared (K15); consent and tokens are not replicated (K14) | Add Hydra: clients class 5, consent revoke X11 |
@@ -470,6 +471,7 @@ issued to two subjects.
 | `kratos-c2-hub-edit-carried-out-by-owner` | ADR 1205 D3 | The hub's edit, issued while cut off, is carried out by the owner after heal and is the value at both sites |
 | `kratos-c2-transfer-owner-by-hub` | ADR 1205 D5 | The hub's `transfer_owner` is carried out by the current owner; both sites then hold the new `owner_site`, the login identifier still resolves, and the new owner's edit is the value at both |
 | `kratos-c2-platform-admin-grant-hub-only` | ADR 1205 D10 | A grant of `PLATFORM-ADMIN` (in `metadata_public.groups`) made at B is refused there; grants B writes anyway, by UPDATE and by INSERT, arrive at the hub without the group, the other groups kept, and are logged in `goat_ceiling_refused` with the groups as received and B's commit timestamp; the hub's own grant reaches B, except while B forwards origins, when B strips and logs it too |
+| `kratos-roundtrip-probe-cleans-up` | tutorial 2 checkpoint 3 | `ops/validation/identity-roundtrip.sh`, the opt-in write probe: cut off, it creates at A, gives up at its timeout, deletes what it created and exits 1, and after heal neither site holds a probe identity; linked, it refuses without `--write` and for an address that exists (exit 2, nothing written), and passes (exit 0) with its identity gone at both sites |
 | `hub-directive-from-non-hub-refused` | ADR 1205 D2 | A directive committed at a non-hub site is refused at every site; nothing severed, nothing edited |
 | `hub-sever-site-stops-its-writes` | ADR 1205 D4 | After the sever nothing the severed site writes reaches the hub; after re-seed and `restore_site` replication resumes without replaying the severed writes |
 | `kratos-c3-deactivate-at-a-edit-at-b` | C44, K4, K11 | PR #1538 identity `late` |
@@ -481,6 +483,71 @@ issued to two subjects.
 | `kratos-x13-recovery-link-other-site` | C42, K3, K10 | Link names A's host; redeems at A |
 | `hydra-c5-client-declared-state` | K15 | `hydra_client` equal at both sites |
 | `hydra-x11-consent-revoke-reaches-b` | K14 | No consent or token for the subject at B |
+
+## 11. Verdicts for the NetBird, Kratos and Hydra paths (gate row I6)
+
+Gate row I6 asks for a measured verdict for every write path to a replicated store: **safe at
+every site**, or **one site only**, and, for a one-site-only path, a harness scenario in which the
+write made at a second site is refused. Each path is measured three ways:
+
+- **across a cut:** the scenario of §10, with both subscriptions disabled while each site writes;
+- **inside the replication delay:** the same writes at both sites while replication runs, late,
+  so each site writes before it has seen the other's change, and each change then arrives while
+  the other site is live;
+- **refused elsewhere:** for a one-site-only path, the write attempted at the second site and
+  refused there by the store or the service, not by a convention.
+
+The delay is built: `ops/postgres/spock/tests/lib/replication-delay.sh` holds each site's changes
+back from the other for a given number of seconds, both ways, without a cut. It sets each
+subscription's `sub_apply_delay` in `spock.subscription` and restarts its apply worker, since
+Spock 5.0 sets the delay only at `sub_create`. `lib/test-replication-delay.sh` proves it in the
+partition harness job: a row written at either site is not at the other half-way through the
+delay and is there after it; the same key written at both sites inside the window is accepted at
+each; cleared, a row crosses at once. No scenario runs inside the delay yet.
+
+The **Verdict** column is designed: it is the verdict the path's class (§1) gives, or its §8 rule.
+It becomes measured when the path's scenario passes both across the cut and inside the delay,
+and, for a one-site-only path, when its refusal scenario passes.
+
+| # | Class | Verdict (designed) | Across a cut | Inside the delay | Refused at the second site |
+|---|---|---|---|---|---|
+| N1 | 1 | every site | `netbird-c1-setup-key-both-sides`: built | not measured | n/a |
+| N2 | 1 | every site | `cross-c3-offboard-at-a-reissue-at-b`: designed (pending) | not measured | n/a |
+| N3 | 3 | every site | `netbird-c3-key-revoke-at-a-use-at-b`: built | not measured | n/a |
+| N4 | 3 | every site | `netbird-c3-peer-delete-at-a-connect-at-b`: built | not measured | n/a |
+| N5 | X5 | every site, by the X5 rule | `cross-x5-revoke-at-a-mint-at-b`: designed (pending) | not measured | n/a |
+| N6 | X6 | every site, by the X6 rule | `netbird-x6-role-demote-at-a-login-at-b`: designed (pending) | not measured | n/a |
+| N7 | 5 | one site only: the hub | `netbird-c5-declared-state-hub-only`: built | not measured | not built |
+| N8 | 5 | one site only: the hub | `netbird-c5-declared-state-hub-only`: built | not measured | not built |
+| N9 | 5 | one site only: the hub | `netbird-c5-warrant-membership-both-sides`: built | not measured | not built |
+| N10 | X6 | every site, by the X6 rule | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
+| N11 | X6 | every site, by the X6 rule | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
+| N12 | X6 | every site, by the X6 rule | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
+| N13 | 3 | every site | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
+| N14 | 5 | one site only: the hub | `netbird-c5-declared-state-hub-only`: built | not measured | not built |
+| N15 | 5 | one site only: the hub | `netbird-c5-policy-regenerate-no-duplicates`: built | not measured | not built |
+| N16 | 5 | one site only: the hub | `netbird-c5-declared-state-hub-only`: built | not measured | not built |
+| N17 | 5 | one site only: the hub | `netbird-c5-declared-state-hub-only`: built | not measured | not built |
+| N18 | 1 | every site | `netbird-c1-service-user-both-sides`: built | not measured | n/a |
+| N19 | X15 | every site, by the X15 rule | `netbird-x15-enrol-both-sides-serial`: designed (pending) | not measured | n/a |
+| K1 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | not measured | n/a |
+| K2 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
+| K3 | X13 | one site only: the issuing site (X13) | `kratos-x13-recovery-link-other-site`: designed (pending) | not measured | not built |
+| K4 | 3 | every site | `kratos-c3-deactivate-at-a-edit-at-b`: built | not measured | n/a |
+| K5 | 3 | every site | `kratos-c3-delete-at-a-edit-at-b`: built | not measured | n/a |
+| K6 | X6 | every site, by the X6 rule | `kratos-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
+| K7 | 5 | one site only: the hub | `kratos-c5-bulk-backfill-hub-only`: built | not measured | not built |
+| K8 | 5 | one site only: the hub | `kratos-c5-bulk-backfill-hub-only`: built | not measured | not built |
+| K9 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | not measured | n/a |
+| K10 | X13 | one site only: the issuing site (X13) | `kratos-x13-recovery-link-other-site`: designed (pending) | not measured | not built |
+| K11 | 3 | every site | `kratos-c3-deactivate-at-a-edit-at-b`: built | not measured | n/a |
+| K12 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
+| K13 | 5 | one site only: the hub | `kratos-c5-bulk-backfill-hub-only`: built | not measured | not built |
+| K14 | X11 | every site, by the X11 rule | `hydra-x11-consent-revoke-reaches-b`: designed (pending) | not measured | n/a |
+| K15 | 5 | one site only: the hub | `hydra-c5-client-declared-state`: built | not measured | not built |
+
+The portal and console paths (§3, §4) get the same three columns once their stores are at the
+multi-writer schema (gate rows I1, I2).
 
 ## Related
 

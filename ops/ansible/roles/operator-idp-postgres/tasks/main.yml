@@ -55,6 +55,7 @@
     mode: "0755"
 
 - name: Render .env (Postgres passwords for compose env_file)
+  diff: false
   # Mode 0600 — secret material. Only the docker daemon (root) reads
   # it. Distinct from the operator's .envrc.local; this file is
   # rendered fresh on every Ansible run from current env-resolved
@@ -143,7 +144,7 @@
 
 - name: cron is installed (the entry below is a crontab entry; a minimal image has no cron)
   ansible.builtin.apt:
-    name: cron
+    name: "{{ operator_idp_postgres_packages }}"
     state: present
     cache_valid_time: 3600
 
