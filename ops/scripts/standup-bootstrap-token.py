@@ -52,6 +52,10 @@ except ImportError:
 
 REPO = Path(__file__).resolve().parents[2]
 BOOT_DIR = "/run/goat-bootstrap"
+# The bootstrap token's lifetime: the shortest the management image takes
+# (service-user bootstrap-user --expires-in-days, 30 to 365). Renewal is the
+# rotation (ADR 1274).
+TOKEN_DAYS = 30
 SERVICE = "management-a"
 STORE_COPY = ("env-file", "sops", "git-crypt", "1password")
 TOKEN_SHAPE = re.compile(r"nbp_[A-Za-z0-9]{36}")
@@ -306,7 +310,8 @@ def mint(ids, site, group, host_target):
 
     # 5. The service user and a pending token (or the one already pending).
     r = host.run(f"sudo install -d -m 0700 -o root -g root {BOOT_DIR} && "
-                 f"{compose.service_user('bootstrap-user')} --name {user} --dir {BOOT_DIR}")
+                 f"{compose.service_user('bootstrap-user')} --name {user} --dir {BOOT_DIR} "
+                 f"--expires-in-days {TOKEN_DAYS}")
     st = status_of(r.stdout)
     if st.get("state") == "held":
         raise Refused("GB-437", f"the service user {user} already holds its token, and no stored copy that "
@@ -341,8 +346,10 @@ def mint(ids, site, group, host_target):
     if not ok:
         raise RuntimeError(f"{env} was switched on but does not authenticate as {user} through the API ({detail})")
     if done.returncode != 0:
-        say(f"the token is on, and the pending files were not removed: {last_line(done.stderr)}; "
-            f"remove {BOOT_DIR}/{stem}.* on {host.target}")
+        raise RuntimeError(f"{env} is stored, switched on and authenticates as {user}, but the pending token "
+                           f"files were not removed on {host.target}: {last_line(done.stderr)}. Remove "
+                           f"{BOOT_DIR}/{stem}.* there; phase 11 is not done while a copy of the token is left "
+                           f"on the host")
     say(f"minted {user}: {env} stored under the {store} posture and read back, switched on, and checked ({detail})")
     return 0
 
