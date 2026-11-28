@@ -39,6 +39,7 @@ python3 ops/scripts/offboard_departure.py close <handle> <row> --by <handle>
 | `--confirmed-by <handle>` | who confirmed the departure. A checkout that declares `goat_offboard_confirmers: "a,b"` in `ops/ansible/group_vars/all.yml` accepts only those handles |
 | `--effective YYYY-MM-DD` | the day the departure took effect; today when omitted |
 | `--yes` | remove without the typed confirmation, for a run with no terminal |
+| `--record-as <handle>` | a person with a second handle: run the driver for the second handle and write the run into the first handle's open record, which lists the second under `other_handles`. Refused when the first handle has no record |
 
 Every reason class removes all access. The class sets how the person may
 return and which follow-on row stays open.
@@ -65,8 +66,13 @@ terminal and no `--yes`, nothing is removed.
 **One table per run.** The run ends with one row per plane per goatnet and one
 per team-wide plane and one per external account: where, what, found, result
 (`removed`, `none held`, `kept for teammates`, `removed, login unbound`,
-`FAILED`, `NOT RUN`, `do by hand`), whether
-it was read back, and why when it was not.
+`removed, audit not recorded`, `FAILED`, `NOT RUN`, `do by hand`), whether
+it was read back, whether its audit entry reached the fabric, and why when
+either did not. A removal that was read back but whose audit entry did not
+reach the fabric shows `removed, audit not recorded`: the removal is verified,
+the run still fails, and the departure record gains the by-hand row
+`audit-entries`, closed once the entries are re-emitted from the local
+fallback log with `goat audit emit`.
 
 ## External accounts
 

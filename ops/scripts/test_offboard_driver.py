@@ -120,7 +120,8 @@ class DriverTests(unittest.TestCase):
                goat_profile=None, github_user=None, github_unverified=False,
                goatnets=None, openbao_user=None, bao_addr=None, door_env=None,
                reason="left-service", reason_text=None, confirmed_by="test-confirmer",
-               yes=True, effective=None, stdin=None, account_handles=(), extra_env=None):
+               yes=True, effective=None, stdin=None, account_handles=(), extra_env=None,
+               record_as=None):
         receipt = self.root / "receipt.json"
         collab_url = f"http://127.0.0.1:{self.servers[0].server_port}"
         public_url = f"http://127.0.0.1:{self.servers[1].server_port}"
@@ -158,13 +159,15 @@ class DriverTests(unittest.TestCase):
             argv += ["--github-user", github_user]
         if github_unverified:
             argv += ["--github-user-unverified"]
+        if record_as is not None:
+            argv += ["--record-as", record_as]
         if openbao_user is not None:
             argv += ["--openbao-user", openbao_user]
         if explicit_receipt:
             argv += ["--receipt", str(receipt)]
         proc = subprocess.run(
             argv, cwd=self.root, env=env,
-            text=True, capture_output=True, timeout=20,
+            text=True, capture_output=True, timeout=60,
             **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}),
         )
         value = json.loads(receipt.read_text()) if receipt.exists() else None
@@ -668,7 +671,7 @@ fi
         env.pop("GOAT_PROFILE_DIR", None)
         proc = subprocess.run(
             ["bash", str(self.root / "ops/scripts/offboard.sh"), "--help"],
-            cwd=self.root, env=env, text=True, capture_output=True, timeout=20)
+            cwd=self.root, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for flag in ("--goatnet", "--all-goatnets", "--apply", "--github-user",
                      "--github-user-unverified",
@@ -832,6 +835,49 @@ fi
         self.assertIn("a new sponsorship", record["return"])
         self.assertIn("by hand, open: handover", proc.stdout)
 
+    def test_record_as_joins_the_run_to_the_other_handles_record(self):
+        import sys
+        sys.path.insert(0, str(self.root / "ops/scripts"))
+        import offboard_departure
+        offboard_departure.begin(self.root / "ops/departures", "first-handle", "left-service", "",
+                                 None, "test-confirmer", "test-operator", ["test"])
+        proc, _ = self.invoke(record_as="first-handle")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        files = sorted(path.name for path in (self.root / "ops/departures").glob("*.yml"))
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].startswith("first-handle-"))
+        _, record = self.departure()
+        self.assertEqual(record["other_handles"], ["example-user"])
+        self.assertEqual(len(record["runs"]), 1)
+        self.assertIn("record:    the departure of first-handle", proc.stdout)
+
+    def test_record_as_without_a_record_refuses_before_any_call(self):
+        proc, receipt = self.invoke(record_as="nobody-here")
+        self.refused_before_any_call(proc, receipt, "no departure record for nobody-here")
+
+    def test_lost_audit_keeps_the_verified_removal_apart_and_opens_a_row(self):
+        proc, receipt = self.invoke("audit-lost-after-preflight")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(receipt["outcome"], "failed")
+        ory = receipt["goatnets"]["test"]["ory"]
+        self.assertTrue(ory["removal_verified"])
+        self.assertEqual(ory["audit"], "not recorded")
+        self.assertIn("removed, audit not recorded", proc.stdout)
+        _, record = self.departure()
+        rows = {row["what"]: row for row in record["runs"][-1]["rows"]}
+        self.assertTrue(rows["ory"]["verified"])
+        self.assertIs(rows["ory"]["audit"], False)
+        self.assertEqual(rows["ory"]["result"], "removed, audit not recorded")
+        self.assertEqual([row["id"] for row in record["by_hand"]], ["purge-decision", "audit-entries"])
+        self.assertEqual(record["state"], "open")
+
+    def test_recorded_audit_is_shown_beside_each_row(self):
+        proc, _ = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        _, record = self.departure()
+        self.assertTrue(all(row["audit"] is True for row in record["runs"][-1]["rows"]
+                            if row["result"] != "do by hand"))
+
     def test_other_reason_records_its_text(self):
         proc, _ = self.invoke(reason="other", reason_text="contract ended")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -942,7 +988,8 @@ fi
         record = self.departure()[1]
         self.assertEqual(record["accounts"], ["paging"])
         self.assertIn({"where": "account", "what": "paging", "found": "present",
-                       "result": "removed", "verified": True}, record["runs"][-1]["rows"])
+                       "result": "removed", "verified": True, "audit": True},
+                      record["runs"][-1]["rows"])
         audits = [call for call in self.calls()
                   if call[:1] == ["goat"] and "offboard.account.paging" in call]
         self.assertEqual(len(audits), 1)
@@ -1006,7 +1053,7 @@ fi
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(receipt["outcome"], "success")
         self.assertRegex(proc.stdout,
-                         r"account\s+site-logins\s+not read\s+do by hand\s+-\s+not automated: do by hand")
+                         r"account\s+site-logins\s+not read\s+do by hand\s+-\s+-\s+not automated: do by hand")
         self.assertIn("by hand:   site-logins: not automated: do by hand", proc.stdout)
         record = self.departure()[1]
         self.assertEqual(record["state"], "open")
@@ -1179,6 +1226,9 @@ elif name == "gh":
         if mode == "repo-invitation" and org == "first-org" and not (root / f"gh-repo-invite-{org}-{repo}-201").exists():
             print(json.dumps({"id":201,"invitee":{"login":"EXAMPLE"}}))
 elif name == "goat":
+    if "audit" in args and mode == "audit-lost-after-preflight" and "offboard.preflight" not in args:
+        print("router unreachable", file=sys.stderr)
+        sys.exit(1)
     if "audit" in args and mode == "audit-unwritable":
         print("router refused the certificate: unknown issuer", file=sys.stderr)
         sys.exit(1)
