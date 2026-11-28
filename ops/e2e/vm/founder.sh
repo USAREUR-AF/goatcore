@@ -412,14 +412,18 @@ SQL
   # --then obs: an observability machine joins the site once its core has, declared as a
   # person adds one to an existing site: the site says it has one, its group (not a child
   # of [mgmt_hosts], as obs-host-bootstrap.yml requires) with its inventory line, and what
-  # it scrapes: the core, on the same segment, so no mesh rule is needed for it.
+  # it scrapes: the core's exporter, which join-node binds to the core's mesh address only,
+  # reached INFRA to INFRA as the founder's growth ACL declares. The address is the one
+  # phase 12 wrote in the mesh inventory.
   if [ -z "$STOPPED" ] && [ "$THEN" = obs ]; then
     OBS="$JSITE-obs-1"; OG="$(printf '%s' "$JSITE" | tr '-' '_')_obs_hosts"
-    on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OG]\n$OBS ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && printf 'has_obs_host: true\n' > group_vars/$JG/zz-vm-obs.yml && mkdir -p group_vars/$OG && cat > group_vars/$OG/vars.yml" <<EOF || STOPPED="declaring the obs machine"
+    CORE_MESH="$(on_laptop "awk -v h=$NODE '\$1 == h { for (i = 2; i <= NF; i++) if (\$i ~ /^ansible_host=/) { sub(/^ansible_host=/, \"\", \$i); print \$i; exit } }' ~/goatcore/ops/ansible/inventory/mgmt-hosts-mesh.ini" 2>/dev/null)"
+    case "$CORE_MESH" in *[!0-9.]*|"") STOPPED="the core's mesh address in the mesh inventory (got '$CORE_MESH')" ;; esac
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OG]\n$OBS ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && printf 'has_obs_host: true\n' > group_vars/$JG/zz-vm-obs.yml && mkdir -p group_vars/$OG && cat > group_vars/$OG/vars.yml" <<EOF || STOPPED="declaring the obs machine"
 obs_scrape_targets:
-  - {name: $NODE, addr: "$NODE_ADDR:9100", job: node}
+  - {name: $NODE, addr: "$CORE_MESH:9100", job: node}
 EOF
-    DECLS+=("the obs machine $OBS: has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at $NODE_ADDR:9100")
+    DECLS+=("the obs machine $OBS: has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at its mesh address $CORE_MESH:9100 (its exporter is bound there by join-node)")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "obs-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder --offline --yes join-node $NET --site $JSITE --node $OBS --class obs --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class obs phase $n"; break; }
     done
