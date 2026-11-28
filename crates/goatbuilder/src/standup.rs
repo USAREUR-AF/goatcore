@@ -491,6 +491,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let fc = founder_check(g, site);
     let lim = founder_limit(site);
 
+    let rh = format!("{}_relay_health", site.replace('-', "_"));
     let obs_values = Values { site: site.clone(), group: og.clone(), founder: String::new(), kept: None };
     let [leg_o1, leg_o2, leg_o3] = s.obs_legs.each_ref().map(|plays| obs_values.command(plays, r, pre, inv, ""));
     // The stack publishes on the host's mesh address (roles/obs-host), and
@@ -539,7 +540,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     ev.push(p(1, "GATE", "host preflight (measure the targets; changes nothing)".into(), format!(
         "hosts=$(python3 '{r}/ops/scripts/inventory-hosts.py' {g} {obs_grp});    enc=$(grep -qE '^luks_volumes_mgmt_host:[[:space:]]*\\[\\]' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null && echo '--disk-encryption declared-off');    if [ -z \"$hosts\" ]; then echo '    no hosts in inventory for {g} yet — nothing to measure (normal before phase 1)';    else python3 '{r}/ops/scripts/standup-host-preflight.py' $hosts $enc{pending}         --inventory '{r}/ops/ansible/inventory/mgmt-hosts.ini'         --inventory '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini'; fi")));
     ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
-    if s.obs {
+    // A run that stops before a leg's phase starts no leg: `--to 1` runs the
+    // gates and changes no host. A leg is joined only by a run that reaches
+    // the phase that needs it.
+    if s.obs && o.to >= 2 {
         ev.push(Event::LegStart { leg: "host", label: "observability host: baseline + LUKS, then utility (Forgejo)".into(), cmd: format!("{leg_o1} && {leg_o2}"), log: format!("{}/standup-{site}-obs-host.log", s.state_dir) });
     }
     // Every pinned image, pulled on the box in parallel with phases 3 and 4 and
@@ -593,6 +597,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // site-rathole-client.yml is the generic play; a site that keeps its
         // own <site>-rathole-client.yml gets that one instead.
         let rathole_play = site_play(repo, site, "rathole-client.yml");
+        // The relay inventory first: phase 5's relay connection and phase 7's
+        // relay tier both pass ansible the file this writes.
+        ev.push(p(5, "T", "[internet] generate relay inventory from terraform".into(), format!("'{r}/ops/ansible/inventory/generate-relays.sh' {site} terraform-{site}")));
         ev.push(p(5, "A", format!("[internet] relay-connect (rathole-client, {rathole_play})"), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini {inv} {rathole_play} -e rathole_client_target={g}")));
     }
     ev.push(p(6, "A", "ory (kratos/hydra/ui)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} ory-deploy.yml --limit {g} -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
@@ -624,9 +631,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     if internet {
         ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g} -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
-        ev.push(p(7, "T", "[internet] generate relay inventory from terraform".into(), format!("'{r}/ops/ansible/inventory/generate-relays.sh' {site} terraform-{site}")));
         ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
         if s.joiner {
+            // The founder's relay inventory first: the wiring passes it to
+            // ansible, and a fresh checkout does not hold that generated file.
+            ev.push(p(7, "T", format!("[joiner] generate the founder's ({}) relay inventory from terraform", or_q(jfs)), format!("{{ [ -n {jfs_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && '{r}/ops/ansible/inventory/generate-relays.sh' {w} {tf}", w = sh_word(jfs), tf = sh_word(&format!("terraform-{jfs}")))));
             ev.push(p(7, "A", format!("[joiner] wire {site} into the founder ({}) relay ingress + re-render", or_q(jfs)), format!("cd '{r}/ops/ansible' && {{ [ -n {jfs_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && {{ ls {hosts} >/dev/null 2>&1 || {{ echo {missing}; exit 1; }}; }} && {pre} -i {hosts} -i {alias} {inv} relay-ingress-add-site.yml -e target=goat_relay_hosts -e {founder} -e join_site={site}",
                 hosts = sh_word(&format!("inventory/hosts-{jfs}.ini")),
                 missing = sh_quote(&format!("founder relay inventory inventory/hosts-{jfs}.ini missing — generate it first: inventory/generate-relays.sh {jfs} terraform-{jfs}")),
@@ -639,6 +648,14 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         let mesh_ips = format!("{}/standup-{site}-mesh-ips.json", s.state_dir);
         ev.push(p(8, "A", "[internet] mesh-enroll the hosts (a single-use key each, the declared enrolment URL)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} mesh-enroll-host.yml -e target={g} -e mesh_ips_out={}", sh_quote(&mesh_ips))));
         ev.push(p(8, "T", "[internet] record the mesh IPs (group_vars, mesh inventory, cert manifest) and re-mint the router cert".into(), format!("python3 '{r}/ops/scripts/standup-mesh-record.py' {site} --ips {}", sh_quote(&mesh_ips))));
+        if !s.joiner {
+            // The goatnet's own relay-health box (ADR 1058): a new goatnet's box
+            // cannot enrol before the goatnet exists, so a founder enrols it here
+            // and records its mesh address.
+            let rh_ips = sh_quote(&format!("{}/standup-{site}-relay-health-mesh-ips.json", s.state_dir));
+            ev.push(p(8, "A", "[internet] mesh-enroll the goatnet's relay-health box (only where the goatnet declares one)".into(), format!("cd '{r}/ops/ansible' && if [ -f inventory/{site}-relay-health.ini ]; then {pre} {inv} -i inventory/{site}-relay-health.ini mesh-enroll-host.yml -e target={rh} -e mesh_enroll_mint_group={g} -e mesh_ips_out={rh_ips} ; else echo 'no inventory/{site}-relay-health.ini — this goatnet declares no relay-health box; skipping'; fi")));
+            ev.push(p(8, "T", "[internet] record the relay-health box's mesh address (its inventory line, relay_health_mesh_ip)".into(), format!("if [ -f '{r}/ops/ansible/inventory/{site}-relay-health.ini' ]; then python3 '{r}/ops/scripts/standup-relay-health-record.py' {site} --ips {rh_ips} ; else echo 'no relay-health box declared; nothing to record'; fi")));
+        }
     }
     // A joiner turns signal federation on here, after its Spock wiring (phase 6)
     // and its mesh enrolment (phase 8), with join-node phase 13's own rows
@@ -654,7 +671,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // role's refusal stands.
     ev.push(p(9, "A", "zenoh router".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} zenoh-deploy.yml -e target={g} -e zenoh_slot_fragment_bootstrap_if_unassigned=true")));
     ev.push(p(9, "A", "SPIRE server on the founder (workload identity)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} spire-deploy.yml -e target={g} -l '{lim}' -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
-    if s.obs {
+    if s.obs && o.to >= 9 {
         ev.push(Event::LegStart { leg: "stack", label: "observability host: stack (Prometheus/Alertmanager/Grafana) — needs obs_scrape_targets".into(), cmd: leg_o3, log: format!("{}/standup-{site}-obs-stack.log", s.state_dir) });
     }
     if !internet {
@@ -702,7 +719,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             let mesh_ips = format!("{}/standup-{site}-mesh-ips.json", s.state_dir);
             ev.push(p(12, "A", "[lan] enrol the site's own hosts on its mesh (a single-use key each; a LAN site has no phase 8)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} mesh-enroll-host.yml -e target={g} -e mesh_ips_out={}", sh_quote(&mesh_ips))));
         }
-        ev.push(p(12, "A", "the site's own hosts' peers in its INFRA group (join-node mints a new node's key with the founder peer's groups)".into(), format!("cd '{r}/ops/ansible' && {pre} -i localhost, {inv} netbird-infra-peers.yml -e target_site={site} -e site_group={g} -e netbird_mgmt_url={url}{obs_infra}", url = sh_word(&format!("https://{fqdn}")), obs_infra = if s.obs && s.profile == "internet" { format!(" && if {obs_declares}; then {pre} -i localhost, {inv} netbird-infra-peers.yml -e target_site={site} -e site_group={og} -e netbird_mgmt_url={}; fi", sh_word(&format!("https://{fqdn}"))) } else { String::new() })));
+        ev.push(p(12, "A", "the site's own hosts' peers in its INFRA group (join-node mints a new node's key with the founder peer's groups)".into(), format!("cd '{r}/ops/ansible' && {pre} -i localhost, {inv} netbird-infra-peers.yml -e target_site={site} -e site_group={g} -e netbird_mgmt_url={url}{obs_infra}{rh_infra}", url = sh_word(&format!("https://{fqdn}")), obs_infra = if s.obs && s.profile == "internet" { format!(" && if {obs_declares}; then {pre} -i localhost, {inv} netbird-infra-peers.yml -e target_site={site} -e site_group={og} -e netbird_mgmt_url={}; fi", sh_word(&format!("https://{fqdn}"))) } else { String::new() }, rh_infra = if s.profile == "internet" && !s.joiner { format!(" && if [ -f inventory/{site}-relay-health.ini ]; then {pre} -i localhost, {inv} -i inventory/{site}-relay-health.ini netbird-infra-peers.yml -e target_site={site} -e site_group={rh} -e netbird_mgmt_url={}; fi", sh_word(&format!("https://{fqdn}"))) } else { String::new() })));
     }
     let acl_upper = s.acl_site.replace('-', "_").to_uppercase();
     ev.push(p(12, "GATE", format!("the live NetBird account holds only the declared ACL for {}, and no All-group rule", s.acl_site), format!("python3 '{r}/ops/scripts/netbird-policy-posture.py' {} --url {} --token-env {}", sh_quote(&s.acl_site), sh_word(&format!("https://{fqdn}")), sh_word(&format!("{acl_upper}_NB_API_TOKEN")))));
@@ -723,7 +740,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         }
     }
     ev.push(p(12, "A", "portal (registry, certificate minting, grant rows)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
-    if s.obs {
+    if s.obs && o.to >= 12 {
         ev.push(Event::LegJoin { leg: "host", at: 12 });
     }
     // The bot lives on the goatnet's Forgejo, which goatcore does not deploy: a
@@ -744,10 +761,13 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     ev.push(p(12, "A", "onboard-runner (auto-mint on approval, ADR 1062 stage 3)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-runner-deploy.yml -e target={g} -e site_id={site}")));
     ev.push(p(12, "A", "grant-keyd (encryption key distribution)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l '{lim}'")));
     ev.push(p(12, "A", "notional pub/sub (synthetic vendors — opt-in via synth_vendors_enabled)".into(), format!("cd '{r}/ops/ansible' && {{ [ ! -e group_vars/{g}/synth-vendors.yml ] || [ -r group_vars/{g}/synth-vendors.yml ] || {{ echo 'cannot read group_vars/{g}/synth-vendors.yml' >&2; false; }}; }} && if grep -qE '^[[:space:]]*synth_vendors_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' group_vars/{g}/synth-vendors.yml 2>/dev/null; then {pre} {inv} zenoh-synth-vendors-slot-pool-deploy.yml -e target={g}; else echo 'synth_vendors_enabled not true for {g} — notional pub/sub not requested, skipping'; fi")));
+    if internet && !s.joiner {
+        ev.push(p(12, "A", "[internet] dead-man watcher on the goatnet's relay-health box (only where its group declares deadman_watch_enabled)".into(), format!("cd '{r}/ops/ansible' && if [ -f inventory/{site}-relay-health.ini ]; then {pre} -i inventory/{site}-relay-health.ini deadman-watch-deploy.yml -e target={rh}; else echo 'no inventory/{site}-relay-health.ini — this goatnet declares no relay-health box; skipping'; fi")));
+    }
     if !s.lite || o.check {
         ev.push(p(12, "T", "the acceptance probe identity on the first management machine (only where the goatnet declares assay_probe_enabled)".into(), format!("if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null; then '{r}/ops/scripts/create-assay-probe-identity.sh' {site} --from-config; else echo 'assay_probe_enabled not true for {g} — no probe identity requested, skipping'; fi")));
     }
-    if s.obs {
+    if s.obs && o.to >= 13 {
         ev.push(Event::LegJoin { leg: "stack", at: 13 });
     }
     // The site's declared end state (ADR 1206) goes with the values: a row whose
@@ -823,20 +843,19 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         }
     }
     if s.lite {
-        // G-20: cross-env-apply.sh redeploys relay-health on EVERY box in
-        // cross-env.yaml -- other goatnets' machines. A goatlite must not
-        // reach past its one box (ADR 1213), and a fresh checkout's roster
-        // names goatnets whose credentials a learner does not hold.
-        ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (relay-health overview on every box)".into(), lines: vec![
-            "SKIPPED — goatlite (ADR 1213): one box on its own LAN; this step reaches every relay-health box in ops/goatnets/cross-env.yaml, none of which belong to this goatnet".into(),
+        // A stand-up deploys the relay-health role on this goatnet's own box
+        // and no other (--only): a stand-up of one goatnet changes no other.
+        // A goatlite has no relay-health box (ADR 1213) and skips.
+        ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), lines: vec![
+            "SKIPPED — goatlite (ADR 1213): one box on its own LAN; it has no relay-health box".into(),
             "declared reason: cross-env.yaml carries this goatnet as relay_health absent; the overviews pick its roster row up on their next deploy".into()] });
     } else if crate::settings::declares_no_cross_goatnet(repo) {
         // A goatlite grown into a full config keeps to its own boxes: grow writes
         // deploy.cross_goatnet: false (goatlite-growth.md §6).
-        ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (relay-health overview on every box)".into(), lines: vec![
-            "SKIPPED — declared: deploy.cross_goatnet: false; this step reaches every relay-health box in ops/goatnets/cross-env.yaml, none of which belong to this goatnet".into()] });
+        ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), lines: vec![
+            "SKIPPED — declared: deploy.cross_goatnet: false; this goatnet joins no cross-goatnet surface".into()] });
     } else {
-        ev.push(p(14, "A", "join the cross-goatnet surfaces (relay-health overview on every box)".into(), format!("'{r}/ops/goatnets/cross-env-apply.sh' --require {site}")));
+        ev.push(p(14, "A", "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), format!("'{r}/ops/goatnets/cross-env-apply.sh' --require {site} --only {site}")));
     }
     ev
 }
@@ -1074,7 +1093,7 @@ struct Queued {
 
 /// Run the queued phase-12 steps wave by wave. Returns the ids that failed in the
 /// first failing wave (empty when every wave passed).
-fn flush_waves(repo: &Path, s: &Site, rs: &RunState, q: &mut Vec<Queued>, checks: &mut Vec<Check>, timings: &mut Vec<(u32, String, u64)>) -> Result<Vec<String>> {
+fn flush_waves(repo: &Path, s: &Site, rs: &mut RunState, q: &mut Vec<Queued>, checks: &mut Vec<Check>, timings: &mut Vec<(u32, String, u64)>) -> Result<Vec<String>> {
     if q.is_empty() {
         return Ok(Vec::new());
     }
@@ -1115,6 +1134,10 @@ fn flush_waves(repo: &Path, s: &Site, rs: &RunState, q: &mut Vec<Queued>, checks
         }
         if !failed.is_empty() {
             return Ok(failed.into_iter().map(|f| format!("{f} (wave {wave} of {max})")).collect());
+        }
+        // A wave that held the mint: the waves after it get the tokens it made.
+        if let Some(i) = idx.iter().find(|i| is_identity_mint(&q[**i].cmd)) {
+            rs.minted = minted_tokens(repo, s, &q[*i].cmd, rs);
         }
     }
     q.clear();
@@ -1221,6 +1244,12 @@ fn reads_pubsub_token(cmd: &str) -> bool {
 struct RunState {
     trunk: Option<String>,
     pubsub_token: Option<String>,
+    /// The service tokens this run's own mint step made (or found in the
+    /// store), by variable name. The mint stores each one and writes a
+    /// reference; a run whose shell already holds resolved values reads no new
+    /// reference, so the steps after the mint found them empty. Held here and
+    /// handed to each later phase child; never written to disk.
+    minted: Vec<(String, String)>,
 }
 
 impl RunState {
@@ -1230,7 +1259,38 @@ impl RunState {
         RunState {
             trunk: None,
             pubsub_token: std::env::var(PUBSUB_TOKEN).ok().filter(|v| !v.is_empty()),
+            minted: Vec::new(),
         }
+    }
+}
+
+/// The step that mints the goatnet's NetBird service identities.
+fn is_identity_mint(cmd: &str) -> bool {
+    cmd.contains("netbird-service-identities.py") && cmd.contains(" --mint")
+}
+
+/// Parse `--emit-env` output: NAME=value records, each ended by a NUL.
+fn parse_emitted(out: &[u8]) -> Vec<(String, String)> {
+    out.split(|b| *b == 0)
+        .filter_map(|rec| {
+            let rec = std::str::from_utf8(rec).ok()?;
+            let (k, v) = rec.split_once('=')?;
+            let name_ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            (name_ok && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// After the mint step: the tokens it made, read once from the tool that made
+/// them (`--emit-env`), over a pipe. Its output is never logged or printed.
+/// A failure here leaves the list empty: the gate step that follows refuses a
+/// missing identity by name.
+fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String, String)> {
+    let emit = cmd.replacen(" --mint", " --emit-env", 1);
+    let out = site_phase_command(repo, s, &emit, rs).current_dir(repo).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    match out {
+        Ok(o) if o.status.success() => parse_emitted(&o.stdout),
+        _ => Vec::new(),
     }
 }
 
@@ -1260,6 +1320,7 @@ fn site_phase_command(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Cmd {
     } else if let Some(t) = &rs.pubsub_token {
         c.envs([(PUBSUB_TOKEN, t.as_str())]);
     }
+    c.envs(rs.minted.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     c
 }
 
@@ -1438,7 +1499,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     'run: for ev in &events {
         let leaving_12 = !matches!(ev, Event::Phase(ph) if ph.n == 12);
         if leaving_12 && !queue.is_empty() {
-            let failed = flush_waves(repo, &s, &rs, &mut queue, &mut checks, &mut timings)?;
+            let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
             if !failed.is_empty() {
                 let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
                 checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}. Steps in that wave that passed stay done; no later wave has run.", failed.join(", ")), fix: Some(format!("every phase-12 step is idempotent: fix each failure named above, then resume: {resume} --from 12 --parallel{prof}")) });
@@ -1572,6 +1633,11 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                     exit = EXIT_REFUSED;
                     break 'run;
                 }
+                // The mint stored its tokens and wrote references; the steps after it
+                // read their environment. Hand them the tokens from here on.
+                if is_identity_mint(&ph.cmd) {
+                    rs.minted = minted_tokens(repo, &s, &ph.cmd, &rs);
+                }
                 // The bot step loaded its token into its own shell; this process runs every
                 // later phase in a fresh one, so load the same one variable here and go on.
                 if ph.stop_after && rs.pubsub_token.is_none() {
@@ -1586,7 +1652,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
     }
     if exit == EXIT_OK && !queue.is_empty() {
-        let failed = flush_waves(repo, &s, &rs, &mut queue, &mut checks, &mut timings)?;
+        let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
         if !failed.is_empty() {
             checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}.", failed.join(", ")), fix: Some(format!("fix each failure named above, then resume: {resume} --from 12 --parallel")) });
             exit = EXIT_REFUSED;
@@ -2368,7 +2434,11 @@ mod tests {
         s.profile = "internet".into();
         let ev = plan(&repo_root(), &s, &o, "RESUME");
         let p8: Vec<&Phase> = ev.iter().filter_map(|e| if let Event::Phase(p) = e { Some(p) } else { None }).filter(|p| p.n == 8).collect();
-        assert_eq!(p8.iter().map(|p| p.kind).collect::<Vec<_>>(), vec!["A", "T"]);
+        assert_eq!(p8.iter().map(|p| p.kind).collect::<Vec<_>>(), vec!["A", "T", "A", "T"]);
+        // The founder's relay-health box: enrolled with a key minted on the first host, then recorded.
+        let rh_ips = format!("{}/standup-zagros-relay-health-mesh-ips.json", s.state_dir);
+        assert!(p8[2].cmd.contains(&format!("-i inventory/zagros-relay-health.ini mesh-enroll-host.yml -e target=zagros_relay_health -e mesh_enroll_mint_group=zagros_hosts -e mesh_ips_out='{rh_ips}'")), "{}", p8[2].cmd);
+        assert!(p8[3].cmd.contains(&format!("standup-relay-health-record.py' zagros --ips '{rh_ips}'")), "{}", p8[3].cmd);
         let ips = format!("{}/standup-zagros-mesh-ips.json", s.state_dir);
         assert!(p8[0].cmd.contains(&format!("mesh-enroll-host.yml -e target=zagros_hosts -e mesh_ips_out='{ips}'")), "{}", p8[0].cmd);
         assert!(p8[1].cmd.ends_with(&format!("standup-mesh-record.py' zagros --ips '{ips}'")), "{}", p8[1].cmd);
@@ -2425,10 +2495,31 @@ mod tests {
         assert!(full.checks.iter().any(|c| c.detail.contains("1 step(s) come down")), "a full teardown of phase 14 runs the cross-env removal");
     }
 
+    /// `--to` bounds the observability legs as it bounds the phases: a run of the
+    /// gates alone starts no leg, a run that ends before phase 9 starts no stack
+    /// leg, and a leg is joined only by a run that reaches the phase needing it.
+    #[test]
+    fn a_run_that_stops_early_starts_no_observability_leg_past_its_end() {
+        let mut s = test_site(false);
+        s.obs = true;
+        let legs = |to: u32| -> Vec<String> {
+            let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+            plan(&repo_root(), &s, &o, "resume").iter().filter_map(|e| match e {
+                Event::LegStart { leg, .. } => Some(format!("start {leg}")),
+                Event::LegJoin { leg, .. } => Some(format!("join {leg}")),
+                _ => None,
+            }).collect()
+        };
+        assert!(legs(1).is_empty(), "{:?}", legs(1));
+        assert_eq!(legs(8), ["start host"]);
+        assert_eq!(legs(11), ["start host", "start stack"]);
+        assert_eq!(legs(14), ["start host", "start stack", "join host", "join stack"]);
+    }
+
     #[test]
     fn dag_is_read_and_matches_labels_past_their_profile_tag() {
         let dag = load_dag(&repo_root());
-        assert_eq!(dag.len(), 15);
+        assert_eq!(dag.len(), 16);
         assert_eq!(dag_lookup(&dag, "declared NetBird ACL: groups, then policies, then enforce (one play run)").unwrap().id, "acl");
         assert_eq!(dag_lookup(&dag, "portal (registry, certificate minting, grant rows)").unwrap().id, "portal");
         assert_eq!(dag_lookup(&dag, "[internet] mesh CoreDNS (only if this site has a mesh zone)").unwrap().id, "mesh-dns");
@@ -2479,13 +2570,13 @@ mod tests {
         let mut q = vec![mk("a", &[], "sleep 2"), mk("b", &[], "sleep 2"), mk("c", &["a", "b"], "true")];
         let (mut checks, mut timings) = (Vec::new(), Vec::new());
         let t0 = std::time::Instant::now();
-        let failed = flush_waves(&root, &site, &RunState::default(), &mut q, &mut checks, &mut timings).unwrap();
+        let failed = flush_waves(&root, &site, &mut RunState::default(), &mut q, &mut checks, &mut timings).unwrap();
         assert!(failed.is_empty(), "{failed:?}");
         // Serial would take 4 s; each step also starts the shared runner, a few hundred ms on a loaded machine.
         assert!(t0.elapsed().as_millis() < 3600, "a and b ran together: {:?}", t0.elapsed());
         assert_eq!(timings.len(), 3);
         let mut q = vec![mk("a", &[], "exit 3"), mk("b", &[], "true"), mk("c", &["a"], "true")];
-        let failed = flush_waves(&root, &site, &RunState::default(), &mut q, &mut checks, &mut Vec::new()).unwrap();
+        let failed = flush_waves(&root, &site, &mut RunState::default(), &mut q, &mut checks, &mut Vec::new()).unwrap();
         assert_eq!(failed, vec!["a (wave 1 of 2)".to_string()]);
         let _ = std::fs::remove_dir_all(&t);
     }
@@ -3097,6 +3188,30 @@ mod tests {
         ]
     }
 
+    /// The tokens a run's own mint step made reach every phase after it through
+    /// the phase child's environment, and nothing else: the emitter's records are
+    /// parsed strictly, and a phase before the mint has none.
+    #[test]
+    fn the_tokens_the_mint_made_reach_the_phases_after_it() {
+        assert!(is_identity_mint("python3 '/r/ops/scripts/netbird-service-identities.py' zagros --group zagros_hosts --mint"));
+        assert!(!is_identity_mint("python3 '/r/ops/scripts/netbird-service-identities.py' zagros --group zagros_hosts --live"));
+        let got = parse_emitted(b"ZAGROS_PORTAL_NB_SVC_TOKEN=nbp_a=b\0bad name=x\0EMPTY=\0ZAGROS_WARRANT_NB_API_TOKEN=nbp_c\0");
+        assert_eq!(got, vec![("ZAGROS_PORTAL_NB_SVC_TOKEN".to_string(), "nbp_a=b".to_string()), ("ZAGROS_WARRANT_NB_API_TOKEN".to_string(), "nbp_c".to_string())]);
+        let out = crate::testdir::path("goatbuilder-minted-");
+        let repo = repo_root();
+        let site = test_site(false);
+        let seen = |rs: &RunState| {
+            let file = out.join("seen");
+            let probe = format!("printf '%s' \"${{ZAGROS_PORTAL_NB_SVC_TOKEN:-}}\" > '{}'", file.display());
+            let mut run = site_phase_command(&repo, &site, &probe, rs);
+            run.current_dir(&repo).env("GOAT_SECRET_STORE", "env");
+            assert!(run.status().unwrap().success(), "the runner ran the probe");
+            std::fs::read_to_string(&file).unwrap()
+        };
+        assert_eq!(seen(&RunState::default()), "");
+        assert_eq!(seen(&RunState { minted: got, ..RunState::default() }), "nbp_a=b");
+    }
+
     /// Standup passes secrets through the environment, not the command line:
     /// for every site shape the plan branches on (a goatlite included), no
     /// planned line expands a secret-class variable's value into a command's
@@ -3404,7 +3519,11 @@ mod tests {
                     seen |= 4;
                 }
                 if let Some((_, w)) = c.split_once("mesh_ips_out=") {
-                    assert_eq!(eval(w), abs(&format!("{state}/standup-alpha-mesh-ips.json")));
+                    // The relay-health box's enrolment carries its own file, inside a conditional.
+                    match w.split_once(" ; else ") {
+                        Some((w, _)) => assert_eq!(eval(w), abs(&format!("{state}/standup-alpha-relay-health-mesh-ips.json"))),
+                        None => assert_eq!(eval(w), abs(&format!("{state}/standup-alpha-mesh-ips.json"))),
+                    }
                     seen |= 8;
                 }
                 if let Some(w) = between(c, "model alpha > ", " && ") {
@@ -3484,6 +3603,7 @@ mod tests {
         let rs = RunState {
             trunk: Some("0123abcd".into()),
             pubsub_token: Some("t0ken".into()),
+            minted: Vec::new(),
         };
         let seen = |cmd_prefix: &str, rs: &RunState| {
             let file = out.join("seen");
