@@ -18,8 +18,9 @@
 #
 # Why it is detached: one dry run includes the DNS propagation wait and takes
 # minutes. Nothing later in the play depends on its result, so the play starts
-# it as a transient systemd unit and reads the result afterwards
-# (relay-renewal-proof-check.yml). The result stays on the relay:
+# it as a transient systemd unit and joins it afterwards
+# (relay-renewal-proof-check.yml): at the end of a play run by hand, and in a
+# later step of a stand-up. The result stays on the relay:
 #
 #   /var/lib/goat-relay-renewal-proof/rc    0 = renewal works, 1 = it does not
 #   /var/lib/goat-relay-renewal-proof/log   the certbot output of that run

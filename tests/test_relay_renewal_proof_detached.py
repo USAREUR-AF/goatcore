@@ -1,14 +1,19 @@
 """The relay plays do not wait for the certbot renewal proof.
 
 `certbot renew --dry-run` takes minutes. The relay plays start it detached on
-the relay, check that certbot.timer is enabled, and read the result at the end
-without waiting. The Traefik play polls for its first certificate at a short
+the relay, check that certbot.timer is enabled, and join it later: at the end
+of a play run by hand, and in the stand-up's last phase-12 gate, before the
+acceptance gate. The join fails on a failed proof and on a proof with no result
+at the bound. The Traefik play polls for its first certificate at a short
 interval over an unchanged total budget.
 """
 import pathlib
+import re
+import subprocess
 import unittest
 
 import yaml
+from jinja2 import Environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "ops/ansible"
@@ -72,13 +77,19 @@ class RelayPlaysDoNotWaitForTheProof(unittest.TestCase):
             self.assertEqual(len(issue), 1, name)
             self.assertLess(issue[0], order.index(START), name)
 
-    def test_the_start_is_conditional_on_dns01_and_the_check_is_not(self):
+    def test_the_start_is_conditional_on_dns01_and_the_join_on_the_start(self):
         for name in RELAY_PLAYS:
             for task in play_tasks(name):
                 if task.get("ansible.builtin.import_tasks") == START:
                     self.assertIn("dns01", str(task.get("when")), name)
                 if task.get("ansible.builtin.import_tasks") == CHECK:
-                    self.assertNotIn("when", task, name)
+                    self.assertIn("relay_renewal_proof_start is not skipped", " ".join(task.get("when", [])), name)
+
+    def test_a_play_run_by_hand_waits_for_the_proof(self):
+        # No relay play lowers the bound itself: the default of the check file
+        # (600 s) applies unless the caller passes a value.
+        for name in RELAY_PLAYS:
+            self.assertNotIn("relay_renewal_proof_wait_seconds:", (ANSIBLE / name).read_text(), name)
 
 
 class TheStartFile(unittest.TestCase):
@@ -108,25 +119,142 @@ class TheStartFile(unittest.TestCase):
         self.assertNotIn("$", unit_command)
 
 
+def verdict(tasks, rc, stdout, wait=None):
+    """What the check file's asserts decide for one result of the wait task:
+    the name of the first assert that fails, or "pass"."""
+    env = Environment()
+    variables = {"relay_renewal_proof_result": {"rc": rc, "stdout": stdout}}
+    if wait is not None:
+        variables["relay_renewal_proof_wait_seconds"] = wait
+    for task in tasks:
+        spec = task.get("ansible.builtin.assert")
+        if spec is None:
+            continue
+        for expression in spec["that"]:
+            if not env.compile_expression(expression)(**variables):
+                return task["name"]
+    return "pass"
+
+
 class TheCheckFile(unittest.TestCase):
+    FAILED = "Renewal | fail when the proof finished and renewal does not work"
+    UNFINISHED = "Renewal | fail when the proof did not finish"
+
     def setUp(self):
         self.tasks = load(CHECK)
+        self.wait = [t for t in self.tasks if t.get("until")][0]
 
-    def test_no_task_waits(self):
-        for task in self.tasks:
-            for key in ("async", "poll", "retries", "until", "ansible.builtin.wait_for", "ansible.builtin.pause"):
-                self.assertNotIn(key, task, task.get("name"))
+    def test_the_wait_is_600_seconds_by_default_polled_every_5(self):
+        self.assertEqual(self.wait["delay"], 5)
+        retries = Environment().compile_expression(self.wait["retries"].strip("{} "))
+        self.assertEqual(retries(), 120)
+        self.assertEqual(retries(relay_renewal_proof_wait_seconds=0), 0)
+        self.assertEqual(self.wait["until"], "relay_renewal_proof_result.rc == 0")
 
-    def test_a_finished_failed_proof_fails_the_play(self):
-        asserts = [t for t in self.tasks if "ansible.builtin.assert" in t]
-        self.assertEqual(len(asserts), 1)
-        self.assertIn("== '0'", " ".join(asserts[0]["ansible.builtin.assert"]["that"]))
-        self.assertNotIn("failed_when", asserts[0])
-        self.assertNotIn("ignore_errors", asserts[0])
+    def test_only_a_running_unit_makes_the_poll_repeat(self):
+        text = command_text(self.wait)
+        self.assertEqual(text.count("exit 3"), 1)
+        self.assertLess(text.index("is-active"), text.index("/var/lib/goat-relay-renewal-proof/rc"))
+        self.assertLess(text.index("echo running"), text.index("exit 3"))
 
-    def test_every_task_runs_only_where_the_proof_was_started(self):
-        for task in self.tasks:
-            self.assertIn("relay_renewal_proof_start is not skipped", task.get("when", []), task.get("name"))
+    def test_a_result_of_1_fails_the_join(self):
+        for wait in (None, 600, 0):
+            self.assertEqual(verdict(self.tasks, 0, "1\n", wait), self.FAILED)
+
+    def test_no_result_at_the_bound_fails_the_join(self):
+        self.assertEqual(verdict(self.tasks, 3, "running\n"), self.UNFINISHED)
+        self.assertEqual(verdict(self.tasks, 3, "running\n", 600), self.UNFINISHED)
+
+    def test_no_result_and_no_running_unit_fails_in_every_mode(self):
+        for wait in (None, 600, 0):
+            self.assertEqual(verdict(self.tasks, 0, "none\n", wait), self.UNFINISHED)
+
+    def test_a_result_of_0_passes(self):
+        for wait in (None, 600, 0):
+            self.assertEqual(verdict(self.tasks, 0, "0\n", wait), "pass")
+
+    def test_a_running_proof_passes_only_where_the_caller_does_not_wait(self):
+        self.assertEqual(verdict(self.tasks, 3, "running\n", 0), "pass")
+
+    def test_each_failure_names_the_unit_and_the_log_and_is_catalogued(self):
+        catalog = yaml.safe_load((ROOT / "ops/errors/catalog.yaml").read_text())["entries"]
+        patterns = {e["code"]: e["matches"] for e in catalog if e["code"].startswith("X-CERTBOT-")}
+        self.assertEqual(sorted(patterns), ["X-CERTBOT-001", "X-CERTBOT-002"])
+        by_name = {t["name"]: t["ansible.builtin.assert"] for t in self.tasks if "ansible.builtin.assert" in t}
+        for name, code in ((self.FAILED, "X-CERTBOT-001"), (self.UNFINISHED, "X-CERTBOT-002")):
+            message = by_name[name]["fail_msg"]
+            self.assertIn("goat-relay-renewal-proof.service", message)
+            self.assertIn("/var/lib/goat-relay-renewal-proof/log", message)
+            self.assertTrue(any(re.search(p, message) for p in patterns[code]), code)
+            self.assertNotIn("failed_when", by_name[name])
+            self.assertNotIn("ignore_errors", by_name[name])
+
+
+class TheJoinByTag(unittest.TestCase):
+    def test_the_tag_selects_the_join_and_nothing_else(self):
+        tagged = [t for t in play_tasks("relay-server.yml") if "tags" in t]
+        self.assertEqual([t.get("ansible.builtin.import_tasks") for t in tagged], [CHECK])
+        self.assertEqual(tagged[0]["tags"], ["renewal-proof-join"])
+
+    def test_the_join_applies_in_a_run_limited_to_it(self):
+        # In a run limited to the tag the start task is not part of the run, so
+        # its result is undefined; the join must not depend on it being defined.
+        when = [t for t in play_tasks("relay-server.yml") if "tags" in t][0]["when"]
+        self.assertEqual(len(when), 2)
+        self.assertIn("relay_cert_dns01", when[0])
+        self.assertEqual(when[1], "relay_renewal_proof_start is not defined or relay_renewal_proof_start is not skipped")
+
+
+def standup_plan(profile):
+    """(phase, kind, label, command) of each step the script plans for a site."""
+    out = subprocess.run(
+        ["bash", str(ROOT / "ops/scripts/goat-standup.sh"), "zagros", "--plan", "--profile", profile],
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    steps = []
+    for i, line in enumerate(out):
+        m = re.match(r"^=== Phase (\d+) \[(\w+)\] (.*) ===$", line)
+        if m:
+            steps.append((int(m.group(1)), m.group(2), m.group(3), out[i + 1].strip()))
+    return steps
+
+
+class TheStandUpJoinsTheProof(unittest.TestCase):
+    def setUp(self):
+        self.steps = standup_plan("internet")
+        self.relay = [i for i, s in enumerate(self.steps) if " relay-server.yml -e " in s[3]]
+        self.join = [i for i, s in enumerate(self.steps) if s[3].endswith(" relay-server.yml --tags renewal-proof-join")]
+        self.gate = [i for i, s in enumerate(self.steps) if "run-acceptance.py" in s[3]]
+
+    def test_the_join_is_after_the_relay_tier_and_before_the_acceptance(self):
+        self.assertEqual((len(self.relay), len(self.join), len(self.gate)), (1, 1, 1))
+        self.assertLess(self.relay[0], self.join[0])
+        self.assertLess(self.join[0], self.gate[0])
+        self.assertEqual(self.steps[self.join[0]][:2], (12, "GATE"))
+
+    def test_the_relay_step_does_not_wait_and_the_join_does(self):
+        self.assertIn("-e relay_renewal_proof_wait_seconds=0", self.steps[self.relay[0]][3])
+        self.assertNotIn("relay_renewal_proof_wait_seconds", self.steps[self.join[0]][3])
+
+    def test_the_join_reads_the_inventory_the_relay_step_used(self):
+        inventory = re.search(r"-i (inventory/hosts-\S+)", self.steps[self.relay[0]][3]).group(1)
+        self.assertIn(f"-i {inventory} ", self.steps[self.join[0]][3])
+
+    def test_a_lan_site_has_neither_step(self):
+        commands = " ".join(s[3] for s in standup_plan("lan"))
+        self.assertNotIn("relay-server.yml", commands)
+
+    def test_the_binary_plans_the_same_two_steps(self):
+        # goatbuilder standup plans from crates/goatbuilder/src/standup.rs; its
+        # recorded plans are the fixture the crate's own tests compare against.
+        text = (ROOT / "crates/goatbuilder/src/standup.rs").read_text()
+        relay = text.index("relay-server.yml -e 'nb_relay_auth_secret=")
+        join = text.index("relay-server.yml --tags renewal-proof-join")
+        gate = text.index('p(13, "GATE", acceptance.into()')
+        self.assertLess(relay, join)
+        self.assertLess(join, gate)
+        self.assertIn("-e relay_renewal_proof_wait_seconds=0", text[relay:text.index("\n", relay)])
+        label = self.steps[self.join[0]][2]
+        self.assertIn(f'p(12, "GATE", "{label}"', text)
 
 
 class TheTraefikCertificateWait(unittest.TestCase):

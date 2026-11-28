@@ -5832,6 +5832,37 @@ entries:
       - "x509: certificate"
       - "tls handshake"
 
+  - code: X-CERTBOT-001
+    tool: certbot
+    title: a relay cannot renew its certificate unattended
+    what: "the renewal proof on a relay (`certbot renew --dry-run`, started by relay-server.yml as the unit goat-relay-renewal-proof.service) finished and failed. The relay serves its present certificate until that expires and then stops accepting clients."
+    causes:
+      - the DNS provider token in /etc/letsencrypt/cloudflare.ini on the relay is wrong, expired or lacks the DNS edit permission for the zone
+      - the relay cannot reach the certificate authority or the DNS provider
+      - a renewal configuration under /etc/letsencrypt/renewal/ names a certificate that can no longer be validated
+    fixes:
+      - "read /var/lib/goat-relay-renewal-proof/log on the relay   (the certbot output of the failed run)"
+      - "export CLOUDFLARE_API_TOKEN_<SITE> with a valid token, then run relay-server.yml again (a stand-up: --from 7)"
+    read: ops/ansible/tasks/relay-renewal-proof-start.yml
+    matches:
+      - "relay renewal proof failed:"
+
+  - code: X-CERTBOT-002
+    tool: certbot
+    title: a relay's renewal proof did not finish
+    what: "the join of the renewal proof found no result on a relay: the unit goat-relay-renewal-proof.service was still running at the bound (relay_renewal_proof_wait_seconds, default 600), or it is not running and left no result. Whether the relay can renew its certificate is not known."
+    causes:
+      - the dry run is slow (DNS propagation, a slow certificate authority) and outran the bound
+      - the unit was stopped, or the relay restarted, before the dry run wrote its result
+      - the relay play that starts the proof has not run on this relay
+    fixes:
+      - "read /var/lib/goat-relay-renewal-proof/log on the relay, and `journalctl -u goat-relay-renewal-proof`"
+      - "run relay-server.yml again to start a new proof (a stand-up: --from 7), or the join again once the unit has finished (a stand-up: --from 12)"
+      - "-e relay_renewal_proof_wait_seconds=<seconds>   (a longer bound, where the dry run is known to be slow)"
+    read: ops/ansible/tasks/relay-renewal-proof-check.yml
+    matches:
+      - "relay renewal proof did not finish:"
+
   - code: X-SMOKE-001
     tool: onboard-intake-smoke
     title: the live rows' browser toolchain is not on this machine

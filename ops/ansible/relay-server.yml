@@ -287,7 +287,7 @@
         # these can be true while renewal fails. `certbot renew --dry-run` runs
         # the real renewal against the staging directory, so it is the check.
         # It takes minutes and nothing below depends on its result, so it is
-        # started detached here and its result is read at the end of the play
+        # started detached here and joined at the end of the play
         # (tasks/relay-renewal-proof-check.yml). A plain blocking command here
         # also outran the SSM exec timeout and stopped the play before the
         # relay container was started.
@@ -561,10 +561,23 @@
     # ==================================================================
     # Verify
     # ==================================================================
-    # Reads the detached renewal proof without waiting: fails the play when the
-    # proof has finished and renewal does not work.
-    - name: Read the unattended-renewal proof
+    # Joins the detached renewal proof: this play does not end before the proof
+    # does, and fails unless it passed. A stand-up passes
+    # relay_renewal_proof_wait_seconds=0 and joins the proof in a later step,
+    # so the proof runs beside its other phases. That step is this play again,
+    # limited to this task:
+    #
+    #   relay-server.yml --tags renewal-proof-join
+    #
+    # It changes nothing on the relay. In such a run the start task is not part
+    # of the run (its result is undefined) and the join still applies; in a
+    # whole run the join applies where the start task ran.
+    - name: Join the unattended-renewal proof
       ansible.builtin.import_tasks: tasks/relay-renewal-proof-check.yml
+      tags: [renewal-proof-join]
+      when:
+        - relay_cert_dns01 | default(false) | bool
+        - relay_renewal_proof_start is not defined or relay_renewal_proof_start is not skipped
 
     - name: Print relay status
       ansible.builtin.debug:

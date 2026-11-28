@@ -335,7 +335,7 @@
     # place: each of these can be true while renewal fails. `certbot renew
     # --dry-run` runs the real renewal against the staging directory, so it is
     # the check. It takes minutes and nothing below depends on its result, so
-    # it is started detached here and its result is read in post_tasks
+    # it is started detached here and joined in post_tasks
     # (tasks/relay-renewal-proof-check.yml).
     - name: LE — start the unattended-renewal proof and check certbot.timer
       ansible.builtin.import_tasks: tasks/relay-renewal-proof-start.yml
@@ -513,10 +513,14 @@
       register: container_state
       changed_when: false
 
-    # Reads the detached renewal proof without waiting: fails the play when the
-    # proof has finished and renewal does not work.
-    - name: LE — read the unattended-renewal proof
+    # Joins the detached renewal proof: this play does not end before the proof
+    # does (up to relay_renewal_proof_wait_seconds, default 600), and fails
+    # unless it passed.
+    - name: LE — join the unattended-renewal proof
       ansible.builtin.import_tasks: tasks/relay-renewal-proof-check.yml
+      when:
+        - relay_renewal_proof_start is defined
+        - relay_renewal_proof_start is not skipped
 
     - name: DEPLOY ALONGSIDE acceptance summary
       ansible.builtin.debug:
