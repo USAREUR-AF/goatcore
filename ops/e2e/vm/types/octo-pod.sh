@@ -85,7 +85,8 @@ type_cases() {
   step updated 0 "$OCTO_POD_NEXT_PIN" "0.6.1" -- vm_ssh 'cat "$(dirname "$(readlink -e /opt/goat/releases/octo-pod/current)")/.ref"; echo; tail -1 /var/lib/goat/octo-pod/deploy-history.jsonl; dpkg-query --showformat "\${Version}\n" --show octo-pod'
   step identity-kept-updated 0 -- vm_ssh 'sudo sh -euc "sha256sum --quiet -c /root/identity.sha256; find /etc/octo-pod -type f | sort | cmp - /root/identity.list"'
   step verify-updated 0 "pod $NODE" -- vm_ssh 'sudo timeout 600 /opt/octo-pod/bin/octo-pod verify && sudo octo-pod status'
-  step doctor-live-updated 0 "automatic security updates $NODE" "!FAIL  automatic security updates" -- "${DOCTOR[@]}" --live
+  # Its encrypted root reads UNKNOWN from here, as before, so doctor still exits 1.
+  step doctor-live-updated 1 "ok    automatic security updates $NODE  enabled: unattended-upgrades is installed and enabled" "!FAIL  automatic security updates" -- "${DOCTOR[@]}" --live
   step phase-13-updated-again 0 "failed=0" "!fatal:" -- join_13
   step identity-kept-again 0 -- vm_ssh 'sudo sh -euc "sha256sum --quiet -c /root/identity.sha256; find /etc/octo-pod -type f | sort | cmp - /root/identity.list"'
 }
