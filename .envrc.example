@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1081 variables, 147 of them secret-bearing by name.
+# 1095 variables, 147 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -475,7 +475,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 934 variables.
+# 948 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -535,7 +535,7 @@ export ALLOW_UNPINNED=""
 # ops/ci/check-alertmanager-goatnets.py
 export AMTOOL=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
 
 # ops/ci/check-playbooks-parse.sh
@@ -571,7 +571,7 @@ export AUSTERITY_TIERS=""
 # ops/relay/metrics-publish.sh
 export AUTH_WINDOW_MIN=""
 
-# ops/federation-e2e/lib/unit.sh
+# ops/e2e/vm/founder.sh, ops/federation-e2e/lib/unit.sh
 export AVENUE=""
 
 # ops/scripts/door-open.sh
@@ -879,6 +879,9 @@ export ENROLWATCH_WINDOW=""
 
 # ops/scripts/forgejo-mint-pubsub-bot.sh
 export ENVRC=""
+
+# .github/commit-identity/check.py
+export EVENT_NAME=""
 
 # ops/scripts/rc.sh
 export EVID=""
@@ -1303,6 +1306,12 @@ export FED_VERBS=""
 # ops/federation-e2e/live-host.sh
 export FED_ZENOH_IMAGE=""
 
+# ops/e2e/feeds-release.sh
+export FEEDS_PIN_PREV=""
+
+# ops/e2e/feeds-release.sh
+export FEEDS_VERSION_PREV=""
+
 # ops/federation-e2e/units/forwarder-gb-two.sh
 export FG2_FWD_UP=""
 
@@ -1435,6 +1444,9 @@ export GOATNET_SUMMARY_STALE_AFTER_S=""
 # ops/relay/health/goatnet-summary-publish.sh
 export GOATNET_SUMMARY_TARGETS=""
 
+# ops/e2e/vm/types/network-jump.sh
+export GOATSTUFF_REPO=""
+
 # Makefile, ops/scripts/daily-review.sh
 export GOAT_ACK=""
 
@@ -1549,11 +1561,17 @@ export GOAT_MESH_PROBE=""
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
 
+# ops/scripts/offboard_driver.py
+export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
 # ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py
 export GOAT_OPERATOR_HANDLE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_OP_WAIT_SECONDS=""
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/lib/source_of_record.py
 export GOAT_OVERLAY_DIR=""
@@ -1661,6 +1679,9 @@ export GOAT_STANDUP_PHASE_LOADED=""
 export GOAT_STANDUP_STATE_DIR=""
 
 # ops/secrets/posture.py
+export GOAT_STORE_ANSWER_SECONDS=""
+
+# ops/secrets/posture.py
 export GOAT_STORE_PROBE=""
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
@@ -1678,7 +1699,7 @@ export GOAT_VERSIONS_ASKED=""
 # ops/e2e/hermetic.sh
 export GOCACHE_DARWIN=""
 
-# ops/e2e/hermetic.sh, ops/e2e/pipe-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/hermetic.sh …
 export GOMODCACHE=""
 
 # ops/federation/standup/acceptance.sh
@@ -1725,6 +1746,9 @@ export GUARD_TAXONOMY=""
 
 # ops/ci/check-node-class-membership.sh
 export GUARD_WARRANT_DIR=""
+
+# .github/commit-identity/check.py
+export GUIDE_URL=""
 
 # ops/ci/check-env-coverage.sh, ops/ci/check-site-config-bleed.sh
 export GV_ROOT=""
@@ -2074,6 +2098,9 @@ export MEMORY_MIB=""
 # ops/federation-e2e/env
 export MERGED=""
 
+# .github/commit-identity/check.py
+export MERGE_GROUP_SHA=""
+
 # ops/mesh-info.sh
 export MESH_KNOWN_NAMES=""
 
@@ -2163,6 +2190,9 @@ export NETBIRD_DASHBOARD_IMAGE=""
 
 # ops/backup.sh, ops/mesh-info.sh …
 export NETBIRD_DOMAIN=""
+
+# ops/preflight-enrollment.sh
+export NETBIRD_MANAGEMENT_CA_PEM=""
 
 # ops/preflight-enrollment.sh
 export NETBIRD_MANAGEMENT_URL=""
@@ -2461,6 +2491,9 @@ export PG_CONTAINER=""
 # ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh
 export PG_USER=""
 
+# ops/vm-image/zero-saas/laptop-phase11.sh
+export PHASE10_AVENUE=""
+
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
 
@@ -2553,6 +2586,9 @@ export PROVENANCE_ENFORCE=""
 
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
+
+# .github/commit-identity/check.py
+export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
 export PR_READINESS_MAX_BEHIND=""
@@ -2881,6 +2917,12 @@ export SKIP_ACK=""
 # ops/scripts/deploy-component.sh
 export SKIP_REASON=""
 
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_PATH=""
+
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_ROOT=""
+
 # ops/smoketest/cmd/smoketest/main.go
 export SMOKETEST_CONFIG=""
 
@@ -3094,16 +3136,16 @@ export VERSION_ID=""
 # ops/e2e/vm/vm.sh
 export VM_BASE=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_BOOT_WAIT=""
 
 # ops/e2e/vm/vm.sh
 export VM_CONTAINER=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_CPUS=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
 # ops/vm-image/build.sh
@@ -3112,7 +3154,7 @@ export VM_IMAGE_SSH_PORT=""
 # ops/e2e/vm/vm.sh
 export VM_LINK=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_MEM=""
 
 # ops/e2e/vm/vm.sh
