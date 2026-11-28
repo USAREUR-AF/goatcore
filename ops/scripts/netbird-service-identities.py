@@ -526,6 +526,9 @@ def main():
                     help="empty the stored token of every identity of this goatnet in the secret store and prove "
                          "each is empty; for a goatnet taken back to its baseline. Repeat the goatnet's name as "
                          "the value. Prints identities and states, never a value; names the identities whose token this shell still holds")
+    ap.add_argument("--require-all", action="store_true",
+                    help="with --emit-env: exit 1 (GB-394), naming them, when a required token is in neither "
+                         "the environment nor the store; for a run resumed past the mint")
     ap.add_argument("--emit-env", action="store_true",
                     help="for a driver, after --mint: write NAME=value and a NUL for every required token this "
                          "shell does not hold (read once from the store), and nothing else. Never to a terminal")
@@ -602,9 +605,21 @@ def main():
         if sys.stdout.isatty():
             die("--emit-env writes token values: it is for a driver reading a pipe, not a terminal")
         held = {n for n in (r["env"] for r in rows) if os.environ.get(n)}
+        if a.require_all:
+            # A run that starts past the mint: every required token must be in
+            # the environment or the store before any step runs.
+            lacking = [r["env"] for r in rows if r["required"] and r["env"] not in values and r["env"] not in held]
+            if lacking:
+                sys.stderr.write(
+                    f"GB-394: {a.goatnet} is resumed past phase 12 and {len(lacking)} service token(s) it needs are in "
+                    f"neither this environment nor the secret store: {', '.join(lacking)}. Nothing was run. Resume from "
+                    f"phase 12, which mints what is missing: --from 12\n")
+                return 1
         for r in rows:
             if r["required"] and r["env"] in values and r["env"] not in held:
                 sys.stdout.write(f"{r['env']}={values[r['env']]}\0")
+        if a.require_all:
+            sys.stdout.write("GOAT_EMIT_COMPLETE=1\0")
         return 0
 
     boot = next(r for r in rows if r["key"] == bootstrap[0])
