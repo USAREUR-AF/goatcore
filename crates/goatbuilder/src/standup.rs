@@ -529,6 +529,13 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // reads, so scanning all fourteen phases here refused every first run.
     ev.push(p(1, "GATE", "every input the phases before the manual step will reach is set (one static scan of the plays; changes nothing)".into(), format!("python3 '{r}/ops/scripts/standup-required-inputs.py' {site} --profile {} --to 11", s.profile)));
     ev.push(p(1, "GATE", format!("the NetBird ACL for {} is declared, with no Default All->All (ADR 1185)", or_q(&s.acl_site)), format!("python3 '{r}/ops/scripts/netbird-policy-posture.py' {} --declared", sh_quote(&s.acl_site))));
+    // Every binary a later phase would compile on this machine, built here
+    // with its time printed: a stand-up does not compile inside a phase.
+    // A goatlite's first run has a step budget of its own and keeps its plays'
+    // build-if-absent tasks; it gains no step here.
+    if !s.lite {
+        ev.push(p(1, "GATE", "controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing)".into(), format!("'{r}/ops/scripts/controller-builds.sh'")));
+    }
     ev.push(p(1, "GATE", "establish the env-door (off-profile transport)".into(), format!("python3 '{r}/ops/scripts/generate-door-inventory.py' {site}")));
     let obs_grp = if s.obs { og.as_str() } else { "" };
     // What the preflight is told about this run: phase 2 still ahead (its sysctls,
@@ -1294,6 +1301,22 @@ fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String
     }
 }
 
+/// The command a resume past phase 12 loads the site's service tokens with:
+/// one read of the store, every required token or a refusal naming the rest.
+fn resume_tokens_command(repo: &Path, s: &Site) -> String {
+    format!("python3 '{}/ops/scripts/netbird-service-identities.py' {} --group {} --emit-env --require-all", repo.display(), s.site, s.group)
+}
+
+/// The service tokens for a run that starts past the mint, or the refusal text.
+fn resumed_tokens(repo: &Path, s: &Site, rs: &RunState) -> Result<Vec<(String, String)>, String> {
+    let out = site_phase_command(repo, s, &resume_tokens_command(repo, s), rs).current_dir(repo).stdin(Stdio::null()).output();
+    match out {
+        Ok(o) if o.status.success() => Ok(parse_emitted(&o.stdout).into_iter().filter(|(k, _)| k != "GOAT_EMIT_COMPLETE").collect()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("GB-394: could not read the site's service tokens: {e}")),
+    }
+}
+
 /// The goatbuilder a phase that calls goatbuilder runs, when the person set
 /// none: this one, on PATH or not, as join-node's phases do.
 fn phase_goatbuilder(set: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
@@ -1496,7 +1519,23 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
     }
     let mut exit = EXIT_OK;
+    // A run that starts past the mint (--from 13 or 14) runs no step that hands
+    // later steps the service tokens earlier phases minted, and the acceptance
+    // reads them. Load them once, before any step; a required token the store
+    // does not hold stops the run here, named (GB-394).
+    if !o.dry_run && !o.obs_only && o.from > 12 && o.to >= 13 {
+        match resumed_tokens(repo, &s, &rs) {
+            Ok(got) => rs.minted = got,
+            Err(missing) => {
+                checks.push(Check { name: "failed".into(), ok: false, detail: missing, fix: Some("resume from phase 12, which mints what is missing: --from 12".into()) });
+                exit = EXIT_REFUSED;
+            }
+        }
+    }
     'run: for ev in &events {
+        if exit != EXIT_OK {
+            break 'run;
+        }
         let leaving_12 = !matches!(ev, Event::Phase(ph) if ph.n == 12);
         if leaving_12 && !queue.is_empty() {
             let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
