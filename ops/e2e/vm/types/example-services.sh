@@ -174,7 +174,14 @@ es_on_machine() {
   vm_ssh "dpkg-query -W -f '\${Package} \${Version}\n' goat-processors"
 }
 es_started() { vm_ssh "sudo docker inspect -f '{{.State.StartedAt}}' example-svc-image example-svc-sibling"; }
-es_unchanged() { [ "$(es_started)" = "$ES_STARTED" ] && echo "the containers were not restarted"; }
+# Both containers' start times, read before and after the second phase 13: two of
+# them, unchanged. An empty reading fails rather than comparing equal.
+es_unchanged() {
+  local now; now="$(es_started)" || return 1
+  printf 'before: %s\nafter:  %s\n' "$(printf '%s' "$ES_STARTED" | tr '\n' ' ')" "$(printf '%s' "$now" | tr '\n' ' ')"
+  [ "$(printf '%s\n' "$now" | grep -c .)" = 2 ] || { echo "not two start times"; return 1; }
+  [ "$now" = "$ES_STARTED" ] && echo "the containers were not restarted"
+}
 
 # The goatnet stops opting in to node-exporter, in a reviewed change of its pins
 # re-signed as before: the type still requires it, so phase 13 is refused first.
