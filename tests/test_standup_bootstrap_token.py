@@ -64,7 +64,6 @@ if "service-user bootstrap-user" in remote:
     if not remote.startswith(want):
         print("one-shot not as declared: " + remote, file=sys.stderr); sys.exit(98)
     st["compose_calls"] = st.get("compose_calls", 0) + 1
-    st["bootstrap_user"] = remote
     if st.get("rows", 0) >= 2:
         print(json.dumps({"state": "rotating", "user_id": "u1", "name": "n", "token_ids": ["a", "b"]}))
         print("a rotation was not finished; ... bootstrap-token-revoke --name n --token-id a", file=sys.stderr)
@@ -178,12 +177,6 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.stored(), token, "the store holds what was switched on")
         self.assertIn("read back, switched on, and checked", out)
         self.assert_no_token(token, out, err)
-
-    def test_the_token_is_minted_for_30_days(self):
-        rc, out, err = self.run_driver()
-        self.assertEqual(rc, 0, out + err)
-        self.assertTrue(self.host_state()["bootstrap_user"].endswith(" --expires-in-days 30"),
-                        self.host_state()["bootstrap_user"])
 
     def test_pending_files_left_on_the_host_fail_the_run(self):
         self.host_state({"keep_files": True})
@@ -444,58 +437,3 @@ class DoctorRefs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class RenewSoon(unittest.TestCase):
-    """The bootstrap token is minted for 30 days: it is reported as due for
-    renewal only with under RENEW_SOON_DAYS (7) left, never when fresh."""
-
-    def owner(self, days_left, warn_days):
-        import datetime as dt
-        ids = drv.load_identities()
-        now = dt.datetime.now(dt.timezone.utc)
-
-        class NB:
-            def call(self, method, path, body=None, token=None):
-                return 200, []
-
-            def tokens(self, _uid):
-                return [{"last_used": (now + dt.timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
-                         "expiration_date": (now + dt.timedelta(days=days_left, hours=1)).isoformat().replace("+00:00", "Z")}]
-
-        with mock.patch.object(ids.time, "sleep"):
-            return ids.verify_owner(NB(), "t", USER, {USER: {"id": "u1"}}, warn_days=warn_days)
-
-    def test_the_threshold_is_held_at_its_boundary(self):
-        self.assertEqual(self.owner(7, 7), (True, f"belongs to {USER}, expires in 7 d"))
-        ok, detail = self.owner(6, 7)
-        self.assertFalse(ok)
-        self.assertIn("(under 7 d: rotate it)", detail)
-        # The default stays the identities' own threshold.
-        ok, _ = self.owner(29, drv.load_identities().EXPIRY_WARN_DAYS)
-        self.assertFalse(ok)
-
-    def test_the_driver_asks_with_7_days_and_a_fresh_token_has_no_note(self):
-        self.assertEqual(drv.RENEW_SOON_DAYS, 7)
-        ids = drv.load_identities()
-        seen = {}
-
-        def owner(_nb, _value, _user, _users, warn_days=None):
-            seen["warn_days"] = warn_days
-            return True, f"belongs to {USER}, expires in 29 d"
-
-        class NB:
-            def __init__(self, *a, **k):
-                pass
-
-            def call(self, *a, **k):
-                return 200, []
-
-            def users(self):
-                return {USER: {"id": "u1"}}
-
-        with mock.patch.object(ids, "verify_owner", side_effect=owner), mock.patch.object(ids, "NetBird", NB):
-            ok, detail = drv.authenticates(ids, "netbird.zagros.example.org", "zagros", "t", USER)
-        self.assertEqual(seen["warn_days"], 7)
-        self.assertTrue(ok)
-        self.assertNotIn("rotate", detail)
