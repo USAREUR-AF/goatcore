@@ -34,7 +34,7 @@ owed:
 repositories:
   goatstuff:
     url: https://github.com/USAREUR-AF/goatstuff
-    commit: c8b526af47ac229b79357ae50babbc40e58048cd
+    commit: 606f9941ea6455b68335c0b8eb7697a2ab390c8b
     unreached:
       netview-deploy.yml: "host pollers copied into isitup's docroot; they carry no image or ledger row, and a script component kind is not built"
       peerview-deploy.yml: "host pollers copied into isitup's docroot; they carry no image or ledger row, and a script component kind is not built"
