@@ -12,8 +12,8 @@
 #     Sigstore bundle, its fabric router eclipse/zenoh in a container on this
 #     machine, which the VM reaches at QEMU's host address.
 # deploy refuses a goatnet whose signed intent does not verify (GB-383), so the
-# synthetic goatnet's pins are rendered and its intent signed here with a key made
-# for this run alone. Last, the goatnet stops opting in to node-exporter, and
+# synthetic goatnet's pins are rendered and its intent signed here by a harness key
+# made for this run alone, as tests/common/signed_intent.rs does (es_sign_intent). Last, the goatnet stops opting in to node-exporter, and
 # phase 13 is refused before it changes anything (GB-384).
 HOST_VARS="platform_family: host-class"
 PUBLIC="node-exporter goat-processors-runner"
@@ -47,7 +47,7 @@ GROUP_VARS="goat_processors_runner_config:
     - {function: quality, pack: quality-feed}
   outputs:
     fabric: {peer: zagros, trace: false}"
-ES_SIBLING=""; ES_SIBLING_COMMIT=""; ES_KEY=""
+ES_SIBLING=""; ES_SIBLING_COMMIT=""
 
 # The play of an image component: the pinned image runs as one container, replaced
 # only when the pin changes, and the rollback-ledger role writes the row deploy
@@ -83,10 +83,14 @@ Y
 # Render the synthetic goatnet's pins and sign its intent with a key made for this
 # run, as tests/common/signed_intent.rs does: the goatnet names the variable that
 # holds its CA's id, each member group declares it, and the CA's public key is the
-# checkout's.
+# checkout's. The key and everything that trusts it are in this run's own clone
+# and work directory: it is no goatnet's, no file goatcore ships names it, and it
+# is not a release signer (those are compiled into goatbuilder, ADR 1252). The
+# private key is made 0600 inside a subshell, signs, and is removed when the
+# subshell ends, however it ends; it is never printed. A second signing makes a
+# new key.
 es_sign_intent() {
-  local clone="$1" ca=example-vm-ca g d sig
-  ES_KEY="$WORK/intent-ca.key"
+  local clone="$1" ca=example-vm-ca g
   # run.sh's placeholder row (svc, fleet null) has no pin to render, so pins would
   # refuse it (GB-365); this type's goatnet does without it.
   python3 - "$clone/ops/pins/fleet-pins.yaml" <<'PY'
@@ -103,14 +107,18 @@ PY
   done
   (cd "$clone" && HOME="$WORK/pins-home" "$GB" pins -C "$clone") || return 1
   mkdir -p "$clone/ops/enrollment/public-keys"
-  openssl ecparam -name prime256v1 -genkey -noout -out "$ES_KEY"
-  openssl ec -in "$ES_KEY" -pubout -out "$clone/ops/enrollment/public-keys/$ca.pem" 2>/dev/null
-  for d in "$clone"/ops/consistency/intent/*/; do
-    [ -f "$d/intent.json" ] || continue
-    sig="$WORK/intent.sig.der"
-    openssl dgst -sha256 -sign "$ES_KEY" -out "$sig" "$d/intent.json"
-    base64 -w0 < "$sig" > "$d/intent.json.sig"; printf '\n' >> "$d/intent.json.sig"
-  done
+  (
+    umask 077
+    k="$(mktemp "$WORK/intent-key.XXXXXX")"
+    trap 'rm -f "$k" "$k.sig"' EXIT
+    openssl ecparam -name prime256v1 -genkey -noout -out "$k" 2>/dev/null
+    openssl ec -in "$k" -pubout -out "$clone/ops/enrollment/public-keys/$ca.pem" 2>/dev/null
+    for d in "$clone"/ops/consistency/intent/*/; do
+      [ -f "$d/intent.json" ] || continue
+      openssl dgst -sha256 -sign "$k" -out "$k.sig" "$d/intent.json"
+      { base64 -w0 < "$k.sig"; printf '\n'; } > "$d/intent.json.sig"
+    done
+  )
 }
 
 type_tree() {
@@ -184,7 +192,15 @@ PY
   "${JOIN[@]}" --from 13 --to 13
 }
 
+# What the record says of the intent deploy verifies here.
+es_intent_note() {
+  echo "the synthetic goatnet's intent is signed by a key this harness made for the run, as tests/common/signed_intent.rs does; no goatnet's key and no release signer"
+  ls "$WORK"/intent-key.* 2>/dev/null && return 1
+  echo "no private key is left in the work directory"
+}
+
 type_cases() {
+  step intent-by-harness-key 0 "signed by a key this harness made for the run" "no private key is left" -- es_intent_note
   step router 0 -- es_router
   step phase-13 0 "--component svc-image" "--component svc-sibling" "--component node-exporter" "--component goat-processors-runner" "release verified: $ES_GP_DEB" "failed=0" "!fatal:" -- join_13
   step doctor-live 0 "service svc-image $NODE true converged on" "service svc-sibling $NODE true converged on" "service node-exporter $NODE true converged on" "service goat-processors-runner $NODE true converged on" -- "${DOCTOR[@]}" --live
@@ -193,5 +209,6 @@ type_cases() {
   step phase-13-again 0 "failed=0" "!fatal:" -- join_13
   step containers-kept 0 "the containers were not restarted" -- es_unchanged
   step opt-out-refused 2 "GB-384" "it is opt-in, and the goatnet does not list it under opt_in:" "!=== Phase 13" -- es_opt_out_join
+  step no-key-left 0 "no private key is left" -- es_intent_note
   step router-gone 0 -- es_router_gone
 }
