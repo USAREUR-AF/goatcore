@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1095 variables, 147 of them secret-bearing by name.
+# 1097 variables, 147 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -475,7 +475,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 948 variables.
+# 950 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -1330,13 +1330,13 @@ export FIXTURE_CLIENT=""
 # ops/scripts/test_offboard_subject.py
 export FIXTURE_LOG=""
 
-# ops/scripts/test_offboard_driver.py
+# ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_transition.py
 export FIXTURE_MODE=""
 
 # ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_subject.py
 export FIXTURE_ROOT=""
 
-# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py
+# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py …
 export FIXTURE_STATE=""
 
 # ops/bootstrap/build-image-orin.sh
@@ -1564,10 +1564,13 @@ export GOAT_NO_CAFFEINATE=""
 # ops/scripts/offboard_driver.py
 export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
 
+# ops/scripts/offboard_transition.py
+export GOAT_OFFBOARD_GITHUB_ORGS=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
-# ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py
+# ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py …
 export GOAT_OPERATOR_HANDLE=""
 
 # ops/scripts/netbird-service-identities.py
@@ -2521,7 +2524,7 @@ export PORTAL_BASE_URL=""
 # ops/goat-zenoh-portal/cmd/store-migrate/main.go
 export PORTAL_DB=""
 
-# ops/goat-zenoh-portal/cmd/pubsub-export/main.go, ops/goat-zenoh-portal/cmd/store-migrate/main.go
+# ops/goat-zenoh-portal/cmd/portal/main.go, ops/goat-zenoh-portal/cmd/pubsub-export/main.go …
 export PORTAL_DB_DSN=""
 
 # ops/identity/identity-usage.py
@@ -2529,6 +2532,9 @@ export PORTAL_INTERNAL_URL=""
 
 # ops/compose/goat-obs/identity-reconcile/reconcile.py
 export PORTAL_RESOLVE_IP=""
+
+# ops/goat-zenoh-portal/cmd/portal/main.go
+export PORTAL_ROSTER_PATH=""
 
 # ops/ansible/roles/pubsub-state-repo/defaults/main.yml, ops/ci/check-node-class-membership.sh …
 export PORTAL_URL=""
