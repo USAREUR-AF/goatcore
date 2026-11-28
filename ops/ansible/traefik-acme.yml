@@ -585,8 +585,11 @@
       args:
         executable: /bin/bash
       register: _acme_ready
-      retries: 30
-      delay: 10
+      # A 300 s budget, polled every 2 s: the task returns within about 2 s of
+      # the certificate appearing. A coarser poll adds up to one whole interval
+      # of idle wait to every run.
+      retries: 150
+      delay: 2
       until: _acme_ready.rc == 0
       changed_when: false
       # Not fatal here: the served-certificate check below judges every

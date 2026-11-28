@@ -223,7 +223,7 @@
         # Either way certbot renews via its systemd timer — the renewal conf
         # records the method, so DNS-01 renews unattended too. A timer can fire on
         # schedule and FAIL on schedule when its credentials are wrong, so the
-        # `--dry-run` task below checks this rather than believing it.
+        # renewal proof below checks this rather than believing it.
 
         - name: Install certbot (+ Cloudflare DNS-01 plugin when relay_cert_dns01)
           ansible.builtin.apt:
@@ -283,29 +283,16 @@
 
         # PROVE RENEWAL WORKS, rather than proving the pieces exist.
         #
-        # Every upstream signal — token set, file written, certbot installed, timer
-        # enabled — can be TRUE while renewal fails, because each of them passes
-        # whether or not renewal can complete. `--dry-run` runs the real ACME
-        # flow against the staging directory: it authenticates to Cloudflare,
-        # writes and cleans up the DNS challenge record, and fails if any step
-        # cannot be done.
-        #
-        # It fails the DEPLOY on purpose. A relay that cannot renew will take
-        # the mesh's relay fallback down within 90 days, and the deploy is the
-        # last moment anyone is looking at it.
-        - name: Prove unattended renewal actually works (certbot --dry-run)
-          ansible.builtin.command: certbot renew --dry-run --non-interactive
-          register: relay_le_dryrun
-          changed_when: false
-          failed_when: relay_le_dryrun.rc != 0
-          async: 600
-          poll: 15
-          # async/poll, not a plain command: a full ACME staging round-trip
-          # includes a 30s DNS propagation wait and routinely outruns the SSM
-          # exec timeout. Without this the task returns UNREACHABLE and the
-          # play stops BEFORE the tasks that start the relay container — which
-          # is worse than no check, because it half-deploys: certificates issued,
-          # relay never started, nothing listening on 33073.
+        # Token set, file written, certbot installed, timer enabled: each of
+        # these can be true while renewal fails. `certbot renew --dry-run` runs
+        # the real renewal against the staging directory, so it is the check.
+        # It takes minutes and nothing below depends on its result, so it is
+        # started detached here and its result is read at the end of the play
+        # (tasks/relay-renewal-proof-check.yml). A plain blocking command here
+        # also outran the SSM exec timeout and stopped the play before the
+        # relay container was started.
+        - name: Start the unattended-renewal proof and check certbot.timer
+          ansible.builtin.import_tasks: tasks/relay-renewal-proof-start.yml
           when: relay_cert_dns01 | default(false) | bool
 
         # ---- HTTP-01 standalone — legacy path (port 80 open) ----
@@ -574,6 +561,11 @@
     # ==================================================================
     # Verify
     # ==================================================================
+    # Reads the detached renewal proof without waiting: fails the play when the
+    # proof has finished and renewal does not work.
+    - name: Read the unattended-renewal proof
+      ansible.builtin.import_tasks: tasks/relay-renewal-proof-check.yml
+
     - name: Print relay status
       ansible.builtin.debug:
         msg: |

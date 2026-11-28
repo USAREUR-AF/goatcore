@@ -1,0 +1,40 @@
+# Read the result of the detached renewal proof (relay-renewal-proof-start.yml)
+# without waiting for it.
+#
+# Three outcomes:
+#   rc file says 1      the proof finished and renewal does not work: the play
+#                       fails here. A refused credential is reported by the DNS
+#                       provider before the propagation wait, so this is the
+#                       outcome a wrong token produces within the play.
+#   rc file says 0      the proof finished and renewal works.
+#   rc file is absent   the proof is still running. The play continues and
+#                       names the file to read on the relay.
+#
+# These tasks run only on a host where the start task ran.
+- name: Renewal | read the result of the unattended-renewal proof
+  ansible.builtin.command: cat /var/lib/goat-relay-renewal-proof/rc
+  register: relay_renewal_proof_result
+  changed_when: false
+  failed_when: false
+  when:
+    - relay_renewal_proof_start is defined
+    - relay_renewal_proof_start is not skipped
+
+- name: Renewal | fail when the proof finished and renewal does not work
+  ansible.builtin.assert:
+    that:
+      - relay_renewal_proof_result.rc != 0 or (relay_renewal_proof_result.stdout | trim) == '0'
+    fail_msg: >-
+      certbot renew --dry-run failed on {{ inventory_hostname }}: this relay
+      cannot renew its certificate unattended. Read
+      /var/lib/goat-relay-renewal-proof/log on the relay, correct the cause
+      (most often the DNS provider token), and run this play again.
+    success_msg: >-
+      {{ 'Unattended renewal proved on ' ~ inventory_hostname
+         if relay_renewal_proof_result.rc == 0 else
+         'The renewal proof is still running on ' ~ inventory_hostname
+         ~ '. Result: /var/lib/goat-relay-renewal-proof/rc (0 = renewal works),'
+         ~ ' output: /var/lib/goat-relay-renewal-proof/log' }}
+  when:
+    - relay_renewal_proof_start is defined
+    - relay_renewal_proof_start is not skipped
