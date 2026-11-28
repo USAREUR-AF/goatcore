@@ -343,7 +343,11 @@ pub(crate) fn mesh_dns_values(repo: &Path, gv: &Path, site: &str, founder: &str)
     let Some((dir, first_name)) = zone_file(repo, &zone) else {
         return Err(goat_errors::coded("GB-280", format!("{site} has no mesh DNS zone to serve: no ops/dns/*/mesh-hosts carries {zone}. Generate it from the goatnet's registry (python3 ops/dns/generate-mesh-hosts.py, or --init <site_id> for a zone that has none yet) and commit it; without it the site, cut off from {founder}, resolves none of the goatnet's names")).into());
     };
-    let api_zone = if founder_zone.is_empty() { zone.clone() } else { founder_zone };
+    // The founder's management: the name it declares for it (public_mgmt_fqdn),
+    // which on a LAN goatlite is netbird.<zone>, not the zone; the zone where it
+    // declares none (a site whose management is fronted at the zone's apex).
+    let api_host = Some(gv_first(&founder_gv, "public_mgmt_fqdn")).filter(|v| !v.is_empty() && !v.contains("{{"));
+    let api_zone = api_host.unwrap_or_else(|| if founder_zone.is_empty() { zone.clone() } else { founder_zone });
     Ok(MeshDns {
         zone,
         dir,
@@ -709,7 +713,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let reach = if usb {
         p(1, "GATE", "the phone answers over USB (`adb get-state`: device) — attached, USB debugging allowed from this machine, unlocked; ANDROID_SERIAL picks one of several", format!("'{r}/ops/scripts/join-node-reach.sh' usb"))
     } else {
-        p(1, "GATE", "the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address", format!("'{r}/ops/scripts/join-node-reach.sh' ssh {user_w}@{addr}"))
+        p(1, "GATE", "the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address", format!("'{r}/ops/scripts/join-node-reach.sh' ssh {user_w}@{addr} {node} '{r}/ops/ansible/inventory/mgmt-hosts.ini'", node = o.node))
     };
     // Phase 2 gives the plays key auth and NOPASSWD sudo. For a phone it
     // prepares the VM, which creates the deploy user with both, and refuses
@@ -1436,6 +1440,26 @@ mod tests {
         }
     }
 
+    /// The mesh DNS step writes the site's nameserver group through the
+    /// founder's management API, at the name the founder declares for its
+    /// management (public_mgmt_fqdn): on a LAN goatlite that is netbird.<zone>,
+    /// and the zone itself answers nothing. A founder that declares none is
+    /// reached at its zone's apex, as before.
+    #[test]
+    fn mesh_dns_writes_at_the_founders_declared_management_name() {
+        let t = joiner_checkout();
+        let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
+        std::fs::create_dir_all(&gvf).unwrap();
+        let api = |t: &tempfile::TempDir| mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").unwrap().api;
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.example.org\nsite_enrollment_dns: \"netbird.zagros.example.org\"\n").unwrap();
+        assert_eq!(api(&t), "https://zagros.example.org/api", "no management name declared: the zone's apex");
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: netbird.zagros.lan\n").unwrap();
+        assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a LAN goatlite's management");
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: \"{{ site_enrollment_dns }}\"\n").unwrap();
+        assert_eq!(api(&t), "https://zagros.lan/api", "a templated name is not read as one");
+    }
+
+
     /// Gate row H2: only phase 1 is a person's step. Phase 9 sends no setup
     /// key; phase 10 mints it where the NetBird database is (the founder's
     /// first host for a joiner, the site's own for a founder), enrols the node,
@@ -1448,7 +1472,7 @@ mod tests {
         let manual: Vec<u32> = ph.iter().filter(|p| p.kind == "MANUAL").map(|p| p.n).collect();
         assert_eq!(manual, Vec::<u32>::new(), "phase 1 checks the node answers; no phase stops for a person");
         assert_eq!((ph[0].n, ph[0].kind), (1, "GATE"));
-        assert!(ph[0].cmd.ends_with("/ops/scripts/join-node-reach.sh' ssh <deploy.ssh_user>@<the node's LAN address>"), "{}", ph[0].cmd);
+        assert!(ph[0].cmd.contains("/ops/scripts/join-node-reach.sh' ssh <deploy.ssh_user>@<the node's LAN address> node-x '") && ph[0].cmd.ends_with("/ops/ansible/inventory/mgmt-hosts.ini'"), "{}", ph[0].cmd);
         assert!(ph.iter().all(|p| !p.cmd.contains("NB_SETUP_KEY")), "no phase reads a setup key");
         let p9 = ph.iter().find(|p| p.n == 9).unwrap();
         assert!(p9.cmd.ends_with("'bash -s -- --key-at-enrolment'") && !p9.cmd.contains("SETUP_KEY"), "{}", p9.cmd);
@@ -2432,7 +2456,8 @@ mod tests {
         let router: Vec<&Phase> = ph.iter().filter(|p| p.cmd.contains("zenoh-deploy.yml")).collect();
         assert_eq!(router.len(), 1, "{:?}", router.iter().map(|p| &p.label).collect::<Vec<_>>());
         assert_eq!((router[0].n, router[0].kind), (13, "A"));
-        assert!(router[0].cmd.ends_with("zenoh-deploy.yml -e target=zagros_b_hosts -l node-x"), "{}", router[0].cmd);
+        assert!(router[0].cmd.ends_with("zenoh-deploy.yml -e target=zagros_b_hosts -e zenoh_slot_fragment_bootstrap_if_unassigned=true -l node-x"), "the first-render check, as standup phase 9 asks for it: {}", router[0].cmd);
+        assert!(!router[0].cmd.contains("zenoh_slot_fragment_bootstrap="), "never the role's switch itself: {}", router[0].cmd);
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap();
         assert!(at("signal-federation-verify.yml") < at("zenoh-deploy.yml"), "after the federation proof");
         assert!(ph[at("zenoh-deploy.yml") + 1..].iter().all(|p| p.n > 13 || !p.cmd.contains("signal-federation")));

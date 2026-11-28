@@ -40,9 +40,7 @@ repositories:
       peerview-deploy.yml: "host pollers copied into isitup's docroot; they carry no image or ledger row, and a script component kind is not built"
       zenoh-sandbox-deploy.yml: "a sandbox that is unauthenticated by design; goatbuilder does not deploy it onto a goatnet"
       zenoh-synth-vendors-deploy.yml: "the per-vendor synth path, run by hand with bootstrap-notional-portal.sh; standup runs the slot-pool path"
-    owed:
-      dataflows-deploy.yml: "J28: the data-flow patterns presentation surface (an image goatstuff publishes); no component in goatcore's pins"
-      gym-deploy.yml: "J28: the training surface (nginx serving a site rendered at deploy time); no component in goatcore's pins"
+    owed: {}
   goatrodeo:
     url: https://github.com/USAREUR-AF/goatrodeo
     commit: 37ed98b506d9dfed9ca4ce90b82078a7fcd3ae12
