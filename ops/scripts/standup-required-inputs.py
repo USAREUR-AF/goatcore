@@ -582,7 +582,10 @@ def minted_leaves(site, cmd, known, repo=None):
         return set()   # half a CA is refused; no CA is refused unless the plan mints one
     rows = [r for r in doc.get("leaves") or [] if isinstance(r, dict) and r.get("name")]
     for tbd in SAN_PLACEHOLDER.findall(json.dumps(rows)):
-        var = "mesh_ip_a" if tbd.endswith(("_MESH_IP_A", "_CORE_A_MESH_IP")) else \
+        # The same three spellings mint-site-certs.sh resolves; TBD_ROUTER_MESH_IP is the
+        # manifest template's own, and a gate that did not know it refused every first run
+        # for the router leaf phase 4 was about to mint.
+        var = "mesh_ip_a" if tbd.endswith(("_MESH_IP_A", "_CORE_A_MESH_IP")) or tbd == "TBD_ROUTER_MESH_IP" else \
               "mesh_ip_b" if tbd.endswith(("_MESH_IP_B", "_CORE_B_MESH_IP")) else None
         if not var or empty(known.get(var)) or "{{" in str(known.get(var)):
             return set()
@@ -822,6 +825,17 @@ def shell_expansions(cmd):
     return sorted({n for n in SHELL_VAR.findall(text) if n not in assigned})
 
 
+def inventory_args(cmd):
+    """The relative inventory files a command passes ansible with -i (a host list such
+    as `-i localhost,` is not a file)."""
+    out = []
+    for m in re.finditer(r"(?:^|\s)-i\s+(['\"]?)([^\s'\",]+)\1(?=\s|$)", cmd):
+        path = m.group(2)
+        if not path.startswith("/") and "," not in path:
+            out.append(path)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("site")
@@ -999,6 +1013,22 @@ def main():
         for name in shell_expansions(ph["cmd"]):
             if not os.environ.get(name):
                 missing.setdefault(("(environment)", name), set()).add(f"phase {ph['phase']} ({ph['label']})")
+    # Every inventory a phase passes ansible (-i <file>, read from ops/ansible) must
+    # exist before phase 2: an internet site's generated relay inventory
+    # (inventory/hosts-<site>.ini, from generate-relays.sh, gitignored) is missing
+    # in a freshly assembled tree, and phase 5's relay connection stopped on it.
+    # A relay inventory that an EARLIER step of the same plan generates
+    # (generate-relays.sh <site> ...) is produced by the run, not a gap.
+    generated = set()
+    for ph in phases:
+        if ph["kind"] == "MANUAL":
+            continue
+        for inv in inventory_args(ph["cmd"]):
+            if not (ANS / inv).exists() and inv not in generated:
+                missing.setdefault(("(inventory)", inv), set()).add(f"phase {ph['phase']} ({ph['label']})")
+        gen = re.search(r"generate-relays\.sh'? +([A-Za-z0-9_-]+)", ph["cmd"])
+        if gen:
+            generated.add(f"inventory/hosts-{gen.group(1)}.ini")
 
     missing_rows = [{"group": g, "var": v, "required_by": sorted(w)} for (g, v), w in sorted(missing.items())]
     # Names only: the variable a site sets and the environment name it reads. No value is read here.
@@ -1040,7 +1070,22 @@ def main():
             except Exception:  # a posture that cannot answer falls back to the generic fix line below
                 hint = []
             print("fix: " + (" ".join(hint) if hint else "supply each secret above under your secrets posture (ops/scripts/with-secrets <command>)"))
-    return 1 if (missing_rows or unsupplied_rows or leaf_rows) else 0
+    rc = 1 if (missing_rows or unsupplied_rows or leaf_rows) else 0
+    # The run reads and writes the secret store later (phase 3 stores the site's
+    # secrets, phase 12 the service tokens). Ask once, here, before any host is
+    # touched, whether it answers without a person; never ask again mid-run.
+    if not a.no_secrets and not a.json and (a.from_phase or 0) <= 1:
+        p = posture()
+        try:
+            ok, text = p.answers(str(REPO)) if p else (True, "")
+        except Exception:  # noqa: BLE001 - a posture that cannot ask is not a refusal
+            ok, text = True, ""
+        if not ok:
+            print(f"FAIL  store  GB-392: {text}. Nothing was done on any host; fix it, then re-run.")
+            rc = 1
+        elif text and text != "not asked":
+            print(f"ok    store  {text}")
+    return rc
 
 
 if __name__ == "__main__":

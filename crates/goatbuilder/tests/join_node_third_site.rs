@@ -120,6 +120,8 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         "ops/ansible/traefik-compression-metrics-deploy.yml",
         "ops/ansible/budget-notify-deploy.yml",
         "ops/ansible/names-collector-deploy.yml",
+        "ops/ansible/oci-substrate-deploy.yml",
+        "ops/ansible/host-net-publish-deploy.yml",
     ] {
         std::fs::copy(r.join(s), checkout.join(s)).unwrap();
     }
@@ -673,7 +675,7 @@ fn a_joiners_core_node_runs_its_data_router() {
         .position(|l| l.contains("zenoh-deploy.yml"))
         .unwrap_or_else(|| panic!("no data router play ran for the joiner: {plays:#?}"));
     assert!(
-        plays[router].contains("zenoh-deploy.yml -e target=gamma_hosts -l gamma-core-1"),
+        plays[router].contains("zenoh-deploy.yml -e target=gamma_hosts -e zenoh_slot_fragment_bootstrap_if_unassigned=true -l gamma-core-1"),
         "{}",
         plays[router]
     );

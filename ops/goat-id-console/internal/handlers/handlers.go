@@ -454,6 +454,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/onboard/actions/{id}/result", m(s.runnerFollowUpFence7788(onboardstore.ActionResult7788, "onboard_action_result", s.apiActionResult)))
 	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard", m(s.runnerActionFence7788(onboardstore.ActionOffboard7788, "onboard_offboard", s.apiOffboardProposal)))
 	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-claim", m(s.apiOffboardClaim))
+	// ADR 1272 section 6: the departures register for machines, and the finish
+	// step's report (the run on an admin's own computer that completes it).
+	mux.HandleFunc("GET /api/onboard/departures", m(s.apiListDepartures))
+	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-finish", m(s.apiOffboardFinish))
 	// Per-onboardee repo-access "audibles" (docs/design/onboarding-github-repo-grants.md
 	// §2/§4): GET the effective set (policy ⊕ overrides), POST the full desired
 	// override set (replaces the stored one). Read-scoped like the proposal GET.
@@ -546,6 +550,8 @@ func (s *Server) Routes() http.Handler {
 	// across the four identity planes. Admin-gated — it reads across every
 	// plane, the same altitude as the portal's operator-only roster.
 	mux.HandleFunc("GET /offboard-verify", admin(s.handleOffboardVerify))
+	mux.HandleFunc("GET /departures", admin(s.handleDepartures))
+	mux.HandleFunc("GET /access-review", admin(s.handleAccessReview))
 
 	mux.HandleFunc("GET /permissions", admin(s.handlePermissions))
 	mux.HandleFunc("GET /audit", admin(s.handleAudit))
@@ -935,6 +941,8 @@ type pageVars struct {
 	User  *userDetail
 	// Offboard-verification page (goat#319).
 	OffboardVerify *offboardVerifyVars
+	Departures     *departuresVars
+	AccessReview   *accessReviewVars
 	// Reset2FAOK drives the post-reset success banner on the user-detail page,
 	// set from the ?reset2fa=ok redirect the reset handler issues.
 	Reset2FAOK          bool
