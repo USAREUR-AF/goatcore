@@ -122,7 +122,7 @@ class TheStartFile(unittest.TestCase):
 def verdict(tasks, rc, stdout, wait=None):
     """What the check file's asserts decide for one result of the wait task:
     the name of the first assert that fails, or "pass"."""
-    env = Environment()
+    env = Environment(autoescape=True)
     variables = {"relay_renewal_proof_result": {"rc": rc, "stdout": stdout}}
     if wait is not None:
         variables["relay_renewal_proof_wait_seconds"] = wait
@@ -146,7 +146,7 @@ class TheCheckFile(unittest.TestCase):
 
     def test_the_wait_is_600_seconds_by_default_polled_every_5(self):
         self.assertEqual(self.wait["delay"], 5)
-        retries = Environment().compile_expression(self.wait["retries"].strip("{} "))
+        retries = Environment(autoescape=True).compile_expression(self.wait["retries"].strip("{} "))
         self.assertEqual(retries(), 120)
         self.assertEqual(retries(relay_renewal_proof_wait_seconds=0), 0)
         self.assertEqual(self.wait["until"], "relay_renewal_proof_result.rc == 0")
