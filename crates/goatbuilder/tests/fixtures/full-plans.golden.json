@@ -660,6 +660,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=dev  default: the site itself"
     },
     {
@@ -1491,6 +1501,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=dev  default: the site itself"
     },
     {
@@ -2223,6 +2243,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -3058,6 +3088,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=preprod  default: the site itself"
     },
     {
@@ -3790,6 +3830,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -4625,6 +4675,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=alpha  default: the site itself"
     },
     {
@@ -5357,6 +5417,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -6192,6 +6262,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=alpha  default: the site itself"
     },
     {
@@ -6924,6 +7004,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -7759,6 +7849,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=beta  default: the site itself"
     },
     {
@@ -8491,6 +8591,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -9326,6 +9436,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=alpha  default: the site itself"
     },
     {
@@ -10058,6 +10178,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -10893,6 +11023,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=beta  default: the site itself"
     },
     {
@@ -11625,6 +11765,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -12460,6 +12610,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=alpha  default: the site itself"
     },
     {
@@ -13192,6 +13352,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -14027,6 +14197,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=beta  default: the site itself"
     },
     {
@@ -14759,6 +14939,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -15594,6 +15784,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=gamma  default: the site itself"
     },
     {
@@ -16326,6 +16526,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -17161,6 +17371,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=delta  default: the site itself"
     },
     {
@@ -17893,6 +18113,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -18728,6 +18958,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=zagros-dev  default: the site itself"
     },
     {
@@ -19460,6 +19700,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -20295,6 +20545,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=alpha  default: the site itself"
     },
     {
@@ -21027,6 +21287,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -21862,6 +22132,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=zagros-dev  default: the site itself"
     },
     {
@@ -22594,6 +22874,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -23429,6 +23719,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=dev  default: the site itself"
     },
     {
@@ -24161,6 +24461,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -24996,6 +25306,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=prod  default: the site itself"
     },
     {
@@ -25728,6 +26048,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -26563,6 +26893,16 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "target_site=dev  default: the site itself"
     },
     {
@@ -27295,6 +27635,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
@@ -28126,6 +28476,16 @@
       "name": "input",
       "ok": true,
       "detail": "relay_target=goat_relay_hosts  default: the relay ingress group a joiner is wired into"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "relay_renewal_proof_wait_seconds=0  default: phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags renewal-proof-join=renewal-proof-join  default: the phase-12 gate runs only the relay play's join of the renewal proof"
     },
     {
       "name": "input",
