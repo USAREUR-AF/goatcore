@@ -1110,7 +1110,7 @@ fn flush_waves(repo: &Path, s: &Site, rs: &mut RunState, q: &mut Vec<Queued>, ch
             let log = format!("{}/standup-{}-12-{}.log", s.state_dir, s.site, q[*i].id);
             let f = std::fs::File::create(&log).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&log)).display())))?;
             crate::runner::phase("12", &q[*i].label, "");
-            let child = site_phase_command(repo, s, &q[*i].cmd, rs).current_dir(repo).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(&log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+            let child = site_phase_command(repo, s, &q[*i].cmd, rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(&log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
             kids.push((*i, child, std::time::Instant::now(), log));
         }
         let mut failed = Vec::new();
@@ -1291,6 +1291,22 @@ fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String
     match out {
         Ok(o) if o.status.success() => parse_emitted(&o.stdout),
         _ => Vec::new(),
+    }
+}
+
+/// The command a resume past phase 12 loads the site's service tokens with:
+/// one read of the store, every required token or a refusal naming the rest.
+fn resume_tokens_command(repo: &Path, s: &Site) -> String {
+    format!("python3 '{}/ops/scripts/netbird-service-identities.py' {} --group {} --emit-env --require-all", repo.display(), s.site, s.group)
+}
+
+/// The service tokens for a run that starts past the mint, or the refusal text.
+fn resumed_tokens(repo: &Path, s: &Site, rs: &RunState) -> Result<Vec<(String, String)>, String> {
+    let out = site_phase_command(repo, s, &resume_tokens_command(repo, s), rs).current_dir(repo).stdin(Stdio::null()).output();
+    match out {
+        Ok(o) if o.status.success() => Ok(parse_emitted(&o.stdout).into_iter().filter(|(k, _)| k != "GOAT_EMIT_COMPLETE").collect()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("GB-394: could not read the site's service tokens: {e}")),
     }
 }
 
@@ -1496,7 +1512,23 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
     }
     let mut exit = EXIT_OK;
+    // A run that starts past the mint (--from 13 or 14) runs no step that hands
+    // later steps the service tokens earlier phases minted, and the acceptance
+    // reads them. Load them once, before any step; a required token the store
+    // does not hold stops the run here, named (GB-394).
+    if !o.dry_run && !o.obs_only && o.from > 12 && o.to >= 13 {
+        match resumed_tokens(repo, &s, &rs) {
+            Ok(got) => rs.minted = got,
+            Err(missing) => {
+                checks.push(Check { name: "failed".into(), ok: false, detail: missing, fix: Some("resume from phase 12, which mints what is missing: --from 12".into()) });
+                exit = EXIT_REFUSED;
+            }
+        }
+    }
     'run: for ev in &events {
+        if exit != EXIT_OK {
+            break 'run;
+        }
         let leaving_12 = !matches!(ev, Event::Phase(ph) if ph.n == 12);
         if leaving_12 && !queue.is_empty() {
             let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
@@ -1526,7 +1558,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 }
                 let f = std::fs::File::create(log).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(log)).display())))?;
                 crate::runner::phase(&format!("observability-leg-{leg}"), label, "");
-                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
                 legs.insert(leg, (child, log.clone()));
             }
             Event::PullStart { label, cmd, log } => {
@@ -1541,7 +1573,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 }
                 let f = std::fs::File::create(log).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(log)).display())))?;
                 crate::runner::phase("image-pull", label, "");
-                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
                 pulling = Some((child, log.clone()));
             }
             Event::PullJoin { at } => {
