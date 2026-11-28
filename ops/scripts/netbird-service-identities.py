@@ -525,7 +525,7 @@ def main():
     ap.add_argument("--forget-stored", metavar="GOATNET",
                     help="empty the stored token of every identity of this goatnet in the secret store and prove "
                          "each is empty; for a goatnet taken back to its baseline. Repeat the goatnet's name as "
-                         "the value. Prints names and states, never a value; lists the variables this shell still holds")
+                         "the value. Prints identities and states, never a value; names the identities whose token this shell still holds")
     ap.add_argument("--emit-env", action="store_true",
                     help="for a driver, after --mint: write NAME=value and a NUL for every required token this "
                          "shell does not hold (read once from the store), and nothing else. Never to a terminal")
@@ -583,10 +583,12 @@ def main():
         for r in rows:
             ok, state = forget_in_1password(spec, r["ident"], a.goatnet)
             bad |= not ok
-            print(f"  {r['key']:<22} {r['env']:<38} {state}")
-        held = sorted(r["env"] for r in rows if os.environ.get(r["env"]))
+            print(f"  {r['key']:<22} {state}")
+        # Identities only: which variable each one reads is in the table this
+        # tool prints without a flag.
+        held = sorted(r["key"] for r in rows if os.environ.get(r["env"]))
         if held:
-            print("this shell still holds: " + " ".join(held) + "   (unset them, or start a new shell, before the next stand-up)")
+            print("this shell still holds the token of: " + " ".join(held) + "   (unset them, or start a new shell, before the next stand-up)")
         if bad:
             print("NOT DONE: a stored token could not be emptied (above).", file=sys.stderr)
             return 1
