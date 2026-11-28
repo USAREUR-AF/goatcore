@@ -895,7 +895,9 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // a management host is INFRA; ADR 1114). A goatlite's first ACL has no such
     // rule, because it has one management host. Refused before the node enrols
     // (GB-442); a checkout that declares no matrix for the founder has nothing to judge.
-    let reach = if joiner && groups_from_founder { founder_infra_reach_missing(repo, &founder_site) } else { None };
+    // A type whose declared groups are refused (GB-431) is refused for that
+    // first: its reach is judged once its groups are usable.
+    let reach = if joiner && groups_from_founder && problems.is_empty() { founder_infra_reach_missing(repo, &founder_site) } else { None };
     let enrol = if let Some(why) = &reach {
         p(10, "GATE", "enrol the node: refused, the founder's ACL does not let INFRA reach INFRA (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why)))
     } else if groups_from_founder && problems.is_empty() {
@@ -1635,6 +1637,11 @@ mod tests {
                 std::fs::copy(e.path(), types.join(e.file_name())).unwrap();
             }
         }
+        // A core or phone joiner replicates with the founder: its ACL lets
+        // INFRA reach INFRA (GB-442), so the groups are what is judged here.
+        let m = acl.join("netbird_acl_matrix.yml");
+        let held = std::fs::read_to_string(&m).unwrap();
+        std::fs::write(&m, format!("{held}    - {{name: infra, sources: [INFRA], destinations: [INFRA], protocol: all, action: accept, bidirectional: true}}\n")).unwrap();
         let core_file = types.join("core.yaml");
         let core_text = std::fs::read_to_string(&core_file).unwrap();
         std::fs::write(&core_file, format!("{core_text}\nmesh_groups: [BREAKGLASS]\n")).unwrap();
