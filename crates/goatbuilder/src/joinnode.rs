@@ -229,6 +229,23 @@ fn gv_matches(file: &Path, key: &str, value: &str) -> bool {
 /// Ansible's `bool` is true only for its true words (y, yes, on, 1, true, t,
 /// any case) and the number 1; anything else set is false. A file that does
 /// not parse, or no top-level key, is a founder, as the default is.
+/// GB-442: the refusal when ops/ansible/netbird_acl_matrix.yml declares the
+/// founder's block and no accepted rule in it has INFRA among both its sources
+/// and its destinations. `None` when the rule is there, or when the checkout
+/// declares no matrix for the founder (nothing to judge).
+fn founder_infra_reach_missing(repo: &Path, founder: &str) -> Option<String> {
+    let rel = "ops/ansible/netbird_acl_matrix.yml";
+    let text = std::fs::read_to_string(repo.join(rel)).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    let rules = doc.get("netbird_acl_matrix")?.get(founder)?.get("rules")?.as_sequence()?;
+    let has = |r: &serde_yaml::Value, k: &str| r.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|g| g.as_str() == Some("INFRA")));
+    let accepts = |r: &serde_yaml::Value| r.get("action").and_then(|a| a.as_str()).is_none_or(|a| a == "accept");
+    if rules.iter().any(|r| has(r, "sources") && has(r, "destinations") && accepts(r)) {
+        return None;
+    }
+    Some(format!("GB-442: {rel} gives the founder {founder} no rule that lets INFRA reach INFRA, and this node replicates with the founder's management host over the mesh (Spock, ADR 1084), so the founder could not reach it. A goatlite's first ACL has none: it has one management host. Add to the founder's rule intents (ops/warrant/rule-intents/netbird-acl.yaml) a rule from INFRA to INFRA, any protocol (ADRs 1131, 1114; docs/design/goatlite-growth.md section 5), regenerate the matrix (python3 ops/warrant/generate.py), apply it with standup phase 12 (goatbuilder standup <env> --from 12 --to 12), then run this again. Nothing was changed."))
+}
+
 /// Phase 9's preflight checks the management URL from the node. A site whose
 /// management serves file certificates from the goatnet's own CA (a LAN site:
 /// `dashboard_cert_delivery_mode` file, the default) is verified against that
@@ -687,11 +704,17 @@ impl Converge<'_> {
 }
 
 /// The groups a type may declare in `mesh_groups:`, each with the one type it
-/// is for: a node-class tier whose reach its own ADR bounds, for the class that
-/// ADR names. BREAKGLASS is the breakglass type's alone (ADR 1114), not any
-/// other type's, an overlay's included. Never INFRA, PLATFORM-ADMIN or any
-/// other substrate or person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass")];
+/// is for:
+/// - BREAKGLASS, a node-class tier whose reach its own ADR bounds, for the
+///   breakglass type only (ADR 1114);
+/// - INFRA, the substrate tier, for the obs type only (ADR 1275: standup's
+///   phase 12 already puts a founder site's obs hosts in it).
+///
+/// No other type may declare either, an overlay's included. Both are held to
+/// the same checks (`declared_group_problem`): the site's taxonomy has the
+/// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
+/// reaching it. Never PLATFORM-ADMIN or another person tier.
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs")];
 
 /// Why a type's declared group cannot be minted at `site`: not a node-class
 /// tier a type may declare, not in the site's taxonomy (so the ACL step never
@@ -912,21 +935,33 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // and so does a phone node, which runs the full core joiner set and
     // converges as core (docs/design/phone-node.md, "Its NetBird groups").
     // No other class may: a break-glass node reaches only INFRA and NETWORK on
-    // 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), and
-    // no record puts an obs host there. Until a class declares its own
-    // groups, its enrolment is refused (GB-430), and so is its run, at its
-    // first phase, before the node changes.
+    // 22, and INFRA on udp 5353 (ADR 1114), and a network-jump host is kept out of INFRA (ADR 1131).
+    // An obs node joins INFRA only through its own type file's declaration
+    // (ADR 1275), never with the founder peer's other groups. Until a class
+    // declares its own groups, its enrolment is refused (GB-430), and so is
+    // its run, at its first phase, before the node changes.
     let groups_from_founder = matches!(o.class, "core" | "phone");
     // A type that declares its own groups (`mesh_groups:`) is enrolled with
     // exactly those, named under the taxonomy prefix of the account it enrols
-    // into: today break-glass's BREAKGLASS tier (ADR 1114). A core or phone
+    // into: break-glass's BREAKGLASS tier (ADR 1114), and obs's INFRA, which
+    // only the obs type may declare (ADR 1275). A core or phone
     // type takes the founder peer's groups, so a declaration there is refused
     // rather than left unread.
     let declared_groups: Vec<String> = target.mesh_groups.iter().map(|g| format!("{}-{g}", taxonomy_prefix(repo, enrol_at))).collect();
     let problems = declared_groups_problems(repo, enrol_at, o.class, groups_from_founder, &target.mesh_groups);
     let refused = !problems.is_empty() || (!groups_from_founder && declared_groups.is_empty());
     let refusal = if !problems.is_empty() { format!("GB-431: --class {} declares the NetBird groups {}, and {}. Nothing was changed.", o.class, target.mesh_groups.join(", "), problems.join("; ")) } else { format!("GB-430: join-node enrols a --class {} node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder's own peer (the site's INFRA group), and that is not this class's to take. Nothing was changed.", o.class) };
-    let enrol = if groups_from_founder && problems.is_empty() {
+    // A core or phone joiner replicates with the founder's management host over
+    // the mesh, so the founder's applied ACL must let INFRA reach INFRA (ADR 1131:
+    // a management host is INFRA; ADR 1114). A goatlite's first ACL has no such
+    // rule, because it has one management host. Refused before the node enrols
+    // (GB-442); a checkout that declares no matrix for the founder has nothing to judge.
+    // A type whose declared groups are refused (GB-431) is refused for that
+    // first: its reach is judged once its groups are usable.
+    let reach = if joiner && groups_from_founder && problems.is_empty() { founder_infra_reach_missing(repo, &founder_site) } else { None };
+    let enrol = if let Some(why) = &reach {
+        p(10, "GATE", "enrol the node: refused, the founder's ACL does not let INFRA reach INFRA (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why)))
+    } else if groups_from_founder && problems.is_empty() {
         p(10, "A", &format!("enrol the node: a single-use, one-hour setup key minted on the first host of {mint_group} (where the NetBird database is), with the groups that host's peer holds, handed to netbird up through a 0600 file on the node and removed; the key never reaches this machine"), format!("cd '{r}/ops/ansible' && {pre} {inv_before} mesh-enroll-host.yml -e target={group} -l {node} -e mesh_enroll_mint_group={} -e mesh_enroll_groups_from_peer=true -e mesh_ips_out={}", sh_word(&mint_group), sh_quote(&mesh_ips)))
     } else if !declared_groups.is_empty() && problems.is_empty() {
         let names = serde_json::to_string(&serde_json::json!({ "mesh_enroll_group_names": declared_groups })).unwrap_or_default();
@@ -938,6 +973,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         // At the run's first phase (after GB-430's, which is put before it), so a resume (--from 11) is refused before the node changes too.
         if o.from <= 14 && o.to >= 11 {
             ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {} is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432)", o.class), format!("echo {} >&2; exit 1", sh_quote(why))));
+        }
+    }
+    if let Some(why) = &reach {
+        if o.from <= 10 && o.to >= 10 {
+            ev.insert(0, p(o.from.max(1), "GATE", "the founder's ACL lets INFRA reach INFRA, which this joiner's replication needs: refused before the node changes (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why))));
         }
     }
     if refused && o.from <= 10 && o.to >= 10 {
@@ -1680,6 +1720,11 @@ mod tests {
                 std::fs::copy(e.path(), types.join(e.file_name())).unwrap();
             }
         }
+        // A core or phone joiner replicates with the founder: its ACL lets
+        // INFRA reach INFRA (GB-442), so the groups are what is judged here.
+        let m = acl.join("netbird_acl_matrix.yml");
+        let held = std::fs::read_to_string(&m).unwrap();
+        std::fs::write(&m, format!("{held}    - {{name: infra, sources: [INFRA], destinations: [INFRA], protocol: all, action: accept, bidirectional: true}}\n")).unwrap();
         let core_file = types.join("core.yaml");
         let core_text = std::fs::read_to_string(&core_file).unwrap();
         std::fs::write(&core_file, format!("{core_text}\nmesh_groups: [BREAKGLASS]\n")).unwrap();
@@ -1696,17 +1741,22 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&types).unwrap();
-        // Never a substrate or person tier, whatever a type file says, and
-        // BREAKGLASS for the breakglass type alone: not another type's, an
-        // overlay's included.
-        assert!(declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap().contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only)"));
+        // Never a person tier, whatever a type file says; BREAKGLASS for the
+        // breakglass type alone, and the substrate tier only for the type a
+        // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
+        // neither.
+        let not = declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap();
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only)"), "{not}");
+        assert!(declared_group_problem(t.path(), "zagros", "acme", "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", "P2P").is_some());
         for other in ["obs", "network-jump", "acme"] {
             let not = declared_group_problem(t.path(), "zagros", other, "BREAKGLASS").unwrap();
             assert!(not.contains(&format!("BREAKGLASS is not a group a {other} type may declare")), "{not}");
         }
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
-        for class in ["obs", "network-jump"] {
+        for class in ["network-jump"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
             assert!(ph[0].n == 1 && ph[0].kind == "GATE" && ph[0].cmd.contains("GB-430: join-node enrols a --class") && ph[0].cmd.ends_with("exit 1"), "{class}: {} {}", ph[0].label, ph[0].cmd);
@@ -1720,6 +1770,70 @@ mod tests {
             let ph = plan(t.path(), &resume).unwrap();
             assert!(ph[0].n == 5 && ph[0].cmd.contains("GB-430"), "{class}: a resume from 5 is refused at 5, before the baseline");
         }
+    }
+
+    /// An obs node joins its account's INFRA group and no other (ADR 1275),
+    /// where before it was refused at phase 10 (GB-430): never the founder
+    /// peer's groups, never P2P. The same checks as for any declared group:
+    /// the taxonomy has INFRA and a rule declares PLATFORM-ADMIN reaching it,
+    /// one way, which is how join-node reaches the node in phases 11 to 14.
+    #[test]
+    fn an_obs_node_joins_infra_and_no_other_group() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class obs declares the NetBird groups INFRA") && ph[0].cmd.contains("the taxonomy of zagros has no INFRA group"), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // INFRA reaching PLATFORM-ADMIN is not the admin reaching the node.
+        matrix("{name: out, sources: [INFRA], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching INFRA"), "{}", ph[0].cmd);
+        matrix("{name: in, sources: [PLATFORM-ADMIN], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("obs enrols");
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-INFRA\"]}'"), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        // At the founder's own site too, the same one group (an assembled tree
+        // has the utility play a founder's obs node needs).
+        std::fs::write(acl.join("utility-host-bootstrap.yml"), "---\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("a founder site's obs node enrols");
+        assert!(p10.cmd.contains("[\"ZG-INFRA\"]") && !p10.cmd.contains("mesh_enroll_groups_from_peer"), "{}", p10.cmd);
+    }
+
+    /// A core joiner replicates with the founder over the mesh, so the
+    /// founder's applied ACL must let INFRA reach INFRA (GB-442). A founder
+    /// block without that rule (a goatlite's first ACL) is refused at the run's
+    /// first phase and at phase 10, before the node enrols; with the rule, or
+    /// with no matrix for the founder in the checkout, nothing is refused.
+    #[test]
+    fn a_core_joiner_needs_the_founders_acl_to_let_infra_reach_infra() {
+        let t = joiner_checkout();
+        let m = t.path().join("ops/ansible/netbird_acl_matrix.yml");
+        let one_host = "netbird_acl_matrix:\n  zagros:\n    rules:\n      - name: infra to people\n        sources: [INFRA]\n        destinations: [PLATFORM-ADMIN]\n        protocol: all\n        action: accept\n";
+        let refused = |ph: &Phase| ph.kind == "GATE" && ph.cmd.contains("GB-442: ops/ansible/netbird_acl_matrix.yml gives the founder zagros no rule") && ph.cmd.ends_with("exit 1");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-442")), "no matrix in the checkout: nothing to judge");
+        std::fs::write(&m, one_host).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && refused(&ph[0]), "phase 1 refuses: {}", ph[0].cmd);
+        assert!(ph.iter().any(|p| p.n == 10 && refused(p)), "phase 10 is the refusal, not the enrolment");
+        assert!(!ph.iter().any(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")), "no key is minted");
+        let mut early = opts("zagros-b", "core", "zagros");
+        early.to = 9;
+        assert!(!plan(t.path(), &early).unwrap().iter().any(|p| p.n < 10 && p.cmd.contains("GB-442")), "a run that stops before 10 is not refused");
+        let mut resume = opts("zagros-b", "core", "zagros");
+        resume.from = 10;
+        let ph = plan(t.path(), &resume).unwrap();
+        assert!(ph[0].n == 10 && refused(&ph[0]), "a resume from 10 is refused first");
+        let grown = format!("{one_host}      - name: infra to infra\n        sources: [INFRA]\n        destinations: [INFRA]\n        protocol: all\n        action: accept\n        bidirectional: true\n");
+        std::fs::write(&m, grown).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-442")));
+        assert!(ph.iter().any(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")));
     }
 
     /// Phase 9's preflight verifies the management against the goatnet's root
