@@ -169,11 +169,11 @@ es_router_gone() { docker rm -fv "$ES_ZENOH"; }
 # Each image service runs its pinned image, node_exporter answers on the machine,
 # and the runner's package is the release's.
 es_on_machine() {
-  vm_ssh "docker inspect -f '{{.Name}} {{.Config.Image}} {{.State.Running}}' example-svc-image example-svc-sibling" || return 1
+  vm_ssh "sudo docker inspect -f '{{.Name}} {{.Config.Image}} {{.State.Running}}' example-svc-image example-svc-sibling" || return 1
   vm_ssh 'curl -fsS --max-time 10 http://localhost:9100/metrics | grep -c "^node_"' || return 1
   vm_ssh "dpkg-query -W -f '\${Package} \${Version}\n' goat-processors"
 }
-es_started() { vm_ssh "docker inspect -f '{{.State.StartedAt}}' example-svc-image example-svc-sibling"; }
+es_started() { vm_ssh "sudo docker inspect -f '{{.State.StartedAt}}' example-svc-image example-svc-sibling"; }
 es_unchanged() { [ "$(es_started)" = "$ES_STARTED" ] && echo "the containers were not restarted"; }
 
 # The goatnet stops opting in to node-exporter, in a reviewed change of its pins
@@ -199,11 +199,31 @@ es_intent_note() {
   echo "no private key is left in the work directory"
 }
 
+# doctor --target --live, held strictly: it exits 0, each of the four services has
+# one row that is ok and converged on this machine, and no row is FAIL.
+es_doctor_live() {
+  local rc=0 out
+  out="$("${DOCTOR[@]}" --live 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" = 0 ] || { echo "doctor exited $rc, not 0"; return 1; }
+  printf '%s\n' "$out" | python3 -c '
+import re, sys
+node = sys.argv[1]
+lines = sys.stdin.read().splitlines()
+fails = [l for l in lines if l.startswith("FAIL  ")]
+missing = [c for c in sys.argv[2:] if len([l for l in lines if re.match(r"ok +service %s %s +converged on sha256:[0-9a-f]{64}" % (re.escape(c), re.escape(node)), l)]) != 1]
+print("services converged: %d of %d; FAIL rows: %d" % (len(sys.argv[2:]) - len(missing), len(sys.argv[2:]), len(fails)))
+for c in missing: print("NOT CONVERGED: " + c)
+for l in fails: print("UNEXPECTED: " + l[:160])
+sys.exit(0 if not missing and not fails else 1)
+' "$NODE" svc-image svc-sibling node-exporter goat-processors-runner && echo "every service converged, nothing failed"
+}
+
 type_cases() {
   step intent-by-harness-key 0 "signed by a key this harness made for the run" "no private key is left" -- es_intent_note
   step router 0 -- es_router
   step phase-13 0 "--component svc-image" "--component svc-sibling" "--component node-exporter" "--component goat-processors-runner" "release verified: $ES_GP_DEB" "failed=0" "!fatal:" -- join_13
-  step doctor-live 0 "service svc-image $NODE true converged on" "service svc-sibling $NODE true converged on" "service node-exporter $NODE true converged on" "service goat-processors-runner $NODE true converged on" -- "${DOCTOR[@]}" --live
+  step doctor-live 0 "every service converged, nothing failed" "!UNEXPECTED" "!NOT CONVERGED" -- es_doctor_live
   step on-machine 0 "/example-svc-image $ES_IMAGE true" "/example-svc-sibling $ES_IMAGE true" "goat-processors 0.8.1" -- es_on_machine
   ES_STARTED="$(es_started 2>/dev/null || true)"
   step phase-13-again 0 "failed=0" "!fatal:" -- join_13
