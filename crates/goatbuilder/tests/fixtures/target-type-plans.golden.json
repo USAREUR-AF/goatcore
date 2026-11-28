@@ -480,12 +480,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class obs enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -590,12 +590,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -952,12 +952,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class breakglass enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -1062,12 +1062,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -1419,12 +1419,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class network-jump enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class network-jump: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -1529,12 +1529,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -2649,12 +2649,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class obs enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -2759,12 +2759,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -3146,12 +3146,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class breakglass enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -3256,12 +3256,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -3638,12 +3638,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class network-jump enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class network-jump: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -3748,12 +3748,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -4843,12 +4843,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class obs enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -4953,12 +4953,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -5340,12 +5340,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class breakglass enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -5450,12 +5450,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -5832,12 +5832,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class network-jump enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class network-jump: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -5942,12 +5942,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -6786,12 +6786,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class obs enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -6896,12 +6896,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class obs (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class obs node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -7268,12 +7268,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class breakglass enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -7378,12 +7378,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class breakglass (GB-431) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class breakglass node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-431: --class breakglass declares the NetBird groups BREAKGLASS, and the taxonomy of zagros has no BREAKGLASS group, so the declared ACL never made it. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -7745,12 +7745,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class network-jump enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class network-jump: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -7855,12 +7855,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class network-jump (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class network-jump node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -8989,12 +8989,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class simple-boundary enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class simple-boundary: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -9099,12 +9099,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class simple-boundary until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class simple-boundary (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -9441,12 +9441,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 1 [GATE] --class simple-boundary enrols with groups of its own, which no class file declares yet: refused before the node changes (GB-430) ==="
+      "detail": "=== Phase 1 [GATE] --class simple-boundary: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
@@ -9551,12 +9551,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class simple-boundary until its class declares its NetBird groups (GB-430) ==="
+      "detail": "=== Phase 10 [GATE] enrol the node: refused for --class simple-boundary (GB-430) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins; today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
+      "detail": "echo 'GB-430: join-node enrols a --class simple-boundary node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder'\\''s own peer (the site'\\''s INFRA group), and that is not this class'\\''s to take. Nothing was changed.' >&2; exit 1"
     },
     {
       "name": "phase",
