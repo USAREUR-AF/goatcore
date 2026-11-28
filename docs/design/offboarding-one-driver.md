@@ -39,6 +39,7 @@ python3 ops/scripts/offboard_departure.py close <handle> <row> --by <handle>
 | `--confirmed-by <handle>` | who confirmed the departure. A checkout that declares `goat_offboard_confirmers: "a,b"` in `ops/ansible/group_vars/all.yml` accepts only those handles |
 | `--effective YYYY-MM-DD` | the day the departure took effect; today when omitted |
 | `--yes` | remove without the typed confirmation, for a run with no terminal |
+| `--record-as <handle>` | a person with a second handle: run the driver for the second handle and write the run into the first handle's open record, which lists the second under `other_handles`. Refused when the first handle has no record |
 
 Every reason class removes all access. The class sets how the person may
 return and which follow-on row stays open.
@@ -65,8 +66,13 @@ terminal and no `--yes`, nothing is removed.
 **One table per run.** The run ends with one row per plane per goatnet and one
 per team-wide plane and one per external account: where, what, found, result
 (`removed`, `none held`, `kept for teammates`, `removed, login unbound`,
-`FAILED`, `NOT RUN`, `do by hand`), whether
-it was read back, and why when it was not.
+`removed, audit not recorded`, `FAILED`, `NOT RUN`, `do by hand`), whether
+it was read back, whether its audit entry reached the fabric, and why when
+either did not. A removal that was read back but whose audit entry did not
+reach the fabric shows `removed, audit not recorded`: the removal is verified,
+the run still fails, and the departure record gains the by-hand row
+`audit-entries`, closed once the entries are re-emitted from the local
+fallback log with `goat audit emit`.
 
 ## External accounts
 
@@ -117,8 +123,19 @@ The plug-in contract (verbs, JSON in and out, rules) is `ops/offboard/README.md`
 | `pagerduty` | `email`, compared exactly | the account's users with that login | deletes each user; a user still on a schedule or escalation policy is refused by the service and the run fails with its reason | built, unmeasured |
 | `aws-iam` | `declared` (the IAM user name) | a console password and each Active access key | deletes the console password and sets every access key Inactive; the IAM user and its policies are kept, and deleting the user is a separate decision. `options.aws_command` names the command, so a deployment can wrap it | built, unmeasured |
 
-Not built: a password-manager member account, a rescue network, GitHub
-enterprise teams. Declare those `manual`.
+Not built: a password-manager member account, a rescue network. Declare
+those `manual`. GitHub enterprise teams are part of the GitHub plane (below).
+
+**Accounts whose users are managed as code (designed, not built).** Where a
+deployment declares an account's people in infrastructure code, for example a
+Terraform map of cloud users with a tier that holds no access, the plug-in's
+`remove` opens a pull request on that repository that moves the person to the
+no-access tier, and answers `pending` with the pull request's address. The
+driver writes `pending` as an open by-hand row, "merge and apply"; the record
+stays open until the code is applied and a later `check` reads the person as
+not holding access. The plug-in never changes the live account behind the
+code. An account not yet managed as code is declared `manual` until it is
+(ADR 1272 §3).
 
 ## In the id console
 
@@ -139,12 +156,50 @@ recorded reason. `GET /departures` (admins) lists every person whose cut was
 queued, is running, finished or failed: handle, reason, day, state, who asked,
 and a link to `/offboard-verify`. It shows no login email.
 
-**Designed, not built.** The runner executing the full driver (every plane of
-this document and every declared account) and writing one row per plane back;
-the console queuing the same departure on every declared goatnet; by-hand rows
-closed in the console. Until then the console's cut reaches the NetBird
-devices and setup keys, the fabric slot, the Ory login and the operator keys;
-run `ops/scripts/offboard.sh` for the other planes.
+**The split executor (ADR 1272 §6, built).** A departure has two steps, and
+`/departures` shows both.
+
+| Step | Who runs it | What it removes | Credentials |
+|---|---|---|---|
+| The cut | the goatnet's runner, at the click | NetBird devices, setup keys and user, the fabric slot, the Ory login and sessions, operator keys (`goat admin onboard --revoke --native`) | that goatnet's own, already on its runner |
+| The finish | an admin, once, on their own computer: `ops/scripts/offboard.sh <handle> --finish` | every plane of this document on every goatnet that holds the person's manifest (re-reading what the cut removed), host SSH keys, both directories, the password manager, the secrets store, GitHub, and every declared account | the admin's own logins; no server holds them |
+
+`--finish` implies `--apply`. It reads the departure (reason, text, day, who
+asked) from each goatnet's console through the machine API
+(`GET /api/onboard/departures?handle=`), using the operator profile of context
+`<goatnet>-op` (`onboard_endpoint` in `profile.toml`, the key in
+`portal.token`), so the admin types nothing the console already holds. A value
+on the command line wins. With no departure on any console and no `--reason`
+it refuses: it completes a departure, it does not start one. After the run it
+records the outcome (`success`, `failed` or `incomplete`) and one line of
+summary on each console that holds the departure
+(`POST /api/onboard/proposals/{id}/offboard-finish`). A departure is closed on
+the register only when the cut landed and the finish reported `success`.
+
+Host SSH keys are removed in the finish, not by the runner: removing them
+takes an Ansible play over ssh to every host, and a server holding a key that
+can edit every host's `authorized_keys` is the standing broad credential the
+split executor exists to avoid. The click cuts the goatnet it was made on;
+the finish covers the other goatnets, because one goatnet's console queuing
+work on another's would need a credential that crosses goatnets.
+
+## A change of role or organisation (designed, not built)
+
+Not every move is a departure. A person may stay as an outside contributor, step
+down from platform admin to developer, or move to another organisation; a
+contractor may hold platform admin. ADR 1272 §8 records these as a
+**transition**: a record with `kind: transition` and the role and organisation
+the person moves to. Every plane is read; access the new role does not grant is
+removed with this driver's machinery; the new role is granted the normal way
+(onboarding grants, `goat admin platform-admin`, the membership transfer) under
+the new sponsor's ceiling. Affiliation never grants or denies a role on its own.
+
+| Case | What changes |
+|---|---|
+| organisation member to outside collaborator | organisation and enterprise-team memberships removed in the source-code host; repository grants kept or granted again as an outside collaborator |
+| platform admin to developer | the demote of `goat admin platform-admin revoke` (no `--full`): host keys, operator keys, admin groups and sponsorship removed; login, mesh and fabric kept |
+| move to another organisation | affiliation and organisation changed; membership moved; sponsorship re-checked |
+| contractor holding platform admin | an ordinary platform-admin grant, the affiliation noted in the record |
 
 ## Access review
 
@@ -288,7 +343,14 @@ group again. If the CLI refuses a built-in-group removal, the run fails closed;
 this behavior has not been exercised against a live account. The CLI
 documentation provides no safe named exception proving that a built-in group
 cannot grant vault access, so the driver silently skips none. GitHub organisations
-are set with `GOAT_OFFBOARD_GITHUB_ORGS`. GitHub removal first removes organisation
+are set with `GOAT_OFFBOARD_GITHUB_ORGS`. GitHub removal first removes the person
+from every team of each enterprise named in `GOAT_OFFBOARD_GITHUB_ENTERPRISES`, else
+`goat_offboard_github_enterprises`, and reads each team back: while an enterprise
+team grants organisation membership, an organisation owner cannot remove it (GitHub
+answers 403). Reading enterprise teams needs a signed-in GitHub account that owns
+the enterprise and a token with `admin:enterprise`; without them the preflight fails
+and nothing is removed. With no enterprise declared, an enterprise-granted membership
+fails the organisation removal and the error names the setting. It then removes organisation
 membership, then removes the resulting outside-collaborator grant so direct
 repository access cannot remain. It also enumerates pending organisation
 invitations (matching login or the subject's email) and every owned repository's
@@ -338,8 +400,10 @@ forgotten.
 
 ## Limits, stated
 
-- **Enterprise-managed GitHub membership** cannot be removed with org rights.
-  The driver reports it and prints the command that needs enterprise scope.
+- **Enterprise-managed GitHub membership** needs an enterprise owner's
+  account. Org-owner rights are refused by GitHub; the driver names the owner
+  rule and the `admin:enterprise` scope. Built, not run against a live
+  enterprise.
 - **The driver needs every plane's credential on the host that runs it.** That
   is deliberate. A partial run is the failure this design exists to prevent.
 - **A key installed by hand cannot always be attributed.** If it has no console
