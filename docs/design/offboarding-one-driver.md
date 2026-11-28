@@ -183,7 +183,7 @@ split executor exists to avoid. The click cuts the goatnet it was made on;
 the finish covers the other goatnets, because one goatnet's console queuing
 work on another's would need a credential that crosses goatnets.
 
-## A change of role or organisation (designed, not built)
+## A change of role or organisation
 
 Not every move is a departure. A person may stay as an outside contributor, step
 down from platform admin to developer, or move to another organisation; a
@@ -196,9 +196,9 @@ the new sponsor's ceiling. Affiliation never grants or denies a role on its own.
 
 | Case | What changes |
 |---|---|
-| organisation member to outside collaborator | organisation and enterprise-team memberships removed in the source-code host; repository grants kept or granted again as an outside collaborator |
-| platform admin to developer | the demote of `goat admin platform-admin revoke` (no `--full`): host keys, operator keys, admin groups and sponsorship removed; login, mesh and fabric kept |
-| move to another organisation | affiliation and organisation changed; membership moved; sponsorship re-checked |
+| organisation member to outside collaborator (designed; `--transition outside-collaborator` is refused by name) | organisation and enterprise-team memberships removed in the source-code host; repository grants kept or granted again as an outside collaborator |
+| platform admin to developer | **built:** `ops/scripts/offboard.sh <handle> --transition developer --goatnet <g> --confirmed-by <handle> --apply` runs the demote of `goat admin platform-admin revoke` (no `--full`) on each goatnet, reads back that nothing of the admin role remains and the login is still active, and writes `ops/departures/<handle>-<day>-transition.yml` with `kind: transition` |
+| move to another organisation (designed; `--transition organisation` is refused by name) | affiliation and organisation changed; membership moved; sponsorship re-checked |
 | contractor holding platform admin | an ordinary platform-admin grant, the affiliation noted in the record |
 
 ## Access review
