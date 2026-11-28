@@ -386,7 +386,7 @@ def onepassword_account(spec):
 OP_WAIT_SECONDS = int(os.environ.get("GOAT_OP_WAIT_SECONDS", "120"))
 
 
-def forget_in_1password(spec, ident, goatnet):
+def empty_stored_field(spec, ident, goatnet):
     """Empty the registry's 1Password field for one identity and prove it is
     empty. For a goatnet being taken back to its baseline: a token of an
     account that no longer exists must not be read as present by the next
@@ -581,7 +581,7 @@ def main():
                 "posture keeps values, and removing it there is that store's own step")
         bad = False
         for r in rows:
-            ok, state = forget_in_1password(spec, r["ident"], a.goatnet)
+            ok, state = empty_stored_field(spec, r["ident"], a.goatnet)
             bad |= not ok
             print(f"  {r['key']:<22} {state}")
         # Identities only: which variable each one reads is in the table this

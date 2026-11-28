@@ -39,7 +39,7 @@ class Store:
 
 def forget(store):
     with patch.object(si.subprocess, "run", side_effect=store):
-        return si.forget_in_1password(SPEC, IDENT, "zagros")
+        return si.empty_stored_field(SPEC, IDENT, "zagros")
 
 
 class Forget(unittest.TestCase):
@@ -68,7 +68,7 @@ class Forget(unittest.TestCase):
         def hang(argv, **kw):
             raise subprocess.TimeoutExpired(argv, kw["timeout"])
         with patch.object(si.subprocess, "run", side_effect=hang):
-            ok, state = si.forget_in_1password(SPEC, IDENT, "zagros")
+            ok, state = si.empty_stored_field(SPEC, IDENT, "zagros")
         self.assertFalse(ok)
         self.assertIn("did not answer", state)
 
