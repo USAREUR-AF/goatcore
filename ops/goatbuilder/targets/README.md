@@ -28,13 +28,13 @@ marker is a checkout, so it is not a control against someone who edits the tree.
 | `families` | the platform families the role accepts; never a model. A family with no file is refused (GB-375) |
 | `group` | the inventory group; default `{site_us}_<type, - as _>_hosts` |
 | `preflight` | the target of `standup-config-preflight.py`; default `{site_group}` |
-| `inventory` | an inventory of the type's own, read when the checkout has it |
+| `inventory` | an inventory of the type's own, read when the checkout has it: every play from phase 5 on is given it after `mgmt-hosts.ini` and before the transport's override, so it may be the only file that names the type's machines |
 | `site` | the group_vars key that declares the machine (`declared_by`), the key that says why a site has none (`absent_reason`), and where `standup` builds it: `phase-14`, or `obs-legs` (obs alone) |
 | `converges_as` | the type runs another type's phases, in the same group |
-| `encryption` | the minimum encryption scope a machine of the type requires (`root`). Each family the type accepts must have a model that delivers it (GB-425, below). `doctor --target` names it and does not check it on the machine: it reads the checkout, not the machine |
+| `encryption` | the minimum encryption scope a machine of the type requires (`root`). Each family the type accepts must have a model that delivers it (GB-425, below). `doctor --target` names it from the checkout as UNKNOWN; `--live` reads the root of each network tap and each small computer instead |
 | `declares` | what a machine of the type declares in its host_vars besides its family: `tap` (below) |
 | `inputs` | values of the site's configuration a machine of the type needs before it is changed: each `var` (an Ansible variable), the values in `refuse` that are a role's placeholder, and `why`, what to set. Each is read where Ansible reads it for the machine, as `platform_family` is (below); a templated value is taken as set. One unset or refused is refused before any phase (GB-414): by `join-node`, a dry run too, and by a `standup` run that reaches phase 14. `join-node` prints each as a `declared` row, and `doctor --target` as an `input` row. network-jump needs `herd_connector_image` |
-| `mesh_groups` | the NetBird groups a machine of the type joins, as suffixes of the taxonomy prefix of the account it enrols into (`<PREFIX>-<SUFFIX>`, `ops/ansible/netbird_acl_taxonomy.yml`). `join-node` phase 10 mints the node's setup key with exactly these, read by name from the NetBird database, and refuses before any key exists unless each is there once. Without it a type takes the founder peer's groups (the site's INFRA group) only when it is `core` or `phone`; any other is refused (GB-430). Only a node-class tier whose reach its own ADR bounds may be declared, today `BREAKGLASS` (breakglass, ADR 1114 §2), or the substrate tier for the one type a decision puts there, `INFRA` for obs alone (ADR 1275; no other type, an overlay's included), and only where the site's taxonomy has the group and a rule of its rule intents declares PLATFORM-ADMIN reaching it, one way (ADR 1114 §2: `action: accept`, `protocol: all` or `tcp` with port 22, `bidirectional: false`; a drop rule, a mention as a source only, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as `HOST:BREAKGLASS` do not count); a core or phone type declares none; otherwise the run is refused at its first phase (GB-431). network-jump declares none yet: NETWORK-JUMP is reachable by nothing (ADR 1131 §2), so join-node's later phases could not reach the node over the mesh, and its gear's scope decides its group's level |
+| `mesh_groups` | the NetBird groups a machine of the type joins, as suffixes of the taxonomy prefix of the account it enrols into (`<PREFIX>-<SUFFIX>`, `ops/ansible/netbird_acl_taxonomy.yml`). `join-node` phase 10 mints the node's setup key with exactly these, read by name from the NetBird database, and refuses before any key exists unless each is there once. Without it a type takes the founder peer's groups (the site's INFRA group) only when it is `core` or `phone`; any other is refused (GB-430). Only a node-class tier whose reach its own ADR bounds may be declared, and only by the type that ADR names: today `BREAKGLASS`, by the breakglass type alone (ADR 1114 §2), or the substrate tier for the one type a decision puts there, `INFRA` for obs alone (ADR 1275); no other type may declare either, an overlay's included, and only where the site's taxonomy has the group and a rule of its rule intents declares PLATFORM-ADMIN reaching it, one way (ADR 1114 §2: `action: accept`, `protocol: all` or `tcp` with port 22, `bidirectional: false`; a drop rule, a mention as a source only, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as `HOST:BREAKGLASS` do not count); a core or phone type declares none; otherwise the run is refused at its first phase (GB-431). network-jump declares none yet: NETWORK-JUMP is reachable by nothing (ADR 1131 §2), so join-node's later phases could not reach the node over the mesh, and its gear's scope decides its group's level |
 | `services` | the components of `ops/pins/fleet-pins.yaml` a machine of the type runs. After the phases, `join-node` phase 13 deploys each to the one machine (`deploy --group <group> --node <machine>`), and `doctor --target --live` reads each back. One with no component, group, pin or play is refused before any phase (GB-384); one the pins declare `absent` for the group is skipped. For a type `standup` builds in phase 14, phase 14 deploys each to the type's machines at the site after its plays (`deploy --group <group>`), and refuses one it cannot have before any phase. One whose rollout needs an acknowledgement (ADR 1211) takes the verb's `--ack <name>`; a run without it is refused before any phase (GB-421). Not for a type built in `obs-legs` |
 | `checks` | what `doctor --target --live` reads on each machine of the type and holds to its rule: `automatic-updates`, the machine installs security updates by itself (the `unattended-upgrades` package installed and its service enabled, the `apt-daily` and `apt-daily-upgrade` timers on, and `APT::Periodic` asking for both). A fact that cannot be read is UNKNOWN, never a pass. Without `--live` the row says it is not checked |
 | `source` | the repository its plays `from: source` are in: `repository` (a git URL with no credential in it), and either `commit` (40 hexadecimal characters) or `tag` with `signer` (the SSH public key that signs the tag). A run of `join-node` or `standup` fetches it before its first phase, below |
@@ -109,8 +109,8 @@ label or a skip reason names it, never `args` or `preflight`.
 
 A machine declares its family with the Ansible variable `platform_family`. It
 is read as Ansible resolves it, highest first: `host_vars/<node>`; the
-machine's inventory line, the type's own inventory before
-`mgmt-hosts-mesh.ini` before `mgmt-hosts.ini`; its group's `group_vars`, then
+machine's inventory line, `mgmt-hosts-mesh.ini` before the type's own
+inventory before `mgmt-hosts.ini`; its group's `group_vars`, then
 `group_vars/all`; its group's `[<group>:vars]`, then `[all:vars]`. In a vars
 directory the last file wins. A family its type does not accept is refused
 before any phase (GB-376), by `join-node` and by `standup`. A machine that
@@ -258,11 +258,24 @@ route, the bridge or the egress drop, offloads, the recorder's interface, what
 boot waits for, the watchdog and the encrypted root. A fact it could not read is
 unknown, which is not a pass.
 
+With `--live` it also reads, as root over Ansible, each machine that declares
+the `small-computer` family, and holds it to what its model delivers
+(the model's entry in its family's file, with its `end_state:`; one it cannot
+read is GB-410): the Ubuntu version and the board; the root on LUKS2 on
+the model's disk; the header's primitives (AES-XTS, PBKDF2 with SHA-2, no
+unfinished reencryption); every way the root unlocks at boot, each one the
+model delivers; FIPS mode (the OpenSSL FIPS provider active, `fips=1`, and the
+kernel's mode where the model delivers it; whether the provider holds the
+defaults is reported); SSH key-only,
+with FIPS-approved algorithms alone; and first boot finished. The collector is
+`ops/scripts/small-computer-endstate.py`. A machine whose root was read in
+either way has no UNKNOWN encryption row.
+
 ## Not built
 
 OS versions, acceptance rows, and `doctor --target`'s checks on the machine
-beyond a network tap's end state and a type's `checks:` are later changes
-(docs/design/goatbuilder-build-targets.md). The schema takes
+beyond a network tap's end state, a small computer's and a type's `checks:` are
+later changes (docs/design/goatbuilder-build-targets.md). The schema takes
 no field for OS versions or acceptance rows yet.
 
 `standup` reads which plays each obs leg runs from `obs.yaml`. It keeps its own

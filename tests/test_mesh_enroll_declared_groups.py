@@ -210,7 +210,8 @@ class DeclaredGroups(unittest.TestCase):
         out = self.dir / "up.json"
         play = [{
             "hosts": "localhost", "gather_facts": False, "become": False,
-            "vars": dict({"mesh_enrollment_url": "https://mesh.zagros.example.org"}, **extra),
+            # The play's own play-level variable: where the host enrols.
+            "vars": dict({"_me_url": "https://mesh.zagros.example.org"}, **extra),
             "tasks": [{"ansible.builtin.copy": {"dest": str(out), "content": "{{ (" + up.strip().removeprefix("{{").removesuffix("}}") + ") | to_json }}"}}],
         }]
         pb = self.dir / "up.yml"
