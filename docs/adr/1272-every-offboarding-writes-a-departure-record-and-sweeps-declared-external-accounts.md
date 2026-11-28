@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Proposed** (2026-11-27). Built: the departure record, the reason class, the confirmation and the result table in `ops/scripts/offboard.sh`; the external-account declaration, plug-in contract and `manual` rows (§3). Built, unmeasured against the live services: plug-ins `pagerduty` and `aws-iam`. Built in the id console: the Offboard button takes the reason and day, and `/departures` is the register (§6). Built: the access review, `/access-review` in the id console (§5). Built: the split executor (§6): the runner's cut at the click, and the finish step `ops/scripts/offboard.sh <handle> --finish`, which reads the departure from the console and records its outcome there. Designed, not built: `goat admin offboard`; plug-ins that propose a change to infrastructure code (§3); the transitions of §8 other than platform admin to developer, which is built, and the console's "Change role" action |
+| Status | **Proposed** (2026-11-27). Built: the departure record, the reason class, the confirmation and the result table in `ops/scripts/offboard.sh`; the external-account declaration, plug-in contract and `manual` rows (§3). Built, unmeasured against the live services: plug-ins `pagerduty` and `aws-iam`. Built in the id console: the Offboard button takes the reason and day, and `/departures` is the register (§6). Built: the access review, `/access-review` in the id console (§5). Built: the split executor (§6): the runner's cut at the click, and the finish step `ops/scripts/offboard.sh <handle> --finish`, which reads the departure from the console and records its outcome there. Designed, not built: `goat admin offboard`; plug-ins that propose a change to infrastructure code (§3); the move to another organisation (§8) and the console's "Change role" action |
 | Date | 2026-11-27 |
 | Deciders | operator |
 | Repo scope | goat core (`ops/scripts/offboard*.py`, `ops/offboard/`, `ops/errors/catalog.yaml`); each deployment's own checkout holds its records and declarations |
@@ -138,12 +138,12 @@ A **transition** is recorded beside departures, in the same file family, with `k
 
 | Case | Planes that change | Status |
 |---|---|---|
-| Organisation member to outside collaborator | source-code host: organisation and enterprise-team memberships removed; repository grants kept as an outside collaborator, or granted again per repository; the person's other access kept | designed, not built |
+| Organisation member to outside collaborator | source-code host: the member is converted to an outside collaborator, which keeps the repositories granted directly or through a team and removes the membership and teams; the person's other access kept | built: `offboard.sh --transition outside-collaborator` |
 | Platform admin to developer | the platform-admin demote (ADR 1182, the default of `platform-admin revoke`): host SSH keys, operator keys, admin groups and sponsorship removed; login, mesh and fabric access kept | built: `offboard.sh --transition developer`, read back and recorded with `kind: transition` |
 | Move to another organisation | identity affiliation and organisation (ADR 1112) changed; membership moved (ADR 1088); sponsorship re-checked under the new sponsor | designed, not built |
 | Contractor holding platform admin | an ordinary platform-admin grant; the record notes the affiliation | the grant is built; recording it as a transition is designed, not built |
 
-`ops/scripts/offboard.sh` takes `--transition <to>`; `developer` is built and the other cases are refused by name. The id console's "Change role" action beside Offboard is designed, not built.
+`ops/scripts/offboard.sh` takes `--transition <to>`; `developer` and `outside-collaborator` are built; `organisation` is refused by name. The id console's "Change role" action beside Offboard is designed, not built.
 
 ## Alternatives considered
 

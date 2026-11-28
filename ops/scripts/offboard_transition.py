@@ -14,9 +14,15 @@ goatnet is read back: nothing of the admin role may remain, and the login must
 still be active. The run writes a record with `kind: transition` beside the
 departures, in the same directory.
 
-The other transitions of ADR 1272 section 8 (organisation member to outside
-collaborator, a move to another organisation) are designed, not built, and are
-refused by name.
+`outside-collaborator`: an organisation member stays as a trusted outside
+contributor. In each organisation of goat_offboard_github_orgs the member is
+converted (PUT /orgs/{org}/outside_collaborators/{login}): GitHub removes the
+membership and every team and keeps the repositories granted directly or
+through a team. Read back: not a member, an outside collaborator. Goatnet
+access is untouched.
+
+A move to another organisation (ADR 1272 section 8) is designed, not built,
+and is refused by name.
 """
 from __future__ import annotations
 
@@ -31,11 +37,53 @@ import offboard_departure
 import offboard_driver
 import offboard_subject
 
-BUILT = {"developer": "platform admin to developer: the platform-admin demote"}
+BUILT = {"developer": "platform admin to developer: the platform-admin demote",
+         "outside-collaborator": "organisation member to outside collaborator in the source-code host"}
 DESIGNED = {
-    "outside-collaborator": "organisation member to outside collaborator",
     "organisation": "a move to another organisation",
 }
+
+
+def gh_logins(endpoint: str) -> set[str]:
+    proc = run(["gh", "api", "--paginate", endpoint, "--jq", ".[].login"])
+    if proc.returncode:
+        raise RuntimeError(f"cannot read {endpoint.split('?')[0]}")
+    return {line.strip().casefold() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def outside_collaborator(orgs: list[str], login: str) -> tuple[list[dict], bool]:
+    """Convert the person from organisation member to outside collaborator in
+    each declared organisation. GitHub keeps the repositories they were added
+    to directly or through a team, and removes the membership and every team
+    (PUT /orgs/{org}/outside_collaborators/{username}). Read back: not a
+    member, an outside collaborator."""
+    rows, ok, who = [], True, login.casefold()
+    for org in orgs:
+        try:
+            members = gh_logins(f"orgs/{org}/members?per_page=100")
+            outside = gh_logins(f"orgs/{org}/outside_collaborators?per_page=100")
+            if who in members:
+                proc = run(["gh", "api", "-X", "PUT", f"orgs/{org}/outside_collaborators/{login}"])
+                if proc.returncode:
+                    raise RuntimeError((proc.stderr.strip() or proc.stdout.strip() or "refused").splitlines()[-1]
+                                       + " (an enterprise team that grants the membership, or an enterprise "
+                                       "policy on outside collaborators, refuses the conversion)")
+                members = gh_logins(f"orgs/{org}/members?per_page=100")
+                outside = gh_logins(f"orgs/{org}/outside_collaborators?per_page=100")
+                if who in members or who not in outside:
+                    raise RuntimeError("read back: still a member, or not an outside collaborator")
+                rows.append({"where": org, "what": "github", "result": "converted", "verified": True})
+            elif who in outside:
+                rows.append({"where": org, "what": "github", "result": "already outside collaborator",
+                             "verified": True})
+            else:
+                rows.append({"where": org, "what": "github", "result": "not in this organisation",
+                             "verified": True})
+        except RuntimeError as exc:
+            ok = False
+            rows.append({"where": org, "what": "github", "result": "FAILED", "verified": False,
+                         "why": str(exc)})
+    return rows, ok
 
 
 def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -103,10 +151,21 @@ def main() -> int:
         print(f"offboard: REFUSE — {exc}", file=sys.stderr)
         return 1
     handle, email = subjects[0][1], subjects[0][2]
+    orgs = [o.strip() for o in (os.getenv("GOAT_OFFBOARD_GITHUB_ORGS", "").strip() or
+            offboard_driver.declared_value(repo, "goat_offboard_github_orgs") or "").split(",") if o.strip()]
+    if to == "outside-collaborator" and not (login and orgs):
+        print("offboard: REFUSE — outside-collaborator needs the person's GitHub login (identity.github "
+              "or --github-user) and goat_offboard_github_orgs", file=sys.stderr)
+        return 1
     print(f"\n==> transition {handle} to {to}: {BUILT[to]}")
-    print("    removed on each goatnet: host SSH keys, operator keys, sponsorship, the admin "
-          "login group, the NetBird dashboard role; the password manager's Platform group once")
-    print("    kept: the login, the mesh devices, the fabric access")
+    if to == "developer":
+        print("    removed on each goatnet: host SSH keys, operator keys, sponsorship, the admin "
+              "login group, the NetBird dashboard role; the password manager's Platform group once")
+        print("    kept: the login, the mesh devices, the fabric access")
+    else:
+        print(f"    GitHub {login} in {', '.join(orgs)}: organisation membership and teams removed; "
+              "repositories granted directly or through a team kept, as an outside collaborator")
+        print("    kept: every goatnet access")
     print(f"    goatnets: {' '.join(args.goatnets)}")
     if not args.apply:
         print("    PLAN ONLY: re-run with --apply --confirmed-by <handle>")
@@ -119,7 +178,9 @@ def main() -> int:
             print("offboard: REFUSE — the handle typed did not match; nothing changed", file=sys.stderr)
             return 1
     rows, ok = [], True
-    for index, (goatnet, _, _, _) in enumerate(subjects):
+    if to == "outside-collaborator":
+        rows, ok = outside_collaborator(orgs, login)
+    for index, (goatnet, _, _, _) in enumerate(subjects if to == "developer" else []):
         argv = ["goat", "--context", f"{goatnet}-op", "admin", "platform-admin", "revoke", email,
                 "--env", goatnet, "--apply", "--json"]
         if login:
@@ -153,7 +214,7 @@ def main() -> int:
     path = directory / f"{handle}-{effective}-transition.yml"
     value = offboard_departure.read(path) if path.exists() else {
         "schema": offboard_departure.SCHEMA, "kind": "transition", "handle": handle,
-        "to": {"role": to}, "effective": effective, "confirmed_by": args.confirmed_by,
+        "to": {"role": to} if to == "developer" else {"github": to}, "effective": effective, "confirmed_by": args.confirmed_by,
         "recorded_by": args.operator, "recorded_at": offboard_departure.utcnow(),
         "goatnets": [], "runs": [], "by_hand": []}
     value["goatnets"] = sorted(set(value.get("goatnets") or []) | set(args.goatnets))
