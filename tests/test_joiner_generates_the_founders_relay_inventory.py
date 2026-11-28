@@ -7,7 +7,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 STEP = "[joiner] generate the founder's ("
-WIRE = "relay-ingress-add-site.yml"
+WIRE = "[joiner] wire "
 
 
 class BothDrivers(unittest.TestCase):
