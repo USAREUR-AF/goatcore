@@ -69,6 +69,7 @@ if "service-user bootstrap-user" in remote:
     if not remote.startswith(want):
         print("one-shot not as declared: " + remote, file=sys.stderr); sys.exit(98)
     st["compose_calls"] = st.get("compose_calls", 0) + 1
+    st["bootstrap_user"] = remote
     if st.get("rows", 0) >= 2:
         print(json.dumps({"state": "rotating", "user_id": "u1", "name": "n", "token_ids": ["a", "b"]}))
         print("a rotation was not finished; ... bootstrap-token-revoke --name n --token-id a", file=sys.stderr)
@@ -89,7 +90,11 @@ if "service-user bootstrap-token-install" in remote:
     if got != st.get("pending"):
         print("the value on stdin is not the pending token", file=sys.stderr); sys.exit(1)
     st["rows"] = 1; st["installed"] = got; st["pending"] = ""
-    print(json.dumps({"state": "installed", "user_id": "u1", "name": "n"})); save(); sys.exit(0)
+    print(json.dumps({"state": "installed", "user_id": "u1", "name": "n"}))
+    if st.get("keep_files"):
+        # Switched on, and the pending files could not be removed.
+        print("remove /run/goat-bootstrap/n.token: permission denied", file=sys.stderr); save(); sys.exit(1)
+    save(); sys.exit(0)
 print("unexpected remote command: " + remote, file=sys.stderr); sys.exit(97)
 '''
 
@@ -178,6 +183,22 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.stored(), token, "the store holds what was switched on")
         self.assertIn("read back, switched on, and checked", out)
         self.assert_no_token(token, out, err)
+
+    def test_the_token_is_minted_for_30_days(self):
+        rc, out, err = self.run_driver()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(self.host_state()["bootstrap_user"].endswith(" --expires-in-days 30"),
+                        self.host_state()["bootstrap_user"])
+
+    def test_pending_files_left_on_the_host_fail_the_run(self):
+        self.host_state({"keep_files": True})
+        rc, out, err = self.run_driver()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("the pending token files were not removed on ops@192.0.2.10", err)
+        self.assertIn("Remove /run/goat-bootstrap/", err)
+        self.assertEqual(self.stored(), self.host_state()["installed"], "stored and switched on before the check")
+        self.assertNotIn("minted ", out)
+        self.assert_no_token(self.host_state()["installed"], out, err)
 
     def test_a_stored_token_that_works_means_nothing_is_done(self):
         self.envfile.write_text(f"{ENV}=nbp_{'w' * 36}\n")
