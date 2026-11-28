@@ -341,13 +341,14 @@ def parse_ts(value):
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def verify_owner(nb, token, expected_user, users):
+def verify_owner(nb, token, expected_user, users, warn_days=EXPIRY_WARN_DAYS):
     """Prove which service user a token belongs to without seeing token ids.
 
     NetBird never returns a PAT's value or maps a value to its id, but it does
     stamp `last_used` on the token record when a request authenticates. So:
     authenticate one request with the token, then look for the expected user's
-    token whose last_used moved past that moment. Returns (ok, detail)."""
+    token whose last_used moved past that moment. A token with under warn_days
+    left is not ok: rotate it. Returns (ok, detail)."""
     before = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
     status, _ = nb.call("GET", "/api/groups", token=token)
     if status != 200:
@@ -365,8 +366,8 @@ def verify_owner(nb, token, expected_user, users):
                 note = f"belongs to {expected_user}"
                 if days is not None:
                     note += f", expires in {days} d"
-                    if days < EXPIRY_WARN_DAYS:
-                        return False, note + f" (under {EXPIRY_WARN_DAYS} d: rotate it)"
+                    if days < warn_days:
+                        return False, note + f" (under {warn_days} d: rotate it)"
                 return True, note
     return False, f"authenticates, but not as {expected_user} (another identity's token?)"
 

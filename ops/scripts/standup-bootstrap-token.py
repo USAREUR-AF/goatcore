@@ -59,6 +59,9 @@ BOOT_DIR = "/run/goat-bootstrap"
 # (service-user bootstrap-user --expires-in-days, 30 to 365). Renewal is the
 # rotation (ADR 1274).
 TOKEN_DAYS = 30
+# A working bootstrap token is reported as due for renewal only this close to
+# its end, so a fresh 30-day token is not.
+RENEW_SOON_DAYS = 7
 SERVICE = "management-a"
 STORE_COPY = ("env-file", "sops", "git-crypt", "1password")
 TOKEN_SHAPE = re.compile(r"nbp_[A-Za-z0-9]{36}")
@@ -398,14 +401,14 @@ def mint(ids, site, group, host_target, manual="the runbook's Phase 11 (docs/ope
 
 def authenticates(ids, fqdn, site, value, user):
     """(ok, detail): value authenticates through the API as the service user.
-    A token that works with under 30 days left counts as working; the detail
-    says so. An API that cannot be reached stops the run."""
+    A token that works with under RENEW_SOON_DAYS left counts as working; the
+    detail says to renew it. An API that cannot be reached stops the run."""
     nb = ids.NetBird(f"https://{fqdn}", value, site=site)
     status, _ = nb.call("GET", "/api/users?service_user=true")
     if status in (401, 403, 404):
         return False, f"HTTP {status}"
     users = nb.users()
-    ok, detail = ids.verify_owner(nb, value, user, users)
+    ok, detail = ids.verify_owner(nb, value, user, users, warn_days=RENEW_SOON_DAYS)
     if not ok and "rotate it" in detail and detail.startswith("belongs to "):
         return True, detail
     return ok, detail

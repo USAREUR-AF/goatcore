@@ -484,3 +484,58 @@ class OldImage(unittest.TestCase):
             want = (row.replace("$GROUP", "zagros_hosts").replace("${SITE_UPPER}", "ZAGROS").replace("${SITE}", "zagros")
                     .replace("$SITE", "zagros"))
             self.assertEqual(drv.manual_steps(a), want, profile)
+
+
+class RenewSoon(unittest.TestCase):
+    """The bootstrap token is minted for 30 days: it is reported as due for
+    renewal only with under RENEW_SOON_DAYS (7) left, never when fresh."""
+
+    def owner(self, days_left, warn_days):
+        import datetime as dt
+        ids = drv.load_identities()
+        now = dt.datetime.now(dt.timezone.utc)
+
+        class NB:
+            def call(self, method, path, body=None, token=None):
+                return 200, []
+
+            def tokens(self, _uid):
+                return [{"last_used": (now + dt.timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
+                         "expiration_date": (now + dt.timedelta(days=days_left, hours=1)).isoformat().replace("+00:00", "Z")}]
+
+        with mock.patch.object(ids.time, "sleep"):
+            return ids.verify_owner(NB(), "t", USER, {USER: {"id": "u1"}}, warn_days=warn_days)
+
+    def test_the_threshold_is_held_at_its_boundary(self):
+        self.assertEqual(self.owner(7, 7), (True, f"belongs to {USER}, expires in 7 d"))
+        ok, detail = self.owner(6, 7)
+        self.assertFalse(ok)
+        self.assertIn("(under 7 d: rotate it)", detail)
+        # The default stays the identities' own threshold.
+        ok, _ = self.owner(29, drv.load_identities().EXPIRY_WARN_DAYS)
+        self.assertFalse(ok)
+
+    def test_the_driver_asks_with_7_days_and_a_fresh_token_has_no_note(self):
+        self.assertEqual(drv.RENEW_SOON_DAYS, 7)
+        ids = drv.load_identities()
+        seen = {}
+
+        def owner(_nb, _value, _user, _users, warn_days=None):
+            seen["warn_days"] = warn_days
+            return True, f"belongs to {USER}, expires in 29 d"
+
+        class NB:
+            def __init__(self, *a, **k):
+                pass
+
+            def call(self, *a, **k):
+                return 200, []
+
+            def users(self):
+                return {USER: {"id": "u1"}}
+
+        with mock.patch.object(ids, "verify_owner", side_effect=owner), mock.patch.object(ids, "NetBird", NB):
+            ok, detail = drv.authenticates(ids, "netbird.zagros.example.org", "zagros", "t", USER)
+        self.assertEqual(seen["warn_days"], 7)
+        self.assertTrue(ok)
+        self.assertNotIn("rotate", detail)
