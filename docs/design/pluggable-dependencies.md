@@ -110,6 +110,18 @@ goatbuilder doctor --env <goatnet>              # secrets:env-file ok; every com
 | 20 | candidate nomination | `.github/workflows/rc-validate.yml:6` | a repository admin on GitHub | the same rule on another forge | load-bearing for `release` on GitHub; forge adapter as row 19 |
 | 21 | NetBird API token | `ZAGROS_DEV_NB_API_TOKEN` | a service user minted on the goatnet | none: minted by the goatnet's own NetBird during standup, not by a SaaS | load-bearing (internal) | n/a |
 
+### The certificate authority directory for public certificates (row 15)
+
+Status: Proposed.
+
+A goatnet declares which Let's Encrypt directory signs its public certificate with `traefik_acme_directory` in its group's `vars.yml`. There are two values: `production`, the default when the setting is absent, and `staging`. `traefik-acme.yml` refuses any other value before it renders anything, and a directory URL is not accepted.
+
+Each directory has its own certificate store on the management host: `acme.json` for production and `acme-staging.json` for staging, both under `/opt/mgmt-host/letsencrypt/`. A goatnet that changes the setting in either direction leaves the other store as it was.
+
+Staging is for a goatnet that is rebuilt often: a bench, a rehearsal, a tutorial. The production authority issues a limited number of certificates for one exact name each week and every stand-up uses one; the staging authority's limits are far higher. Browsers, and clients that verify the public name, do not trust a staging certificate, so staging is never for a goatnet that people rely on.
+
+The choice is visible in three places. The play prints a `STAGING CERTIFICATE` line when it starts and as its last line. The acceptance value set carries `public_certificate_authority` (`production` or `staging`) and `staging_certificate`; the row `enrollment-entrypoint-cert-identity` expects the issuer of the declared directory, so on a staging goatnet its line names `(STAGING) Let's Encrypt`, and the row `relay-cert-system-trust`, which asserts public trust of that certificate, reads N/A with `staging_certificate=true`. The stand-up plan's phase 7 label is the same for both values.
+
 ## Status and next
 
 | Piece | Status |

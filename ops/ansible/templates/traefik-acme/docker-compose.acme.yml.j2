@@ -78,7 +78,14 @@ services:
       - --api.insecure=false
       # ----- ACME additions (Let's Encrypt via Cloudflare DNS-01) -----
       - --certificatesresolvers.le.acme.email={{ acme_email }}
-      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      # The authority's directory and the store that belongs to it, from the
+      # goatnet's traefik_acme_directory (production unless it says staging;
+      # the playbook refuses any other value). The directory is always written
+      # here, never left to Traefik's built-in default, so the rendered file
+      # says which authority this host asks. One store file per authority: a
+      # staging certificate and a production certificate never share a file.
+      - --certificatesresolvers.le.acme.caserver={{ acme_ca_server }}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/{{ acme_store_file }}
       - --certificatesresolvers.le.acme.dnschallenge=true
       - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
       # The resolvers the DNS-01 challenge asks for the zone's SOA record and
@@ -105,6 +112,6 @@ services:
       # AND propagates env-name-only entries into the container.
       - CLOUDFLARE_DNS_API_TOKEN=${CLOUDFLARE_DNS_API_TOKEN:?CLOUDFLARE_DNS_API_TOKEN must be set in /opt/mgmt-host/.env}
     volumes:
-      # Persist acme.json on the host so cert state survives container
+      # Persist the certificate store on the host so cert state survives container
       # recreates. Mode 0700 root:root enforced by the playbook.
       - {{ le_dir }}:/letsencrypt

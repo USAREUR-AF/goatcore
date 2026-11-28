@@ -39,7 +39,10 @@ icam_mtls_proxy_bind_ip: 127.0.0.1         # a real goatnet binds its mgmt host'
 #                 so nginx still sees the card. No second ACME client, no DNS-01 token on
 #                 the proxy, no port in the issuer URL.
 icam_mtls_proxy_tls: self-signed
-icam_mtls_proxy_acme_json: /opt/mgmt-host/letsencrypt/acme.json
+# The store follows the goatnet's traefik_acme_directory (traefik-acme.yml keeps
+# one store file per certificate authority directory), so the proxy never serves
+# a certificate from the store Traefik is not using.
+icam_mtls_proxy_acme_json: "/opt/mgmt-host/letsencrypt/{{ 'acme-staging.json' if (traefik_acme_directory | default('production')) == 'staging' else 'acme.json' }}"
 icam_mtls_proxy_acme_resolver: le
 icam_mtls_proxy_traefik_dynamic_dir: /etc/traefik/dynamic
 icam_mtls_proxy_traefik_entrypoint: websecure

@@ -18,7 +18,8 @@
 #      maintenance touchpoint.
 #   2. Ensures `/opt/mgmt-host/letsencrypt/` exists on the host (mode
 #      0700 root:root) — this is where Traefik persists `acme.json`
-#      across restarts.
+#      across restarts (`acme-staging.json` when the goatnet declares
+#      `traefik_acme_directory: staging`; see the play vars).
 #   3. Renders `/etc/traefik/dynamic/mgmt.yml` — the file-provider
 #      router for `netbird.<zone>` (the public DNS name
 #      that the relays answer via DNS round-robin + rathole-
@@ -109,6 +110,41 @@
     # reaches the host only through compose env interpolation, never as
     # plaintext substituted into a rendered file.
     cf_api_token: "{{ cloudflare_api_token | default('', true) }}"
+    # The certificate authority directory, declared per goatnet in the target
+    # group's vars as `traefik_acme_directory`: `production` (the default) or
+    # `staging`. Two named values and no free URL, so a goatnet cannot be
+    # pointed at an authority nobody reviewed.
+    #
+    # Each directory has its own store file. The two authorities keep separate
+    # accounts and separate certificates, and Traefik serves whatever its store
+    # holds, so one shared file would let a staging certificate be served by a
+    # production goatnet (and the reverse) after a switch. With two files a
+    # switch in either direction leaves the other store untouched.
+    #
+    # Staging is for a goatnet that is rebuilt often (a bench, a rehearsal, a
+    # tutorial): the production authority issues a limited number of
+    # certificates per exact name per week, and every stand-up spends one.
+    # A staging certificate is not trusted by browsers or by any client that
+    # verifies the public name, so it is never for a goatnet people rely on.
+    #
+    # These are play vars under names no group declares; the group's
+    # `traefik_acme_directory` is read, never shadowed.
+    acme_directories:
+      production:
+        ca_server: https://acme-v02.api.letsencrypt.org/directory
+        store_file: acme.json
+      staging:
+        ca_server: https://acme-staging-v02.api.letsencrypt.org/directory
+        store_file: acme-staging.json
+    acme_directory_name: "{{ traefik_acme_directory | default('production') }}"
+    acme_ca_server: "{{ acme_directories[acme_directory_name].ca_server }}"
+    acme_store_file: "{{ acme_directories[acme_directory_name].store_file }}"
+    acme_staging_notice: >-
+      STAGING CERTIFICATE: {{ inventory_hostname }} takes its public certificate
+      from the Let's Encrypt staging authority (traefik_acme_directory: staging).
+      Browsers, and clients that verify the public name, do not trust it.
+      Stored in {{ le_dir }}/{{ acme_store_file }}; the production store
+      {{ le_dir }}/{{ acme_directories.production.store_file }} is not touched.
     # The certificate this host's Traefik serves for SNI {{ item }}: exit 0
     # when it is not Traefik's default and covers the name; else the reason.
     _served_cert_check: |
@@ -122,6 +158,25 @@
       echo "{{ item }}: $iss"
 
   pre_tasks:
+    # First, before anything is rendered: an unknown directory name must stop
+    # the play, not fall through to an authority chosen by a typo.
+    - name: Pre-flight | traefik_acme_directory is production or staging
+      ansible.builtin.assert:
+        that:
+          - acme_directory_name is string
+          - acme_directory_name in ['production', 'staging']
+        fail_msg: >-
+          traefik_acme_directory={{ traefik_acme_directory | default('UNDEFINED') }}
+          is not a certificate authority directory this play knows. Set it in the
+          target group's vars.yml to one of the two legal values: production
+          (the default when unset) or staging. A directory URL is not accepted.
+        quiet: true
+
+    - name: Pre-flight | say so when the certificate will come from the staging authority
+      ansible.builtin.debug:
+        msg: "{{ acme_staging_notice }}"
+      when: acme_directory_name == 'staging'
+
     # #390: ACME routes the public_mgmt_fqdn hostname family, while Ory
     # issuers and redirects use site_dns_zone. LAN plays never enter this
     # overlay; Ory-less targets can legitimately use distinct names.
@@ -300,7 +355,7 @@
     # =====================================================================
     # 1. Host filesystem layout — acme.json persistence dir
     # =====================================================================
-    - name: Ensure {{ le_dir }} exists (acme.json persistence)
+    - name: Ensure {{ le_dir }} exists (certificate store persistence)
       ansible.builtin.file:
         path: "{{ le_dir }}"
         state: directory
@@ -501,13 +556,13 @@
     #
     # Idempotent: re-runs are no-ops once the cert is clean.
     # =====================================================================
-    - name: Evict stale public-anchor cert from acme.json
+    - name: Evict stale public-anchor cert from the certificate store
       ansible.builtin.shell:
         cmd: |
-          test -s {{ le_dir }}/acme.json || { echo "no-acme-json"; exit 0; }
+          test -s {{ le_dir }}/{{ acme_store_file }} || { echo "no-acme-json"; exit 0; }
           python3 - <<'PY'
           import json, os, tempfile
-          p = "{{ le_dir }}/acme.json"
+          p = "{{ le_dir }}/{{ acme_store_file }}"
           with open(p) as f:
               d = json.load(f)
           le = d.get("le") or {}
@@ -560,7 +615,7 @@
     #    as soon as the ACME order completes. DNS-01 propagation through
     #    Cloudflare is usually 30-90s.
     # =====================================================================
-    - name: Wait for acme.json to have a cert for the public mgmt FQDN
+    - name: Wait for the certificate store to have a cert for the public mgmt FQDN
       # `args.executable: /bin/bash` is REQUIRED — Ansible's `shell` module
       # defaults to /bin/sh which on Ubuntu is `dash`, and dash rejects
       # `set -o pipefail`. The earlier (failed) iteration of this task
@@ -571,10 +626,10 @@
       # Traefik to mint.
       ansible.builtin.shell:
         cmd: |
-          test -s {{ le_dir }}/acme.json || exit 1
+          test -s {{ le_dir }}/{{ acme_store_file }} || exit 1
           python3 - <<'PY'
           import json, sys
-          d = json.load(open("{{ le_dir }}/acme.json"))
+          d = json.load(open("{{ le_dir }}/{{ acme_store_file }}"))
           certs = (d.get("le") or {}).get("Certificates") or []
           for c in certs:
               if (c.get("domain") or {}).get("main") == "{{ public_mgmt_fqdn }}" \
@@ -727,3 +782,11 @@
           the Traefik logs above — common causes are CF token scope
           (must include `Zone:DNS:Edit` for the goatnet's zone) or
           DNS propagation slower than the 5min wait budget.
+
+    # Last line of the play, so the run ends on it: a staging certificate
+    # passes every check above (it is this host's own certificate and covers
+    # the name) and nothing else in the output tells the two authorities apart.
+    - name: Summary | the certificate is from the staging authority
+      ansible.builtin.debug:
+        msg: "{{ acme_staging_notice }}"
+      when: acme_directory_name == 'staging'
