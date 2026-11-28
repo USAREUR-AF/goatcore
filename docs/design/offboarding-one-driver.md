@@ -126,6 +126,17 @@ The plug-in contract (verbs, JSON in and out, rules) is `ops/offboard/README.md`
 Not built: a password-manager member account, a rescue network. Declare
 those `manual`. GitHub enterprise teams are part of the GitHub plane (below).
 
+**Accounts whose users are managed as code (designed, not built).** Where a
+deployment declares an account's people in infrastructure code, for example a
+Terraform map of cloud users with a tier that holds no access, the plug-in's
+`remove` opens a pull request on that repository that moves the person to the
+no-access tier, and answers `pending` with the pull request's address. The
+driver writes `pending` as an open by-hand row, "merge and apply"; the record
+stays open until the code is applied and a later `check` reads the person as
+not holding access. The plug-in never changes the live account behind the
+code. An account not yet managed as code is declared `manual` until it is
+(ADR 1272 §3).
+
 ## In the id console
 
 One click on a person starts the offboarding; `/departures` shows where every
@@ -145,12 +156,50 @@ recorded reason. `GET /departures` (admins) lists every person whose cut was
 queued, is running, finished or failed: handle, reason, day, state, who asked,
 and a link to `/offboard-verify`. It shows no login email.
 
-**Designed, not built.** The runner executing the full driver (every plane of
-this document and every declared account) and writing one row per plane back;
-the console queuing the same departure on every declared goatnet; by-hand rows
-closed in the console. Until then the console's cut reaches the NetBird
-devices and setup keys, the fabric slot, the Ory login and the operator keys;
-run `ops/scripts/offboard.sh` for the other planes.
+**The split executor (ADR 1272 §6, built).** A departure has two steps, and
+`/departures` shows both.
+
+| Step | Who runs it | What it removes | Credentials |
+|---|---|---|---|
+| The cut | the goatnet's runner, at the click | NetBird devices, setup keys and user, the fabric slot, the Ory login and sessions, operator keys (`goat admin onboard --revoke --native`) | that goatnet's own, already on its runner |
+| The finish | an admin, once, on their own computer: `ops/scripts/offboard.sh <handle> --finish` | every plane of this document on every goatnet that holds the person's manifest (re-reading what the cut removed), host SSH keys, both directories, the password manager, the secrets store, GitHub, and every declared account | the admin's own logins; no server holds them |
+
+`--finish` implies `--apply`. It reads the departure (reason, text, day, who
+asked) from each goatnet's console through the machine API
+(`GET /api/onboard/departures?handle=`), using the operator profile of context
+`<goatnet>-op` (`onboard_endpoint` in `profile.toml`, the key in
+`portal.token`), so the admin types nothing the console already holds. A value
+on the command line wins. With no departure on any console and no `--reason`
+it refuses: it completes a departure, it does not start one. After the run it
+records the outcome (`success`, `failed` or `incomplete`) and one line of
+summary on each console that holds the departure
+(`POST /api/onboard/proposals/{id}/offboard-finish`). A departure is closed on
+the register only when the cut landed and the finish reported `success`.
+
+Host SSH keys are removed in the finish, not by the runner: removing them
+takes an Ansible play over ssh to every host, and a server holding a key that
+can edit every host's `authorized_keys` is the standing broad credential the
+split executor exists to avoid. The click cuts the goatnet it was made on;
+the finish covers the other goatnets, because one goatnet's console queuing
+work on another's would need a credential that crosses goatnets.
+
+## A change of role or organisation (designed, not built)
+
+Not every move is a departure. A person may stay as an outside contributor, step
+down from platform admin to developer, or move to another organisation; a
+contractor may hold platform admin. ADR 1272 §8 records these as a
+**transition**: a record with `kind: transition` and the role and organisation
+the person moves to. Every plane is read; access the new role does not grant is
+removed with this driver's machinery; the new role is granted the normal way
+(onboarding grants, `goat admin platform-admin`, the membership transfer) under
+the new sponsor's ceiling. Affiliation never grants or denies a role on its own.
+
+| Case | What changes |
+|---|---|
+| organisation member to outside collaborator | organisation and enterprise-team memberships removed in the source-code host; repository grants kept or granted again as an outside collaborator |
+| platform admin to developer | the demote of `goat admin platform-admin revoke` (no `--full`): host keys, operator keys, admin groups and sponsorship removed; login, mesh and fabric kept |
+| move to another organisation | affiliation and organisation changed; membership moved; sponsorship re-checked |
+| contractor holding platform admin | an ordinary platform-admin grant, the affiliation noted in the record |
 
 ## Access review
 
