@@ -1520,7 +1520,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         match resumed_tokens(repo, &s, &rs) {
             Ok(got) => rs.minted = got,
             Err(missing) => {
-                checks.push(Check { name: "failed".into(), ok: false, detail: missing });
+                checks.push(Check { name: "failed".into(), ok: false, detail: missing, fix: Some("resume from phase 12, which mints what is missing: --from 12".into()) });
                 exit = EXIT_REFUSED;
             }
         }
