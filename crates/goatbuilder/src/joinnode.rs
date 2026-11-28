@@ -642,10 +642,12 @@ impl Converge<'_> {
     }
 }
 
-/// The node-class tiers a type may declare in `mesh_groups:`: groups whose
-/// reach their own ADR bounds. Never INFRA, PLATFORM-ADMIN or any other
-/// substrate or person tier.
-const DECLARABLE_GROUPS: &[&str] = &["BREAKGLASS"];
+/// The groups a type may declare in `mesh_groups:`, each with the one type it
+/// is for: a node-class tier whose reach its own ADR bounds, for the class that
+/// ADR names. BREAKGLASS is the breakglass type's alone (ADR 1114), not any
+/// other type's, an overlay's included. Never INFRA, PLATFORM-ADMIN or any
+/// other substrate or person tier.
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass")];
 
 /// Why a type's declared group cannot be minted at `site`: not a node-class
 /// tier a type may declare, not in the site's taxonomy (so the ACL step never
@@ -653,9 +655,10 @@ const DECLARABLE_GROUPS: &[&str] = &["BREAKGLASS"];
 /// of the site's rule intents (ADR 1114 §2: no platform admin could reach a
 /// node in it). It reads the declaration, not the ACL the management API
 /// holds now. None when it can.
-fn declared_group_problem(repo: &Path, site: &str, suffix: &str) -> Option<String> {
-    if !DECLARABLE_GROUPS.contains(&suffix) {
-        return Some(format!("{suffix} is not a group a type may declare (only {})", DECLARABLE_GROUPS.join(", ")));
+fn declared_group_problem(repo: &Path, site: &str, class: &str, suffix: &str) -> Option<String> {
+    if !DECLARABLE_GROUPS.iter().any(|(g, t)| *g == suffix && *t == class) {
+        let may = DECLARABLE_GROUPS.iter().map(|(g, t)| format!("{g} for {t} only")).collect::<Vec<_>>().join(", ");
+        return Some(format!("{suffix} is not a group a {class} type may declare (only {may})"));
     }
     let read = |f: &str, key: &str| -> Option<serde_yaml::Value> {
         let t = std::fs::read_to_string(repo.join("ops/ansible").join(f)).ok()?;
@@ -684,7 +687,7 @@ fn declared_groups_problems(repo: &Path, site: &str, class: &str, groups_from_fo
     if groups_from_founder && !declared.is_empty() {
         return vec![format!("a --class {class} node takes the groups of the founder's own peer, so its type declares none")];
     }
-    declared.iter().filter_map(|g| declared_group_problem(repo, site, g)).collect()
+    declared.iter().filter_map(|g| declared_group_problem(repo, site, class, g)).collect()
 }
 
 /// The tier every declarable group must be reachable from: platform admins
@@ -1618,9 +1621,16 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&types).unwrap();
-        // Never a substrate or person tier, whatever a type file says.
-        assert!(declared_group_problem(t.path(), "zagros", "INFRA").unwrap().contains("not a group a type may declare"));
-        assert!(declared_group_problem(t.path(), "zagros", "PLATFORM-ADMIN").is_some());
+        // Never a substrate or person tier, whatever a type file says, and
+        // BREAKGLASS for the breakglass type alone: not another type's, an
+        // overlay's included.
+        assert!(declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap().contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only)"));
+        assert!(declared_group_problem(t.path(), "zagros", "breakglass", "PLATFORM-ADMIN").is_some());
+        for other in ["obs", "network-jump", "acme"] {
+            let not = declared_group_problem(t.path(), "zagros", other, "BREAKGLASS").unwrap();
+            assert!(not.contains(&format!("BREAKGLASS is not a group a {other} type may declare")), "{not}");
+        }
+        assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
         for class in ["obs", "network-jump"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
