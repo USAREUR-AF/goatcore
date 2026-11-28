@@ -599,7 +599,7 @@ def main():
             try:
                 user = users.get(r["user"])
                 if r["env"] in values and user is not None and nb.tokens(user["id"]):
-                    raise RuntimeError(f"{r['env']} is stored but does not authenticate, and service user "
+                    raise RuntimeError(f"GB-445: {r['env']} is stored but does not authenticate, and service user "
                                        f"{r['user']} holds a token on this control plane: the stored value may "
                                        f"be a wrong copy of a live token, so nothing is replaced. Put the right "
                                        f"value in the store, or delete the user's token in the dashboard and "
