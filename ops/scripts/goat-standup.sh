@@ -569,7 +569,7 @@ dag_flush() {
       if [ "${Q_W[$i]}" = "$w" ]; then
         local log="$STATE_DIR/standup-$SITE-12-${Q_ID[$i]}.log" rcf="$STATE_DIR/standup-$SITE-12-${Q_ID[$i]}.rc"
         rm -f "$rcf"
-        ( t0=$(date +%s); "$REPO/ops/scripts/standup-phase-run" "${Q_CMD[$i]}"; rc=$?; echo "$rc $(( $(date +%s) - t0 ))" > "$rcf" ) >"$log" 2>&1 &
+        ( t0=$(date +%s); "$REPO/ops/scripts/standup-phase-run" "${Q_CMD[$i]}"; rc=$?; echo "$rc $(( $(date +%s) - t0 ))" > "$rcf" ) </dev/null >"$log" 2>&1 &
         Q_PID[$i]=$!
       fi
       i=$((i+1))
@@ -646,7 +646,7 @@ leg_start() {  # leg_start <leg> <label> <command...>  — background, logged
   local log="$STATE_DIR/standup-$SITE-obs-$leg.log"
   printf '\n=== Observability leg "%s" [A ∥] %s ===\n    %s\n    (log: %s)\n' "$leg" "$label" "$*" "$log"
   [ "$PLAN" = 1 ] && return 0
-  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) >"$log" 2>&1 &
+  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$log" 2>&1 &
   eval "LEG_PID_$leg=$!"
 }
 leg_join() {   # leg_join <leg> <join-phase>  — wait, print the tail, fail like a phase
@@ -679,7 +679,7 @@ pull_start() {  # pull_start <label> <command...>  — background, logged
   [ "$FROM" -le 5 ] && [ "$TO" -ge 5 ] || return 0
   printf '\n=== Image pull [A ∥] %s ===\n    %s\n    (log: %s)\n' "$label" "$*" "$PULL_LOG"
   [ "$PLAN" = 1 ] && { PULL_PID=planned; return 0; }
-  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) >"$PULL_LOG" 2>&1 &
+  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$PULL_LOG" 2>&1 &
   PULL_PID=$!
 }
 pull_join() {   # pull_join <join-phase>  — wait, print the tail, fail like a phase
@@ -1280,8 +1280,23 @@ step 12 T "mint the NetBird service identities this goatnet needs (creates only 
 # mint is queued, and the same call follows the waves' flush.
 carry_minted_tokens() {
   [ "$PLAN" = 1 ] && return 0
-  { [ 12 -ge "$FROM" ] && [ 12 -le "$TO" ]; } || return 0
+  [ "$TO" -ge 12 ] || return 0
   local rec
+  if [ "$FROM" -gt 12 ]; then
+    # A run that starts past the mint runs no step that makes the tokens, and
+    # the acceptance reads them: every required one, or stop here, named (GB-394).
+    [ "$TO" -ge 13 ] || return 0
+    # The tool ends a complete answer with one marker record; without it the
+    # answer is a refusal, already printed. Values pass over the pipe only.
+    local complete=0
+    while IFS= read -r -d '' rec; do
+      if [ "$rec" = "GOAT_EMIT_COMPLETE=1" ]; then complete=1; continue; fi
+      # shellcheck disable=SC2163  # rec is one NAME=value record: this exports NAME with its value.
+      case "$rec" in [A-Z]*=?*) export "$rec" ;; esac
+    done < <(python3 "$REPO/ops/scripts/netbird-service-identities.py" "$SITE" --group "$GROUP" --emit-env --require-all </dev/null || true)
+    [ "$complete" = 1 ] || exit 1
+    return 0
+  fi
   while IFS= read -r -d '' rec; do
     # shellcheck disable=SC2163  # rec is one NAME=value record: this exports NAME with its value.
     case "$rec" in [A-Z]*=?*) export "$rec" ;; esac

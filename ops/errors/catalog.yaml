@@ -751,15 +751,34 @@ entries:
   - code: GB-430
     tool: goatbuilder
     title: this machine class declares no NetBird groups of its own, so join-node does not enrol it
-    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), and no record puts an observability host there. Until the class declares the groups its node joins, the run is refused at phase 1, before the node changes, and phase 10 refuses on its own. Nothing was changed."
+    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), and no record puts an observability host there. Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
     causes:
       - "join-node --class <class> for a class other than core or phone, over a range that includes phase 10"
     fixes:
       - "join-node --class <class> --to 9   (the phases before enrolment)"
+      - "declare mesh_groups: in the type file (ops/goatbuilder/targets/README.md), with groups the site's taxonomy holds"
       - "enrol the node by hand with the groups its class should hold, then resume with --from 11"
     read: docs/design/goatbuilder.md
     matches:
       - "GB-430: join-node enrols a --class"
+    exit: 1
+
+  - code: GB-431
+    tool: goatbuilder
+    title: the NetBird group a machine's type declares cannot be minted at this site
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (a node-class tier, declared only by the type its ADR names: BREAKGLASS by breakglass alone, ADR 1114), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    causes:
+      - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
+      - "a site whose taxonomy declares the group but whose rules never name it"
+      - "a rule that names the group only as a source, a drop rule, a rule whose ports leave out 22, a bidirectional rule, or a qualified name such as HOST:BREAKGLASS"
+      - "a core or phone type file that declares mesh_groups:"
+      - "a type file (an overlay's too) that declares a substrate or person tier such as INFRA, or BREAKGLASS in any type but breakglass"
+    fixes:
+      - "add the group to the site's taxonomy and a one-way accept rule from PLATFORM-ADMIN to it (protocol: all, or tcp with the port string \"22\"; bidirectional: false) to its rule intents, then run the declared ACL (standup phase 12) again"
+      - "join-node --class <class> --to 9   (the phases before enrolment)"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "GB-431: --class"
     exit: 1
 
   - code: GB-265
@@ -2893,6 +2912,20 @@ entries:
       - "a standup may touch only the founder it attaches to"
       - "has no machines in converger.yaml standup.classes"
     exit: 2
+  - code: GB-442
+    tool: goatbuilder
+    title: a core joiner's founder has an ACL that does not let INFRA reach INFRA
+    what: "A core or phone node of a joining site replicates with the founder's management host over the mesh (Spock, ADR 1084), and a management host is INFRA (ADR 1131). ops/ansible/netbird_acl_matrix.yml declares the founder's rules and none lets INFRA reach INFRA, so the founder could not reach the node. A goatlite's first ACL has no such rule, because it has one management host. The run is refused at its first phase (when it reaches phase 10) and phase 10 is the same refusal, before any key is minted. Nothing was changed."
+    causes:
+      - "the founder began as a goatlite and its rule intents were not grown for a second management host"
+    fixes:
+      - "add to the founder's rule intents (ops/warrant/rule-intents/netbird-acl.yaml) a rule from INFRA to INFRA, any protocol (ADRs 1131, 1114; docs/design/goatlite-growth.md section 5)"
+      - "regenerate the matrix: python3 ops/warrant/generate.py"
+      - "apply it: goatbuilder standup <env> --from 12 --to 12, then run join-node again"
+    read: docs/design/goatlite-growth.md
+    exit: 2
+    matches:
+      - "GB-442: "
   - code: GB-440
     tool: goatbuilder
     title: a core joined to the founder's own site, which declares no standby pair
@@ -4874,8 +4907,10 @@ entries:
       - "the type lists a name that is not a component"
       - "the machine's group is not a member group of the goatnet, or goatbuilder pins has not been run since"
       - "the component's play is in another repository, and this tree was not assembled with it"
+      - "the component is opt-in, and the goatnet does not list it under opt_in:"
     fixes:
       - "declare the component, its pin and the group in ops/pins/fleet-pins.yaml, then: goatbuilder pins"
+      - "for an opt-in component, list it under the goatnet's opt_in: in ops/pins/fleet-pins.yaml, then: goatbuilder pins"
       - "where the machine must not run it, declare it absent: true with a reason in the component's deviations"
     read: ops/goatbuilder/targets/README.md
     matches:
@@ -5288,6 +5323,24 @@ entries:
     exit: 1
     matches:
       - "GB-392: the secret store"
+
+  # Raised by ops/scripts/netbird-service-identities.py --emit-env --require-all,
+  # which both stand-up drivers call when a run starts past phase 12.
+  - code: GB-394
+    tool: goatbuilder
+    title: a stand-up resumed past phase 12 lacks a service token an earlier phase mints
+    what: "Phase 12 mints the goatnet's NetBird service identities and hands their tokens to the steps after it; the acceptance in phase 13 reads them. A run that starts at phase 13 or 14 runs no mint step, so it reads every required token once, from the environment or the secret store, before any step. One or more are in neither. Nothing was run."
+    causes:
+      - "phase 12 did not finish on this goatnet, so the identity was never minted"
+      - "the token was minted on another machine and its reference is not in this checkout's .envrc.local.d"
+      - "the stored field was cleared (a rebaseline or a teardown) and the site was not stood up again from phase 12"
+    fixes:
+      - "goatbuilder standup <env> --site <site> --from 12   (mints what is missing, then goes on)"
+      - "python3 ops/scripts/netbird-service-identities.py <site> --group <group>   (the table: which identity, which variable, set or not)"
+    read: docs/operations/goatnet-standup.md
+    exit: 1
+    matches:
+      - "GB-394: "
 
   - code: GB-312
     tool: goatbuilder
