@@ -5,8 +5,10 @@ apply mode every plane is executed and read back, and an atomic JSON receipt is
 saved on both success and failure. Decision: ADR 1187.
 **Departure record, reason class, confirmation, result table:** built
 ([ADR 1272](../adr/1272-every-offboarding-writes-a-departure-record-and-sweeps-declared-external-accounts.md), Proposed).
-**External accounts** (declaration, plug-in contract, `manual` rows): built; plug-ins for named services: not built.
-**Access review, `goat admin offboard`:** designed, not built.
+**External accounts** (declaration, plug-in contract, `manual` rows, plug-ins `pagerduty` and `aws-iam`): built; the two plug-ins are unmeasured against the live services.
+**Id console:** the Offboard button takes the reason and day and `/departures` is the register: built. The console running every plane and every goatnet: designed, not built.
+**Access review** (`/access-review` in the id console): built.
+**`goat admin offboard`:** designed, not built.
 **Not this document:** granting or demoting a platform admin is [platform-admin-lifecycle.md](platform-admin-lifecycle.md) (ADR 1182). This is for a person who has LEFT. Credential inventory and rotation runbooks live in the private `goat-credentials` repo.
 
 ## The question this answers
@@ -37,6 +39,7 @@ python3 ops/scripts/offboard_departure.py close <handle> <row> --by <handle>
 | `--confirmed-by <handle>` | who confirmed the departure. A checkout that declares `goat_offboard_confirmers: "a,b"` in `ops/ansible/group_vars/all.yml` accepts only those handles |
 | `--effective YYYY-MM-DD` | the day the departure took effect; today when omitted |
 | `--yes` | remove without the typed confirmation, for a run with no terminal |
+| `--record-as <handle>` | a person with a second handle: run the driver for the second handle and write the run into the first handle's open record, which lists the second under `other_handles`. Refused when the first handle has no record |
 
 Every reason class removes all access. The class sets how the person may
 return and which follow-on row stays open.
@@ -50,6 +53,11 @@ every row and every by-hand row is closed. The driver writes the file; commit
 it by pull request. A second run for the same departure adds a run to the same
 record; a run giving a different reason for an open record is refused.
 
+**Audit before removal.** The last preflight step writes one
+`offboard.preflight` operator-action entry on each selected goatnet. When that
+write fails the run stops with nothing removed: a run that cannot write its
+audit entries would remove access it cannot attribute.
+
 **Confirmation.** After the preflight has read every plane and before the first
 removal, the driver prints the handle and login, the reason, the goatnets and
 in how many places access was found, then takes the handle typed back. With no
@@ -58,16 +66,21 @@ terminal and no `--yes`, nothing is removed.
 **One table per run.** The run ends with one row per plane per goatnet and one
 per team-wide plane and one per external account: where, what, found, result
 (`removed`, `none held`, `kept for teammates`, `removed, login unbound`,
-`FAILED`, `NOT RUN`, `do by hand`), whether
-it was read back, and why when it was not.
+`removed, audit not recorded`, `FAILED`, `NOT RUN`, `do by hand`), whether
+it was read back, whether its audit entry reached the fabric, and why when
+either did not. A removal that was read back but whose audit entry did not
+reach the fabric shows `removed, audit not recorded`: the removal is verified,
+the run still fails, and the departure record gains the by-hand row
+`audit-entries`, closed once the entries are re-emitted from the local
+fallback log with `goat audit emit`.
 
 ## External accounts
 
 Accounts outside the goatnets (a password manager account, a rescue network, a
 paging service, cloud accounts, device and site logins) are declared per
 deployment and swept after the goatnet planes. Built: the declaration, the
-plug-in contract, `manual` accounts, and the driver's rows. No plug-in for a
-named service ships yet.
+plug-in contract, `manual` accounts, the driver's rows, and two plug-ins
+(`pagerduty`, `aws-iam`).
 
 **Declare.** `ops/offboard/accounts.yaml`, schema `goat-offboard-accounts/v1`
 (start from `ops/offboard/accounts.yaml.example`). No file means no accounts.
@@ -102,11 +115,56 @@ per selected goatnet, action `offboard.account.<id>`.
 
 The plug-in contract (verbs, JSON in and out, rules) is `ops/offboard/README.md`.
 
-## Access review (designed, not built)
+**Plug-ins shipped.** Each is tested against a synthetic peer
+(`ops/offboard/test_plugins.py`); none has been run against the live service.
 
-A read-only report per goatnet: accounts with no recent sign-in, accounts whose
-sponsor has a departure record, holders of admin groups, and inactive accounts
-with no departure record. ADR 1272 §5.
+| Type | Matches by | `check` reports | `remove` does | Status |
+|---|---|---|---|---|
+| `pagerduty` | `email`, compared exactly | the account's users with that login | deletes each user; a user still on a schedule or escalation policy is refused by the service and the run fails with its reason | built, unmeasured |
+| `aws-iam` | `declared` (the IAM user name) | a console password and each Active access key | deletes the console password and sets every access key Inactive; the IAM user and its policies are kept, and deleting the user is a separate decision. `options.aws_command` names the command, so a deployment can wrap it | built, unmeasured |
+
+Not built: a password-manager member account, a rescue network. Declare
+those `manual`. GitHub enterprise teams are part of the GitHub plane (below).
+
+## In the id console
+
+One click on a person starts the offboarding; `/departures` shows where every
+one stands. ADR 1272 §6.
+
+**Built.** The Offboard button on the onboarding page (`POST
+/onboarding/{id}/offboard-cut`) takes three fields: `reason_class`
+(`new-position`, `left-service`, `other`), `reason_text` (required for
+`other`, one line, 300 characters at most) and `effective` (`YYYY-MM-DD`, today
+when empty). A cut without a valid reason is refused with HTTP 400 before the
+step-up and before anything is queued. The three values are written to the
+proposal row (`offboard_reason_class`, `offboard_reason_text`,
+`offboard_effective`) in the same guarded update as the requester, reach the
+runner, and go into the `admin.offboard` operator-action record as
+`reason=<class> effective=<day>`. A re-queue after a failed cut keeps the
+recorded reason. `GET /departures` (admins) lists every person whose cut was
+queued, is running, finished or failed: handle, reason, day, state, who asked,
+and a link to `/offboard-verify`. It shows no login email.
+
+**Designed, not built.** The runner executing the full driver (every plane of
+this document and every declared account) and writing one row per plane back;
+the console queuing the same departure on every declared goatnet; by-hand rows
+closed in the console. Until then the console's cut reaches the NetBird
+devices and setup keys, the fabric slot, the Ory login and the operator keys;
+run `ops/scripts/offboard.sh` for the other planes.
+
+## Access review
+
+A read-only report per goatnet, in the id console: `GET /access-review`
+(admins; `?idle_days=N`, default 90; `&format=json` for the same data as JSON).
+Built. It reports and never removes. ADR 1272 §5.
+
+| Finding | Derived from |
+|---|---|
+| `idle` | an active login with no live session issued in the last N days. The identity service lists live sessions only, so a person whose session expired reads as idle. Left out when the session list cannot be read |
+| `sponsor-left` | the sponsor on the account's onboarding row has a departure in the console's register |
+| `inactive-no-departure` | the identity service marks the login inactive and the register holds no departure for the person |
+| `departed-still-active` | a finished cut is in the register and the login is active |
+| `admin` | an active login holding the platform-admin group or any group named `<PLANE>-ADMIN` |
 
 ## Where a person's access lives
 
@@ -236,7 +294,14 @@ group again. If the CLI refuses a built-in-group removal, the run fails closed;
 this behavior has not been exercised against a live account. The CLI
 documentation provides no safe named exception proving that a built-in group
 cannot grant vault access, so the driver silently skips none. GitHub organisations
-are set with `GOAT_OFFBOARD_GITHUB_ORGS`. GitHub removal first removes organisation
+are set with `GOAT_OFFBOARD_GITHUB_ORGS`. GitHub removal first removes the person
+from every team of each enterprise named in `GOAT_OFFBOARD_GITHUB_ENTERPRISES`, else
+`goat_offboard_github_enterprises`, and reads each team back: while an enterprise
+team grants organisation membership, an organisation owner cannot remove it (GitHub
+answers 403). Reading enterprise teams needs a signed-in GitHub account that owns
+the enterprise and a token with `admin:enterprise`; without them the preflight fails
+and nothing is removed. With no enterprise declared, an enterprise-granted membership
+fails the organisation removal and the error names the setting. It then removes organisation
 membership, then removes the resulting outside-collaborator grant so direct
 repository access cannot remain. It also enumerates pending organisation
 invitations (matching login or the subject's email) and every owned repository's
@@ -286,8 +351,10 @@ forgotten.
 
 ## Limits, stated
 
-- **Enterprise-managed GitHub membership** cannot be removed with org rights.
-  The driver reports it and prints the command that needs enterprise scope.
+- **Enterprise-managed GitHub membership** needs an enterprise owner's
+  account. Org-owner rights are refused by GitHub; the driver names the owner
+  rule and the `admin:enterprise` scope. Built, not run against a live
+  enterprise.
 - **The driver needs every plane's credential on the host that runs it.** That
   is deliberate. A partial run is the failure this design exists to prevent.
 - **A key installed by hand cannot always be attributed.** If it has no console

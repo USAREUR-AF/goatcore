@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1077 variables, 147 of them secret-bearing by name.
+# 1092 variables, 147 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -475,7 +475,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 930 variables.
+# 945 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -556,6 +556,9 @@ export APT_FAILOVER=""
 # .github/workflows/apt-failover-selftest.yml
 export APT_FAILOVER_ADD_HOSTS=""
 
+# ops/scripts/create-assay-probe-identity.sh
+export ASSAY_VALUES=""
+
 # ops/scripts/rollback.sh
 export AT_POINTER=""
 
@@ -568,7 +571,7 @@ export AUSTERITY_TIERS=""
 # ops/relay/metrics-publish.sh
 export AUTH_WINDOW_MIN=""
 
-# ops/federation-e2e/lib/unit.sh
+# ops/e2e/vm/founder.sh, ops/federation-e2e/lib/unit.sh
 export AVENUE=""
 
 # ops/scripts/door-open.sh
@@ -876,6 +879,9 @@ export ENROLWATCH_WINDOW=""
 
 # ops/scripts/forgejo-mint-pubsub-bot.sh
 export ENVRC=""
+
+# .github/commit-identity/check.py
+export EVENT_NAME=""
 
 # ops/scripts/rc.sh
 export EVID=""
@@ -1309,6 +1315,9 @@ export FIPS_PURGE_DROPBEAR=""
 # ops/scripts/test_offboard_driver.py
 export FIXTURE_ACCOUNT=""
 
+# ops/offboard/test_plugins.py
+export FIXTURE_AWS=""
+
 # crates/goatbuilder/src/doctor.rs
 export FIXTURE_CLIENT=""
 
@@ -1321,7 +1330,7 @@ export FIXTURE_MODE=""
 # ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_subject.py
 export FIXTURE_ROOT=""
 
-# ops/scripts/test_offboard_driver.py
+# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py
 export FIXTURE_STATE=""
 
 # ops/bootstrap/build-image-orin.sh
@@ -1428,6 +1437,9 @@ export GOATNET_SUMMARY_STALE_AFTER_S=""
 
 # ops/relay/health/goatnet-summary-publish.sh
 export GOATNET_SUMMARY_TARGETS=""
+
+# ops/e2e/vm/types/network-jump.sh
+export GOATSTUFF_REPO=""
 
 # Makefile, ops/scripts/daily-review.sh
 export GOAT_ACK=""
@@ -1543,11 +1555,17 @@ export GOAT_MESH_PROBE=""
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
 
+# ops/scripts/offboard_driver.py
+export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
 # ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py
 export GOAT_OPERATOR_HANDLE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_OP_WAIT_SECONDS=""
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/lib/source_of_record.py
 export GOAT_OVERLAY_DIR=""
@@ -1621,6 +1639,12 @@ export GOAT_ROOT=""
 # ops/scripts/onboard-intake-smoke.sh, ops/validation/probes.py …
 export GOAT_ROWS_SSH_JUMP=""
 
+# ops/validation/probes.py, ops/validation/run-acceptance.py
+export GOAT_ROWS_SSH_OPTS=""
+
+# ops/validation/probes.py, ops/validation/run-acceptance.py
+export GOAT_ROWS_VANTAGE=""
+
 # ops/scripts/ansible-preflight.sh
 export GOAT_SKIP_ANSIBLE_PREFLIGHT=""
 
@@ -1647,6 +1671,9 @@ export GOAT_STANDUP_PHASE_LOADED=""
 
 # ops/scripts/lib/standup_written.py
 export GOAT_STANDUP_STATE_DIR=""
+
+# ops/secrets/posture.py
+export GOAT_STORE_ANSWER_SECONDS=""
 
 # ops/secrets/posture.py
 export GOAT_STORE_PROBE=""
@@ -1713,6 +1740,9 @@ export GUARD_TAXONOMY=""
 
 # ops/ci/check-node-class-membership.sh
 export GUARD_WARRANT_DIR=""
+
+# .github/commit-identity/check.py
+export GUIDE_URL=""
 
 # ops/ci/check-env-coverage.sh, ops/ci/check-site-config-bleed.sh
 export GV_ROOT=""
@@ -2062,6 +2092,9 @@ export MEMORY_MIB=""
 # ops/federation-e2e/env
 export MERGED=""
 
+# .github/commit-identity/check.py
+export MERGE_GROUP_SHA=""
+
 # ops/mesh-info.sh
 export MESH_KNOWN_NAMES=""
 
@@ -2151,6 +2184,9 @@ export NETBIRD_DASHBOARD_IMAGE=""
 
 # ops/backup.sh, ops/mesh-info.sh …
 export NETBIRD_DOMAIN=""
+
+# ops/preflight-enrollment.sh
+export NETBIRD_MANAGEMENT_CA_PEM=""
 
 # ops/preflight-enrollment.sh
 export NETBIRD_MANAGEMENT_URL=""
@@ -2449,6 +2485,9 @@ export PG_CONTAINER=""
 # ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh
 export PG_USER=""
 
+# ops/vm-image/zero-saas/laptop-phase11.sh
+export PHASE10_AVENUE=""
+
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
 
@@ -2541,6 +2580,9 @@ export PROVENANCE_ENFORCE=""
 
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
+
+# .github/commit-identity/check.py
+export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
 export PR_READINESS_MAX_BEHIND=""
@@ -2868,6 +2910,12 @@ export SKIP_ACK=""
 
 # ops/scripts/deploy-component.sh
 export SKIP_REASON=""
+
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_PATH=""
+
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_ROOT=""
 
 # ops/smoketest/cmd/smoketest/main.go
 export SMOKETEST_CONFIG=""

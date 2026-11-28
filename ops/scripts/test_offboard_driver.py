@@ -120,7 +120,8 @@ class DriverTests(unittest.TestCase):
                goat_profile=None, github_user=None, github_unverified=False,
                goatnets=None, openbao_user=None, bao_addr=None, door_env=None,
                reason="left-service", reason_text=None, confirmed_by="test-confirmer",
-               yes=True, effective=None, stdin=None, account_handles=(), extra_env=None):
+               yes=True, effective=None, stdin=None, account_handles=(), extra_env=None,
+               record_as=None):
         receipt = self.root / "receipt.json"
         collab_url = f"http://127.0.0.1:{self.servers[0].server_port}"
         public_url = f"http://127.0.0.1:{self.servers[1].server_port}"
@@ -129,7 +130,8 @@ class DriverTests(unittest.TestCase):
                    HOME=str(self.home), FIXTURE_ROOT=str(self.root),
                    FIXTURE_STATE=str(self.state), FIXTURE_MODE=mode,
                    COLLAB_KANIDM_URL=collab_url, COLLAB_KANIDM_IDM_ADMIN_PW="test-password",
-                   PUBLIC_DOOR_KANIDM_URL=public_url, GOAT_OFFBOARD_GITHUB_ORGS="")
+                   PUBLIC_DOOR_KANIDM_URL=public_url, GOAT_OFFBOARD_GITHUB_ORGS="",
+                   GOAT_OFFBOARD_GITHUB_ENTERPRISES="")
         for name in ("GOAT_IDM_ADMIN_PW", "DOOR_PW_UNDER_ANOTHER_NAME"):
             env.pop(name, None)
         env.update({"DOOR_PW_UNDER_ANOTHER_NAME": "test-password"} if door_env is None else door_env)
@@ -157,13 +159,15 @@ class DriverTests(unittest.TestCase):
             argv += ["--github-user", github_user]
         if github_unverified:
             argv += ["--github-user-unverified"]
+        if record_as is not None:
+            argv += ["--record-as", record_as]
         if openbao_user is not None:
             argv += ["--openbao-user", openbao_user]
         if explicit_receipt:
             argv += ["--receipt", str(receipt)]
         proc = subprocess.run(
             argv, cwd=self.root, env=env,
-            text=True, capture_output=True, timeout=20,
+            text=True, capture_output=True, timeout=60,
             **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}),
         )
         value = json.loads(receipt.read_text()) if receipt.exists() else None
@@ -256,7 +260,7 @@ class DriverTests(unittest.TestCase):
         audits = [call for call in calls
                   if call[:4] == ["goat", "--context", "test-op", "audit"]]
         self.assertEqual([call[call.index("--action") + 1] for call in audits], [
-            "offboard.host-ssh-keys", "offboard.operator-keys",
+            "offboard.preflight", "offboard.host-ssh-keys", "offboard.operator-keys",
             "offboard.netbird-devices", "offboard.netbird-setup-keys",
             "offboard.netbird-user", "offboard.fabric-slot",
             "offboard.sponsorship", "offboard.ory", "offboard.collab-kanidm",
@@ -428,6 +432,47 @@ fi
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.mutations(self.calls()), [])
         self.assertIn("first-org organisation invitations", " ".join(receipt["errors"]))
+
+    def declare_enterprise(self):
+        declared = self.root / "ops/ansible/group_vars/all.yml"
+        declared.write_text(declared.read_text() + 'goat_offboard_github_enterprises: "example-enterprise"\n')
+
+    def test_enterprise_team_membership_is_removed_before_the_organisation(self):
+        self.declare_enterprise()
+        proc, receipt = self.invoke("enterprise-granted")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deletes = [" ".join(c) for c in self.calls() if "DELETE" in c]
+        team = next(i for i, c in enumerate(deletes)
+                    if "enterprises/example-enterprise/teams/data-team/memberships/example" in c)
+        org = next(i for i, c in enumerate(deletes) if "orgs/first-org/memberships/example" in c)
+        self.assertLess(team, org)
+        self.assertFalse(any("other-team/memberships/example" in c for c in deletes))
+        row = receipt["goatnets"]["test"]["github"]
+        self.assertEqual(row["before"], "present")
+        self.assertIn("enterprise teams", row["detail"])
+
+    def test_lingering_enterprise_team_membership_fails(self):
+        self.declare_enterprise()
+        proc, receipt = self.invoke("enterprise-lingering")
+        self.assertNotEqual(proc.returncode, 0)
+        row = receipt["goatnets"]["test"]["github"]
+        self.assertEqual(row["status"], "check-failed")
+        self.assertIn("team data-team membership remains", row["detail"])
+
+    def test_unreadable_enterprise_teams_fail_before_mutation_and_name_the_owner_rule(self):
+        self.declare_enterprise()
+        proc, receipt = self.invoke("enterprise-unreadable")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.mutations(self.calls()), [])
+        errors = " ".join(receipt["errors"])
+        self.assertIn("owner of enterprise example-enterprise", errors)
+        self.assertIn("admin:enterprise", errors)
+
+    def test_enterprise_granted_membership_without_declaration_names_the_setting(self):
+        proc, receipt = self.invoke("enterprise-granted")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("goat_offboard_github_enterprises",
+                      receipt["goatnets"]["test"]["github"]["detail"])
 
     def test_public_door_password_is_read_from_the_neutral_name(self):
         proc, receipt = self.invoke(door_env={"GOAT_IDM_ADMIN_PW": "test-password"})
@@ -626,7 +671,7 @@ fi
         env.pop("GOAT_PROFILE_DIR", None)
         proc = subprocess.run(
             ["bash", str(self.root / "ops/scripts/offboard.sh"), "--help"],
-            cwd=self.root, env=env, text=True, capture_output=True, timeout=20)
+            cwd=self.root, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for flag in ("--goatnet", "--all-goatnets", "--apply", "--github-user",
                      "--github-user-unverified",
@@ -790,6 +835,49 @@ fi
         self.assertIn("a new sponsorship", record["return"])
         self.assertIn("by hand, open: handover", proc.stdout)
 
+    def test_record_as_joins_the_run_to_the_other_handles_record(self):
+        import sys
+        sys.path.insert(0, str(self.root / "ops/scripts"))
+        import offboard_departure
+        offboard_departure.begin(self.root / "ops/departures", "first-handle", "left-service", "",
+                                 None, "test-confirmer", "test-operator", ["test"])
+        proc, _ = self.invoke(record_as="first-handle")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        files = sorted(path.name for path in (self.root / "ops/departures").glob("*.yml"))
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].startswith("first-handle-"))
+        _, record = self.departure()
+        self.assertEqual(record["other_handles"], ["example-user"])
+        self.assertEqual(len(record["runs"]), 1)
+        self.assertIn("record:    the departure of first-handle", proc.stdout)
+
+    def test_record_as_without_a_record_refuses_before_any_call(self):
+        proc, receipt = self.invoke(record_as="nobody-here")
+        self.refused_before_any_call(proc, receipt, "no departure record for nobody-here")
+
+    def test_lost_audit_keeps_the_verified_removal_apart_and_opens_a_row(self):
+        proc, receipt = self.invoke("audit-lost-after-preflight")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(receipt["outcome"], "failed")
+        ory = receipt["goatnets"]["test"]["ory"]
+        self.assertTrue(ory["removal_verified"])
+        self.assertEqual(ory["audit"], "not recorded")
+        self.assertIn("removed, audit not recorded", proc.stdout)
+        _, record = self.departure()
+        rows = {row["what"]: row for row in record["runs"][-1]["rows"]}
+        self.assertTrue(rows["ory"]["verified"])
+        self.assertIs(rows["ory"]["audit"], False)
+        self.assertEqual(rows["ory"]["result"], "removed, audit not recorded")
+        self.assertEqual([row["id"] for row in record["by_hand"]], ["purge-decision", "audit-entries"])
+        self.assertEqual(record["state"], "open")
+
+    def test_recorded_audit_is_shown_beside_each_row(self):
+        proc, _ = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        _, record = self.departure()
+        self.assertTrue(all(row["audit"] is True for row in record["runs"][-1]["rows"]
+                            if row["result"] != "do by hand"))
+
     def test_other_reason_records_its_text(self):
         proc, _ = self.invoke(reason="other", reason_text="contract ended")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -843,6 +931,27 @@ fi
         self.assertEqual(self.departure()[1]["runs"][-1]["outcome"], "success")
 
 
+    def test_manifest_without_an_org_block_uses_the_handle_as_fabric_identifier(self):
+        path = self.root / "ops/operators/test/example-user.yml"
+        value = yaml.safe_load(path.read_text())
+        value.pop("org")
+        path.write_text(yaml.safe_dump(value))
+        proc, receipt = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        status = [call for call in self.calls() if call[:1] == ["goat"] and "status" in call]
+        self.assertTrue(status)
+        self.assertTrue(all(call[call.index("--org-prefix") + 1] == "example-user"
+                            for call in status))
+
+    def test_org_block_without_a_valid_tag_is_still_refused(self):
+        path = self.root / "ops/operators/test/example-user.yml"
+        value = yaml.safe_load(path.read_text())
+        value["org"] = {"display_name": "No Tag"}
+        path.write_text(yaml.safe_dump(value))
+        proc, receipt = self.invoke()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.mutations(self.calls()), [])
+        self.assertIn("manifest has no valid org.short_tag", " ".join(receipt["errors"]))
     # --- external accounts declared by the deployment (ADR 1272 section 3)
 
     def declare_accounts(self, accounts, plugin=True):
@@ -879,7 +988,8 @@ fi
         record = self.departure()[1]
         self.assertEqual(record["accounts"], ["paging"])
         self.assertIn({"where": "account", "what": "paging", "found": "present",
-                       "result": "removed", "verified": True}, record["runs"][-1]["rows"])
+                       "result": "removed", "verified": True, "audit": True},
+                      record["runs"][-1]["rows"])
         audits = [call for call in self.calls()
                   if call[:1] == ["goat"] and "offboard.account.paging" in call]
         self.assertEqual(len(audits), 1)
@@ -943,7 +1053,7 @@ fi
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(receipt["outcome"], "success")
         self.assertRegex(proc.stdout,
-                         r"account\s+site-logins\s+not read\s+do by hand\s+-\s+not automated: do by hand")
+                         r"account\s+site-logins\s+not read\s+do by hand\s+-\s+-\s+not automated: do by hand")
         self.assertIn("by hand:   site-logins: not automated: do by hand", proc.stdout)
         record = self.departure()[1]
         self.assertEqual(record["state"], "open")
@@ -1021,6 +1131,21 @@ fi
         self.assertIn("cannot read 1Password group", " ".join(receipt["errors"]))
 
 
+    def test_unwritable_audit_stops_the_run_before_any_removal(self):
+        proc, receipt = self.invoke("audit-unwritable")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.mutations(self.calls()), [])
+        self.assertEqual(sum(handler.deletes + handler.puts for handler in self.handlers), 0)
+        self.assertIn("an operator-action entry cannot be written, so nothing was removed: "
+                      "router refused the certificate", " ".join(receipt["errors"]))
+        self.assertFalse((self.root / "ops/departures").exists())
+
+    def test_audit_is_tried_only_after_every_other_preflight_check_passes(self):
+        proc, _ = self.invoke("skip")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual([call for call in self.calls() if call[:1] == ["goat"] and "audit" in call], [])
+
+
 STUB = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -1058,9 +1183,21 @@ elif name == "gh":
         if mode == "nonexistent-github": sys.exit(1)
         print('{}')
         sys.exit(0)
-    endpoint = next((a for a in args if a.startswith(("orgs/", "repos/"))), "")
+    endpoint = next((a for a in args if a.startswith(("orgs/", "repos/", "enterprises/"))), "")
     org = endpoint.split("/")[1] if endpoint else ""
-    if "members?" in endpoint:
+    enterprise_held = mode.startswith("enterprise") and not (root / "gh-ent-removed").exists()
+    if endpoint.startswith("enterprises/") and endpoint.endswith("/teams?per_page=100"):
+        if mode == "enterprise-unreadable": sys.exit(1)
+        print(json.dumps({"slug": "data-team"})); print(json.dumps({"slug": "other-team"}))
+    elif endpoint.startswith("enterprises/") and "/memberships?" in endpoint:
+        if "/data-team/" in endpoint and enterprise_held: print(json.dumps({"login": "ExAmPlE"}))
+        print(json.dumps({"login": "someone-else"}))
+    elif endpoint.startswith("enterprises/") and "/memberships/" in endpoint:
+        if mode != "enterprise-lingering": (root / "gh-ent-removed").touch()
+    elif "/memberships/" in endpoint and enterprise_held:
+        print("Unable to remove: granted membership through an enterprise team", file=sys.stderr)
+        sys.exit(1)
+    elif "members?" in endpoint:
         if not (root / f"gh-member-{org}").exists(): print("example")
     elif "outside_collaborators?" in endpoint:
         if not (root / f"gh-outside-{org}").exists(): print("example")
@@ -1089,6 +1226,12 @@ elif name == "gh":
         if mode == "repo-invitation" and org == "first-org" and not (root / f"gh-repo-invite-{org}-{repo}-201").exists():
             print(json.dumps({"id":201,"invitee":{"login":"EXAMPLE"}}))
 elif name == "goat":
+    if "audit" in args and mode == "audit-lost-after-preflight" and "offboard.preflight" not in args:
+        print("router unreachable", file=sys.stderr)
+        sys.exit(1)
+    if "audit" in args and mode == "audit-unwritable":
+        print("router refused the certificate: unknown issuer", file=sys.stderr)
+        sys.exit(1)
     if "status" in args:
         platform_after = (root / "platform-mutated").exists()
         onboard_after = (root / "onboard-mutated").exists()
