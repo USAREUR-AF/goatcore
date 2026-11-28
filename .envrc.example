@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1091 variables, 147 of them secret-bearing by name.
+# 1096 variables, 147 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -475,7 +475,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 944 variables.
+# 949 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -535,7 +535,7 @@ export ALLOW_UNPINNED=""
 # ops/ci/check-alertmanager-goatnets.py
 export AMTOOL=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
 
 # ops/ci/check-playbooks-parse.sh
@@ -1306,6 +1306,12 @@ export FED_VERBS=""
 # ops/federation-e2e/live-host.sh
 export FED_ZENOH_IMAGE=""
 
+# ops/e2e/feeds-release.sh
+export FEEDS_PIN_PREV=""
+
+# ops/e2e/feeds-release.sh
+export FEEDS_VERSION_PREV=""
+
 # ops/federation-e2e/units/forwarder-gb-two.sh
 export FG2_FWD_UP=""
 
@@ -1555,6 +1561,9 @@ export GOAT_MESH_PROBE=""
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
 
+# ops/scripts/offboard_driver.py
+export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
@@ -1670,6 +1679,9 @@ export GOAT_STANDUP_PHASE_LOADED=""
 export GOAT_STANDUP_STATE_DIR=""
 
 # ops/secrets/posture.py
+export GOAT_STORE_ANSWER_SECONDS=""
+
+# ops/secrets/posture.py
 export GOAT_STORE_PROBE=""
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
@@ -1687,7 +1699,7 @@ export GOAT_VERSIONS_ASKED=""
 # ops/e2e/hermetic.sh
 export GOCACHE_DARWIN=""
 
-# ops/e2e/hermetic.sh, ops/e2e/pipe-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/hermetic.sh …
 export GOMODCACHE=""
 
 # ops/federation/standup/acceptance.sh
@@ -2178,6 +2190,9 @@ export NETBIRD_DASHBOARD_IMAGE=""
 
 # ops/backup.sh, ops/mesh-info.sh …
 export NETBIRD_DOMAIN=""
+
+# ops/preflight-enrollment.sh
+export NETBIRD_MANAGEMENT_CA_PEM=""
 
 # ops/preflight-enrollment.sh
 export NETBIRD_MANAGEMENT_URL=""
@@ -3124,16 +3139,16 @@ export VERSION_ID=""
 # ops/e2e/vm/vm.sh
 export VM_BASE=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_BOOT_WAIT=""
 
 # ops/e2e/vm/vm.sh
 export VM_CONTAINER=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_CPUS=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
 # ops/vm-image/build.sh
@@ -3142,7 +3157,7 @@ export VM_IMAGE_SSH_PORT=""
 # ops/e2e/vm/vm.sh
 export VM_LINK=""
 
-# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_MEM=""
 
 # ops/e2e/vm/vm.sh
