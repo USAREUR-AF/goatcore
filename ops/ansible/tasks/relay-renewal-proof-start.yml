@@ -1,0 +1,66 @@
+# Start the proof that this relay can renew its certificate unattended, and
+# return without waiting for it.
+#
+# What the proof is: `certbot renew --dry-run` runs the whole renewal against
+# the certificate authority's staging directory. It reads every renewal
+# configuration under /etc/letsencrypt/renewal/, authenticates to the DNS
+# provider with the credentials file on disk, writes the challenge record and
+# removes it. It fails when any of those steps cannot be done.
+#
+# What it shows that issuing a certificate in the same run does not:
+#   - On a relay that already holds a certificate the play issues nothing, yet
+#     it rewrites the credentials file on every run. The dry run is then the
+#     only step that exercises the credentials the timer will use.
+#   - The timer runs `certbot renew`, which reads the stored renewal
+#     configuration. Issuance takes its settings from the command line.
+#   - It covers every certificate lineage on the host, not only the name this
+#     play asked for.
+#
+# Why it is detached: one dry run includes the DNS propagation wait and takes
+# minutes. Nothing later in the play depends on its result, so the play starts
+# it as a transient systemd unit and joins it afterwards
+# (relay-renewal-proof-check.yml): at the end of a play run by hand, and in a
+# later step of a stand-up. The result stays on the relay:
+#
+#   /var/lib/goat-relay-renewal-proof/rc    0 = renewal works, 1 = it does not
+#   /var/lib/goat-relay-renewal-proof/log   the certbot output of that run
+#
+# The caller sets the condition (`when:`) on the import.
+
+# The timer is what renews. A relay without it enabled serves its certificate
+# until expiry and then stops accepting clients. This task also fails when the
+# unit is not installed.
+- name: Renewal | certbot.timer is installed, enabled and running
+  ansible.builtin.systemd:
+    name: certbot.timer
+    enabled: true
+    state: started
+
+- name: Renewal | directory for the proof result
+  ansible.builtin.file:
+    path: /var/lib/goat-relay-renewal-proof
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# A proof still running from an earlier play is left alone: certbot holds a
+# lock, and a second run would fail on the lock and record a false failure.
+# The command line carries no `$`, because systemd expands variables in the
+# command of a unit.
+- name: Renewal | start the unattended-renewal proof, detached (certbot renew --dry-run)
+  ansible.builtin.shell: |
+    set -eu
+    if systemctl is-active --quiet goat-relay-renewal-proof.service; then
+      echo already-running
+      exit 0
+    fi
+    systemctl reset-failed goat-relay-renewal-proof.service 2>/dev/null || true
+    rm -f /var/lib/goat-relay-renewal-proof/rc
+    systemd-run --quiet --collect --unit=goat-relay-renewal-proof \
+      --description="Proof that certbot can renew unattended" \
+      --working-directory=/var/lib/goat-relay-renewal-proof \
+      /bin/sh -c 'certbot renew --dry-run --non-interactive > log 2>&1 && echo 0 > rc || echo 1 > rc'
+    echo started
+  register: relay_renewal_proof_start
+  changed_when: false

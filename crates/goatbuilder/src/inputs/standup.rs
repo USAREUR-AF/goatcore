@@ -524,6 +524,8 @@ pub(super) fn fixed(site: &str) -> Vec<Input> {
         fixed("mode", "enforce", "the declared NetBird ACL is applied in enforce mode (standup phase 12)"),
         fixed("confirm_cutover", "YES", "the ACL cutover is confirmed by running the phase (standup phase 12)"),
         fixed("relay_target", "goat_relay_hosts", "the relay ingress group a joiner is wired into"),
+        fixed("relay_renewal_proof_wait_seconds", "0", "phase 7 starts each relay's renewal proof and does not wait for it; a phase-12 gate joins it"),
+        fixed("tags renewal-proof-join", "renewal-proof-join", "the phase-12 gate runs only the relay play's join of the renewal proof"),
         fixed("target_site", site, "the site itself"),
         fixed("acl_inventory", "localhost,", "the ACL plays run on this machine against the NetBird API"),
     ]

@@ -1,0 +1,83 @@
+# Join the detached renewal proof (relay-renewal-proof-start.yml): read its
+# result, waiting up to relay_renewal_proof_wait_seconds for it.
+#
+#   relay_renewal_proof_wait_seconds   default 600, polled every 5 s.
+#     600 (the default)  a play run by hand, and the stand-up's join step
+#                        (relay-server.yml --tags renewal-proof-join): the
+#                        play does not end before the proof does.
+#     0                  the stand-up's relay step: one read, no wait. The
+#                        stand-up joins the proof in a later step, so the proof
+#                        runs beside the phases between.
+#
+# Outcomes:
+#   result 0                       renewal works.
+#   result 1                       the play fails: renewal does not work.
+#   no result, unit not running    the play fails: the proof left no result.
+#   no result, unit still running  with a wait, the play fails at the bound;
+#                                  with a wait of 0 it continues.
+#
+# The caller sets the condition (`when:`) on the import.
+
+# Exit 3 means "still running" and is the only case the poll repeats. The unit
+# state is read before the result file, so a proof that finishes between the
+# two reads is reported by its result, never as "none".
+- name: Renewal | wait for the result of the unattended-renewal proof
+  ansible.builtin.shell: |
+    active=no
+    if systemctl is-active --quiet goat-relay-renewal-proof.service; then active=yes; fi
+    if [ -s /var/lib/goat-relay-renewal-proof/rc ]; then
+      cat /var/lib/goat-relay-renewal-proof/rc
+      exit 0
+    fi
+    if [ "$active" = yes ]; then
+      echo running
+      exit 3
+    fi
+    echo none
+  register: relay_renewal_proof_result
+  retries: "{{ (relay_renewal_proof_wait_seconds | default(600) | int) // 5 }}"
+  delay: 5
+  until: relay_renewal_proof_result.rc == 0
+  changed_when: false
+  # The three tasks below judge the result and name the unit and the log.
+  failed_when: false
+  ignore_errors: true
+
+- name: Renewal | fail when the proof finished and renewal does not work
+  ansible.builtin.assert:
+    that:
+      - (relay_renewal_proof_result.stdout | default('') | trim) != '1'
+    quiet: true
+    fail_msg: >-
+      relay renewal proof failed: `certbot renew --dry-run` exited non-zero on
+      {{ inventory_hostname }}, so this relay cannot renew its certificate
+      unattended. Unit goat-relay-renewal-proof.service; its output is
+      /var/lib/goat-relay-renewal-proof/log on the relay. Correct the cause
+      (most often the DNS provider token) and run relay-server.yml again.
+
+- name: Renewal | fail when the proof did not finish
+  ansible.builtin.assert:
+    that:
+      - >-
+        (relay_renewal_proof_result.stdout | default('') | trim) == '0'
+        or ((relay_renewal_proof_result.stdout | default('') | trim) == 'running'
+            and (relay_renewal_proof_wait_seconds | default(600) | int) == 0)
+    quiet: true
+    fail_msg: >-
+      relay renewal proof did not finish: on {{ inventory_hostname }} the unit
+      goat-relay-renewal-proof.service
+      {{ 'was still running after ' ~ (relay_renewal_proof_wait_seconds | default(600)) ~ ' s'
+         if (relay_renewal_proof_result.stdout | default('') | trim) == 'running'
+         else 'is not running and left no result in /var/lib/goat-relay-renewal-proof/rc' }}.
+      Its output is /var/lib/goat-relay-renewal-proof/log on the relay
+      (`journalctl -u goat-relay-renewal-proof` for the unit). Run
+      relay-server.yml again to start a new proof.
+
+- name: Renewal | report
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Unattended renewal proved on ' ~ inventory_hostname
+         if (relay_renewal_proof_result.stdout | default('') | trim) == '0' else
+         'The renewal proof is still running on ' ~ inventory_hostname
+         ~ '; the stand-up joins it before the acceptance gate'
+         ~ ' (relay-server.yml --tags renewal-proof-join).' }}

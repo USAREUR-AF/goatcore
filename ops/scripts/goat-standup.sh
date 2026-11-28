@@ -1044,11 +1044,14 @@ if [ "$PROFILE" = internet ]; then
 # an unset variable reads as an empty string with no error, which is precisely
 # how a relay fleet ends up with credentials that cannot renew and certificates
 # that expire ninety days later.
+# relay_renewal_proof_wait_seconds=0: the play starts the renewal proof
+# (certbot renew --dry-run, minutes) on each relay and does not wait for it.
+# Phase 12's last gate joins it, so the proof runs beside phases 8 to 12.
 # Standup passes secrets through the environment, not the command line: each
 # `-e` carries the play's own lookup("env", ...) inside single quotes, so the
 # shell expands nothing and no value is written to a file or an argument list.
 step 7 A "[internet] relay tier (coturn + rathole + TLS renewal)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}'"
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}' -e relay_renewal_proof_wait_seconds=0"
 fi
 
 # Phase 7. [joiner+internet] Wire this site into the FOUNDER's relay ingress dispatch
@@ -1449,6 +1452,17 @@ fi
 if [ "$LITE" = 0 ] || [ "$CHECK" = 1 ]; then
 step 12 T "the acceptance probe identity on the first management machine (only where the goatnet declares assay_probe_enabled)" \
   "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '$REPO/ops/ansible/group_vars/${GROUP}/vars.yml' 2>/dev/null; then '$REPO/ops/scripts/create-assay-probe-identity.sh' $SITE --from-config; else echo 'assay_probe_enabled not true for ${GROUP} — no probe identity requested, skipping'; fi"
+fi
+
+# Phase 12. join the renewal proof phase 7 started on each relay. The relay play
+#      starts `certbot renew --dry-run` detached and does not wait; this gate
+#      (the same play, limited to its join task by tag) waits for it (up to 600 s, usually already finished) and fails unless
+#      every relay proved it can renew unattended. It changes nothing. A relay
+#      that cannot renew stops accepting clients when its certificate expires,
+#      so the stand-up does not report green without this result.
+if [ "$PROFILE" = internet ]; then
+step 12 GATE "[internet] every relay proved unattended certificate renewal (the proof phase 7 started)" \
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml --tags renewal-proof-join"
 fi
 
 # --parallel: run the queued phase-12 steps in their waves, before anything of phase 13.

@@ -331,30 +331,14 @@
 
     # PROVE RENEWAL WORKS, rather than proving a credentials file exists.
     #
-    # Everything upstream of this check — the token is set, the file is written,
-    # certbot is installed, the timer is enabled, the deploy-hook is in place — can
-    # be TRUE while renewal has been failing for weeks. Each of those passes whether
-    # or not renewal can actually complete, so none of them could have caught
-    # it. `--dry-run` exercises the real ACME flow against the staging
-    # directory: it authenticates to Cloudflare, writes the DNS challenge
-    # record and cleans it up, and fails if any of that does not work.
-    #
-    # It fails the DEPLOY. A relay whose renewal is broken is a relay that will
-    # take the mesh's fallback path down in under 90 days, and the deploy is
-    # the last moment anyone is looking.
-    - name: LE — prove unattended renewal actually works (certbot --dry-run)
-      ansible.builtin.command: certbot renew --dry-run --non-interactive
-      register: le_dryrun
-      changed_when: false
-      failed_when: le_dryrun.rc != 0
-      async: 600
-      poll: 15
-      # async/poll, not a plain command: a full ACME staging round-trip
-      # includes a 30s DNS propagation wait and routinely outruns the SSM
-      # exec timeout. Without this the task returns UNREACHABLE and the
-      # play stops BEFORE the tasks that start the relay container — which
-      # is worse than no check, because it half-deploys: certificates
-      # issued, relay never started, nothing listening on 33073.
+    # Token set, file written, certbot installed, timer enabled, deploy-hook in
+    # place: each of these can be true while renewal fails. `certbot renew
+    # --dry-run` runs the real renewal against the staging directory, so it is
+    # the check. It takes minutes and nothing below depends on its result, so
+    # it is started detached here and joined in post_tasks
+    # (tasks/relay-renewal-proof-check.yml).
+    - name: LE — start the unattended-renewal proof and check certbot.timer
+      ansible.builtin.import_tasks: tasks/relay-renewal-proof-start.yml
       when: goat_relay_le_dns01 | default(false) | bool
 
     # First-issuance staging (the deploy-hook only fires on renewals). key 0644
@@ -528,6 +512,15 @@
           --format 'table {% raw %}{{.Names}}\t{{.Status}}\t{{.Ports}}{% endraw %}'
       register: container_state
       changed_when: false
+
+    # Joins the detached renewal proof: this play does not end before the proof
+    # does (up to relay_renewal_proof_wait_seconds, default 600), and fails
+    # unless it passed.
+    - name: LE — join the unattended-renewal proof
+      ansible.builtin.import_tasks: tasks/relay-renewal-proof-check.yml
+      when:
+        - relay_renewal_proof_start is defined
+        - relay_renewal_proof_start is not skipped
 
     - name: DEPLOY ALONGSIDE acceptance summary
       ansible.builtin.debug:
