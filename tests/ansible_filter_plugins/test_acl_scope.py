@@ -13,6 +13,9 @@ regression in any of them silently widens a cross-scope grant:
   - qualified on both sides is refused,
   - UPWARD destinations are limited to INFRA and must be port-scoped,
   - DOWNWARD sources are limited to PLATFORM-ADMIN and MAY be any-port,
+  - PROPOSED: HOST:INFRA may also be a source, but only for one function: tcp
+    or udp, an explicit port list, one direction. Any-port, icmp, no ports,
+    bidirectional, and every other machine tier as a source are refused,
   - PLATFORM-ADMIN -> HOST:INFRA (a site admin administering the goatnet
     substrate) is refused: the boundary the tactical-site scope exists to hold,
   - template rules may use HOST: but never a concrete scope name.
@@ -56,6 +59,20 @@ def downward(**kw):
         "sources": ["HOST:PLATFORM-ADMIN"],
         "destinations": ["KID"],
         "protocol": "all",
+        "bidirectional": False,
+    }
+    rule.update(kw)
+    return rule
+
+
+def service_down(**kw):
+    """The host site's core node delivering one function into a gear scope."""
+    rule = {
+        "name": "host-site infra -> consoles (feed delivery udp)",
+        "sources": ["HOST:INFRA"],
+        "destinations": ["CONTROL"],
+        "protocol": "udp",
+        "ports": ["7005"],
         "bidirectional": False,
     }
     rule.update(kw)
@@ -128,6 +145,9 @@ def test_an_all_bare_rule_is_not_flagged_as_qualified():
             id="unqualified-rule-untouched",
         ),
         pytest.param(upward(), True, id="host-legal-inside-a-template"),
+        pytest.param(service_down(), False, id="host-infra-delivers-one-udp-function"),
+        pytest.param(service_down(protocol="tcp", ports=["8443"]), False, id="host-infra-delivers-one-tcp-function"),
+        pytest.param(service_down(), True, id="host-infra-function-legal-inside-a-template"),
     ],
 )
 def test_a_legal_rule_validates(rule, template):
@@ -145,7 +165,15 @@ def test_a_legal_rule_validates(rule, template):
         pytest.param(upward(destinations=["HOST:BACKEND-INFRA"]), False, id="hidden-backend-tier-of-another-scope"),
         pytest.param(upward(protocol="all", ports=None), False, id="protocol-all-upward"),
         pytest.param(upward(ports=None), False, id="upward-tcp-with-no-ports"),
-        pytest.param(downward(sources=["HOST:INFRA"]), False, id="infra-as-a-qualified-source"),
+        pytest.param(downward(sources=["HOST:INFRA"]), False, id="infra-as-an-any-port-qualified-source"),
+        pytest.param(service_down(protocol="all", ports=None), False, id="host-infra-protocol-all"),
+        pytest.param(service_down(ports=None), False, id="host-infra-udp-with-no-ports"),
+        pytest.param(service_down(protocol="icmp", ports=None), False, id="host-infra-icmp"),
+        pytest.param(service_down(bidirectional=True), False, id="host-infra-function-bidirectional"),
+        pytest.param(service_down(sources=["HOST:BACKEND-INFRA"]), False, id="another-machine-tier-as-a-function-source"),
+        pytest.param(service_down(sources=["HOST:CONTROL"]), False, id="host-gear-class-as-a-function-source"),
+        pytest.param(service_down(destinations=["HOST:INFRA"]), False, id="host-infra-function-qualified-on-both-sides"),
+        pytest.param(service_down(sources=["zagros-prod:INFRA"]), True, id="concrete-scope-function-source-in-a-template"),
         pytest.param(
             {
                 "name": "both",
