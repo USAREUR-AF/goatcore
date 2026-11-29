@@ -487,7 +487,7 @@ impl Cmd {
         } else {
             self.streamed(&entry)
         };
-        self.close(&mut entry, t0, status.as_ref().ok().map(|s| s.code()));
+        self.close(&mut entry, t0, status.as_ref().ok().map(|s| s.code()), false);
         status
     }
 
@@ -515,7 +515,7 @@ impl Cmd {
                 crate::progress::log(&format!("[{step}] {l}"));
             }
         }
-        self.close(&mut entry, t0, out.as_ref().ok().map(|o| o.status.code()));
+        self.close(&mut entry, t0, out.as_ref().ok().map(|o| o.status.code()), true);
         out
     }
 
@@ -661,7 +661,8 @@ impl Cmd {
         })
     }
 
-    fn close(&self, entry: &mut CommandEntry, t0: Instant, code: Option<Option<i32>>) {
+    /// `captured`: the command's output was read by goatbuilder, not streamed.
+    fn close(&self, entry: &mut CommandEntry, t0: Instant, code: Option<Option<i32>>, captured: bool) {
         let secs = t0.elapsed().as_secs_f64();
         entry.ended = Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         entry.secs = Some((secs * 10.0).round() / 10.0);
@@ -693,7 +694,7 @@ impl Cmd {
                 }
                 let step_log = entry.log.as_deref().map(Path::new);
                 let run_log = crate::progress::log_path();
-                for l in crate::progress::failure_block(&outcome, step_log, run_log.as_deref(), shown) {
+                for l in crate::progress::failure_block(&outcome, step_log, run_log.as_deref(), captured, shown) {
                     say_at(Level::Quiet, &l);
                 }
             } else {
@@ -1161,6 +1162,28 @@ mod tests {
         let c = &end().unwrap().commands[0];
         let log = std::fs::read_to_string(c.log.as_ref().unwrap()).unwrap();
         assert!(log.contains("from-the-child"), "the step's log keeps what the screen does not: {log}");
+    }
+
+    /// A run whose verb shows progress keeps its record beside its log: one
+    /// directory, whose output.log holds the frame and the child's output under
+    /// its step, at every level.
+    #[test]
+    fn the_record_goes_beside_the_runs_log_and_the_log_holds_everything() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Quiet));
+        let t = tempfile::tempdir().unwrap();
+        let logdir = crate::progress::start(&t.path().join("runs"), "standup");
+        let dir = begin(t.path(), "standup", vec![], None);
+        phase("5", "mgmt-stack", "");
+        Cmd::new("sh").args(["-c", "echo from-the-child"]).status().unwrap();
+        end();
+        crate::progress::reset();
+        assert_eq!(dir, logdir);
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("Phase 5 \u{b7} mgmt-stack"), "{log}");
+        assert!(log.contains("[5] from-the-child"), "{log}");
+        assert!(log.contains("  ok in "), "{log}");
+        assert_eq!(frame(), "", "quiet shows nothing of a step that passed");
     }
 
     /// Quiet prints nothing for a step that passes, and the whole failure block

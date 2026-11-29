@@ -111,7 +111,9 @@ alive:
   the step was alive and what it was doing.
 - A child that keeps the terminal (a program on
   `crates/goatbuilder/tests/legibility-interactive.txt`, or `GOATBUILDER_CHILD_TTY=1`) gets no
-  running line: the terminal is the child's until it exits.
+  running line: the terminal is the child's until it exits. Its output is on
+  the terminal at every level, quiet included, and is in no log, as today; its
+  failure block has no `why` lines.
 - Steps that run at the same time (the observability legs, the image pull, the
   phase-12 waves, and the parallel legs of #1563 and #1564) each have their own
   running line. On a terminal they are one block, one line per running step, in
@@ -163,6 +165,9 @@ Phase 5 · mgmt-stack: site-bootstrap up to the account seed
 - Each catalog entry the output matched prints its code, title and first fix,
   as `goatbuilder explain` prints them; `goatbuilder explain <code>` prints the
   whole entry.
+- A command whose output goatbuilder reads rather than streams (a captured
+  command) never put that output on the screen, so its failure shows only the
+  lines the catalog matched, never its last lines.
 - The resume line and the stop rows are the verb's own, as its report has them
   today.
 - The log line names the run's log on every failure.
@@ -193,14 +198,20 @@ Every run of a verb in scope writes its whole output to one file:
   block. A verb with no steps (`validate`, a `status` that finds nothing wrong)
   prints it only on a failure.
 - A `--mock` run writes its log under the system's temporary directory
-  (`$TMPDIR/goatbuilder-runs/<id>/output.log`), so fixture runs and tests never
-  write to the real state directory.
+  (`$TMPDIR/goatbuilder-runs-<uid>/<id>/output.log`), so fixture runs and tests
+  never write to the real state directory.
 
 **Retention.** A run that writes a record (`run.json`) keeps its log beside the
 record, and records are kept until the operator removes them, as today. A run
 that writes no record (a dry run, a read-only verb, a `--mock` run) keeps only
 the newest 20 such directories per verb; the oldest are removed when the next
-run of that verb starts. No other run's directory is ever touched.
+run of that verb starts. Only a directory that holds `output.log` and nothing
+else, written over an hour ago, is ever removed: a run that drives hosts has
+per-command logs (`logs/`) before its record exists, so a run still going, or
+one that was killed, is never pruned. No other verb's directory, and no link,
+is touched. A `--mock` run's directory is per user
+(`$TMPDIR/goatbuilder-runs-<uid>`), and one that is a link or another user's
+holds no log.
 
 ### Progress for a program: `--progress json`
 

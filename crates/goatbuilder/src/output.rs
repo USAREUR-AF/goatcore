@@ -93,7 +93,9 @@ fn quiet_page(report: &Report, color: bool) -> String {
         }
     }
     let n = report.checks.iter().filter(|c| heading(c).is_none() && c.name != report.verb).count();
-    let k = failed.len();
+    // Problems are counted as checks are: no heading, and not the verb's own
+    // summary row, which is the verdict.
+    let k = failed.iter().filter(|c| heading(c).is_none() && c.name != report.verb).count();
     let checks = if n == 1 { "1 check".to_string() } else { format!("{n} checks") };
     let problems = match k {
         0 => String::new(),

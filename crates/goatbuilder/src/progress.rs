@@ -110,18 +110,57 @@ pub fn run_id(verb: &str) -> String {
 }
 
 /// Where a `--mock` run keeps its log: under the system's temporary directory,
-/// so fixture runs and tests never write to the real state directory.
+/// so fixture runs and tests never write to the real state directory. One
+/// directory per user (`goatbuilder-runs-<uid>`), so another user's directory of
+/// that name is never written to or pruned.
 pub fn mock_runs_root() -> PathBuf {
-    std::env::temp_dir().join("goatbuilder-runs")
+    std::env::temp_dir().join(format!("goatbuilder-runs-{}", user_id()))
+}
+
+/// This process's user, as the owner of its home directory; `user` when that
+/// cannot be read.
+fn user_id() -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(m) = std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()) {
+            return m.uid().to_string();
+        }
+    }
+    "user".to_string()
+}
+
+/// Whether `root` may hold this process's run logs: it does not exist yet, or it
+/// is a real directory (not a link) owned by this user.
+fn root_is_ours(root: &Path) -> bool {
+    match std::fs::symlink_metadata(root) {
+        Err(_) => true,
+        Ok(m) if !m.file_type().is_dir() => false,
+        Ok(_m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if let Some(h) = std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()) {
+                    return _m.uid() == h.uid();
+                }
+            }
+            true
+        }
+    }
 }
 
 /// Open the run's log under `<root>/<id>/output.log`, after removing the oldest
 /// log-only directories of this verb beyond [`KEEP_LOG_ONLY`]. Returns the run's
 /// directory. The directory is made `0700` and the file `0600`.
 pub fn start(root: &Path, verb: &str) -> PathBuf {
-    prune(root, verb, KEEP_LOG_ONLY.saturating_sub(1));
     let dir = root.join(run_id(verb));
-    let file = open_private(&dir);
+    // A root that is a link, or another user's, holds none of this run's logs.
+    let file = if root_is_ours(root) {
+        prune(root, verb, KEEP_LOG_ONLY.saturating_sub(1));
+        open_private(&dir)
+    } else {
+        None
+    };
     *RUN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(RunLog {
         dir: dir.clone(),
         file,
@@ -138,6 +177,11 @@ fn open_private(dir: &Path) -> Option<std::fs::File> {
         b.mode(0o700);
     }
     b.create(dir).ok()?;
+    let log = dir.join("output.log");
+    // Never write through a link someone left in its place.
+    if std::fs::symlink_metadata(&log).is_ok_and(|m| m.file_type().is_symlink()) {
+        return None;
+    }
     let mut o = std::fs::OpenOptions::new();
     o.create(true).append(true);
     #[cfg(unix)]
@@ -145,7 +189,13 @@ fn open_private(dir: &Path) -> Option<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    o.open(dir.join("output.log")).ok()
+    o.open(log).ok()
+}
+
+/// Forget the run's log: a unit test that started one ends it.
+#[cfg(test)]
+pub fn reset() {
+    *RUN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The run's directory, once [`start`] opened it.
@@ -157,9 +207,13 @@ pub fn run_dir() -> Option<PathBuf> {
         .map(|r| r.dir.clone())
 }
 
-/// The run's log file, once [`start`] opened it.
+/// The run's log file, once [`start`] opened it; `None` when it could not be
+/// opened, so no line names a log that is not there.
 pub fn log_path() -> Option<PathBuf> {
-    run_dir().map(|d| d.join("output.log"))
+    let g = RUN_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()
+        .filter(|r| r.file.is_some())
+        .map(|r| r.dir.join("output.log"))
 }
 
 /// Append one line to the run's log. A no-op before [`start`].
@@ -190,9 +244,16 @@ pub fn setting(name: &str, source: &str) {
     }
 }
 
-/// Remove this verb's log-only directories (those with no `run.json`) beyond the
-/// newest `keep`. A directory holding a run record is never touched, nor any
-/// directory of another verb or not named as a run.
+/// How recently a log may have been written and still be pruned: a run that
+/// wrote its log within the hour may still be going.
+const PRUNE_QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Remove this verb's log-only directories beyond the newest `keep`. A
+/// log-only directory holds `output.log` and nothing else: no run record
+/// (`run.json`), and no per-command logs (`logs/`), which only a run that drives
+/// hosts makes, and which a run still going or one that was killed has before
+/// its record. A log written within the hour is kept too. Nothing of another
+/// verb, nothing not named as a run, and no link is ever touched.
 pub fn prune(root: &Path, verb: &str, keep: usize) {
     let Ok(rd) = std::fs::read_dir(root) else {
         return;
@@ -206,7 +267,7 @@ pub fn prune(root: &Path, verb: &str, keep: usize) {
             n.contains(&tag) && n.as_bytes().first().is_some_and(u8::is_ascii_digit)
         })
         .map(|e| e.path())
-        .filter(|p| !p.join("run.json").exists())
+        .filter(|p| log_only(p))
         .collect();
     ours.sort();
     let extra = ours.len().saturating_sub(keep);
@@ -215,26 +276,49 @@ pub fn prune(root: &Path, verb: &str, keep: usize) {
     }
 }
 
-/// Remove a log-only run directory: its `output.log`, its per-command logs, then
-/// the directory itself. Anything else in it keeps it.
+/// A directory that holds only `output.log`, written over an hour ago.
+fn log_only(d: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(d) else {
+        return false;
+    };
+    let names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if names.iter().any(|n| n != "output.log") {
+        return false;
+    }
+    let stale = |m: std::fs::Metadata| {
+        m.modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= PRUNE_QUIET_FOR)
+    };
+    match std::fs::symlink_metadata(d.join("output.log")) {
+        Ok(m) => m.file_type().is_file() && stale(m),
+        Err(_) => std::fs::symlink_metadata(d).is_ok_and(stale),
+    }
+}
+
+/// Remove a log-only run directory: its `output.log`, then the directory, which
+/// is left in place if anything else has appeared in it.
 fn remove_log_only(d: &Path) {
     let _ = std::fs::remove_file(d.join("output.log"));
-    if let Ok(rd) = std::fs::read_dir(d.join("logs")) {
-        for e in rd.flatten() {
-            let _ = std::fs::remove_file(e.path());
-        }
-        let _ = std::fs::remove_dir(d.join("logs"));
-    }
     let _ = std::fs::remove_dir(d);
 }
 
 /// What every level prints when a step fails: the step, why (the lines of its
 /// output that matched the error catalog, at most 10, else its last 15 lines),
 /// each matched catalog entry with its first fix, and the logs.
+///
+/// `captured` is a command whose output goatbuilder read rather than streamed:
+/// it never reached the terminal, so only its catalogued lines are shown, not
+/// its tail.
 pub fn failure_block(
     outcome: &str,
     step_log: Option<&Path>,
     run_log: Option<&Path>,
+    captured: bool,
     shown: impl Fn(&Path) -> String,
 ) -> Vec<String> {
     let mut out = vec![format!("  FAILED: {outcome}")];
@@ -242,7 +326,11 @@ pub fn failure_block(
         .and_then(|p| std::fs::read(p).ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    let why = why_lines(&text);
+    let why = if captured {
+        catalogued_lines(&text)
+    } else {
+        why_lines(&text)
+    };
     if !why.is_empty() {
         out.push("  why:".to_string());
         out.extend(why.into_iter().map(|l| format!("    {l}")));
@@ -268,6 +356,25 @@ pub fn failure_block(
 /// The lines that say why a step failed: each line a catalog pattern matched,
 /// in the order they appear, at most 10; with no match, the last 15 lines.
 pub fn why_lines(text: &str) -> Vec<String> {
+    let mut lines = catalogued_lines(text);
+    if lines.is_empty() {
+        let all: Vec<&str> = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let from = all.len().saturating_sub(15);
+        lines = all[from..]
+            .iter()
+            .map(|l| l.chars().take(200).collect())
+            .collect();
+    }
+    lines
+}
+
+/// Each line of `text` a catalog pattern matched, in order, at most 10, each
+/// cut at 200 characters.
+pub fn catalogued_lines(text: &str) -> Vec<String> {
     let i = goat_errors::interpret(text);
     let mut lines: Vec<String> = Vec::new();
     if !i.unrecognised {
@@ -284,19 +391,10 @@ pub fn why_lines(text: &str) -> Vec<String> {
         }
         lines.truncate(10);
     }
-    if lines.is_empty() {
-        let all: Vec<&str> = text
-            .lines()
-            .map(str::trim_end)
-            .filter(|l| !l.trim().is_empty())
-            .collect();
-        let from = all.len().saturating_sub(15);
-        lines = all[from..]
-            .iter()
-            .map(|l| l.chars().take(200).collect())
-            .collect();
-    }
     lines
+        .into_iter()
+        .map(|l| l.chars().take(200).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -351,7 +449,7 @@ mod tests {
         )
         .unwrap();
         let run = d.path().join("output.log");
-        let b = failure_block("exit 2 in 3m12s", Some(&step), Some(&run), |p| {
+        let b = failure_block("exit 2 in 3m12s", Some(&step), Some(&run), false, |p| {
             p.display().to_string()
         });
         let text = b.join("\n");
@@ -375,16 +473,30 @@ mod tests {
     #[test]
     fn prune_keeps_the_newest_log_only_runs_and_never_a_record() {
         let d = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let log_at = |dir: &Path, when: std::time::SystemTime| {
+            std::fs::create_dir_all(dir).unwrap();
+            let f = std::fs::File::create(dir.join("output.log")).unwrap();
+            f.set_modified(when).unwrap();
+        };
         for n in 0..5 {
-            let r = d.path().join(format!("2026112{n}T000000Z-status-1"));
-            std::fs::create_dir_all(&r).unwrap();
-            std::fs::write(r.join("output.log"), "x").unwrap();
+            log_at(&d.path().join(format!("2026112{n}T000000Z-status-1")), old);
         }
+        // A run that drives hosts (its per-command logs), still going or killed
+        // before its record: never pruned.
+        let running = d.path().join("20261119T000000Z-status-4");
+        log_at(&running, old);
+        std::fs::create_dir_all(running.join("logs")).unwrap();
+        // A log written within the hour: its run may still be going.
+        log_at(
+            &d.path().join("20261118T000000Z-status-5"),
+            std::time::SystemTime::now(),
+        );
         let rec = d.path().join("20261119T000000Z-status-2");
         std::fs::create_dir_all(&rec).unwrap();
         std::fs::write(rec.join("run.json"), "{}").unwrap();
         let other = d.path().join("20261119T000000Z-doctor-3");
-        std::fs::create_dir_all(&other).unwrap();
+        log_at(&other, old);
         prune(d.path(), "status", 2);
         let mut left: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
@@ -395,11 +507,38 @@ mod tests {
         assert_eq!(
             left,
             vec![
+                "20261118T000000Z-status-5",
                 "20261119T000000Z-doctor-3",
                 "20261119T000000Z-status-2",
+                "20261119T000000Z-status-4",
                 "20261123T000000Z-status-1",
                 "20261124T000000Z-status-1"
             ]
+        );
+    }
+
+    /// A captured command's output never reached the terminal: its failure
+    /// shows only the lines the catalog matched, never its tail.
+    #[test]
+    fn a_captured_failure_shows_only_its_catalogued_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let step = d.path().join("002-3.log");
+        std::fs::write(&step, "token=not-for-the-screen\nsomething else\n").unwrap();
+        let b = failure_block("exit 1 in 0.1s", Some(&step), None, true, |p| {
+            p.display().to_string()
+        })
+        .join("\n");
+        assert!(
+            !b.contains("not-for-the-screen") && !b.contains("why:"),
+            "{b}"
+        );
+        let streamed = failure_block("exit 1 in 0.1s", Some(&step), None, false, |p| {
+            p.display().to_string()
+        })
+        .join("\n");
+        assert!(
+            streamed.contains("why:"),
+            "a streamed step's tail was on screen already: {streamed}"
         );
     }
 
