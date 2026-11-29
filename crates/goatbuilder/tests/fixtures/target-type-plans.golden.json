@@ -2501,6 +2501,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -5276,6 +5281,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 13  [switched services] the host services the site's group..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
     },
     {
       "name": "graph",
@@ -10332,6 +10342,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -12463,6 +12478,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ALPHA_N..."
     },
     {
@@ -13442,6 +13462,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 13  [switched services] the host services the site's group..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
     },
     {
       "name": "graph",
