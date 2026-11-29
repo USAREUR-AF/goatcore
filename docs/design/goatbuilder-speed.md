@@ -125,6 +125,10 @@ each wave's steps run together with one log each. A failed step stops the run
 after its wave, and the message names every failed step and its log.
 `standup-dag.py --check` refuses a cycle or an unknown need.
 
+One graph for every phase, with a sequential and a maximum-speed mode and a
+drawing of the graph at the start of each run, is designed, not built, in
+[goatbuilder-run-graph.md](goatbuilder-run-graph.md).
+
 ### Pauses that became inputs (sink 3)
 
 The bot step in phase 12 used to stop the run so a person could export
@@ -207,13 +211,14 @@ teardown parity gate compares their plans.
 | service-stop | stop named services inside a shared compose project, containers and volumes kept, proved by no running container of those services | the dashboard and SPIRE in `/opt/mgmt-host` |
 | systemd-stop | stop and disable units, unit files kept, proved by no active unit | the relay tunnel (`rathole-client@*.service`) |
 | command | run a line on the operator machine; `--services` leaves it in place | the cross-goatnet surfaces: `cross-env-apply.sh --absent <site>` refuses while `cross-env.yaml` lists the site, then redeploys every relay-health box without it |
+| forget-stale | run a line on the operator machine, under `--services` too, that clears a copy the standing control plane proves stale and touches no host or account; the one action a tool step (`[T]`) can carry, and the only tool step teardown walks | the service-identity mint: `netbird-service-identities.py <site> --clear-stale <site>` clears each stored token this control plane no longer authenticates, where the mint wrote it ([netbird-service-identities.md](netbird-service-identities.md) §3) |
 | keep | nothing to reverse | gates, phase-8 enrolment, the pub/sub mirror, the TLS certificate, the host baseline, the rescue nodes |
-| refused | reversing it destroys data | the NetBird account rows (the mesh-DNS nameserver group among them), service identities, ACL, OIDC clients, Ory, the mgmt stack, the relay tier |
+| refused | reversing it destroys data | the NetBird account rows (the mesh-DNS nameserver group among them; the service users among them), ACL, OIDC clients, Ory, the mgmt stack, the relay tier |
 
 A full teardown that reaches a refused step refuses with exit 3 before touching
 anything; one whose range reaches none (`--from 13` takes phase 14 only) runs.
-`--services` runs every compose-down, service-stop and systemd-stop step in
-reverse order and lists the rest as left in place. Each stop appends a row to
+`--services` runs every compose-down, service-stop, systemd-stop and
+forget-stale step in reverse order and lists the rest as left in place. Each stop appends a row to
 `/var/lib/goat/<component>/teardown.jsonl`. `deploy-history.jsonl` is never
 touched, so rollback's history is unchanged.
 
@@ -258,9 +263,9 @@ Planned on zagros-dev, dry run only:
 
 | Command | Result |
 |---|---|
-| `goatbuilder teardown zagros_dev --site zagros-dev --dry-run` | refused: 7 steps hold data |
-| `… --services --dry-run` | 10 steps come down, 8 left in place |
-| `… --services --from 12 --dry-run` | 6 steps come down, 3 left in place |
+| `goatbuilder teardown zagros_dev --site zagros-dev --dry-run` | refused: 5 steps hold data |
+| `… --services --dry-run` | 11 steps come down, 6 left in place |
+| `… --services --from 12 --dry-run` | 6 steps come down (the stale-token clear among them), 3 left in place |
 
 The hermetic e2e (`ops/e2e/hermetic.sh`) runs `teardown-service-stop.yml` and
 `teardown-compose.yml` against the dev canary on a container host: nothing of it
@@ -343,7 +348,7 @@ The work is tracked in issues #1490 (timing), #1491 (relay tier), #1492 (per-ste
 | ghcr.io through the cache | Docker reads no mirror for ghcr.io; serving goat images from the obs host needs the containerd image store's per-registry hosts, not built |
 | a goatbuilder avenue for the seed | `node-seed.py` is a script only; the seed is not a standup phase |
 | a per-lever record | the timed run records image pulls, package installs, the relay tier and each wave of phase 12 on their own ([cold-start-designs-reconciled.md](cold-start-designs-reconciled.md), build order item 1) |
-| the site bundle | one signed archive of a site's pinned images and packages, read by the pre-pull in place of a registry; decided in [ADR 1277](../adr/1277-one-signed-site-bundle-is-the-cold-start-artifact.md), not built ([issue 1489](https://github.com/USAREUR-AF/goatcore/issues/1489)) |
+| the site bundle | one signed archive of a site's pinned images and packages, read by the pre-pull in place of a registry; decided in [ADR 1277](../adr/1277-one-signed-site-bundle-is-the-cold-start-artifact.md), designed in [site-bundle.md](site-bundle.md), not built ([issue 1489](https://github.com/USAREUR-AF/goatcore/issues/1489)) |
 | the hour | the first timed standup on hardware (below) |
 
 ## Both avenues
