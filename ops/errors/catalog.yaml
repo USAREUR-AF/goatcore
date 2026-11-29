@@ -5357,6 +5357,24 @@ entries:
     matches:
       - "GB-394: "
 
+  # Raised by ops/scripts/controller-builds.sh (standup phase 1).
+  - code: GB-393
+    tool: goatbuilder
+    title: a binary the deploy builds on this machine did not build
+    what: "Some artifacts a deploy copies to a host, and some tools it runs locally, are Go programs built from the tree on the machine that runs the deploy. Phase 1 builds every one of them before any host changes, so that no later phase compiles. One of those builds failed; its last lines are printed above this."
+    causes:
+      - "go or make is not installed on this machine, or is not on PATH"
+      - "the module's dependencies could not be downloaded (no network, or a proxy that refuses)"
+      - "the source does not compile on this checkout"
+    fixes:
+      - "install go and make, then re-run"
+      - "ops/scripts/controller-builds.sh   (the same builds, by hand, with the compiler's own output)"
+      - "ops/scripts/controller-builds.sh --check   (names what a phase would compile, builds nothing)"
+    read: docs/design/goatbuilder-speed.md
+    exit: 1
+    matches:
+      - "GB-393: controller build"
+
   - code: GB-312
     tool: goatbuilder
     title: a carrier rotation was asked for on a peering whose forwarder is declared by hand
@@ -6339,3 +6357,19 @@ entries:
     read: docs/design/offboarding-one-driver.md
     matches:
       - "an operator-action entry cannot be written, so nothing was removed"
+
+  - code: GB-432
+    tool: goatbuilder
+    title: a machine nothing may reach over the mesh has no usable address declared for it
+    what: "A type with `reach: declared` (network-jump, ADR 1131) is finished by `join-node` (phases 11 to 14) at the address its site declares for the machine in the type's own inventory, `<machine> ansible_host=<address>` under the type's group, because nothing may reach it over the mesh. The run is refused at its first phase, before the machine changes, when that line or address is missing, when the value is not an IP address or a host name, when it is the machine's own mesh address, or when --address names another. A run that stops before phase 11 needs none. Nothing was changed."
+    causes:
+      - "the type's inventory (inventory/<site>-network-jump.ini for network-jump) is missing, or gives the machine no line or no ansible_host under the type's group"
+      - "the declared value is the mesh address phase 10 recorded, or not an address"
+      - "--address names a different address from the one declared"
+    fixes:
+      - "add `<machine> ansible_host=<its LAN or out-of-band address>` under the type's group in its inventory, then run again"
+      - "give --address the declared address, or leave it out"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "GB-432: "
+    exit: 1

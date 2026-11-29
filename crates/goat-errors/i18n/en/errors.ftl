@@ -1505,6 +1505,11 @@ gb-394-what = Phase 12 mints the goatnet's NetBird service identities and hands 
 gb-394-cause-1 = phase 12 did not finish on this goatnet, so the identity was never minted
 gb-394-cause-2 = the token was minted on another machine and its reference is not in this checkout's .envrc.local.d
 gb-394-cause-3 = the stored field was cleared (a rebaseline or a teardown) and the site was not stood up again from phase 12
+gb-393-title = a binary the deploy builds on this machine did not build
+gb-393-what = Some artifacts a deploy copies to a host, and some tools it runs locally, are Go programs built from the tree on the machine that runs the deploy. Phase 1 builds every one of them before any host changes, so that no later phase compiles. One of those builds failed; its last lines are printed above this.
+gb-393-cause-1 = go or make is not installed on this machine, or is not on PATH
+gb-393-cause-2 = the module's dependencies could not be downloaded (no network, or a proxy that refuses)
+gb-393-cause-3 = the source does not compile on this checkout
 gb-312-title = a carrier rotation was asked for on a peering whose forwarder is declared by hand
 gb-312-what = `goatbuilder federate rotate <partner> carrier` makes the edge's new carrier key in phase 2, on the edge. The forwarder must then hold that key: its entry for the peering, peering_forwarder_peerings[name=<partner>].edge_carrier_public_key, applied by peering-forwarder.yml. This peering's forwarder is declared by hand (peering_wg_via_forwarder: true in its edge group's group_vars; goatbuilder.yaml does not declare it), so that entry is in the operator's own group_vars, which the rotation cannot change, and its new value cannot be known before the rotation runs. The rotation would leave the carrier down, so it stopped before anything ran: no key was set aside and no rotation id was kept.
 gb-312-cause-1 = the deployment declares its peering forwarder in hand-written group_vars rather than with forwarder: on the peering in goatbuilder.yaml
@@ -1772,3 +1777,8 @@ x-offboard-010-what = the last preflight step writes one operator-action entry o
 x-offboard-010-cause-1 = this computer does not trust the goatnet router's certificate, or cannot reach the router
 x-offboard-010-cause-2 = the goat context <goatnet>-op has no router_endpoint
 x-offboard-010-cause-3 = the operator handle is not allowed to publish operator-action entries
+gb-432-title = a machine nothing may reach over the mesh has no usable address declared for it
+gb-432-what = A type with `reach: declared` (network-jump, ADR 1131) is finished by `join-node` (phases 11 to 14) at the address its site declares for the machine in the type's own inventory, `<machine> ansible_host=<address>` under the type's group, because nothing may reach it over the mesh. The run is refused at its first phase, before the machine changes, when that line or address is missing, when the value is not an IP address or a host name, when it is the machine's own mesh address, or when --address names another. A run that stops before phase 11 needs none. Nothing was changed.
+gb-432-cause-1 = the type's inventory (inventory/<site>-network-jump.ini for network-jump) is missing, or gives the machine no line or no ansible_host under the type's group
+gb-432-cause-2 = the declared value is the mesh address phase 10 recorded, or not an address
+gb-432-cause-3 = --address names a different address from the one declared
