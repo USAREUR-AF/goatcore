@@ -47,6 +47,7 @@ mod release;
 mod release_deploy;
 mod release_file;
 mod release_play;
+mod redact;
 mod reseed;
 mod rollback;
 mod runner;
@@ -1459,6 +1460,21 @@ fn shows_progress(cmd: &Cmd) -> bool {
         )
 }
 
+/// A setup key the run withheld from every output (redact.rs, #1586) is shown
+/// once here, at the end, to a person at a terminal: it is in no log, and a
+/// pipe or a file never gets it.
+fn show_setup_keys_once() {
+    let keys = redact::setup_keys();
+    if keys.is_empty() || !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    let (what, it) = if keys.len() == 1 { ("key", "it") } else { ("keys", "them") };
+    eprintln!("\nThe single-use setup {what} this run made, shown once and kept in no log. Copy {it} now:");
+    for k in &keys {
+        eprintln!("  {k}");
+    }
+}
+
 /// The verb's name in its run log's id.
 fn progress_verb(cmd: &Cmd) -> &'static str {
     match cmd {
@@ -2106,6 +2122,7 @@ fn main() {
             if let Some(done) = &tutor_done {
                 eprintln!("{done}");
             }
+            show_setup_keys_once();
             std::process::exit(report.exit);
         }
         Err(e) => {
@@ -2154,6 +2171,7 @@ fn main() {
                 }
             }
             let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            show_setup_keys_once();
             std::process::exit(exit);
         }
     }
