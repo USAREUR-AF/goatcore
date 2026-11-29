@@ -1,13 +1,13 @@
 # goatbuilder output levels: what a command shows while it runs
 
-Status: built in part, 2026-11-29. **Built** (the second and third PRs below):
+Status: built in part, 2026-11-29. **Built** (the second to fourth PRs below):
 the four levels and `GOATBUILDER_LEVEL`, the run's log and its retention, the
 failure block, quiet's table, debug's setting names for the project settings
 and a run's inputs, and the running line of a step that runs in the
-foreground, with its usual time and its task, all unit- and fixture-tested, not
-measured on a host. **Designed, not built**: running lines for steps that run
-at the same time, `--progress json`, steps for `grow` and `image`, and the
-read-only verbs' child processes at verbose and debug.
+foreground, with its usual time and its task, and `--progress json`'s events,
+all unit- and fixture-tested, not measured on a host. **Designed, not built**:
+running lines for steps that run at the same time, steps for `grow` and
+`image`, and the read-only verbs' child processes at verbose and debug.
 Tracking issue: #1562.
 
 | Related | |
@@ -269,7 +269,7 @@ Every event carries `schema` and `event`:
 | `step-start` | `step` (the step id: a phase number, `image-pull`, a leg's id), `name`, `usual_secs` (absent when unknown) |
 | `step-running` | `step`, `elapsed_secs`, `task` (absent with no marker). Every 30 seconds while the step runs; a reader may ignore it |
 | `step-finish` | `step`, `name`, `secs`, `result`, `exit` (absent when the step started no command), `log` (the step's own log, when there is one); on a failure also `why` (the lines), `codes` (the matched catalog codes) and `fix` |
-| `run-finish` | `exit`, `secs`; on a failure also `step` (the one that stopped the run) |
+| `run-finish` | `exit`, `secs`; on a failure also `step` (the one that stopped the run); when the run ended on an error, `error` (its text) and `code` (its catalog code) instead of the human error lines |
 
 - `result` is one of `ok`, `failed`, `not-converged`, `skipped` (a step the plan
   holds that did not run, with its reason in `why`) and `stopped` (a step that
@@ -279,6 +279,9 @@ Every event carries `schema` and `event`:
 - The level still decides the log file's contents (always debug) and nothing
   else under `--progress json`: tool output never goes to stderr in JSON mode,
   only to the log.
+- Every event is one line that parses as JSON. A verb's own message printed
+  outside the runner can still reach stderr as a plain line; a reader skips any
+  line that does not parse.
 - When the step ids of #1564's declared graph land, `step` is the graph's node
   id, so a program can join events to the graph.
 
@@ -338,7 +341,7 @@ help, book, tutorial and tutor text.
    lines only.
 3. **Built**, but for concurrent steps. The running line: the usual time from
    run records, the task markers, the terminal and non-terminal forms.
-4. `--progress json` and its schema.
+4. **Built.** `--progress json` and its schema.
 5. The verbs without phases today: `grow` and `image` move to `runner::phase`,
    and the read-only verbs' child processes print as probes at verbose and debug.
    (Quiet's table for every verb came with PR 2.)

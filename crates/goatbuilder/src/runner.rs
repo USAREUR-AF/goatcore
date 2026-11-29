@@ -128,6 +128,9 @@ struct Run {
     seq: u32,
     /// Whether the run's log path has printed: with the first phase heading.
     log_shown: bool,
+    /// The open phase's failure, for its `step-finish` event: why, the matched
+    /// codes, the first fix, and the log of the command that failed.
+    failure: Option<StepFailure>,
     phase: Option<Phase>,
     commands: Vec<CommandEntry>,
     verb: String,
@@ -152,6 +155,9 @@ fn now() -> String {
 
 /// Close the open phase entry, if any: its end, its exit, its command count.
 fn close_phase(r: &mut Run) {
+    let shown = r.phase.as_ref().is_some_and(|p| p.shown);
+    let failure = r.failure.take();
+    let last_log = r.commands[r.phase_from..].iter().rev().find_map(|c| c.log.clone());
     if let Some(p) = r.phases.last_mut().filter(|p| p.ended.is_none()) {
         let cmds = &r.commands[r.phase_from..];
         p.ended = Some(now());
@@ -170,7 +176,58 @@ fn close_phase(r: &mut Run) {
                     .unwrap_or(0),
             )
         };
+        // --progress json: a phase that started a command ends with its event.
+        if shown && crate::progress::json() {
+            let secs = match (
+                chrono::DateTime::parse_from_rfc3339(&p.started),
+                p.ended.as_deref().map(chrono::DateTime::parse_from_rfc3339),
+            ) {
+                (Ok(a), Some(Ok(b))) => Some((b - a).num_seconds()),
+                _ => None,
+            };
+            let result = match (p.exit, p.commands) {
+                (Some(0), _) => "ok",
+                (Some(3), _) => "not-converged",
+                (None, 0) => "skipped",
+                _ => "failed",
+            };
+            if result == "failed" {
+                *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.id.clone());
+            }
+            let (why, codes, fix, log) = match failure {
+                Some(f) => (Some(f.why), Some(f.codes), f.fix, f.log.or(last_log)),
+                None => (None, None, None, last_log),
+            };
+            event(
+                "step-finish",
+                serde_json::json!({"step": p.id, "name": p.name, "secs": secs, "result": result, "exit": p.exit, "log": log, "why": why, "codes": codes, "fix": fix}),
+            );
+        }
     }
+}
+
+/// A phase's failure, as its `step-finish` event carries it.
+#[derive(Debug, Clone)]
+struct StepFailure {
+    why: Vec<String>,
+    codes: Vec<String>,
+    fix: Option<String>,
+    log: Option<String>,
+}
+
+/// The id of the last phase that failed, for the `run-finish` event.
+static FAILED_STEP: Mutex<Option<String>> = Mutex::new(None);
+
+/// The step that stopped the run, when one failed.
+pub fn failed_step() -> Option<String> {
+    FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// One `--progress json` event, on stderr (or a test's sink) and in the run's log.
+fn event(name: &str, fields: serde_json::Value) {
+    let line = crate::progress::event_line(name, fields);
+    crate::progress::log(&line);
+    say(&line);
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
@@ -229,6 +286,7 @@ pub fn begin(
         dir: dir.clone(),
         seq: 0,
         log_shown: false,
+        failure: None,
         phase: None,
         commands: Vec::new(),
         verb: verb.to_string(),
@@ -636,6 +694,9 @@ impl Cmd {
                     .map(|u| format!("   (usually {})", crate::progress::human_secs(u)))
                     .unwrap_or_default();
                 say_at(Level::Normal, &format!("Phase {} \u{b7} {}{purpose}{usual}", p.id, p.name));
+                if crate::progress::json() {
+                    event("step-start", serde_json::json!({"step": p.id, "name": p.name, "usual_secs": p.usual}));
+                }
             }
             say_at(Level::Debug, &format!("  $ {line}   ({at})"));
         }
@@ -711,6 +772,13 @@ impl Cmd {
                 for l in crate::progress::failure_block(&outcome, step_log, run_log.as_deref(), captured, shown) {
                     say_at(Level::Quiet, &l);
                 }
+                // --progress json: the same facts ride on the phase's step-finish.
+                if crate::progress::json() {
+                    let (why, codes, fix) = crate::progress::failure_parts(step_log, captured);
+                    if let Some(r) = lock_run().as_mut() {
+                        r.failure = Some(StepFailure { why, codes, fix, log: entry.log.clone() });
+                    }
+                }
             } else {
                 say_at(Level::Quiet, &format!("{what}: {outcome}{log}"));
             }
@@ -762,7 +830,7 @@ impl Cmd {
         }
         // A step in a phase gets a running line while it runs
         // (goatbuilder-output-levels.md); a probe does not.
-        let ticker = entry.phase.as_ref().map(|_| Ticker::start(usual_now(), task));
+        let ticker = entry.phase.as_ref().map(|id| Ticker::start(id.clone(), usual_now(), task));
         let status = child.wait();
         if let Some(t) = ticker {
             t.stop();
@@ -900,6 +968,7 @@ fn usual_now() -> Option<u64> {
 fn redraws() -> bool {
     use std::io::IsTerminal;
     crate::progress::level() == Level::Normal
+        && !crate::progress::json()
         && SINK.lock().unwrap_or_else(|e| e.into_inner()).is_none()
         && std::io::stderr().is_terminal()
 }
@@ -914,16 +983,20 @@ struct Ticker {
 }
 
 impl Ticker {
-    fn start(usual: Option<u64>, task: Task) -> Ticker {
+    fn start(step: String, usual: Option<u64>, task: Task) -> Ticker {
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = done.clone();
         let level = crate::progress::level();
         let redraw = redraws();
+        let json = crate::progress::json();
         #[cfg(test)]
         let test_level = level;
         let thread = std::thread::spawn(move || {
             #[cfg(test)]
-            crate::progress::set_level_in_test(Some(test_level));
+            {
+                crate::progress::set_level_in_test(Some(test_level));
+                crate::progress::set_json_in_test(Some(json));
+            }
             let t0 = Instant::now();
             let (after, every) = (crate::progress::running_after(), crate::progress::running_every());
             let mut last_print: Option<u64> = None;
@@ -931,7 +1004,7 @@ impl Ticker {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 let el = t0.elapsed().as_secs();
-                if el < after || level == Level::Quiet {
+                if el < after || (level == Level::Quiet && !json) {
                     continue;
                 }
                 let current = task.lock().ok().and_then(|g| g.clone());
@@ -945,7 +1018,11 @@ impl Ticker {
                         last_print = Some(el);
                     }
                 } else if last_print.is_none_or(|p| el >= p + every) {
-                    say_at(Level::Normal, &line);
+                    if json {
+                        event("step-running", serde_json::json!({"step": step, "elapsed_secs": el, "task": current}));
+                    } else {
+                        say_at(Level::Normal, &line);
+                    }
                     last_print = Some(el);
                 }
             }
@@ -1332,6 +1409,48 @@ mod tests {
         assert!(running[0].ends_with("of usually 7m50s \u{b7} TASK [goat-baseline : install]"), "{f}");
         assert!(!f.contains("secret-value-1234"), "{f}");
         assert!(lines.last().unwrap().starts_with("  ok in "), "{f}");
+    }
+
+    /// --progress json: stderr is one event per line, each carrying the schema;
+    /// a phase starts and finishes, a long one reports while it runs, a failed
+    /// one carries why, its codes and the fix, and no tool output is on stderr.
+    #[test]
+    fn progress_json_is_one_event_per_line_and_no_tool_output() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        crate::progress::set_running_secs(1, 1);
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("4", "certs", "");
+        Cmd::new("sh").args(["-c", "echo 'TASK [ca : mint]'; echo tool-output-here; sleep 1.6"]).status().unwrap();
+        phase("5", "mgmt-stack", "");
+        Cmd::new("sh")
+            .args(["-c", "echo 'fatal: [h]: FAILED! => {\"msg\": \"Missing sudo password\"}'; exit 2"])
+            .status()
+            .unwrap();
+        end();
+        crate::progress::set_running_secs(30, 30);
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        assert!(!f.contains("tool-output-here"), "{f}");
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        assert!(events.iter().all(|e| e["schema"] == "goatbuilder.progress/v1" && e["at"].is_string()), "{f}");
+        let names: Vec<&str> = events.iter().map(|e| e["event"].as_str().unwrap()).collect();
+        assert_eq!(names.first(), Some(&"step-start"), "{f}");
+        assert!(names.contains(&"step-running"), "{f}");
+        let running = events.iter().find(|e| e["event"] == "step-running").unwrap();
+        assert_eq!(running["task"], "TASK [ca : mint]", "{f}");
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 2, "{f}");
+        assert_eq!(finishes[0]["step"], "4");
+        assert_eq!(finishes[0]["result"], "ok");
+        assert_eq!(finishes[1]["result"], "failed");
+        assert_eq!(finishes[1]["exit"], 2);
+        assert!(finishes[1]["codes"].as_array().unwrap().iter().any(|c| c == "X-ANSIBLE-002"), "{f}");
+        assert!(finishes[1]["why"][0].as_str().unwrap().contains("Missing sudo password"), "{f}");
+        assert!(finishes[1]["fix"].is_string(), "{f}");
+        assert_eq!(failed_step().as_deref(), Some("5"));
     }
 
     /// Quiet prints nothing for a step that passes, and the whole failure block

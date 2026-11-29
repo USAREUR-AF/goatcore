@@ -159,6 +159,13 @@ pub struct Cli {
     #[arg(long, short = 'q', global = true)]
     pub quiet: bool,
 
+    /// How progress reaches stderr: text for a person, or json, one event per
+    /// line (goatbuilder.progress/v1: run-start, step-start, step-running,
+    /// step-finish, run-finish) for a program, with the tools' output in the
+    /// run's log only. Results stay on stdout either way.
+    #[arg(long, global = true, value_enum, default_value_t = ProgressFormat::Text)]
+    pub progress: ProgressFormat,
+
     /// Seconds to bound the connect/reach phase before failing fast — the one
     /// phase that can block on an unreachable host (`update`'s fetch of the
     /// served version). Does NOT cap a play's own run or the binary download
@@ -168,6 +175,12 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub cmd: Cmd,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ProgressFormat {
+    Text,
+    Json,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -1663,6 +1676,7 @@ fn main() {
         }
         redact::show_setup_keys(true);
     }
+    progress::set_json(cli.progress == ProgressFormat::Json);
     trace::init(level == progress::Level::Debug);
     // completion scripts, the reference and the candidate lists are machine-
     // consumed stdout: no human notice, no translation warning.
@@ -1784,6 +1798,7 @@ fn main() {
         };
         progress::start(&root, progress_verb(&cli.cmd));
         progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
+        progress::run_start(progress_verb(&cli.cmd));
     }
     if cli.mock.is_none() && long_running(&cli.cmd) && !writes_no_record(&cli.cmd) {
         runner::begin(std::path::Path::new(&settings::state_dir_abs(&repo)), run_verb(&cli.cmd), std::env::args().skip(1).collect(), runs::tree_commit(&repo));
@@ -2221,10 +2236,11 @@ fn main() {
                     println!("{rows}");
                 }
             }
-            if let Some(done) = &tutor_done {
+            if let Some(done) = tutor_done.as_ref().filter(|_| !progress::json()) {
                 eprintln!("{done}");
             }
             show_setup_keys_once();
+            progress::run_finish(report.exit, runner::failed_step().as_deref());
             std::process::exit(report.exit);
         }
         Err(e) => {
@@ -2238,6 +2254,18 @@ fn main() {
                 Some(c) => goat_errors::interpret_coded(c, &text),
                 None => goat_errors::interpret(&text),
             };
+            let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            // --progress json: stderr is the events, so the error is the run-finish
+            // event's; a document on stdout is still written below.
+            if progress::json() {
+                progress::run_finish_error(exit, &text, code.as_deref());
+                match cli.output {
+                    OutputFormat::Table => {}
+                    OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default()),
+                    OutputFormat::Yaml => println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default()),
+                }
+                std::process::exit(exit);
+            }
             match cli.output {
                 OutputFormat::Table => {
                     let terminal = std::io::IsTerminal::is_terminal(&std::io::stderr());
@@ -2272,7 +2300,6 @@ fn main() {
                     println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
             }
-            let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
             show_setup_keys_once();
             std::process::exit(exit);
         }
