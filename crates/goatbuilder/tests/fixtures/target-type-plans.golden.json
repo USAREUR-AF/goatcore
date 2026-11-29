@@ -448,6 +448,11 @@
       "detail": "join-node: site=zagros  node=node-x  class=obs  via=mesh  (DRY RUN — nothing executes)"
     },
     {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: obs_scrape_targets: 1 entry (ops/ansible/group_vars/zagros_obs_hosts/vars.yml)"
+    },
+    {
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_NODE_PASS ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY OWNER_EMAIL"
@@ -1424,6 +1429,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 1 [GATE] --class network-jump is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo 'GB-432: --class network-jump is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/inventory/zagros-network-jump.ini declares none for node-x under [zagros_network_jump_hosts]: add the line `node-x ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.' >&2; exit 1"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
     },
     {
@@ -1564,12 +1579,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 12 [GATE] mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_ ==="
+      "detail": "=== Phase 12 [GATE] preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -2612,6 +2627,11 @@
       "detail": "join-node: site=zagros-b  node=node-x  class=obs  via=mesh  (DRY RUN — nothing executes)"
     },
     {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: obs_scrape_targets: 1 entry (ops/ansible/group_vars/zagros_b_obs_hosts/vars.yml)"
+    },
+    {
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_NODE_PASS ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL"
@@ -3638,6 +3658,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 1 [GATE] --class network-jump is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo 'GB-432: --class network-jump is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/inventory/zagros-b-network-jump.ini declares none for node-x under [zagros_b_network_jump_hosts]: add the line `node-x ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.' >&2; exit 1"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
     },
     {
@@ -3778,12 +3808,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 12 [GATE] mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_ ==="
+      "detail": "=== Phase 12 [GATE] preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_network_jump_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/zagros-b-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-b-network-jump.ini declares no address for node-x under [zagros_b_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -4799,6 +4829,11 @@
       "name": "banner",
       "ok": true,
       "detail": "join-node: site=zagros-c  node=node-x  class=obs  via=mesh  (DRY RUN — nothing executes)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: obs_scrape_targets: 1 entry (ops/ansible/group_vars/zagros_c_obs_hosts/vars.yml)"
     },
     {
       "name": "probe-ran",
@@ -5827,6 +5862,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 1 [GATE] --class network-jump is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo 'GB-432: --class network-jump is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/inventory/zagros-c-network-jump.ini declares none for node-x under [zagros_c_network_jump_hosts]: add the line `node-x ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.' >&2; exit 1"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
     },
     {
@@ -5967,12 +6012,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 12 [GATE] mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_ ==="
+      "detail": "=== Phase 12 [GATE] preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_network_jump_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/zagros-c-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-c-network-jump.ini declares no address for node-x under [zagros_c_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -6727,6 +6772,11 @@
       "name": "banner",
       "ok": true,
       "detail": "join-node: site=zagros  node=node-x  class=obs  via=door  (DRY RUN — nothing executes)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: obs_scrape_targets: 1 entry (ops/ansible/group_vars/zagros_obs_hosts/vars.yml)"
     },
     {
       "name": "probe-ran",
@@ -7735,6 +7785,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 1 [GATE] --class network-jump is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo 'GB-432: --class network-jump is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/inventory/zagros-network-jump.ini declares none for node-x under [zagros_network_jump_hosts]: add the line `node-x ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.' >&2; exit 1"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
     },
     {
@@ -7875,12 +7935,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 12 [GATE] mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_ ==="
+      "detail": "=== Phase 12 [GATE] preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -11433,6 +11493,11 @@
     {
       "name": "probe-ran",
       "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py store"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY ZAGROS_RELAY_SECRET CLOUDFLARE_API_TOKEN_ZAGROS ZAGROS_NB_API_TOKEN FORGEJO_PUBSUB_TOKEN"
     },
     {
@@ -11504,6 +11569,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "python3 '<repo>/ops/scripts/netbird-policy-posture.py' 'zagros' --declared"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 1 [GATE] controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/controller-builds.sh'"
     },
     {
       "name": "phase",
@@ -12209,6 +12284,11 @@
     {
       "name": "probe-ran",
       "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py store"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY ZAGROS_RELAY_SECRET CLOUDFLARE_API_TOKEN_ZAGROS ZAGROS_NB_API_TOKEN FORGEJO_PUBSUB_TOKEN"
     },
     {
@@ -12280,6 +12360,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "python3 '<repo>/ops/scripts/netbird-policy-posture.py' 'zagros' --declared"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 1 [GATE] controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/controller-builds.sh'"
     },
     {
       "name": "phase",
@@ -13080,6 +13170,11 @@
     {
       "name": "probe-ran",
       "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py store"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY ZAGROS_RELAY_SECRET CLOUDFLARE_API_TOKEN_ZAGROS ZAGROS_NB_API_TOKEN FORGEJO_PUBSUB_TOKEN"
     },
     {
@@ -13466,6 +13561,11 @@
     {
       "name": "probe-ran",
       "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py store"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY ZAGROS_RELAY_SECRET CLOUDFLARE_API_TOKEN_ZAGROS ZAGROS_NB_API_TOKEN FORGEJO_PUBSUB_TOKEN"
     },
     {
@@ -13537,6 +13637,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "python3 '<repo>/ops/scripts/netbird-policy-posture.py' 'zagros' --declared"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 1 [GATE] controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/controller-builds.sh'"
     },
     {
       "name": "phase",
@@ -14263,6 +14373,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "python3 '<repo>/ops/scripts/netbird-policy-posture.py' 'zagros' --declared"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 1 [GATE] controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/controller-builds.sh'"
     },
     {
       "name": "phase",
@@ -15028,6 +15148,11 @@
     {
       "name": "probe-ran",
       "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py store"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_D_PG_PASS ZAGROS_D_NB_ENCKEY ZAGROS_D_BKP_KEY ZAGROS_D_RELAY_SECRET CLOUDFLARE_API_TOKEN_ZAGROS_D ZAGROS_D_NB_API_TOKEN FORGEJO_PUBSUB_TOKEN"
     },
     {
@@ -15099,6 +15224,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "python3 '<repo>/ops/scripts/netbird-policy-posture.py' 'zagros-d' --declared"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 1 [GATE] controller builds: every binary a later phase would compile is built here, each timed (a current one costs nothing) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/controller-builds.sh'"
     },
     {
       "name": "phase",

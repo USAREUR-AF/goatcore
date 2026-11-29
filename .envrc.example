@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1101 variables, 149 of them secret-bearing by name.
+# 1107 variables, 149 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -481,7 +481,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 952 variables.
+# 958 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -1465,6 +1465,9 @@ export GOAT_AGE_IDENTITY=""
 # ops/scripts/ansible-preflight.sh, ops/scripts/fresh-source.sh
 export GOAT_ANSIBLE_TRUNK_REMOTE=""
 
+# ops/scripts/netbird-service-identities.py
+export GOAT_ASSUME_YES=""
+
 # ops/scripts/with-aws
 export GOAT_AWS_MODE=""
 
@@ -1695,6 +1698,12 @@ export GOAT_STORE_ANSWER_SECONDS=""
 
 # ops/secrets/posture.py
 export GOAT_STORE_PROBE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_STORE_RETRY_SECONDS=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_STORE_WAIT_SECONDS=""
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
 export GOAT_TLS_TRUST_ANCHOR=""
@@ -2130,6 +2139,12 @@ export METRICS_FILE=""
 
 # ops/mgmt-host-bootstrap/cmd_integration_test.go
 export MGMT_BOOTSTRAP_DISABLE_GEOLOCATION=""
+
+# ops/mgmt-host-bootstrap/cmd_integration_test.go, ops/mgmt-host-bootstrap/service_user_bootstrap_integration_test.go …
+export MGMT_BOOTSTRAP_MANAGEMENT_IMAGE=""
+
+# ops/mgmt-host-bootstrap/service_user_bootstrap_integration_test.go, ops/mgmt-host-bootstrap/service_user_compose_oneshot_integration_test.go
+export MGMT_BOOTSTRAP_REQUIRE_SERVICE_USER=""
 
 # docs/operations/ephemeral-env-preflight.md, ops/ansible/cgnat-validation.yml …
 export MGMT_CONTAINER_HOST_PORT=""
@@ -2838,6 +2853,9 @@ export SCENARIO=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
+
+# ops/e2e/vm/founder.sh
+export SELF11=""
 
 # ops/compose/mgmt-host/docker-compose.ory.yml
 export SELFSERVICE_UI_HOST_PORT=""
