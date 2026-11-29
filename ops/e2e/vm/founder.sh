@@ -78,7 +78,7 @@ NB_VERSION="0.75.1"   # the NetBird client every machine of the run is pinned to
 NODE_N=3; NODE_ADDR="10.88.0.$NODE_N"   # the node VM: seed() gives it 10.88.0.<n>
 PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NET=zagros; NODE=zagros-node-2
 case "$AVENUE" in
-  cli) TO10="goatbuilder --offline standup $NET --to 10 --ack vm-founder --yes"; FROM12="goatbuilder --offline standup $NET --from 12 --ack vm-founder --yes$CHECK" ;;
+  cli) TO10="goatbuilder -v --offline standup $NET --to 10 --ack vm-founder --yes"; FROM12="goatbuilder -v --offline standup $NET --from 12 --ack vm-founder --yes$CHECK" ;;
   scripts) TO10="bash ops/scripts/goat-standup.sh $NET --offline --to 10"; FROM12="bash ops/scripts/goat-standup.sh $NET --offline --from 12$CHECK" ;;
   *) die "--avenue is cli or scripts" ;;
 esac
@@ -200,12 +200,12 @@ if [ -z "$STOPPED" ] && [ "$ANSWER11" = 1 ]; then
   step founder-11-stand-in "env GB_FLAGS=--offline PHASE10_AVENUE=$AVENUE bash /tmp/laptop-phase11.sh $NET $zone admin@example.org /tmp/phase11-answer.mjs" || STOPPED="the phase 11 stand-in"
   STAND_INS+=("the person at standup phase 11: ops/vm-image/zero-saas/laptop-phase11.sh (lab only), which signs in at the dashboard with the one-time password, re-runs phase 10 once and makes the service user and its token in the dashboard")
   [ -n "$STOPPED" ] || step founder-from-12 "$FROM12" || STOPPED="the founder from phase 12"
-  step founder-status "goatbuilder --offline status --env $NET" || true
+  step founder-status "goatbuilder -v --offline status --env $NET" || true
   on_laptop "cat ~/.goat/state/standup-$NET-timings.tsv 2>/dev/null" > "$RECORD/timings.tsv" || true
   if [ -z "$STOPPED" ] && [ "$ASSAY" = 1 ]; then
     step founder-trusts-root "sudo cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/$NET-root.crt && sudo update-ca-certificates" || STOPPED="the laptop trusting the root"
     [ -n "$STOPPED" ] || step founder-assay-values "python3 ops/validation/generate-values.py $NET && ops/scripts/create-assay-probe-identity.sh $NET" || STOPPED="the assay values and probe identity"
-    [ -n "$STOPPED" ] || step founder-assay "goatbuilder --offline assay $NET" || STOPPED="goatbuilder assay"
+    [ -n "$STOPPED" ] || step founder-assay "goatbuilder -v --offline assay $NET" || STOPPED="goatbuilder assay"
   fi
 fi
 
@@ -342,7 +342,7 @@ if not any("infra ↔ infra" in l for l in lines[start:]):
     lines[at + 1:at + 1] = rule
 open(path, "w").write("\n".join(lines))
 PY
-    step founder-acl-growth "goatbuilder --offline standup $NET --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the founder's ACL with INFRA reaching INFRA"
+    step founder-acl-growth "goatbuilder -v --offline standup $NET --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the founder's ACL with INFRA reaching INFRA"
     DECLS+=("the founder's rule intents: INFRA reaches INFRA on any port (ADRs 1131, 1114), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     # Written after the joining site's copy, as the replication keys are: a copied
     # isitup_services would make the joining site a second writer of the goatnet's zone.
@@ -399,9 +399,9 @@ SQL
   # goatlite.yaml's admin: a person declares it.
   LAST=12; [ "$ANSWER11" = 0 ] || LAST=15
   [ -n "$STOPPED" ] || for n in $(seq 1 "$LAST"); do
-    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder --offline --yes join-node $NET --site $NODE_SITE --node $NODE --class $CLASS --address $NODE_ADDR --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
+    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $NODE_SITE --node $NODE --class $CLASS --address $NODE_ADDR --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
   done
-  [ -n "$STOPPED" ] || [ "$ANSWER11" = 0 ] || step doctor-target "goatbuilder --offline doctor --target $CLASS --site $NODE_SITE --node $NODE --all --live" || STOPPED="doctor --target $CLASS"
+  [ -n "$STOPPED" ] || [ "$ANSWER11" = 0 ] || step doctor-target "goatbuilder -v --offline doctor --target $CLASS --site $NODE_SITE --node $NODE --all --live" || STOPPED="doctor --target $CLASS"
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
   NOT_RUN+=("join-node phase 13: a core machine at the founder's site runs the site's bootstrap again, which needs the administrator of standup phase 11")
