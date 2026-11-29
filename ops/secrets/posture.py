@@ -35,6 +35,7 @@ usage:
   posture.py op-account                  print the 1Password account to pin (OP_ACCOUNT, else
                                          declared); exit 3 if unset and >1 account is configured
   posture.py doctor                      print `ok|FAIL <check> <detail>` rows for the posture
+  posture.py writable                    can the run write the store now (a scratch item, deleted; GB-453)
   posture.py exec -- CMD...              run CMD with the posture's values in its environment
   posture.py init --env GOATNET [--file PATH] [--force] [--if-env-file]
                                          write an env file with strong random values for every
@@ -57,6 +58,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -491,6 +493,95 @@ def answers(repo: str = REPO, run=subprocess.run) -> tuple:
     return True, "the secret store answered a read"
 
 
+# The scratch item the write check creates and deletes again. Its title says
+# what it is and when it was made (goatbuilder-write-check-<UTC time>-<random>,
+# no value inside), so one left behind by a failed delete is plainly safe to delete.
+WRITE_CHECK_PREFIX = "goatbuilder-write-check-"
+
+
+def token_vault(repo: str = REPO) -> str:
+    """The 1Password vault the stand-up's service tokens are written to: the
+    `onepassword: vault:` of ops/netbird/service-identities.yaml, '' if none."""
+    try:
+        text = _read(os.path.join(repo, "ops", "netbird", "service-identities.yaml"))
+    except OSError:
+        return ""
+    m = re.search(r"^onepassword:\s*\n(?:[ \t]+[^\n]*\n)*?[ \t]+vault:\s*([^\s#]+)", text, re.M)
+    return m.group(1).strip("'\"") if m else ""
+
+
+def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
+    """(ok, text): can the run write what it will store, now, without a person?
+
+    Asked once before phase 1, beside answers(), and by `secrets doctor`. It
+    leaves the store as it found it and never touches a real secret's item:
+      1password   create a scratch item (WRITE_CHECK_PREFIX + UTC time + random) in `vault`,
+                  the vault the service tokens go to, then delete it. A delete
+                  that fails is a failure, naming the item to remove.
+      env-file, sops, git-crypt
+                  the values file (or, before it exists, its directory) is
+                  writable by this user, and git-crypt's is unlocked. No write.
+      openbao, custom, env
+                  the run writes references to .envrc.local.d: that directory
+                  (or the checkout, before it exists) is writable. No write.
+    vaultwarden is not asked here; its own commands fail fast and say why."""
+    try:
+        s = store(repo)
+    except PostureError as err:
+        return False, str(err)
+    if os.environ.get("GOAT_STORE_PROBE") == "0":
+        return True, "not asked"
+    if s == "1password":
+        vault = vault or token_vault(repo)
+        if not vault:
+            return True, "not asked: no vault is declared for the service tokens"
+        acct, _err = op_account_resolve(repo)
+        base = ["op"] + (["--account", acct] if acct else [])
+        title = WRITE_CHECK_PREFIX + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + _secrets.token_hex(3)
+        what = "1Password (unlock the desktop app or approve its prompt on this machine, or sign in: eval $(op signin))"
+        kw = {"capture_output": True, "text": True, "timeout": STORE_ANSWER_SECONDS, "stdin": subprocess.DEVNULL}
+        try:
+            made = run(base + ["item", "create", "--vault", vault, "--category", "Secure Note",
+                               "--title", title, "--format", "json"], **kw)
+        except subprocess.TimeoutExpired:
+            return False, (f"the secret store did not take a write in vault {vault} in {STORE_ANSWER_SECONDS} s: {what}. "
+                           f"If an item titled {title} appears there later, delete it")
+        except OSError:
+            return True, "not asked"
+        if made.returncode != 0:
+            return False, (f"the secret store refused a write in vault {vault} (op exited {made.returncode}): "
+                           f"this account cannot create items there, or {what}")
+        try:
+            item_id = json.loads(made.stdout).get("id") or title
+        except ValueError:
+            item_id = title
+        try:
+            gone = run(base + ["item", "delete", item_id, "--vault", vault], **kw)
+            ok = gone.returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:
+            return False, (f"the write check created {title} in vault {vault} and could not delete it: "
+                           f"delete it by hand (op item delete {title} --vault {vault}); the run did not start")
+        return True, f"the secret store took a write in vault {vault} (a scratch item, deleted again)"
+    if s in VALUE_STORES:
+        path = store_file(repo)
+        rel = os.path.relpath(path, repo) if path else "(no file declared)"
+        if s == "git-crypt" and os.path.isfile(path) and _is_git_crypt_locked(path):
+            return False, f"{rel} is still encrypted: git-crypt unlock"
+        target = path if os.path.exists(path) else os.path.dirname(path) or repo
+        if not os.access(target, os.W_OK):
+            return False, f"{rel} cannot be written by this user"
+        return True, f"{rel} can be written"
+    if s in ("openbao", "custom", "env"):
+        d = os.path.join(_main_checkout(repo) or repo, ".envrc.local.d")
+        target = d if os.path.isdir(d) else os.path.dirname(d)
+        if not os.access(target, os.W_OK):
+            return False, f"{target} cannot be written by this user, and the run writes its references there"
+        return True, f"{os.path.relpath(d, repo)} can be written"
+    return True, "not asked"
+
+
 def doctor(repo: str = REPO) -> list:
     """(ok, check, detail, fix) rows for the posture in force."""
     rows = []
@@ -537,6 +628,12 @@ def doctor(repo: str = REPO) -> list:
             rows.append((False, "secrets:sops", "the sops CLI is not installed", "install sops and the key its .sops.yaml names (age or a cloud KMS)"))
         if not os.path.isfile(path):
             rows.append((False, "secrets:sops-file", f"{rel} does not exist", f"sops --input-type dotenv --output-type dotenv {rel}"))
+    # The run writes the store too (phase 3 the site's secrets, phase 12 the
+    # service tokens). Same check as the stand-up's gate before phase 1.
+    if os.environ.get("GOAT_STORE_PROBE") != "0":
+        wok, wtext = writable(repo)
+        if wtext != "not asked":
+            rows.append((wok, "secrets:writable", wtext, "" if wok else "GB-453: restore write access to the store (see the detail), then re-run"))
     rows += _rotation_leftover_rows(repo, s)
     return rows
 
@@ -1021,6 +1118,10 @@ def main(argv: list) -> int:
             return 0
         elif cmd == "answers":
             ok, text = answers()
+            print(("ok    " if ok else "FAIL  ") + text)
+            return 0 if ok else 3
+        elif cmd == "writable":
+            ok, text = writable()
             print(("ok    " if ok else "FAIL  ") + text)
             return 0 if ok else 3
         elif cmd == "doctor":
