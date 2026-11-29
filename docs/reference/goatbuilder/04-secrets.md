@@ -114,7 +114,7 @@ and `GOAT_STORE_PROBE=0` turns both off.
 
 A store with a session can still lapse mid-run. Before each service token is
 minted, the token step asks the store again. When it does not answer, the step
-names the store, what it answered and how to restore it, and waits on your
+names the store and how to restore it, and waits on your
 terminal: press Enter after restoring it, or it asks again every
 `GOAT_STORE_RETRY_SECONDS` (30), for up to `GOAT_STORE_WAIT_SECONDS` (900).
 Nothing is minted while it waits, so nothing has to be deleted again. With

@@ -506,8 +506,13 @@ def token_vault(repo: str = REPO) -> str:
         text = _read(os.path.join(repo, "ops", "netbird", "service-identities.yaml"))
     except OSError:
         return ""
-    m = re.search(r"^onepassword:\s*\n(?:[ \t]+[^\n]*\n)*?[ \t]+vault:\s*([^\s#]+)", text, re.M)
-    return m.group(1).strip("'\"") if m else ""
+    inside = False
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            inside = line.split("#", 1)[0].strip() == "onepassword:"
+        elif inside and line.strip().startswith("vault:"):
+            return line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
+    return ""
 
 
 def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:

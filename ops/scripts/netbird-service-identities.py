@@ -47,7 +47,7 @@ wrong copy of a live token, so that identity fails and nothing is replaced.
 
 Before each token is minted, a store that holds a session (1Password's desktop
 app) is asked whether it still answers. When it does not, the step says which
-store, what it answered and how to restore it, and waits on the operator's
+store and how to restore it, and waits on the operator's
 terminal (Enter retries; GOAT_STORE_RETRY_SECONDS between tries, up to
 GOAT_STORE_WAIT_SECONDS), so nothing is minted only to be deleted again. With
 --yes (GOAT_ASSUME_YES=1) or no terminal it fails at once, GB-453.
@@ -407,6 +407,12 @@ STORE_WAIT_SECONDS = int(os.environ.get("GOAT_STORE_WAIT_SECONDS", "900"))
 STORE_RETRY_SECONDS = int(os.environ.get("GOAT_STORE_RETRY_SECONDS", "30"))
 
 
+# How to bring back each store that holds a session, in the step's own words.
+RESTORE = {
+    "1password": "unlock the 1Password desktop app on this machine and approve its prompt, or sign in (eval $(op signin))",
+}
+
+
 def _terminal():
     """The operator's terminal, for a wait the run's log would hide: the stand-up
     runs this step with no standard input and its output in a log file. None
@@ -422,16 +428,16 @@ def _terminal():
 def wait_for_store(p, store, terminal=_terminal, sleep_until=None, clock=time.monotonic):
     """Before a token is minted: does the store that will hold it still answer?
     A store with a session (1Password's desktop app) can lapse during a long run.
-    When it does not answer, say which store, what it answered and how to restore
-    it, then ask again every STORE_RETRY_SECONDS (or at once on Enter), up to
+    When it does not answer, say which store and how to restore it (fixed words:
+    nothing the store returned is printed), then ask again every STORE_RETRY_SECONDS (or at once on Enter), up to
     STORE_WAIT_SECONDS. With --yes, or no terminal, fail at once. Raises
     RuntimeError (GB-453) when it gives up; nothing has been minted then."""
     if store != "1password":
         return
-    ok, text = p.answers(str(REPO))
-    if ok:
+    if p.answers(str(REPO))[0]:
         return
-    say = f"GB-453: the secret store ({store}) stopped answering before a token could be stored: {text}"
+    say = (f"GB-453: the secret store ({store}) stopped answering before a token could be stored: "
+           f"{RESTORE.get(store, 'restore it')}")
     tty = terminal()
     if tty is None:
         raise RuntimeError(say + ". Nothing was minted for it; restore the store, then resume from this phase")
@@ -447,12 +453,12 @@ def wait_for_store(p, store, terminal=_terminal, sleep_until=None, clock=time.mo
                 ready, _, _ = select.select([tty], [], [], wait)
                 if ready:
                     tty.readline()
-            ok, text = p.answers(str(REPO))
-            if ok:
+            if p.answers(str(REPO))[0]:
                 tty.write("  The secret store answers again; minting continues.\n")
-                print(f"  {say}; it answered again after a wait, and minting continued")
+                print(f"  GB-453: the secret store ({store}) stopped answering; it answered again after a wait, "
+                      "and minting continued")
                 return
-            tty.write(f"  Still not answering: {text}\n")
+            tty.write("  Still not answering.\n")
     raise RuntimeError(say + f". Waited {STORE_WAIT_SECONDS} s; nothing was minted for it. "
                        "Restore the store, then resume from this phase")
 
