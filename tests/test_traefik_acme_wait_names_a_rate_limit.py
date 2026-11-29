@@ -133,7 +133,12 @@ class ThePlayStopsOnTheRefusal(unittest.TestCase):
         names = [t.get("name") for t in tasks()]
         self.assertEqual(names.index(FAIL), names.index(WAIT) + 1)
         fail = task(FAIL)
-        self.assertEqual(fail["when"], "_acme_ready.rc | default(0) == 3")
+        # The second condition lets a goatnet with a declared fallback authority
+        # it has not moved to yet go on to the switch (ADR 1278).
+        self.assertEqual(fail["when"], [
+            "_acme_ready.rc | default(0) == 3",
+            "not ((acme_fallback_name | length > 0) and (acme_authority_name == acme_declared_name))",
+        ])
         self.assertIn("GB-446: ", fail["ansible.builtin.fail"]["msg"])
 
     def test_the_log_is_read_from_a_time_noted_before_traefik_is_recreated(self):
