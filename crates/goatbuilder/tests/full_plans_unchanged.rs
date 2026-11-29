@@ -74,7 +74,8 @@ fn plan(fixture: &str, env: &str, site: &str, profile: &str) -> Vec<serde_json::
         .expect("run goatbuilder");
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     assert!(o.status.success(), "{fixture} {env}/{site} ({profile}): {out}{}", String::from_utf8_lossy(&o.stderr));
-    let home = std::env::var("HOME").unwrap_or_default();
+    // The run's home is the test's own (test_home::isolate above).
+    let home = test_home::path().to_string_lossy().into_owned();
     let mut text = out.replace(dir.path().to_str().unwrap(), "<repo>");
     if !home.is_empty() {
         text = text.replace(&home, "<home>");

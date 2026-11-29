@@ -17,9 +17,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "common/test_home.rs"]
-mod test_home;
-
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
 }
@@ -121,8 +118,7 @@ fn third_site() -> tempfile::TempDir {
 fn run(dir: &Path, args: &[&str]) -> serde_json::Value {
     let dir = dir.canonicalize().unwrap();
     let home = dir.join("home");
-    // Its own home: the dry run writes a run's log under the state directory.
-    let o = test_home::isolate(&mut Command::new(env!("CARGO_BIN_EXE_goatbuilder")))
+    let o = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(["-o", "json", args[0], "-C", dir.to_str().unwrap()])
         .args(&args[1..])
         .arg("--dry-run")
