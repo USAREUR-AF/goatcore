@@ -1,6 +1,6 @@
 # goatbuilder output levels: what a command shows while it runs
 
-Status: proposed (design), 2026-11-29. Every part below is **designed** and
+Status: designed, 2026-11-29. Every part below is **designed** and
 **not built**. Tracking issue: #1562.
 
 | Related | |
