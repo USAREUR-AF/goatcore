@@ -1,0 +1,123 @@
+---
+# The edge makes its own two peering leaf keys (gate row B10: a two-driver
+# peering, docs/design/federation-two-drivers.md). Run by phase 2's edge half
+# (peering-prepare.yml with peering_prepare_edge_keys) on the edge host, which
+# includes this file alone (not the role, whose dependency records a deploy) and
+# passes the role's values: _ze_keys_dir (goat_zenoh_edge_cert_dir), _ze_keys_owner
+# and _ze_keys_group (the certificate owner and group), _ze_keys_install
+# (goat_zenoh_edge_install_certs) and _ze_keys_partner (goat_zenoh_edge_partner_id).
+# Each key is made once, under umask 077, in that directory (0700), where the role
+# reads it, so it is never readable by anyone but its owner, not even for a moment,
+# and never leaves the host. Only the certificate request for each key is returned,
+# in goat_zenoh_edge_key_requests ({leaf: PEM}): its subject is exactly CN = the name
+# goat_zenoh_edge_key_cns gives the leaf, and it carries no extension. Phase 8 signs
+# it on the controller (mint-peering-leaves.sh --request).
+
+- name: edge keys | the role installs this peering's certificates, so it may hold their keys
+  ansible.builtin.assert:
+    that:
+      - _ze_keys_install | bool
+    fail_msg: >-
+      goat-zenoh-edge refuses to make the edge's peering keys: goat_zenoh_edge_install_certs
+      is off for {{ inventory_hostname }}, so the leaves are placed here by hand, and a key the
+      edge makes beside a hand-placed one is ambiguous. Set goat_zenoh_edge_install_certs: true
+      in the edge group's group_vars (goatbuilder federate allocate renders it on), then run
+      phase 2's edge half again.
+    quiet: true
+
+- name: edge keys | each leaf has the name its request carries
+  ansible.builtin.assert:
+    that:
+      - goat_zenoh_edge_key_cns['peering-outward'] | default('') is match('^[A-Za-z0-9_.-]+$')
+      - goat_zenoh_edge_key_cns['peering-inward'] | default('') is match('^[A-Za-z0-9_.-]+$')
+    fail_msg: >-
+      goat_zenoh_edge_key_cns must name peering-outward and peering-inward with their
+      common names (phase 2's edge half sets them); it is {{ goat_zenoh_edge_key_cns | default({}) }}.
+    quiet: true
+
+- name: edge keys | the certificate directory, its owner's alone
+  ansible.builtin.file:
+    path: "{{ _ze_keys_dir }}"
+    state: directory
+    owner: "{{ _ze_keys_owner }}"
+    group: "{{ _ze_keys_group }}"
+    mode: "0700"
+
+- name: edge keys | which peering this directory belongs to
+  ansible.builtin.copy:
+    content: "{{ _ze_keys_partner }}\n"
+    dest: "{{ _ze_keys_dir }}/.peering"
+    owner: "{{ _ze_keys_owner }}"
+    group: "{{ _ze_keys_group }}"
+    mode: "0644"
+
+- name: edge keys | make each key once, under umask 077
+  ansible.builtin.shell:
+    cmd: "umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out {{ item.key | quote }}"
+    creates: "{{ item.key }}"
+  loop: "{{ _ze_edge_keys }}"
+  loop_control:
+    label: "{{ item.leaf }}"
+  vars:
+    _ze_edge_keys:
+      - { leaf: peering-outward, key: "{{ _ze_keys_dir }}/peering-outward-key.pem" }
+      - { leaf: peering-inward, key: "{{ _ze_keys_dir }}/peering-inward-key.pem" }
+
+- name: edge keys | each key is a regular file only its owner can read
+  ansible.builtin.stat:
+    path: "{{ _ze_keys_dir }}/{{ item }}-key.pem"
+    follow: false
+  loop: [peering-outward, peering-inward]
+  register: _ze_edge_key_stat
+
+- name: edge keys | refuse a key another user could read
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - item.stat.mode in ['0600', '0400']
+    fail_msg: >-
+      {{ item.stat.path | default(item.item) }} is not a regular file of mode 0600 (it is
+      {{ item.stat.mode | default('missing') }}): a peering key on the edge is its owner's alone.
+      Remove it and run phase 2's edge half again; the edge makes a new key.
+    quiet: true
+  loop: "{{ _ze_edge_key_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: edge keys | each key belongs to the certificate owner
+  ansible.builtin.file:
+    path: "{{ _ze_keys_dir }}/{{ item }}-key.pem"
+    owner: "{{ _ze_keys_owner }}"
+    group: "{{ _ze_keys_group }}"
+    mode: "0600"
+  loop: [peering-outward, peering-inward]
+
+- name: edge keys | a request configuration that asks for no extension
+  ansible.builtin.copy:
+    content: "[req]\ndistinguished_name=dn\n[dn]\n"
+    dest: "{{ _ze_keys_dir }}/.request.cnf"
+    owner: "{{ _ze_keys_owner }}"
+    group: "{{ _ze_keys_group }}"
+    mode: "0600"
+
+- name: edge keys | the certificate request for each key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -new
+      - -config
+      - "{{ _ze_keys_dir }}/.request.cnf"
+      - -key
+      - "{{ _ze_keys_dir }}/{{ item }}-key.pem"
+      - -subj
+      - "/CN={{ goat_zenoh_edge_key_cns[item] }}"
+      - -sha256
+  loop: [peering-outward, peering-inward]
+  register: _ze_edge_key_requests
+  changed_when: false
+
+- name: edge keys | the requests, for phase 2's result
+  ansible.builtin.set_fact:
+    goat_zenoh_edge_key_requests: "{{ dict(_ze_edge_key_requests.results | map(attribute='item') | zip(_ze_edge_key_requests.results | map(attribute='stdout'))) }}"

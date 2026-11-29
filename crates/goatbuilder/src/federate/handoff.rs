@@ -45,7 +45,7 @@
 //! showing the object.
 
 use crate::Check;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The run is waiting on the other driver: one code for every hand-off.
 pub const WAITING: &str = "GB-265";
@@ -351,9 +351,21 @@ pub fn core_half_built(n: u32) -> bool {
 }
 
 /// Phase 2's edge result: the federation interface the edge driver's half
-/// made on the edge, and its public key (`peering-prepare.yml` with
-/// `peering_prepare_half=edge`). No private key leaves the edge.
-pub const PHASE_2_SCHEMA: &str = "goatbuilder.phase2-edge/v1";
+/// made on the edge and its public key, and the certificate request for each
+/// of the edge's two leaf keys, which it made there (`peering-prepare.yml`
+/// with `peering_prepare_half=edge` and `peering_prepare_edge_keys`). No
+/// private key leaves the edge.
+pub const PHASE_2_SCHEMA: &str = "goatbuilder.phase2-edge/v2";
+
+/// The edge leaves whose keys the edge makes, and whose requests phase 8 signs.
+pub const EDGE_LEAVES: [&str; 2] = ["peering-outward", "peering-inward"];
+
+/// The common names of the edge's two leaves, as phase 8 derives them from the
+/// agreement (mint-peering-leaves.sh): outward `fed.<us>.<them>.01`, inward
+/// `fed.<them>.<us>.01`.
+pub fn edge_leaf_cns(us: &str, them: &str) -> (String, String) {
+    (format!("fed.{us}.{them}.01"), format!("fed.{them}.{us}.01"))
+}
 
 /// Why phase 2's command has no halves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,8 +380,9 @@ pub enum NoHalves {
 
 /// Phase 2's command for one half: its one `peering-prepare.yml` run with
 /// `peering_prepare_half` named, and for the edge half the peering and the
-/// result file the play writes on the driver; or why it has no halves.
-pub fn phase_2_half(cmd: &str, with: &str, half: &str, result: Option<&Path>) -> Result<String, NoHalves> {
+/// result file the play writes on the driver with the edge's two leaf common
+/// names; or why it has no halves.
+pub fn phase_2_half(cmd: &str, with: &str, half: &str, result: Option<(&Path, &str, &str)>) -> Result<String, NoHalves> {
     const PLAY: &str = " peering-prepare.yml";
     if cmd.contains(") && (") {
         return Err(NoHalves::Spliced);
@@ -379,11 +392,13 @@ pub fn phase_2_half(cmd: &str, with: &str, half: &str, result: Option<&Path>) ->
     }
     let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let mut vars = format!(" -e peering_prepare_half={half}");
-    if let Some(r) = result {
+    if let Some((r, outward, inward)) = result {
         vars.push_str(&format!(
-            " -e peering_prepare_peering={} -e peering_prepare_result={}",
+            " -e peering_prepare_peering={} -e peering_prepare_result={} -e peering_prepare_edge_keys=true -e peering_prepare_outward_cn={} -e peering_prepare_inward_cn={}",
             sq(with),
-            sq(&r.display().to_string())
+            sq(&r.display().to_string()),
+            sq(outward),
+            sq(inward)
         ));
     }
     Ok(format!("{}{vars}{PLAY}", &cmd[..cmd.len() - PLAY.len()]))
@@ -408,6 +423,9 @@ pub fn phase_2_no_halves(why: NoHalves, cmd: &str) -> Check {
 
 /// Whether `doc` is phase 2's edge result for `with`.
 fn phase_2_edge_result(doc: &serde_json::Value, with: &str) -> Result<(), String> {
+    if doc["schema"] == "goatbuilder.phase2-edge/v1" {
+        return Err("it was made before the edge made its own leaf keys (goatbuilder.phase2-edge/v1, with no certificate requests); run phase 2's edge half again with this goatbuilder".into());
+    }
     if doc["schema"] != PHASE_2_SCHEMA {
         return Err(format!("it is not a phase 2 result (schema {}, not {PHASE_2_SCHEMA})", doc["schema"]));
     }
@@ -418,7 +436,7 @@ fn phase_2_edge_result(doc: &serde_json::Value, with: &str) -> Result<(), String
         return Err(format!("it holds the {} side's half, not the edge's", doc["side"]));
     }
     match (&doc["interface"], &doc["public_key"]) {
-        (serde_json::Value::Null, serde_json::Value::Null) => Ok(()),
+        (serde_json::Value::Null, serde_json::Value::Null) => Ok::<(), String>(()),
         (serde_json::Value::String(i), serde_json::Value::String(k)) => {
             let name_ok = !i.is_empty()
                 && i.len() <= 15
@@ -435,8 +453,185 @@ fn phase_2_edge_result(doc: &serde_json::Value, with: &str) -> Result<(), String
             }
             Ok(())
         }
-        _ => Err("it names an interface with no public key, or a public key with no interface".into()),
+        _ => return Err("it names an interface with no public key, or a public key with no interface".into()),
+    }?;
+    // Only the two requests: never a key, and nothing else.
+    if doc.to_string().contains("PRIVATE KEY") {
+        return Err("it holds a PRIVATE KEY block; only the edge's certificate requests leave the edge".into());
     }
+    let Some(requests) = doc["requests"].as_object() else {
+        return Err("it carries no certificate requests for the edge's leaf keys".into());
+    };
+    let mut names: Vec<&str> = requests.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut want = EDGE_LEAVES.to_vec();
+    want.sort_unstable();
+    if names != want {
+        return Err(format!("its requests are for {names:?}; phase 8 signs exactly {want:?}"));
+    }
+    for (leaf, body) in requests {
+        let text = body.as_str().unwrap_or_default();
+        if text.matches("-----BEGIN ").count() != 1 || !text.contains("-----BEGIN CERTIFICATE REQUEST-----") || !text.contains("-----END CERTIFICATE REQUEST-----") {
+            return Err(format!("its request for {leaf} is not one CERTIFICATE REQUEST block"));
+        }
+    }
+    Ok(())
+}
+
+/// The edge's two requests from phase 2's imported result, written beside it
+/// (`<work>/handoff/2/<leaf>.csr`), and phase 8's flags that sign them: one
+/// `--request <leaf>=<file>` each, and `--key-record <record>`. The result is
+/// hashed again against the sha256 its import journaled before it is read; a
+/// missing or changed import is the stop.
+pub fn phase_8_requests(work: &Path, state: &super::state::State, record: &Path) -> Result<String, Check> {
+    let stop = |why: String| Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{UNIMPORTABLE}: phase 8 of a two-driver peering signs the edge's certificate requests from phase 2's imported result, and {why}; phase 8 did not run"),
+        fix: Some("run the edge driver's phase 2 again, import its result (goatbuilder federate import <peering> 2 <file> --sha256 <code>), run --from 2, then phase 8".into()),
+    };
+    let Some((file, bound)) = imported(state, 2) else {
+        return Err(stop("no phase 2 edge result is imported here".into()));
+    };
+    let doc = check_imported(work, 2, &file, &bound).map_err(|c| stop(c.detail))?;
+    let mut flags = String::new();
+    for leaf in EDGE_LEAVES {
+        let Some(pem) = doc["requests"][leaf].as_str() else {
+            return Err(stop(format!("the imported result has no request for {leaf}")));
+        };
+        let path = work.join(format!("handoff/2/{leaf}.csr"));
+        std::fs::write(&path, pem).map_err(|e| stop(format!("{} cannot be written ({e})", path.display())))?;
+        flags.push_str(&format!(" --request '{leaf}={}'", path.display()));
+    }
+    flags.push_str(&format!(" --key-record '{}'", record.display()));
+    Ok(flags)
+}
+
+/// The refusal of a two-driver phase 8 whose edge key record is missing or in
+/// the wrong place.
+pub const KEY_RECORD: &str = "GB-340";
+
+/// `p` with every link in it followed: the deepest part that exists,
+/// canonicalized, with the rest after it.
+fn resolved(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return rest.iter().rev().fold(real, |acc: PathBuf, part| acc.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// Where a two-driver phase 8 keeps the record of the edge keys it signed for
+/// this peering: the peering's `edge_key_record:` when it declares one, else
+/// `default` (beside our CA's state). A declared one must be absolute (`~`
+/// allowed) and must not resolve inside `<work>`, links followed: phase 8's
+/// output folder is `<work>/pki`, and the record has to outlive both.
+pub fn key_record(declared: Option<&str>, default: PathBuf, work: &Path) -> Result<PathBuf, Check> {
+    let refuse = |why: String| Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{KEY_RECORD}: {why}; phase 8 did not run"),
+        fix: Some("set edge_key_record: on this peering's entry to an absolute path outside the working folder, or remove it to keep the record beside our CA's state".into()),
+    };
+    let Some(declared) = declared else {
+        return Ok(default);
+    };
+    let path = PathBuf::from(crate::settings::expand(declared));
+    if !path.is_absolute() {
+        return Err(refuse(format!("the peering's edge_key_record: {declared} is not an absolute path, so where the record lives would depend on where goatbuilder runs")));
+    }
+    let real = resolved(&path);
+    let real_work = resolved(work);
+    if real.starts_with(&real_work) {
+        return Err(refuse(format!(
+            "the peering's edge_key_record: {declared} resolves to {}, inside the working folder {} (phase 8's output folder is {}/pki), which a clean-up removes with the record of every edge key signed before",
+            real.display(),
+            work.display(),
+            work.display()
+        )));
+    }
+    Ok(path)
+}
+
+/// The marker phase 8 leaves beside our CA's state once it has signed edge
+/// keys for a peering, naming the record: `<peering>-edge-leaf-keys.expected`
+/// beside the default record, wherever `edge_key_record:` puts the record.
+/// It outlives `<work>` and its journal, so a fresh working folder is not
+/// taken for a first signing.
+pub fn key_record_marker(default: &Path) -> PathBuf {
+    default.with_extension("expected")
+}
+
+const MARKER_SCHEMA: &str = "goatbuilder.edge-key-record-expected/v1";
+
+/// The record the marker names, or None when there is no marker. A marker
+/// that cannot be read is the refusal: it says a record should exist.
+pub fn marked_record(marker: &Path) -> Result<Option<String>, Check> {
+    let text = match std::fs::read_to_string(marker) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(marker_unreadable(marker, &e.to_string())),
+    };
+    let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| marker_unreadable(marker, &e.to_string()))?;
+    match (doc["schema"].as_str(), doc["record"].as_str()) {
+        (Some(MARKER_SCHEMA), Some(r)) if !r.is_empty() => Ok(Some(r.to_string())),
+        _ => Err(marker_unreadable(marker, &format!("it is not a {MARKER_SCHEMA} document naming a record"))),
+    }
+}
+
+fn marker_unreadable(marker: &Path, why: &str) -> Check {
+    Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{KEY_RECORD}: phase 8 has signed the edge's keys for this peering before (its marker {} is there), and the marker cannot be read: {why}; phase 8 did not run", marker.display()),
+        fix: Some(format!("restore {} from a backup of the state folder, then run phase 8 again", marker.display())),
+    }
+}
+
+/// Write the marker for `record`: a temporary file beside it, then a rename.
+/// The error says what failed; the caller refuses with it (GB-340).
+pub fn mark_record(marker: &Path, peering: &str, record: &Path) -> Result<(), String> {
+    let dir = marker.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made ({e})", dir.display()))?;
+    let doc = serde_json::json!({"schema": MARKER_SCHEMA, "peering": peering, "record": record.display().to_string(), "at": super::state::now()});
+    let tmp = dir.join(format!(".{}.{}.tmp", marker.file_name().and_then(|n| n.to_str()).unwrap_or("marker"), std::process::id()));
+    std::fs::write(&tmp, format!("{doc:#}\n")).map_err(|e| format!("{} cannot be written ({e})", tmp.display()))?;
+    std::fs::rename(&tmp, marker).map_err(|e| format!("{} cannot be renamed to {} ({e})", tmp.display(), marker.display()))
+}
+
+/// A missing key record is refused once phase 8 has signed: `journaled` is the
+/// record the journal names (empty before the first signing), `marked` the one
+/// the marker beside our CA's state names, and `record` the one this run would
+/// use. A fresh record would forget every key signed before.
+pub fn key_record_expected(journaled: &str, marked: Option<&str>, record: &Path) -> Result<(), Check> {
+    let expected: Vec<&str> = [Some(journaled).filter(|j| !j.is_empty()), marked].into_iter().flatten().collect();
+    if expected.is_empty() || record.is_file() {
+        return Ok(());
+    }
+    let elsewhere: Vec<&str> = expected.iter().copied().filter(|e| Path::new(e) != record).collect();
+    let moved = if elsewhere.is_empty() {
+        String::new()
+    } else {
+        format!(" Phase 8 signed into {}; this run's record is {}: a moved edge_key_record: needs the file moved with it.", elsewhere.join(" and "), record.display())
+    };
+    Err(Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!(
+            "{KEY_RECORD}: phase 8 has signed the edge's keys for this peering before, and its key record {} is missing. A fresh record would forget every key signed before, so a reused key would be signed; phase 8 did not run.{moved}",
+            record.display()
+        ),
+        fix: Some(format!("put the record back at {} (it holds only public-key fingerprints, so a copy from a backup of the state folder is fine), then run phase 8 again", record.display())),
+    })
 }
 
 /// The result a phase-`n` hand-off names, under the writer's `<work>`:
@@ -935,22 +1130,26 @@ fn checkout(repo: &Path) -> Result<String, Checkout> {
 /// The controller's stop at phase `n` of peering `with`, pinned to `commit`:
 /// the object of "The hand-off object", for a phase whose edge half (or the
 /// whole of an edge phase) runs on the edge driver.
-pub fn stop(with: &str, n: u32, commit: &str) -> Stop {
+pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>) -> Stop {
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let phase = n.to_string();
+    // Phase 2's edge half names the edge's key requests with our sovereign id.
+    let as_us: Vec<&str> = match us {
+        Some(u) if n == 2 => vec!["--as", u],
+        _ => vec![],
+    };
     let command = words(&[
-        "goatbuilder",
-        "federate",
-        with,
-        "--side",
+        &["goatbuilder", "federate", with][..],
+        &as_us,
+        &["--side",
         "edge",
         "--from",
         &phase,
         "--to",
         &phase,
         "--expect-commit",
-        commit,
-    ]);
+        commit][..],
+    ].concat());
     let result = result_of(n);
     let import = words(&[
         "goatbuilder",
@@ -1030,8 +1229,8 @@ mod tests {
     fn phase_2_halves_name_the_half_on_its_one_play() {
         let cmd = "cd '/r/ops/ansible' && x -i i --limit 'xab_edge' -e fed_work='/w' peering-prepare.yml";
         assert_eq!(
-            phase_2_half(cmd, "xab", "edge", Some(Path::new("/e/handoff/2/edge.json"))).as_deref(),
-            Ok("cd '/r/ops/ansible' && x -i i --limit 'xab_edge' -e fed_work='/w' -e peering_prepare_half=edge -e peering_prepare_peering='xab' -e peering_prepare_result='/e/handoff/2/edge.json' peering-prepare.yml")
+            phase_2_half(cmd, "xab", "edge", Some((Path::new("/e/handoff/2/edge.json"), "fed.xaa.xab.01", "fed.xab.xaa.01"))).as_deref(),
+            Ok("cd '/r/ops/ansible' && x -i i --limit 'xab_edge' -e fed_work='/w' -e peering_prepare_half=edge -e peering_prepare_peering='xab' -e peering_prepare_result='/e/handoff/2/edge.json' -e peering_prepare_edge_keys=true -e peering_prepare_outward_cn='fed.xaa.xab.01' -e peering_prepare_inward_cn='fed.xab.xaa.01' peering-prepare.yml")
         );
         assert_eq!(
             phase_2_half(cmd, "xab", "core", None).as_deref(),
@@ -1052,9 +1251,11 @@ mod tests {
     #[test]
     fn a_phase_2_edge_result_is_this_peerings_interface_and_key() {
         let key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=";
-        let ok = serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge", "interface": "wg-fed0", "public_key": key});
+        let req = "-----BEGIN CERTIFICATE REQUEST-----\nQUFB\n-----END CERTIFICATE REQUEST-----\n";
+        let requests = serde_json::json!({"peering-outward": req, "peering-inward": req});
+        let ok = serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge", "interface": "wg-fed0", "public_key": key, "requests": requests});
         assert_eq!(phase_2_edge_result(&ok, "xab"), Ok(()));
-        let none = serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge", "interface": null, "public_key": null});
+        let none = serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge", "interface": null, "public_key": null, "requests": requests});
         assert_eq!(phase_2_edge_result(&none, "xab"), Ok(()));
         for bad in [
             serde_json::json!({"schema": "goat-federation-preflight/v1", "peering": "xab", "side": "edge"}),
@@ -1085,16 +1286,44 @@ mod tests {
 
     #[test]
     fn an_edge_phase_hands_on_to_the_next_phase() {
-        let s = stop("xab", 11, "c0ffee");
+        let s = stop("xab", 11, "c0ffee", None);
         assert_eq!(
             s.object["then"],
             serde_json::json!(["goatbuilder", "federate", "xab", "--from", "12"])
         );
-        let s = stop("xab", 3, "c0ffee");
+        let s = stop("xab", 3, "c0ffee", None);
         assert_eq!(
             s.object["then"],
             serde_json::json!(["goatbuilder", "federate", "xab", "--from", "3"])
         );
+    }
+
+    #[test]
+    fn the_marker_names_its_record_and_an_unreadable_one_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = key_record_marker(&d.path().join("alpha-ca/xab-edge-leaf-keys.json"));
+        assert!(marker.ends_with("alpha-ca/xab-edge-leaf-keys.expected"));
+        assert_eq!(marked_record(&marker).unwrap(), None);
+        mark_record(&marker, "xab", Path::new("/r/xab.json")).unwrap();
+        assert_eq!(marked_record(&marker).unwrap().as_deref(), Some("/r/xab.json"));
+        std::fs::write(&marker, "not json").unwrap();
+        assert!(marked_record(&marker).unwrap_err().detail.starts_with(KEY_RECORD));
+        std::fs::write(&marker, r#"{"schema": "other/v1", "record": "/r/xab.json"}"#).unwrap();
+        assert!(marked_record(&marker).is_err());
+    }
+
+    #[test]
+    fn a_missing_record_is_refused_when_the_journal_or_the_marker_expects_it() {
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join("r.json");
+        assert!(key_record_expected("", None, &record).is_ok(), "a first signing");
+        let r = record.display().to_string();
+        assert!(key_record_expected(&r, None, &record).is_err());
+        assert!(key_record_expected("", Some(&r), &record).is_err());
+        let moved = key_record_expected("", Some("/before/r.json"), &record).unwrap_err();
+        assert!(moved.detail.contains("/before/r.json") && moved.detail.contains(&r), "{}", moved.detail);
+        std::fs::write(&record, "").unwrap();
+        assert!(key_record_expected(&r, Some(&r), &record).is_ok());
     }
 
     #[test]
