@@ -589,21 +589,29 @@ def mint_file(store, envrc_dir):
     return envrc_dir / ("30-site-services.refs" if store == "1password" else "30-site-services.envrc")
 
 
-def stored_copy(r, store, envrc_dir, account):
-    """(value, where) of the copy --mint wrote for this identity, read from that
-    place itself, or (None, where) when there is none. The value tested is the
-    value cleared."""
+def copy_location(store, envrc_dir):
+    """Where --mint keeps a copy under `store`, for the report (never a value)."""
     p = posture()
     value_store = store in p.VALUE_STORES
     if value_store:
-        return value_store_copy(r["env"]), f"the {store} store ({os.path.relpath(p.store_file(str(REPO)), REPO)})"
+        return f"the {store} store ({os.path.relpath(p.store_file(str(REPO)), REPO)})"
+    return str(mint_file(store, envrc_dir))
+
+
+def stored_copy(r, store, envrc_dir, account):
+    """The copy --mint wrote for this identity, read from that place itself, or
+    None when there is none. The value tested is the value cleared."""
+    p = posture()
+    value_store = store in p.VALUE_STORES
+    if value_store:
+        return value_store_copy(r["env"])
     f = mint_file(store, envrc_dir)
     i, lines = written_line(f, r["env"], r["key"])
     if i is None:
-        return None, str(f)
+        return None
     if store == "1password":
-        return reference_values([r["env"]], envrc_dir, account, files=[f]).get(r["env"]), str(f)
-    return p.parse_dotenv(lines[i]).get(r["env"]) or None, str(f)
+        return reference_values([r["env"]], envrc_dir, account, files=[f]).get(r["env"])
+    return p.parse_dotenv(lines[i]).get(r["env"]) or None
 
 
 def clear_copy(r, store, envrc_dir):
@@ -641,13 +649,14 @@ def clear_stale(rows, values, store, mgmt, goatnet, envrc_dir, account):
             nb = None
     failed = stale = cleared = 0
     stale_in_shell = []
+    where = copy_location(store, envrc_dir)
     for r in rows:
         if r["ident"].get("bootstrap"):
             if r["env"] in values:
                 print(f"  {r['key']:<22} bootstrap identity: minted by hand, never cleared here")
             continue
         try:
-            value, where = stored_copy(r, store, envrc_dir, account)
+            value = stored_copy(r, store, envrc_dir, account)
         except RuntimeError as e:
             # Not the mint's line: not tested, not cleared, not this step's to fail.
             print(f"  {r['key']:<22} not verified: {e}")
