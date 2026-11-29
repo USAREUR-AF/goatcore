@@ -280,7 +280,7 @@ class ThePlay(unittest.TestCase):
         text = PLAY.read_text()
         tasks = text[text.index("\n  tasks:\n"):]
         self.assertNotIn("{{ le_dir }}/acme.json", tasks)
-        self.assertEqual(tasks.count("{{ le_dir }}/{{ acme_store_file }}"), 4)
+        self.assertEqual(tasks.count("{{ le_dir }}/{{ acme_store_file }}"), 3)
 
     def test_another_authority_is_announced_at_the_start_and_as_the_last_task(self):
         p = play()
