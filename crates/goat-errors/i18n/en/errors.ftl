@@ -1819,3 +1819,7 @@ gb-432-what = A type with `reach: declared` (network-jump, ADR 1131) is finished
 gb-432-cause-1 = the type's inventory (inventory/<site>-network-jump.ini for network-jump) is missing, or gives the machine no line or no ansible_host under the type's group
 gb-432-cause-2 = the declared value is the mesh address phase 10 recorded, or not an address
 gb-432-cause-3 = --address names a different address from the one declared
+gb-433-title = GOATBUILDER_LEVEL names no output level
+gb-433-what = GOATBUILDER_LEVEL sets the output level of a run that gives no -q or -v (docs/design/goatbuilder-output-levels.md). It takes quiet, normal, verbose or debug; its value was something else, so nothing ran.
+gb-433-cause-1 = a misspelt level, or a number where a word is wanted
+gb-433-cause-2 = a value meant for another tool's variable
