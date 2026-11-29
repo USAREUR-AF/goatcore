@@ -95,20 +95,20 @@ Options:
           - max-speed:  Everything the graph allows side by side: the legs and the image pull beside
             the phases, and phase 12 in waves
 
-  -v, --verbose
-          Log what a run does — the external commands it shells out to, and the network phase of
-          `update` — to stderr, so `-o json|yaml` stays a clean document. Or set
-          RUST_LOG=goatbuilder=debug
+  -v, --verbose...
+          Show more while a command runs, on stderr: -v adds the full output of the tools underneath
+          (ansible, the scripts), -vv also every command run and the name and source of each setting
+          and input it reads, never a value. The default shows one line per step. The whole output
+          always goes to the run's log, output.log, whose path prints at the start of a run with
+          steps and on any failure. -o json|yaml stays a clean document at every level. RUST_LOG
+          still sets the trace filter
 
       --parallel
           Kept for one release: --mode max-speed
 
-      --timeout <SECS>
-          Seconds to bound the connect/reach phase before failing fast — the one phase that can
-          block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a
-          play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT
-          
-          [env: GOATBUILDER_TIMEOUT=]
+  -q, --quiet
+          Show only failures on stderr, and only the verdict and the problems in the table. Each
+          failure prints in full, as at every level
 
       --graph <GRAPH>
           The view of the run's graph drawn before its first step: main (one node per phase, the
@@ -118,6 +118,13 @@ Options:
           Possible values:
           - main:     One node per phase, with the legs and where they join
           - detailed: Every step inside every phase, and which may run together
+
+      --timeout <SECS>
+          Seconds to bound the connect/reach phase before failing fast — the one phase that can
+          block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a
+          play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT
+          
+          [env: GOATBUILDER_TIMEOUT=]
 
       --check
           Run the acceptance phase (13) on a goatlite, where it is off by default; `goatbuilder
