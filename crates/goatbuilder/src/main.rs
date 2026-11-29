@@ -1542,6 +1542,11 @@ fn main() {
         // goatbuilder writes the process environment (tests/no_process_env_in_unit_tests.rs).
         std::env::set_var("GOAT_DEPLOY_OFFLINE", "1");
     }
+    if cli.yes {
+        // A step that would wait on the operator's terminal (the token step, for a secret
+        // store that stopped answering) fails at once instead. Set here for the same reason.
+        std::env::set_var("GOAT_ASSUME_YES", "1");
+    }
     // The output level every verb shares (goatbuilder-output-levels.md). At
     // debug (-vv) goatbuilder's own events go to stderr; RUST_LOG otherwise.
     // A harness that keeps a run's output sets GOATBUILDER_LEVEL once; a flag wins.
