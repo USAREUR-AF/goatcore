@@ -12,7 +12,6 @@ The live check against a TLS server is tests/mc_trust_rig.sh.
 Run: python3 tests/test_mc_trust.py
 """
 import importlib.util
-import os
 import subprocess
 import sys
 import tempfile
@@ -31,7 +30,8 @@ THREE = ("MC_CONFIG_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
 def render(path: Path, **values) -> str:
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True,
+                             autoescape=jinja2.select_autoescape(default_for_string=False))
     return env.from_string(path.read_text()).render(ansible_managed="test", **values)
 
 
@@ -59,7 +59,7 @@ def evictor_argv(ca_path: str) -> list:
     try:
         mc.command("ls", "alias/bucket")
     except (Done, mod.Failure):
-        pass
+        pass  # the argv is captured before the command would run; its outcome is not under test
     finally:
         mod.subprocess.Popen = real
     return seen["argv"]
@@ -125,7 +125,8 @@ class Evictor(unittest.TestCase):
     def test_endpoint_follows_minio_tls_enabled(self):
         d = yaml.safe_load((EVICT / "defaults/main.yml").read_text())
         expr = d["audit_fifo_evict_endpoint"]
-        env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
+        env = jinja2.Environment(undefined=jinja2.ChainableUndefined,
+                                 autoescape=jinja2.select_autoescape(default_for_string=False))
         env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "yes", "1")
         off = env.from_string(expr).render()
         on = env.from_string(expr).render(minio_tls_enabled=True, minio_s3_endpoint="https://minio.s.example:9000")
