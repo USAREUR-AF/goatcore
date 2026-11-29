@@ -519,8 +519,9 @@ def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
                   the vault the service tokens go to, then delete it. A delete
                   that fails is a failure, naming the item to remove.
       env-file, sops, git-crypt
-                  the values file (or, before it exists, its directory) is
-                  writable by this user, and git-crypt's is unlocked. No write.
+                  the values file's directory is writable by this user (the store
+                  writes a new file there and renames it into place), and
+                  git-crypt's file is unlocked. No write.
       openbao, custom, env
                   the run writes references to .envrc.local.d: that directory
                   (or the checkout, before it exists) is writable. No write.
@@ -569,10 +570,15 @@ def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
         rel = os.path.relpath(path, repo) if path else "(no file declared)"
         if s == "git-crypt" and os.path.isfile(path) and _is_git_crypt_locked(path):
             return False, f"{rel} is still encrypted: git-crypt unlock"
-        target = path if os.path.exists(path) else os.path.dirname(path) or repo
-        if not os.access(target, os.W_OK):
-            return False, f"{rel} cannot be written by this user"
-        return True, f"{rel} can be written"
+        # The store writes a new file beside the old one and renames it into place
+        # (_write_dotenv, _sops_reencrypt), so the directory decides, not the file's
+        # own mode. Before the directory exists, its nearest existing parent does.
+        target = os.path.dirname(path) or repo
+        while not os.path.isdir(target) and os.path.dirname(target) != target:
+            target = os.path.dirname(target)
+        if not os.access(target, os.W_OK | os.X_OK):
+            return False, f"{rel} cannot be written by this user: its directory {os.path.relpath(target, repo)} is not writable"
+        return True, f"{rel} can be written (its directory is writable)"
     if s in ("openbao", "custom", "env"):
         d = os.path.join(_main_checkout(repo) or repo, ".envrc.local.d")
         target = d if os.path.isdir(d) else os.path.dirname(d)
@@ -917,18 +923,26 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
     for env, value in sorted(existing.items()):  # keep anything the operator added by hand
         if env not in names:
             lines.append(f"{env}={value}")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".secrets-init-")
+    body = "\n".join(lines) + "\n"
+    # A re-run that would write the same file writes nothing: only its mode is set.
+    # A write that fails is the store refusing a write, said as such (GB-453).
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
-    os.chmod(path, 0o600)
+        if not (os.path.isfile(path) and _read(path) == body):
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".secrets-init-")
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                os.replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        os.chmod(path, 0o600)
+    except OSError as err:
+        raise PostureError(f"GB-453: {rel} cannot be written by this user ({err.strerror}): "
+                           f"make its directory writable, then re-run") from err
     print(f"secrets init: {rel} (mode 0600, gitignored) for {goatnet}: "
           f"{len(generated)} generated, {len(kept)} kept, {len(external)} need an outside value")
     for env in external:

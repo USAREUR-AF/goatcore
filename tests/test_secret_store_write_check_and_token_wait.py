@@ -117,19 +117,74 @@ class WriteCheck(unittest.TestCase):
     def test_the_vault_is_the_one_the_service_tokens_go_to(self):
         self.assertEqual(posture.token_vault(str(ROOT)), "goat-site-services")
 
-    def test_a_values_file_is_only_tested_for_write_access(self):
+    def test_a_values_file_is_judged_by_its_directory_and_nothing_is_written(self):
+        # The store writes a new file beside the old one and renames it into place,
+        # so the file's own mode does not matter and the directory's does.
         with tempfile.TemporaryDirectory() as d:
-            f = pathlib.Path(d) / "s.env"
+            sub = pathlib.Path(d) / "store"
+            sub.mkdir()
+            f = sub / "s.env"
             f.write_text("A=1\n")
             with env(GOAT_SECRET_STORE="env-file", GOAT_SECRET_ENV_FILE=str(f)):
-                f.chmod(0o600)
-                self.assertTrue(posture.writable(str(ROOT))[0])
+                f.chmod(0o400)
+                self.assertTrue(posture.writable(str(ROOT))[0], "a read-only file in a writable directory is replaced")
+                posture._write_dotenv(str(f), ["A=2"])
+                self.assertEqual(f.read_text(), "A=2\n", "the store's own write agrees")
+                f.write_text("A=1\n")
                 if os.geteuid() != 0:
-                    f.chmod(0o400)
-                    ok, text = posture.writable(str(ROOT))
-                    self.assertFalse(ok)
-                    self.assertIn("cannot be written", text)
+                    sub.chmod(0o555)
+                    try:
+                        ok, text = posture.writable(str(ROOT))
+                        self.assertFalse(ok)
+                        self.assertIn("is not writable", text)
+                        with self.assertRaises(OSError, msg="the store's own write agrees"):
+                            posture._write_dotenv(str(f), ["A=3"])
+                    finally:
+                        sub.chmod(0o755)
             self.assertEqual(f.read_text(), "A=1\n", "the check writes nothing")
+            self.assertEqual(sorted(x.name for x in sub.iterdir()), ["s.env"], "and leaves no file behind")
+
+    def test_before_the_values_file_exists_its_nearest_directory_decides(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "not-yet" / "s.env"
+            with env(GOAT_SECRET_STORE="env-file", GOAT_SECRET_ENV_FILE=str(f)):
+                self.assertTrue(posture.writable(str(ROOT))[0])
+            self.assertFalse(f.parent.exists(), "the check creates nothing")
+
+    def _init(self, d, names):
+        f = pathlib.Path(d) / "store" / "secrets.env"
+        with env(GOAT_SECRET_STORE="env-file", GOAT_SECRET_ENV_FILE=str(f)), \
+                unittest.mock.patch.object(posture, "bindings_for", lambda g, r=None: names), \
+                unittest.mock.patch.object(posture.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0)):
+            return f, posture.init("zagros", str(f), False, d, if_env_file=True)
+
+    def test_an_init_re_run_that_changes_nothing_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, rc = self._init(d, {"ZAGROS_PG_PASS"})
+            self.assertEqual(rc, 0)
+            before = (f.stat().st_ino, f.read_text())
+            if os.geteuid() != 0:
+                f.parent.chmod(0o555)
+            try:
+                _, rc = self._init(d, {"ZAGROS_PG_PASS"})
+            finally:
+                f.parent.chmod(0o755)
+            self.assertEqual(rc, 0, "a store that needs no write is not refused by init")
+            self.assertEqual((f.stat().st_ino, f.read_text()), before, "the file was not replaced")
+
+    def test_an_init_that_cannot_write_is_gb_453_not_a_traceback(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes a read-only directory")
+        with tempfile.TemporaryDirectory() as d:
+            f, _ = self._init(d, {"ZAGROS_PG_PASS"})
+            f.parent.chmod(0o555)
+            try:
+                with self.assertRaises(posture.PostureError) as e:
+                    self._init(d, {"ZAGROS_PG_PASS", "ZAGROS_NEW_PASS"})
+            finally:
+                f.parent.chmod(0o755)
+            self.assertIn("GB-453", str(e.exception))
+            self.assertEqual(sorted(x.name for x in f.parent.iterdir()), ["secrets.env"])
 
     def test_doctor_shows_the_row(self):
         src = (ROOT / "ops/secrets/posture.py").read_text()

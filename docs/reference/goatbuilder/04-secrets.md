@@ -108,7 +108,7 @@ secrets) and phase 12 (the NetBird service tokens), an hour or more later.
 Before phase 1 it checks both a read (GB-392) and a write (GB-453): for
 `1password`, a scratch item named `goatbuilder-write-check-<UTC time>-<random>` is created in the
 vault the service tokens go to and deleted again, and a delete that fails is a
-failure naming the item; for a values file, the file can be written by you.
+failure naming the item; for a values file, its directory can be written by you (the store writes a new file there and renames it into place).
 `goatbuilder secrets doctor` shows the same check as its `secrets:writable` row,
 and `GOAT_STORE_PROBE=0` turns both off.
 
