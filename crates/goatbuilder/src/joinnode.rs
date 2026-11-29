@@ -110,6 +110,50 @@ fn inventories(via: &str, typed: &str) -> String {
     format!("-i inventory/mgmt-hosts.ini{typed} -i {over}")
 }
 
+/// The inventories of phases 11 to 14 for a type reached at its declared
+/// address (`reach: declared`): the type's own inventory last, after the
+/// transport's override, so the node's own line there (its LAN or
+/// out-of-band address) wins, and the goatnet's other hosts are still reached
+/// by the transport.
+fn declared_inventories(via: &str, typed: &str) -> String {
+    let over = match via {
+        "door" => "inventory/doors-groupvars.ini",
+        _ => "inventory/mgmt-hosts-mesh.ini",
+    };
+    format!("-i inventory/mgmt-hosts.ini -i {over}{typed}")
+}
+
+/// An address join-node may put in a command as it is: an IP address or a
+/// host name, no shell or ssh option in it.
+fn usable_address(a: &str) -> bool {
+    !a.is_empty() && !a.starts_with('-') && a.len() <= 253 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-'))
+}
+
+/// The address a machine nothing may reach over the mesh is reached at once
+/// it is enrolled, and why a run is refused without one (GB-432): the type's
+/// inventory gives the node none, gives it one that is not an address, gives
+/// it one --address contradicts, or gives it the node's own mesh address.
+fn declared_reach(repo: &Path, target: &TargetType, o: &Options) -> std::result::Result<String, String> {
+    let group = target.group(o.site);
+    let Some(rel) = target.inventory(o.site) else {
+        return Err(format!("GB-432: --class {} is reached after enrolment at the address its site declares for it, and its type declares no inventory to declare it in. Nothing was changed.", o.class));
+    };
+    let Some(a) = target.declared_address(repo, o.site, o.node) else {
+        return Err(format!("GB-432: --class {} is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/{rel} declares none for {} under [{group}]: add the line `{} ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.", o.class, o.node, o.node));
+    };
+    if !usable_address(&a) {
+        return Err(format!("GB-432: ops/ansible/{rel} declares {} at {a:?} under [{group}], which is not an IP address or a host name. Nothing was changed.", o.node));
+    }
+    if let Some(given) = o.address.filter(|g| *g != a) {
+        return Err(format!("GB-432: --address {given} is not the address ops/ansible/{rel} declares for {} under [{group}] ({a}): a --class {} node is reached at one address before and after enrolment; correct one of them. Nothing was changed.", o.node, o.class));
+    }
+    let mesh = targets::ini_address(&repo.join("ops/ansible/inventory/mgmt-hosts-mesh.ini"), &group, o.node);
+    if mesh.as_deref() == Some(a.as_str()) {
+        return Err(format!("GB-432: ops/ansible/{rel} declares {} at {a}, the address the mesh inventory records for it: a --class {} node is reached at its LAN or out-of-band address, never over the mesh. Nothing was changed.", o.node, o.class));
+    }
+    Ok(a)
+}
+
 /// The step that opens the env door, printed first in a `--via door` plan and
 /// run before the first phase (door-open.sh reuses a door already open).
 fn door_open_cmd(repo: &Path, env: &str) -> String {
@@ -660,11 +704,17 @@ impl Converge<'_> {
 }
 
 /// The groups a type may declare in `mesh_groups:`, each with the one type it
-/// is for: a node-class tier whose reach its own ADR bounds, for the class that
-/// ADR names. BREAKGLASS is the breakglass type's alone (ADR 1114), not any
-/// other type's, an overlay's included. Never INFRA, PLATFORM-ADMIN or any
-/// other substrate or person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass")];
+/// is for:
+/// - BREAKGLASS, a node-class tier whose reach its own ADR bounds, for the
+///   breakglass type only (ADR 1114);
+/// - INFRA, the substrate tier, for the obs type only (ADR 1275: standup's
+///   phase 12 already puts a founder site's obs hosts in it).
+///
+/// No other type may declare either, an overlay's included. Both are held to
+/// the same checks (`declared_group_problem`): the site's taxonomy has the
+/// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
+/// reaching it. Never PLATFORM-ADMIN or another person tier.
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs")];
 
 /// Why a type's declared group cannot be minted at `site`: not a node-class
 /// tier a type may declare, not in the site's taxonomy (so the ACL step never
@@ -785,8 +835,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let pre = format!("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh", sh_word(&aws));
     // Every play from phase 5 on names the node by the type's group, which
     // the type's own inventory may be the one to declare.
-    let inv = inventories(o.via, &converged.inventory_arg(repo, site));
-    let addr = o.address.unwrap_or("<the node's LAN address>");
+    let typed = converged.inventory_arg(repo, site);
+    let inv = inventories(o.via, &typed);
+    // A machine nothing may reach over the mesh (ADR 1131) is reached after
+    // enrolment at the address its site declares in the type's inventory.
+    let reach_declared = target.reach == targets::Reach::Declared;
+    let declared_at = if reach_declared { Some(declared_reach(repo, target, o)) } else { None };
+    let inv_after = if reach_declared { declared_inventories(o.via, &typed) } else { inv.clone() };
+    // A type reached at its declared address is reached there from phase 1 too
+    // when --address is left out.
+    let declared_ok = match &declared_at { Some(Ok(a)) => Some(a.as_str()), _ => None };
+    let addr = o.address.or(declared_ok).unwrap_or("<the node's LAN address>");
     // `--via usb`: until the node has a mesh address (phases 1 to 11) ssh uses
     // the configuration the run wrote, and the plays the inventory line that
     // names it, loaded after the goatnet's inventories. From phase 12 the
@@ -876,14 +935,16 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // and so does a phone node, which runs the full core joiner set and
     // converges as core (docs/design/phone-node.md, "Its NetBird groups").
     // No other class may: a break-glass node reaches only INFRA and NETWORK on
-    // 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), and
-    // no record puts an obs host there. Until a class declares its own
-    // groups, its enrolment is refused (GB-430), and so is its run, at its
-    // first phase, before the node changes.
+    // 22, and INFRA on udp 5353 (ADR 1114), and a network-jump host is kept out of INFRA (ADR 1131).
+    // An obs node joins INFRA only through its own type file's declaration
+    // (ADR 1275), never with the founder peer's other groups. Until a class
+    // declares its own groups, its enrolment is refused (GB-430), and so is
+    // its run, at its first phase, before the node changes.
     let groups_from_founder = matches!(o.class, "core" | "phone");
     // A type that declares its own groups (`mesh_groups:`) is enrolled with
     // exactly those, named under the taxonomy prefix of the account it enrols
-    // into: today break-glass's BREAKGLASS tier (ADR 1114). A core or phone
+    // into: break-glass's BREAKGLASS tier (ADR 1114), and obs's INFRA, which
+    // only the obs type may declare (ADR 1275). A core or phone
     // type takes the founder peer's groups, so a declaration there is refused
     // rather than left unread.
     let declared_groups: Vec<String> = target.mesh_groups.iter().map(|g| format!("{}-{g}", taxonomy_prefix(repo, enrol_at))).collect();
@@ -908,6 +969,12 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     } else {
         p(10, "GATE", &format!("enrol the node: refused for --class {} ({})", o.class, &refusal[..6]), format!("echo {} >&2; exit 1", sh_quote(&refusal)))
     };
+    if let Some(Err(why)) = &declared_at {
+        // At the run's first phase (after GB-430's, which is put before it), so a resume (--from 11) is refused before the node changes too.
+        if o.from <= 14 && o.to >= 11 {
+            ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {} is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432)", o.class), format!("echo {} >&2; exit 1", sh_quote(why))));
+        }
+    }
     if let Some(why) = &reach {
         if o.from <= 10 && o.to >= 10 {
             ev.insert(0, p(o.from.max(1), "GATE", "the founder's ACL lets INFRA reach INFRA, which this joiner's replication needs: refused before the node changes (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why))));
@@ -928,10 +995,20 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         p(10, "GATE", "the node is on the kernel ACL plane, not only \"Connected\": netbird's interface is the kernel's, and `table ip netbird` is loaded", format!("{node_ssh} 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'")),
         record,
         p(11, "A", "WireGuard kernel modules again — changed=0 proves the kmod took, now that wt0 exists", format!("cd '{r}/ops/ansible' && {pre} {inv_before} wireguard-kmod.yml -e target={group} -l {node}")),
-        p(12, "GATE", "mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && ! grep -n 'TBD_' '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw {node}")),
     ]);
+    if reach_declared {
+        ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
+        let typed_file = target.inventory(site).unwrap_or_default();
+        let missing = sh_quote(&format!("GB-432: {typed_file} declares no address for {node} under [{group}], or declares the one the mesh inventory records for it"));
+        // Over the mesh, the declared address is held apart from the one phase 10
+        // recorded; through an env door, the mesh inventory is not this run's.
+        let mesh_cmp = if o.via == "door" { " && [ -n \"$d\" ]".to_string() } else { format!(" && m=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ]") };
+        ev.push(p(12, "GATE", "preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131)", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && cd '{r}/ops/ansible' && {{ d=$(python3 ../scripts/inventory-hosts.py {group} --inventory {typed_file} --ssh-target --user {user_w} --host {node}){mesh_cmp} || {{ echo {missing} >&2; exit 1; }}; }}")));
+    } else {
+        ev.push(p(12, "GATE", "mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && ! grep -n 'TBD_' '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw {node}")));
+    }
     // What the type converges as: its file's phases, in order.
-    let cx = Converge { repo, r: &r, o, gv: &gv, site_group: &site_group, group: &group, upper: &upper, founder_site: &founder_site, founder_group: &founder_group, pre: &pre, inv: &inv };
+    let cx = Converge { repo, r: &r, o, gv: &gv, site_group: &site_group, group: &group, upper: &upper, founder_site: &founder_site, founder_group: &founder_group, pre: &pre, inv: &inv_after };
     let v13 = Values::new(converged, site, &founder_site).sourced(repo, converged);
     for e in converged.phases.iter().filter(|e| e.applies(joiner)) {
         if let Some(name) = &e.builtin {
@@ -957,11 +1034,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
                     let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
                     ev.insert(at, p(3, "GATE", &format!("{c}'s release {pin} passes every check deploy makes before a host (fresh source, ladder, digest, signed intent, release, secrets), before anything on the node changes"), format!("{gb} deploy --env {} --component {c} --group {group} --dry-run", o.env)));
                     let play = play.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    ev.push(p(13, "A", &format!("{label}: {c} {pin}, the verified file of the node's architecture"), format!("vars=$({fetch}) && cd '{r}/ops/ansible' && {pre} {inv} {play} {target_flag}{group} -e @\"$vars\" -l {node}")));
+                    ev.push(p(13, "A", &format!("{label}: {c} {pin}, the verified file of the node's architecture"), format!("vars=$({fetch}) && cd '{r}/ops/ansible' && {pre} {inv_after} {play} {target_flag}{group} -e @\"$vars\" -l {node}")));
                 }
             }
         } else {
-            ev.push(p(13, "A", &e.tagged(&converged.name, &v13), v13.command(&e.plays, &r, &pre, &inv, &format!(" -l {node}"))));
+            ev.push(p(13, "A", &e.tagged(&converged.name, &v13), v13.command(&e.plays, &r, &pre, &inv_after, &format!(" -l {node}"))));
         }
     }
     // A core at the founder's site with no standby declared is refused at the
@@ -984,7 +1061,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // Unmasking alone leaves the timers stopped until the next boot, so the node
     // took no automatic updates until then: they are enabled and started too.
     let unmask = "'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'";
-    if o.via == "door" {
+    if let Some(Ok(at)) = &declared_at {
+        // Nothing may reach the node over the mesh (ADR 1131): it is finished
+        // at the address its site declares, the one --address names too.
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {user_w}@{} {unmask}", sh_word(at))));
+    } else if o.via == "door" {
         // Through the env door, this machine is not on the goatnet's mesh, so
         // the node's mesh address is not one it can reach directly.
         ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {user_w}@{addr} {unmask}")));
@@ -1325,7 +1406,9 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
             return Err(goat_errors::coded("GB-301", format!("--class phone at {}, which does not declare goatnet_founder: false: a phone node joins a goatnet. It takes no public ingress, so it is not the site other nodes enrol at (docs/design/phone-node.md)", o.site)).into());
         }
     }
-    if !o.dry_run && o.address.is_none() && o.via != "usb" {
+    // A type reached at its declared address is reached there from phase 1 when --address is left out.
+    let declared_at = || targets::load(repo).ok().and_then(|t| t.require(o.class).ok().filter(|t| t.reach == targets::Reach::Declared).and_then(|t| t.declared_address(repo, o.site, o.node)));
+    if !o.dry_run && o.address.is_none() && o.via != "usb" && declared_at().is_none() {
         return Err(goat_errors::coded("GB-242", "--address <the node's LAN address> is required to run (phase 1 says how to find it); --dry-run plans without it").into());
     }
     if !o.dry_run && crate::settings::ssh_user(repo).is_none() {
@@ -1658,17 +1741,22 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&types).unwrap();
-        // Never a substrate or person tier, whatever a type file says, and
-        // BREAKGLASS for the breakglass type alone: not another type's, an
-        // overlay's included.
-        assert!(declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap().contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only)"));
+        // Never a person tier, whatever a type file says; BREAKGLASS for the
+        // breakglass type alone, and the substrate tier only for the type a
+        // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
+        // neither.
+        let not = declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap();
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only)"), "{not}");
+        assert!(declared_group_problem(t.path(), "zagros", "acme", "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", "P2P").is_some());
         for other in ["obs", "network-jump", "acme"] {
             let not = declared_group_problem(t.path(), "zagros", other, "BREAKGLASS").unwrap();
             assert!(not.contains(&format!("BREAKGLASS is not a group a {other} type may declare")), "{not}");
         }
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
-        for class in ["obs", "network-jump"] {
+        for class in ["network-jump"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
             assert!(ph[0].n == 1 && ph[0].kind == "GATE" && ph[0].cmd.contains("GB-430: join-node enrols a --class") && ph[0].cmd.ends_with("exit 1"), "{class}: {} {}", ph[0].label, ph[0].cmd);
@@ -1682,6 +1770,39 @@ mod tests {
             let ph = plan(t.path(), &resume).unwrap();
             assert!(ph[0].n == 5 && ph[0].cmd.contains("GB-430"), "{class}: a resume from 5 is refused at 5, before the baseline");
         }
+    }
+
+    /// An obs node joins its account's INFRA group and no other (ADR 1275),
+    /// where before it was refused at phase 10 (GB-430): never the founder
+    /// peer's groups, never P2P. The same checks as for any declared group:
+    /// the taxonomy has INFRA and a rule declares PLATFORM-ADMIN reaching it,
+    /// one way, which is how join-node reaches the node in phases 11 to 14.
+    #[test]
+    fn an_obs_node_joins_infra_and_no_other_group() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class obs declares the NetBird groups INFRA") && ph[0].cmd.contains("the taxonomy of zagros has no INFRA group"), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // INFRA reaching PLATFORM-ADMIN is not the admin reaching the node.
+        matrix("{name: out, sources: [INFRA], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching INFRA"), "{}", ph[0].cmd);
+        matrix("{name: in, sources: [PLATFORM-ADMIN], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("obs enrols");
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-INFRA\"]}'"), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        // At the founder's own site too, the same one group (an assembled tree
+        // has the utility play a founder's obs node needs).
+        std::fs::write(acl.join("utility-host-bootstrap.yml"), "---\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("a founder site's obs node enrols");
+        assert!(p10.cmd.contains("[\"ZG-INFRA\"]") && !p10.cmd.contains("mesh_enroll_groups_from_peer"), "{}", p10.cmd);
     }
 
     /// A core joiner replicates with the founder over the mesh, so the
