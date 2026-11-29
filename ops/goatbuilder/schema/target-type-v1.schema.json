@@ -38,6 +38,13 @@
     "converges_as": {
       "$ref": "#/definitions/name"
     },
+    "reach": {
+      "description": "How join-node reaches a machine of the type once it is enrolled (phases 11 to 14). mesh (the default): at the mesh address phase 10 records. declared: at the address the site declares for the machine in the type's own inventory (ansible_host), for a machine nothing may reach over the mesh (ADR 1131).",
+      "enum": [
+        "mesh",
+        "declared"
+      ]
+    },
     "encryption": {
       "description": "The minimum encryption scope a machine of the type requires (design section 3.1). doctor --target names it; the checkout cannot show a machine's disks, so it is not checked there.",
       "enum": [
@@ -65,7 +72,7 @@
       }
     },
     "mesh_groups": {
-      "description": "The NetBird groups a machine of the type joins, as suffixes of the site's taxonomy prefix (<PREFIX>-<SUFFIX>, ops/ansible/netbird_acl_taxonomy.yml). join-node phase 10 mints the node's setup key with exactly these groups. A type without it takes the founder peer's groups only when it is core or phone; any other is refused (GB-430).",
+      "description": "The NetBird groups a machine of the type joins, as suffixes of the site's taxonomy prefix (<PREFIX>-<SUFFIX>, ops/ansible/netbird_acl_taxonomy.yml). join-node phase 10 mints the node's setup key with exactly these groups. A type without it takes the founder peer's groups only when it is core or phone; any other is refused (GB-430). Declarable: BREAKGLASS, by any type; INFRA, by the obs type only (ADR 1275). Each must be in the site's taxonomy and declared reachable from PLATFORM-ADMIN by a one-way rule, else GB-431.",
       "type": "array",
       "uniqueItems": true,
       "minItems": 1,
@@ -75,7 +82,7 @@
       }
     },
     "inputs": {
-      "description": "Values a machine of the type needs from the site's configuration before it is changed: each an Ansible variable, read where Ansible would for the machine (its host_vars, its inventory line, its group's group_vars, group_vars/all, the [group:vars] sections). One that is not set, or is one of `refuse`, is refused before any phase (GB-414); a templated value is taken as set.",
+      "description": "Values a machine of the type needs from the site's configuration before it is changed: each an Ansible variable, read where Ansible would for the machine (its host_vars, its inventory line, its group's group_vars, group_vars/all, the [group:vars] sections). One that is not set, is one of `refuse`, or (for `kind: list`) is an empty list or not a list, is refused before any phase (GB-414); a templated value is taken as set.",
       "type": "array",
       "items": {
         "type": "object",
@@ -84,7 +91,8 @@
         "properties": {
           "var": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$" },
           "refuse": { "type": "array", "items": { "type": "string" } },
-          "why": { "type": "string", "minLength": 1, "pattern": "^[^\\n\\r]+$" }
+          "why": { "type": "string", "minLength": 1, "pattern": "^[^\\n\\r]+$" },
+          "kind": { "description": "string (the default): one value; list: a YAML list in host_vars or group_vars with at least one entry, where an empty list is refused as the role's default", "enum": ["string", "list"] }
         }
       }
     },

@@ -163,6 +163,13 @@ step() {
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
 }
+# node_diag <step>: from phase 13 on the node runs the site's data plane, so a failed
+# phase there keeps what the node looked like (its router's state, log and REST
+# answers; node-diag.sh, which redacts credentials) in the record, before the VMs go.
+node_diag() {
+  on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$NODE_ADDR 'bash -s -- 8000'" < "$HERE/node-diag.sh" > "$RECORD/$1-node-diag.log" 2>&1 || true
+  echo "     | the node's state at the failure: $RECORD/$1-node-diag.log"
+}
 zone="$NET.lan"
 on_laptop "cat > ~/goatcore/goatlite.yaml" <<EOF
 schema: goatbuilder/v1
@@ -240,6 +247,10 @@ site_id: $JSITE
 site_id_upper: $JUP
 site_dns_zone: $zone
 mesh_ip_a: TBD_${JUP}_MESH_IP_A
+# The node's own LAN address for what binds on it: the router's listener and the
+# LAN resolver. goatlite_host stays the founder's goatlite (resolver, STUN, registry).
+lan_bind_ip: $NODE_ADDR
+zenoh_listen_host_override: $NODE_ADDR
 has_breakglass_node: false
 breakglass_absent_reason: the lab's operator machine sits on the same segment
 has_network_jump_node: false
@@ -282,7 +293,7 @@ for line in open(src).read().split("\n"):
         kept.append(line)
 open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: what it says differently from the founder this was copied from.\n" + add)
 PY
-    DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
+    DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
     # Replication with the joining site, which a goatlite does not run: what growth
     # changes in the founder's group_vars first (docs/design/goatlite-growth.md §5).
     # Written after the copy above: a copied file sorts after the site's vars.yml and
@@ -388,7 +399,7 @@ SQL
   # goatlite.yaml's admin: a person declares it.
   LAST=12; [ "$ANSWER11" = 0 ] || LAST=15
   [ -n "$STOPPED" ] || for n in $(seq 1 "$LAST"); do
-    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder --offline --yes join-node $NET --site $NODE_SITE --node $NODE --class $CLASS --address $NODE_ADDR --from $n --to $n" || { STOPPED="join-node phase $n"; break; }
+    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder --offline --yes join-node $NET --site $NODE_SITE --node $NODE --class $CLASS --address $NODE_ADDR --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
   done
   [ -n "$STOPPED" ] || [ "$ANSWER11" = 0 ] || step doctor-target "goatbuilder --offline doctor --target $CLASS --site $NODE_SITE --node $NODE --all --live" || STOPPED="doctor --target $CLASS"
 fi
