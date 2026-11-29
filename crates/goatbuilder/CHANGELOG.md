@@ -365,6 +365,15 @@ reads the flashed card back against the pinned image and this checkout) and
 `--step` it reads every proof it can and names the next step. GB-411, GB-412
 and GB-413. The README gains a bench procedure (#1346).
 
+#### Fixed: a NetBird token that does not authenticate is no longer read as a GitHub 404
+
+The error interpreter read any `HTTP 404` as `X-GH-001` (GitHub returned 404),
+so a phase 12 log line such as `UNVERIFIED, token does not authenticate (HTTP 404)`
+from `ops/scripts/netbird-service-identities.py` pointed at `gh`. `X-GH-001` now
+matches only the `gh` CLI's own wording or a github.com URL, and the new
+`X-NETBIRD-003` explains a service-identity token that NetBird management does
+not authenticate, with the `--live` and `--mint` commands that check and replace it.
+
 #### Changed: join-node refuses a core joiner whose founder's ACL does not let INFRA reach INFRA
 
 A core or phone node of a joining site replicates with the founder's
@@ -492,6 +501,20 @@ default. A site that runs the self-claims collector sets
 `names_collector_enabled: true` in its host group's group_vars. Until it does, a
 run of the play says in one line that the switch is off and changes nothing.
 With the switch on the play runs as before.
+
+#### Changed: join-node plans a network-jump machine's phases 11 to 14 at its declared address, not the mesh
+
+Nothing may reach the network-gear jump box over the mesh (ADR 1131), so
+`join-node --class network-jump` now finishes it at the LAN or out-of-band
+address its site declares in the type's own inventory:
+`<machine> ansible_host=<address>` under `[<site>_network_jump_hosts]` in
+`inventory/<site>-network-jump.ini`. The plays of phases 11 and 13 are given
+that inventory last, phase 12 checks the machine is declared there and not at
+its mesh address, and phase 14 connects there. A run that reaches phase 11
+without a usable address, or with an `--address` that names another, is
+refused at its first phase, before the machine changes (GB-432). A type file
+says this with `reach: declared`; `mesh` is the default. The class still
+cannot enrol until it declares its own mesh groups (GB-430).
 
 #### Changed: oci-substrate stops when the admit-audit password variable is unset
 
@@ -781,6 +804,22 @@ A target type that `standup` builds in phase 14 may now list `services:`. After
 the type's plays, phase 14 deploys each to the type's machines at the site
 through `goatbuilder deploy`, and a listed service with no component, group,
 pin or play is refused before any phase (GB-384), as `join-node` does.
+
+#### Fixed: teardown clears a stored service-identity token its control plane no longer authenticates
+
+`goatbuilder teardown` and `ops/scripts/goat-teardown.sh` now walk the
+service-identity mint of standup phase 12, under `--services` too. Each stored
+token is listed as live, stale or not verified against the standing control
+plane. A stale one (rejected while the bootstrap token works, and its service
+user holds no token there) is cleared where the mint wrote it: the value
+store's entry, or the reference or export the mint appended to
+`.envrc.local.d`. A 1Password item, the bootstrap token and any line the mint
+did not write are never touched. A copy that cannot be cleared fails the step
+(GB-447). A live token stays with the NetBird account, which a teardown keeps.
+
+`--mint` over a stale token in a value store (env-file, sops, git-crypt) now
+stores the new token. Before, the store kept the old value and the next run
+failed with GB-445.
 
 #### Changed: join-node refuses a network-jump machine whose herd_connector_image is unset
 
