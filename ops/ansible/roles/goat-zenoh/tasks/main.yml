@@ -1072,6 +1072,14 @@
   register: goat_zenoh_up
   changed_when: "'Started' in goat_zenoh_up.stderr or 'Created' in goat_zenoh_up.stderr or 'Recreated' in goat_zenoh_up.stderr"
 
+# Every config task above only notifies 'Restart zenoh router'. Run that
+# restart here, before the readiness wait: left to the end of the play it
+# recreated the router after the wait had passed against the old one, and the
+# new router spent its 45-60 s spawning storages while the next phase probed
+# it. The wait below now always waits for the router that will keep running.
+- name: Restart the zenoh router now if its configuration changed
+  ansible.builtin.meta: flush_handlers
+
 - name: Wait for zenoh REST endpoint
   # REST plugin returns 400 on `GET /` by design — probe an admin
   # endpoint that returns 200 instead. Endpoint discovered at first
