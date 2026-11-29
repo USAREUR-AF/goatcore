@@ -2968,6 +2968,24 @@ entries:
       - "GB-445: .* is stored but does not authenticate"
     exit: 1
 
+  - code: GB-446
+    tool: goatbuilder
+    title: the certificate authority refused the public certificate order with a rate limit
+    what: "traefik-acme.yml (standup phase 7) recreates Traefik and waits for the certificate of the public management name to appear in the certificate store. Traefik's log since it was recreated shows that the certificate authority refused the order for that name with a rate limit (urn:ietf:params:acme:error:rateLimited). Traefik orders again every few seconds and every order is refused until the time the server names, so the wait stopped at once and the play failed. The message carries the server's own retry-after time."
+    causes:
+      - "the certificate store was removed or emptied several times in a short period, so each run ordered a new certificate for the same name"
+      - "the step was run again and again while the order was failing for another reason"
+      - "another host or tool ordered certificates for the same name in the same period"
+    fixes:
+      - "wait until the retry-after time in the message, then run the step once"
+      - "if a saved copy of the certificate store (acme.json) holds a valid certificate for the name, restore it to the host's letsencrypt directory with mode 0600, then run the step: Traefik serves the stored certificate and places no order"
+      - "do not run the step in a loop: every run before the retry-after time is refused"
+      - "docker logs traefik 2>&1 | grep rateLimited   (the refusals, with the limit that was reached)"
+    read: docs/operations/goatnet-standup.md
+    matches:
+      - "GB-446: "
+    exit: 1
+
   - code: GB-250
     tool: goatbuilder
     title: a joiner site names no founder
@@ -5762,7 +5780,9 @@ entries:
       - "gh repo view <owner>/<repo>"
     read: CONTRIBUTING.md
     matches:
-      - "HTTP 404"
+      - "gh: Not Found \\(HTTP 404\\)"
+      - "HTTP 404[^\\n]*github\\.com"
+      - "github\\.com[^\\n]*HTTP 404"
       - "Could not resolve to a Repository"
 
   - code: X-GH-002
@@ -5877,6 +5897,21 @@ entries:
     matches:
       - "daemon is not running"
       - "failed to connect to daemon"
+
+  - code: X-NETBIRD-003
+    tool: netbird
+    title: a service-identity token does not authenticate to NetBird management
+    what: "netbird-service-identities.py --live (also standup phase 12, si-mint) sent a service identity's stored token to the goatnet's NetBird management API, and the API answered 401, 403 or 404 instead of 200. NetBird management answers 404 for a token it does not know, so the 404 comes from NetBird, not from GitHub."
+    causes:
+      - "the goatnet's control plane was torn down and stood up again, or rebuilt, so the stored token belongs to no account there"
+      - "the token was deleted or has expired in the NetBird dashboard"
+      - "the store holds a wrong copy of the token"
+    fixes:
+      - "ops/scripts/netbird-service-identities.py <goatnet> --live   (lists each identity and its state)"
+      - "ops/scripts/netbird-service-identities.py <goatnet> --mint   (mints a new token where the service user holds none on this control plane)"
+    read: docs/design/netbird-service-identities.md
+    matches:
+      - "UNVERIFIED, token does not authenticate \\(HTTP \\d+\\)"
 
   - code: X-HTTP-001
     tool: http
@@ -6416,3 +6451,19 @@ entries:
     read: docs/design/offboarding-one-driver.md
     matches:
       - "an operator-action entry cannot be written, so nothing was removed"
+
+  - code: GB-432
+    tool: goatbuilder
+    title: a machine nothing may reach over the mesh has no usable address declared for it
+    what: "A type with `reach: declared` (network-jump, ADR 1131) is finished by `join-node` (phases 11 to 14) at the address its site declares for the machine in the type's own inventory, `<machine> ansible_host=<address>` under the type's group, because nothing may reach it over the mesh. The run is refused at its first phase, before the machine changes, when that line or address is missing, when the value is not an IP address or a host name, when it is the machine's own mesh address, or when --address names another. A run that stops before phase 11 needs none. Nothing was changed."
+    causes:
+      - "the type's inventory (inventory/<site>-network-jump.ini for network-jump) is missing, or gives the machine no line or no ansible_host under the type's group"
+      - "the declared value is the mesh address phase 10 recorded, or not an address"
+      - "--address names a different address from the one declared"
+    fixes:
+      - "add `<machine> ansible_host=<its LAN or out-of-band address>` under the type's group in its inventory, then run again"
+      - "give --address the declared address, or leave it out"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "GB-432: "
+    exit: 1
