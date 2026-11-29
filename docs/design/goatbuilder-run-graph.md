@@ -245,15 +245,20 @@ proved edge at a time.
   real dependency is removed in its own change, proved in the VM type harness
   (`ops/e2e/vm/types/`) in both modes: core and obs first, then federation
   boundary, simple boundary, goat-processors and the small-computer types. Not
-  built.
+  built; after the freeze. The first is phase 13 of the obs type, whose three
+  plays (the baseline and disk encryption, the utility leg, the monitoring
+  stack) run one after another today: which may run side by side, by each one's
+  `writes:`; what each spends on package and image downloads, which the bundle
+  removes; and a time budget for each.
 - A type's services in phase 13 run side by side where each declares
-  `writes:`; the type file's `services:` list is the source. Not built.
+  `writes:`; the type file's `services:` list is the source. Not built; after the
+  freeze.
 - Several machines of a site in one `join-node` run, each a leg, built
   concurrently in maximum-speed mode, with the steps that write shared things
   declared so they never overlap: the mesh account, the founder's replication
   set and the site's inventory files. Sequential builds one machine at a time.
-  Proved in the VM harness with two joiners in both modes. Not built; it follows
-  the services and the core and obs edges.
+  Proved in the VM harness with two joiners in both modes. Not built; it is the
+  next change after the chain, before the freeze.
 - `goatbuilder image`'s numbered steps are declared in the same schema as a
   chain: its steps a person makes and its reboots keep it sequential, and it
   gains the drawing and the output levels. Not built.
