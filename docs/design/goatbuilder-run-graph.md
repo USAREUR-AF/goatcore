@@ -4,7 +4,7 @@
 |---|---|
 | Status | **Designed, not built.** Built today, and kept: phase 12's step graph (`ops/goatbuilder/standup-dag.yaml`, run in waves with `--parallel`), and the side legs beside the phases (the observability host and the image pre-pull) in both avenues. Not built: every part of this record below that is not in that sentence |
 | Applies to | `goatbuilder standup`, `goatbuilder join-node`, `goatbuilder teardown`, and the scripts avenue (`ops/scripts/goat-standup.sh`, `goat-teardown.sh`), ADR 1201 |
-| Related | [goatbuilder-speed.md](goatbuilder-speed.md) (phase 12 in waves, the legs), [goatbuilder-output.md](goatbuilder-output.md) (the output standard), issues #1563 (the relay tier as a leg) and #1564 (this record), #1562 (output levels) |
+| Related | [goatbuilder-speed.md](goatbuilder-speed.md) (phase 12 in waves, the legs), [goatbuilder-output.md](goatbuilder-output.md) (the output standard), issues #1569 (every stand-up saving, with a time budget per step: this record is its items 2 and 7), #1563 (the relay tier as a leg) and #1564 (this record), #1562 (output levels) |
 
 ## Summary
 
