@@ -131,6 +131,9 @@
    "--dry-run": false,
    "--env": true,
    "--group": true,
+   "--node": true,
+   "--reason": true,
+   "--skip-rung": false,
    "--verify-only": false
   },
   "values": {
@@ -195,7 +198,10 @@
    "--browser-tests": false,
    "--credentials": false,
    "--env": true,
-   "--site": true
+   "--live": false,
+   "--node": true,
+   "--site": true,
+   "--target": true
   },
   "values": {
    "--color": [
@@ -300,6 +306,7 @@
    }
   ],
   "flags": {
+   "--accept-partner-package": true,
    "--agreement-digest": true,
    "--approve-admission": true,
    "--approve-plan": true,
@@ -435,6 +442,7 @@
    "--keyring": true,
    "--now": true,
    "--out": true,
+   "--party": true,
    "--print": false
   },
   "values": {
@@ -826,6 +834,7 @@
    "--from": true,
    "--node": true,
    "--pass-var": true,
+   "--reseed": false,
    "--site": true,
    "--to": true,
    "--via": true
