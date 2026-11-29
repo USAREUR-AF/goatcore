@@ -18,7 +18,8 @@
 # Alertmanager + Grafana, plus Forgejo — the pub/sub state-of-record primary) is
 # part of THIS path, not a prod-only extra: when the site declares one and it is
 # identified + prepped (see "The obs leg" below) the driver builds it in
-# PARALLEL with the core host, automatically. A SECOND HOST SITE joining an
+# PARALLEL with the core host under --mode max-speed (in line under --mode
+# sequential, the default for now). A SECOND HOST SITE joining an
 # existing goatnet (goatnet_founder:false, ADR 1084) IS part of this path: when
 # the site's group_vars declare it a joiner the driver runs the three-pass Spock
 # join (pass 1 bootstrap without Spock, pass 2 seed-from-peer, pass 3 bootstrap)
@@ -102,7 +103,8 @@
 # own CA when none exists (mint-site-certs.sh --mint-ca-if-missing). Same fourteen
 # phases, same plays, same gates — a preset, not a second procedure (doctrine P1).
 #
-# The observability leg — runs in PARALLEL with the phases above, automatically,
+# The observability leg — runs in PARALLEL with the phases above under --mode
+# max-speed (joined where it starts under --mode sequential),
 # when ALL of these hold ("identified and prepped"):
 #   - group_vars/<site>_hosts/vars.yml says `has_obs_host: true`
 #   - group_vars/<site>_obs_hosts/ exists (the obs host's config surface —
@@ -239,7 +241,7 @@ fi
 
 # Phase 12's dependency graph, the same file `goatbuilder standup` reads
 # (ops/goatbuilder/standup-dag.yaml). Every plan prints each step's needs; with
-# --parallel the steps run in waves. Without python3 + PyYAML the graph is empty
+# --mode max-speed the steps run in waves. Without python3 + PyYAML the graph is empty
 # and every step runs serially, as it always did.
 DAG_N=0
 eval "$(python3 "$REPO/ops/goatbuilder/standup-dag.py" --shell 2>/dev/null)" || DAG_N=0
