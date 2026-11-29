@@ -82,9 +82,9 @@ tests:
     # dashboard_cert_delivery_mode): "Let's Encrypt" on an ACME site, the
     # internal CA's CN on a site that uses one. The literal always passed on
     # every ACME site and could never pass on an internal-CA site. An ACME site
-    # that declares traefik_acme_directory: staging expects "(STAGING) Let's
-    # Encrypt", so this row's line names the staging authority there, and
-    # fails if the certificate served is not a staging one.
+    # that names another authority with acme_authority (ADR 1278) expects that
+    # authority's issuer text, so this row's line says which authority
+    # answered, and fails if the certificate served is from a different one.
     params: {host: "{{ public_mgmt_fqdn }}", port: 8443, expect_issuer: "{{ entrypoint_cert_issuer }}", refuse_cn: "TRAEFIK DEFAULT CERT"}
     requires: [traefik]
     caught_would_have: "row 40 — enrollment entrypoint served traefik.default; netbird refused; forced re-enroll cascade"
@@ -647,11 +647,11 @@ tests:
       websecure not listening on the mgmt host's IPv4 addresses, so the IPv6
       refusal row below would pass against a Traefik that is simply down.
   # Public trust of the certificate Traefik holds for the public name. On a
-  # goatnet that declares traefik_acme_directory: staging that certificate is
-  # from the staging authority, which no system trusts, so the row reads N/A
-  # and its line says staging_certificate=true. The two rows on 33073 below
-  # still apply there: the relay mints that certificate itself, always from
-  # the production authority.
+  # goatnet whose acme_authority is a staging authority (ADR 1278) no system
+  # trusts that certificate, so the row reads N/A and its line says
+  # staging_certificate=true. The two rows on 33073 below still apply there:
+  # the relay requests that certificate itself, and this setting does not
+  # reach it.
   - id: relay-cert-system-trust
     applies_when: {goatnet_founder: true, staging_certificate: false}   # founder-owned surface; a joiner uses the founder's
     aspect: relays/tls

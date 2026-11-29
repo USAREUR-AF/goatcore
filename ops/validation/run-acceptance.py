@@ -197,7 +197,7 @@ def unmet_detail(expr, values):
     """For a mapping applies_when that is false: the declared values that turned
     the row off, as ' (var=value, ...)', so the N/A line states its reason (a
     row that asserts public trust reads 'staging_certificate=true' on a goatnet
-    whose certificate is from the staging authority). Empty for the other forms
+    whose certificate is from a staging authority). Empty for the other forms
     and for a variable the value set does not carry."""
     if not isinstance(expr, dict):
         return ""
