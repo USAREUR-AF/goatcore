@@ -193,6 +193,19 @@ def truthy_applies(expr, values):
     return bool(val)
 
 
+def unmet_detail(expr, values):
+    """For a mapping applies_when that is false: the declared values that turned
+    the row off, as ' (var=value, ...)', so the N/A line states its reason (a
+    row that asserts public trust reads 'staging_certificate=true' on a goatnet
+    whose certificate is from a staging authority). Empty for the other forms
+    and for a variable the value set does not carry."""
+    if not isinstance(expr, dict):
+        return ""
+    unmet = [f"{k}={str(values[k]).lower() if isinstance(values[k], bool) else values[k]}"
+             for k, v in expr.items() if k in values and not _matches(values[k], v)]
+    return f" ({', '.join(unmet)})" if unmet else ""
+
+
 def run(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--env")
@@ -322,7 +335,7 @@ def run(argv=None):
             results.append((vid, probes.Verdict(probes.SKIPPED, "; ".join(sorted({gaps[g] for g in gapped})), probe_type), t))
             continue
         if not truthy_applies(t.get("applies_when"), values):
-            results.append((vid, probes.Verdict(probes.NA, "applies_when false", probe_type), t))
+            results.append((vid, probes.Verdict(probes.NA, "applies_when false" + unmet_detail(t.get("applies_when"), values), probe_type), t))
             continue
         # eligibility (deploy-ledger gated); if no deployed set given, attempt anyway
         req = set(t.get("requires", []))

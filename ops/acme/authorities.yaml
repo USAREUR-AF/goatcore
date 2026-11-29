@@ -1,0 +1,54 @@
+# The certificate authorities a goatnet may name for its public certificate
+# (ADR 1278). A goatnet's group vars name one of these with `acme_authority`;
+# ops/ansible/traefik-acme.yml refuses a name that is not here, so no goatnet
+# is pointed at a directory URL nobody reviewed. Adding an authority is a
+# reviewed change to this file.
+#
+# Public facts only: an authority's name and its public directory URL. No
+# account, key or credential of any deployment belongs here. A deployment that
+# names an authority needing external account binding supplies the key id and
+# the HMAC key as references in its own group vars (acme_eab_kid,
+# acme_eab_hmac), resolved from the environment when the play starts.
+#
+# Per authority:
+#   directory                 the ACME directory URL
+#   staging                   true when its certificates are not publicly
+#                             trusted; refused on a production goatnet
+#   external_account_binding  true when a new account must be bound to a key
+#                             the authority issued beforehand
+#   store_file                Traefik's certificate store for this authority,
+#                             under /opt/mgmt-host/letsencrypt/. One file per
+#                             authority, so changing the authority never mixes
+#                             two authorities' accounts or certificates
+#   issuer_contains           text the issuer of a certificate from this
+#                             authority contains; the acceptance row
+#                             enrollment-entrypoint-cert-identity expects it
+#
+# `letsencrypt` keeps the store file every existing goatnet already has.
+acme_default_authority: letsencrypt
+acme_authorities:
+  letsencrypt:
+    directory: https://acme-v02.api.letsencrypt.org/directory
+    staging: false
+    external_account_binding: false
+    store_file: acme.json
+    issuer_contains: "Let's Encrypt"
+  letsencrypt-staging:
+    directory: https://acme-staging-v02.api.letsencrypt.org/directory
+    staging: true
+    external_account_binding: false
+    store_file: acme-letsencrypt-staging.json
+    issuer_contains: "(STAGING)"
+  google-trust-services:
+    directory: https://dv.acme-v02.api.pki.goog/directory
+    staging: false
+    external_account_binding: true
+    store_file: acme-google-trust-services.json
+    issuer_contains: "Google Trust Services"
+  google-trust-services-staging:
+    directory: https://dv.acme-v02.test-api.pki.goog/directory
+    staging: true
+    external_account_binding: true
+    store_file: acme-google-trust-services-staging.json
+    # No issuer text is recorded for the test hierarchy: the acceptance row
+    # that expects one reads UNKNOWN until a goatnet supplies it.
