@@ -69,9 +69,11 @@ of these hold:
 2. both declare `writes:` (an empty list counts), and the two lists share no token;
 3. neither declares `serial:`.
 
-Otherwise T waits for S. A step with no `writes:` key therefore runs alone. A
-node is safe by default, and an overlap is something a change declares and a
-reviewer reads.
+Otherwise T waits for S. **The rule is deliberate: a step with no `writes:` key
+runs alone in maximum-speed mode.** Nothing overlaps by default, and each
+overlap is a declaration a change makes and a reviewer reads. Maximum speed
+therefore gains time as steps are declared: step 4 of the order of work below
+declares them, phase by phase.
 
 The checker (`ops/goatbuilder/standup-dag.py --check`, and the same check in
 Rust over the recorded plans) refuses:
@@ -229,8 +231,12 @@ Each step is one revertible pull request, with a test that fails without it:
 3. The scheduler, in both avenues: maximum speed runs any overlap the graph
    allows; one log per step; the record of passed steps and the resume that
    reads it.
-4. One pull request for each new overlap, each proved in the founder VM harness
-   in both modes. The candidates in #1564, with their times from one timed run:
+4. The `writes:` declarations, one pull request per phase (phase 12's NetBird
+   writers first, then phases 2 to 11 and 13 to 14), each with the checker's
+   test over the recorded plans. A step left undeclared after this step names
+   its reason in `serial:`, so no step is undeclared without one. Then one pull
+   request for each new overlap between phases, each proved in the founder VM
+   harness in both modes. The candidates in #1564, with their times from one timed run:
    the secrets and leaf certificates beside phase 2 (14 s), the public
    certificate after the front proxy (1 min 21 s), the relay-health box's
    enrolment beside the hosts' enrolment (1 min 03 s), and the router beside
