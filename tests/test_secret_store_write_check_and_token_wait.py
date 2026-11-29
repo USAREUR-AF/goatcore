@@ -213,7 +213,7 @@ class TokenStepWait(unittest.TestCase):
         with self.assertRaises(RuntimeError) as e:
             mint.wait_for_store(p, "1password", terminal=lambda: None)
         self.assertIn("GB-453", str(e.exception))
-        self.assertIn("1password", str(e.exception))
+        self.assertIn("1Password", str(e.exception))
         self.assertIn("Nothing was minted", str(e.exception))
         self.assertEqual(p.asked, 1)
 
