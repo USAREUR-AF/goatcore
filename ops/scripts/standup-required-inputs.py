@@ -1085,7 +1085,7 @@ def main():
             rc = 1
         else:
             if text and text != "not asked":
-                print(f"ok    store  {text}")
+                print("ok    store  the secret store answered a read")
             # A store that answers a read may still refuse the run's writes (no
             # write access to the vault, a read-only values file). Ask now too.
             try:
@@ -1096,7 +1096,7 @@ def main():
                 print(f"FAIL  store  GB-453: {wtext}. Nothing was done on any host; fix it, then re-run.")
                 rc = 1
             elif wtext and wtext != "not asked":
-                print(f"ok    store  {wtext}")
+                print("ok    store  the secret store can take the run's writes")
     return rc
 
 

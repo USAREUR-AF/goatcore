@@ -550,12 +550,12 @@ def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
             made = run(base + ["item", "create", "--vault", vault, "--category", "Secure Note",
                                "--title", title, "--format", "json"], **kw)
         except subprocess.TimeoutExpired:
-            return False, (f"the secret store did not take a write in vault {vault} in {STORE_ANSWER_SECONDS} s: {what}. "
-                           f"If an item titled {title} appears there later, delete it")
+            return False, (f"the secret store did not take a write in the service tokens' vault in {STORE_ANSWER_SECONDS} s: "
+                           f"{what}. If an item titled {title} appears there later, delete it")
         except OSError:
             return True, "not asked"
         if made.returncode != 0:
-            return False, (f"the secret store refused a write in vault {vault} (op exited {made.returncode}): "
+            return False, (f"the secret store refused a write in the service tokens' vault (op exited {made.returncode}): "
                            f"this account cannot create items there, or {what}")
         try:
             item_id = json.loads(made.stdout).get("id") or title
@@ -567,14 +567,13 @@ def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
         except subprocess.TimeoutExpired:
             ok = False
         if not ok:
-            return False, (f"the write check created {title} in vault {vault} and could not delete it: "
-                           f"delete it by hand (op item delete {title} --vault {vault}); the run did not start")
-        return True, f"the secret store took a write in vault {vault} (a scratch item, deleted again)"
+            return False, (f"the write check created {title} in the service tokens' vault and could not delete it: "
+                           f"delete it by hand (op item delete {title} --vault <that vault>); the run did not start")
+        return True, "the secret store took a write in the service tokens' vault (a scratch item, deleted again)"
     if s in VALUE_STORES:
         path = store_file(repo)
-        rel = os.path.relpath(path, repo) if path else "(no file declared)"
         if s == "git-crypt" and os.path.isfile(path) and _is_git_crypt_locked(path):
-            return False, f"{rel} is still encrypted: git-crypt unlock"
+            return False, "the git-crypt values file is still encrypted: git-crypt unlock"
         # The store writes a new file beside the old one and renames it into place
         # (_write_dotenv, _sops_reencrypt), so the directory decides, not the file's
         # own mode. Before the directory exists, its nearest existing parent does.
@@ -582,14 +581,14 @@ def writable(repo: str = REPO, vault: str = "", run=subprocess.run) -> tuple:
         while not os.path.isdir(target) and os.path.dirname(target) != target:
             target = os.path.dirname(target)
         if not os.access(target, os.W_OK | os.X_OK):
-            return False, f"{rel} cannot be written by this user: its directory {os.path.relpath(target, repo)} is not writable"
-        return True, f"{rel} can be written (its directory is writable)"
+            return False, "the values file cannot be written by this user: its directory is not writable"
+        return True, "the values file can be written (its directory is writable)"
     if s in ("openbao", "custom", "env"):
         d = os.path.join(_main_checkout(repo) or repo, ".envrc.local.d")
         target = d if os.path.isdir(d) else os.path.dirname(d)
         if not os.access(target, os.W_OK):
-            return False, f"{target} cannot be written by this user, and the run writes its references there"
-        return True, f"{os.path.relpath(d, repo)} can be written"
+            return False, ".envrc.local.d cannot be written by this user, and the run writes its references there"
+        return True, ".envrc.local.d can be written"
     return True, "not asked"
 
 
@@ -946,8 +945,8 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
                 raise
         os.chmod(path, 0o600)
     except OSError as err:
-        raise PostureError(f"GB-453: {rel} cannot be written by this user ({err.strerror}): "
-                           f"make its directory writable, then re-run") from err
+        raise PostureError(f"GB-453: the env-file values file cannot be written by this user ({err.strerror}): "
+                           "make its directory writable, then re-run") from err
     print(f"secrets init: {rel} (mode 0600, gitignored) for {goatnet}: "
           f"{len(generated)} generated, {len(kept)} kept, {len(external)} need an outside value")
     for env in external:
