@@ -671,11 +671,11 @@ phases:
   id: mesh-ip
   kind: GATE
   title: mesh_ip and the mesh inventory filled in one change
-  what: 'Runs the config preflight without the placeholder allowance and checks that no TBD_ remains in the group''s vars or the mesh inventory: the node''s mesh IP is recorded in both, in one change.'
-  why: Mesh IPs are not stable across re-enrolment; a value recorded in one place and not the other sends plays to the wrong address.
+  what: 'Runs the config preflight without the placeholder allowance and checks that no TBD_ remains in the group''s vars or the mesh inventory: the node''s mesh IP is recorded in both, in one change. For a type reached at its declared address (`reach: declared`, network-jump), it checks instead that the type''s inventory still declares the node, at an address that is not the one the mesh inventory records.'
+  why: Mesh IPs are not stable across re-enrolment; a value recorded in one place and not the other sends plays to the wrong address. Nothing may reach a network-jump node over the mesh (ADR 1131), so it is finished at its declared LAN or out-of-band address.
   changes: Nothing.
   verify: the preflight passes and no TBD_ is left
-  runs: ops/scripts/standup-config-preflight.py
+  runs: 'ops/scripts/standup-config-preflight.py, ops/scripts/inventory-hosts.py (the declared and the mesh address; `reach: declared` only)'
   by_hand: goatbuilder join-node <env> --site <site> --node <node> --class <class> --address <address> --from 12 --to 12 --dry-run prints this phase's commands exactly as the run starts them; run each one from the repository root with bash -euo pipefail -c '<command>'
   read: docs/tutorials/02-first-federated-node.md#run-it-on-your-hardware
   failed_because: a TBD_ remains, or the mesh IP is in one file only
@@ -699,7 +699,7 @@ phases:
   id: unmask-apt
   kind: T
   title: unmask and start the apt timers
-  what: Unmasks the apt-daily timers on the node over ssh, now that the node is finished, and enables and starts them, since unmasked alone they would stay stopped until the next boot. The node is reached at the mesh address phase 10 recorded in the mesh inventory, as the plays of phase 13 reach it; its LAN address (--address) is for phases 1 to 11. Through an env door (--via door), which does not reach the mesh, it is reached at --address.
+  what: Unmasks the apt-daily timers on the node over ssh, now that the node is finished, and enables and starts them, since unmasked alone they would stay stopped until the next boot. The node is reached at the mesh address phase 10 recorded in the mesh inventory, as the plays of phase 13 reach it; its LAN address (--address) is for phases 1 to 11. Through an env door (--via door), which does not reach the mesh, it is reached at --address. A type whose `reach` is `declared` (network-jump) is reached at the address its site declares for it.
   why: Phase 4 masked them only for the run; a finished node takes its updates again.
   changes: The node's apt-daily timers, unmasked, enabled and running.
   verify: the ssh command exits 0
@@ -1133,14 +1133,14 @@ phases:
   id: control-plane
   kind: A + GATE
   title: 'phase 12: the services stop; the declared ACL and the account baseline are refused'
-  what: 'Takes down what standup''s phase 12 applied, in reverse: the portal, onboard-runner, the onboarding intake, the notional pub/sub, mesh CoreDNS and grant-keyd come down (compose-down, volumes kept), and the pub/sub state mirror is kept (it stops with the portal). The declared NetBird ACL and the account baseline are refused: reversing them changes who can reach whom, for every site. A joiner''s mesh CoreDNS replica is undeclared, so a full teardown that reaches it refuses.'
+  what: 'Takes down what standup''s phase 12 applied, in reverse: the portal, onboard-runner, the onboarding intake, the notional pub/sub, mesh CoreDNS and grant-keyd come down (compose-down, volumes kept), and the pub/sub state mirror is kept (it stops with the portal). On the operator machine, each stored service-identity token the standing control plane no longer authenticates is cleared where the mint wrote it, under --services too; a live one stays with the account. The declared NetBird ACL and the account baseline are refused: reversing them changes who can reach whom, for every site. A joiner''s mesh CoreDNS replica is undeclared, so a full teardown that reaches it refuses.'
   why: 'Teardown takes a site down in the reverse of standup''s order, and only as far as it can without destroying data: each applied step comes down as ops/goatbuilder/teardown.yaml declares, and a step that holds data is refused rather than removed.'
-  changes: 'On the core hosts: each service''s compose project stopped, volumes kept.'
+  changes: 'On the core hosts: each service''s compose project stopped, volumes kept. On the operator machine: a stale stored service-identity token removed from the value store, or the reference or export the mint appended.'
   verify: each service's project lists no container; a record per component in teardown.jsonl
   runs: ops/ansible/teardown-compose.yml
   by_hand: goatbuilder teardown <env> --site <site> --from 12 --to 12 [--services]
   read: docs/reference/goatbuilder/command-reference.md#goatbuilder-teardown
-  failed_because: a stop failed, or the ACL or the account baseline is refused
+  failed_because: a stop failed, a stale token could not be cleared (GB-447), or the ACL or the account baseline is refused
   then: read the play's failed task; change the ACL through its declaration instead of tearing it down
 - verb: teardown
   phase: 14
