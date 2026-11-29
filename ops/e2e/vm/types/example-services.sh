@@ -186,6 +186,7 @@ es_unchanged() {
 # The goatnet stops opting in to node-exporter, in a reviewed change of its pins
 # re-signed as before: the type still requires it, so phase 13 is refused first.
 es_opt_out_join() {
+  # shellcheck disable=SC2153 # CLONE is run.sh's clone of the checkout, not the local clone above
   python3 - "$CLONE/ops/pins/fleet-pins.yaml" <<'PY'
 import re, sys
 p = sys.argv[1]; t = open(p).read()
