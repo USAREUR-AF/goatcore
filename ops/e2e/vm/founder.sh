@@ -3,7 +3,7 @@
 # run.sh cannot run because nothing there can enrol a machine (gates J1 and J3;
 # ops/e2e/vm/README.md).
 #
-#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|goat-processors]]]
+#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|goat-processors|overlay]]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
 #   founder.sh ... --phase-11-self [--joiner-site NAME]
 #
@@ -46,6 +46,17 @@
 # phase by phase and doctor --target, then the row's acceptance: the conformance vectors
 # the installed package carries are the engines' repository's at the release's commit,
 # byte for byte, and the runner replays every one and matches each.
+# With --then overlay (gate J26) the fourth VM is a machine of a private overlay's type
+# at the joining site, declared as a goatnet's owner keeps one
+# (ops/e2e/vm/laptop-overlay.sh): its type file in ops/goatbuilder/overlay/targets/,
+# its play in a synthetic repository pinned by a tag signed with a key made for the
+# run. Every public type's plan and the standup plan are the same bytes with the
+# overlay's type file in place; a source that is not reachable, a missing tag, a tag
+# with no signer and a tag signed by another key are each refused before any phase;
+# it runs join-node phases 1 to 9 and is refused at phase 10 (GB-430: an overlay's
+# type may declare no NetBird group, ADR 1275); phase 13 runs its play from the
+# fetched copy, the run reads back what it wrote, and a kept copy changed afterwards
+# is refused before its play (GB-420).
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
@@ -93,7 +104,7 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,66p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,77p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -149,7 +160,10 @@ case "$THEN" in
   goat-processors)
     [ -n "$JSITE" ] || die "--then goat-processors needs --joiner-site: the machine joins the joining site, after its core"
     HOSTS="2 3 $OBS_N" ;;
-  *) die "--then takes obs, breakglass or goat-processors" ;;
+  overlay)
+    [ -n "$JSITE" ] || die "--then overlay needs --joiner-site: the overlay's machine joins the joining site, after its core"
+    HOSTS="2 3 $OBS_N" ;;
+  *) die "--then takes obs, breakglass, goat-processors or overlay" ;;
 esac
 R="$WORK/founder"; rm -rf "$R"; mkdir -p "$R"
 export VM_WORK="$R" VM_ARCH=amd64 VM_UBUNTU=24.04 VM_IMAGES="${VM_IMAGES:-$HOME/.cache/goat-vm-images}"
@@ -206,6 +220,7 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/node.qcow2" 30G
 seed box ubuntu 2; seed node ubuntu "$NODE_N"
 if [ "$THEN" = obs ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/obs.qcow2" 30G; seed obs ubuntu "$OBS_N"; fi
 if [ "$THEN" = goat-processors ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/gp.qcow2" 30G; seed gp ubuntu "$OBS_N"; fi
+if [ "$THEN" = overlay ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/ov.qcow2" 30G; seed ov ubuntu "$OBS_N"; fi
 if [ "$THEN" = breakglass ]; then
   # Its second interface is the out-of-band link, a bearer with its own way out: QEMU's
   # user network on 198.51.100.0/24, its default route above the LAN's (ADR 1114 §5).
@@ -223,6 +238,7 @@ boot box "$R/box.qcow2" 2 "$BOX_MEM" 4 ""
 boot node "$R/node.qcow2" 3 "$NODE_MEM" 2 ""
 [ "$THEN" != obs ] || boot obs "$R/obs.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != goat-processors ] || boot gp "$R/gp.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
+[ "$THEN" != overlay ] || boot ov "$R/ov.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != breakglass ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
 wait_for() { local _i; for _i in $(seq 1 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; die "not after 10 minutes: $*"; }
 wait_for on_laptop true
@@ -750,6 +766,46 @@ PY
     [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
     [ -n "$STOPPED" ] || host_step gp-conformance-vectors gp_vectors_same || STOPPED="the runner's conformance vectors"
     [ -n "$STOPPED" ] || host_step gp-conformance-replay gp_replay || STOPPED="the runner's replay of its conformance vectors"
+  fi
+  # --then overlay: a machine of a private overlay's type joins the joining site, declared
+  # as a goatnet's owner keeps one: the type file in the overlay's directory, its play in
+  # a repository the public tree does not name, pinned by a signed tag (laptop-overlay.sh).
+  if [ -z "$STOPPED" ] && [ "$THEN" = overlay ]; then
+    OVL="$JSITE-example-overlay-1"; OVG="$(printf '%s' "$JSITE" | tr '-' '_')_example_overlay_hosts"; OV="$NET $JSITE $OVL $OBS_ADDR"
+    scp "${SSH_O[@]}" -q -i "$WORK/laptop-key" -P "$PORT" "$HERE/laptop-overlay.sh" lab@127.0.0.1:/tmp/ || STOPPED="copying the overlay's helper"
+    [ -n "$STOPPED" ] || step overlay-source "bash /tmp/laptop-overlay.sh source" || STOPPED="the overlay's repository and signed tag"
+    DECLS+=("the overlay's play and role in a synthetic repository on the operator machine, tagged rel/v1 and signed with an SSH key made for the run; its type file names that tag and the key as its signer (ops/goatbuilder/overlay/targets/example-overlay.yaml, put in place by the overlay-public-plans step)")
+    # The site has the overlay's class too (join-node refuses a class its site does not
+    # declare, GB-247), added only here so the core's phases read the site as they did.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, example-overlay: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, example-overlay: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the example-overlay class at $JSITE"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OVG]\n$OVL ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$OVG && cat > group_vars/$OVG/vars.yml" <<EOF || STOPPED="declaring the overlay's machine"
+platform_family: host-class
+# The site's facts this machine's own plays read, which its group does not take from
+# the site's core group (it is not a child of it).
+site_id: $JSITE
+join_founder_site: $NET
+site_dns_zone: $zone
+site_enrollment_dns: netbird.$zone
+mesh_enrollment_url: "https://netbird.$zone:443"
+netbird_version: "$NB_VERSION"
+EOF
+    DECLS+=("the overlay's machine $OVL: the example-overlay class at $JSITE in goatbuilder.yaml, its line in [$OVG] (not a child of [mgmt_hosts]), and group_vars/$OVG with platform_family host-class and the site facts its plays read")
+    [ -n "$STOPPED" ] || step overlay-public-plans "bash /tmp/laptop-overlay.sh public-plans $NET $JSITE" || STOPPED="the public plans with the overlay beside them"
+    for c in unreachable missing unpinned wrong-signer; do
+      [ -n "$STOPPED" ] || step "overlay-refused-$c" "bash /tmp/laptop-overlay.sh refused $c $OV" || STOPPED="the overlay's source refused when $c"
+    done
+    [ -n "$STOPPED" ] || for n in $(seq 1 9); do
+      step "overlay-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class example-overlay phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step overlay-enrol-refused "bash /tmp/laptop-overlay.sh enrol-refused $OV" || STOPPED="join-node --class example-overlay phase 10 not refused as GB-430"
+    # Phase 13 reaches the machine at the address the mesh inventory gives it, which
+    # phase 10 records; with no enrolment, its LAN address stands in.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OVG]\n$OVL ansible_host=$OBS_ADDR\n' >> inventory/mgmt-hosts-mesh.ini" || STOPPED="the overlay machine's stand-in mesh line"
+    STAND_INS+=("the overlay machine's line in the mesh inventory, at its LAN address $OBS_ADDR, which phase 10 records for an enrolled machine")
+    [ -n "$STOPPED" ] || step overlay-join-13 "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from 13 --to 13" || STOPPED="join-node --class example-overlay phase 13"
+    [ -n "$STOPPED" ] || step overlay-read-back "bash /tmp/laptop-overlay.sh read-back $OBS_ADDR" || STOPPED="reading back what the overlay's play wrote"
+    [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
+    NOT_RUN+=("join-node phases 10 to 12, 14 and 15 and doctor --target for example-overlay: an overlay's type may declare no NetBird group (ADR 1275 Decision 1), so its machine cannot enrol; the overlay-enrol-refused step records the refusal (GB-430)")
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
