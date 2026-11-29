@@ -477,7 +477,7 @@ class ClearStale(unittest.TestCase):
                                            store_text="ZAGROS_PORTAL_NB_TOKEN=p-old\nZAGROS_GUARD_NB_TOKEN=g-live\nZAGROS_NB_API_TOKEN=boot\n")
         self.assertEqual(rc, 0, out)
         self.assertEqual(store, "ZAGROS_GUARD_NB_TOKEN=g-live\nZAGROS_NB_API_TOKEN=boot\n")
-        self.assertIn("portal                 stale (HTTP 404): cleared from the env-file store", out)
+        self.assertIn("portal                 stale (HTTP 404): cleared from the value store", out)
         self.assertIn("guard                  live: this control plane authenticates it; left in place", out)
         self.assertIn("boot                   bootstrap identity: minted by hand, never cleared here", out)
         self.assertNotIn("p-old", out)

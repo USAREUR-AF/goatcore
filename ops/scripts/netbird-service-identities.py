@@ -594,7 +594,9 @@ def copy_location(store, envrc_dir):
     p = posture()
     value_store = store in p.VALUE_STORES
     if value_store:
-        return f"the {store} store ({os.path.relpath(p.store_file(str(REPO)), REPO)})"
+        # The store's name is left out: the report names the file, which is
+        # what a person opens.
+        return f"the value store ({os.path.relpath(p.store_file(str(REPO)), REPO)})"
     return str(mint_file(store, envrc_dir))
 
 
