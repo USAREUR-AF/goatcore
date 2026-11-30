@@ -8,10 +8,16 @@ hold it now.
   mesh-peer-check.py <inventory file> --peers <file>     the peers as JSON
   mesh-peer-check.py <inventory file> --api <url>        GET <url>/api/peers with the
                                                           token in MESH_PEER_CHECK_TOKEN
-  mesh-peer-check.py <inventory file> --sites [--repo D]  ansible-preflight.sh's form: for
-        each site whose lines name peers, GET https://<public_mgmt_fqdn>/api/peers with
-        that site's <SITE>_NB_API_TOKEN (group_vars/<site>_hosts); the site of a group is
-        its group_vars site_id, else its name without _hosts / _obs_hosts
+  mesh-peer-check.py <inventory file> --sites [--repo D] [--limit P] [--offline]
+        ansible-preflight.sh's form: for each site whose lines name peers, GET
+        https://<public_mgmt_fqdn>/api/peers with that site's <SITE>_NB_API_TOKEN
+        (group_vars/<site>_hosts); the site of a group is its group_vars site_id, else
+        its name without _hosts / _obs_hosts. --limit takes the play's --limit: only the
+        lines it names are judged (a pattern this cannot resolve judges every line).
+        Each answer is kept as the site's last peer map in the state directory.
+        --offline (or GOAT_DEPLOY_OFFLINE=1), an islanded site: no API is called; the
+        lines are judged against each site's last peer map, with a warning, and a site
+        with none is run on the host-key pin alone, with a warning.
 
 The peers are the management API's list: [{"id": ..., "ip": ...}, ...]. A line
 without netbird_peer_id is reported and not judged. Never prints a token.
@@ -26,6 +32,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -114,8 +121,59 @@ def judge(rows, peers):
     return bad
 
 
-def sites_mode(inventory, repo):
-    every = lines(inventory)
+def limited(rows, limit):
+    """The rows an Ansible --limit pattern names. Hosts and the inventory's own
+    sections are matched (fnmatch); a pattern this cannot resolve (a file, a
+    regex, or a name no row has, such as a parent group) keeps every row, so a
+    limit never makes the check judge less than the run reaches."""
+    import fnmatch
+    if not limit:
+        return rows
+    if limit.startswith("@") or "~" in limit:
+        return rows
+    toks = [t for t in re.split(r"[,:]", limit) if t]
+    pos = [t for t in toks if not t.startswith(("!", "&"))]
+    inter = [t[1:] for t in toks if t.startswith("&")]
+    neg = [t[1:] for t in toks if t.startswith("!")]
+
+    def hit(r, pat):
+        return pat == "all" or fnmatch.fnmatchcase(r[1], pat) or fnmatch.fnmatchcase(r[0] or "", pat)
+    if any(not any(hit(r, p) for r in rows) for p in pos + inter):
+        return rows
+    out = [r for r in rows if (not pos or any(hit(r, p) for p in pos)) and all(hit(r, p) for p in inter)]
+    return [r for r in out if not any(hit(r, p) for p in neg)]
+
+
+def map_path(repo, site):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import standup_written
+    return standup_written.state_dir(repo) / "mesh-peer-map" / f"{site}.json"
+
+
+def keep_map(repo, site, peers):
+    """The site's peers as the API answered, for an islanded run later."""
+    try:
+        f = map_path(repo, site)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "peers": [{"id": str(p["id"]), "ip": str(p.get("ip", ""))} for p in peers]}
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=1) + "\n")
+        os.replace(tmp, f)
+    except (OSError, KeyError, TypeError):
+        pass  # the map is an aid to an islanded run, never a reason to stop this one
+
+
+def last_map(repo, site):
+    try:
+        doc = json.loads(map_path(repo, site).read_text())
+        return doc["at"], doc["peers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
+
+def sites_mode(inventory, repo, limit=None, offline=False):
+    every = limited(lines(inventory), limit)
     named = [r for r in every if r[3]]
     if not named:
         return 0
@@ -128,6 +186,16 @@ def sites_mode(inventory, repo):
         by_site.setdefault(group_site(repo, r[0]), []).append(r)
     bad = []
     for site, rows in sorted(by_site.items()):
+        if offline:
+            # Islanded: the pin is the defence; the last peer map, when there is
+            # one, is a second layer. The run is not stopped for want of the API.
+            at, peers = last_map(repo, site)
+            if peers is None:
+                print(f"mesh-peer-check: WARN — islanded run: {site} has no last peer map, so its {len(rows)} line(s) are run on the host-key pin alone", file=sys.stderr)
+                continue
+            print(f"mesh-peer-check: WARN — islanded run: {site} is judged against its last peer map, from {at}", file=sys.stderr)
+            bad += judge(rows, peers)
+            continue
         var = site.upper().replace("-", "_") + "_NB_API_TOKEN"
         token = os.environ.get(var, "")
         if not token:
@@ -144,6 +212,7 @@ def sites_mode(inventory, repo):
             print(f"mesh-peer-check: the management API of {site} ({api}) did not answer ({type(e).__name__}); "
                   f"the peers cannot be checked, so nothing was run", file=sys.stderr)
             return 2
+        keep_map(repo, site, peers)
         bad += judge(rows, peers)
     for b in bad:
         print(f"GB-461: {b}. Nothing was run. Record the machine again (join-node phase 10), or remove its line.", file=sys.stderr)
@@ -158,9 +227,11 @@ def main(argv):
     src.add_argument("--api")
     src.add_argument("--sites", action="store_true")
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
+    ap.add_argument("--limit")
+    ap.add_argument("--offline", action="store_true")
     a = ap.parse_args(argv)
     if a.sites:
-        return sites_mode(a.inventory, a.repo)
+        return sites_mode(a.inventory, a.repo, a.limit, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1")
     try:
         peers = read_peers(a)
         by_id = {str(p["id"]): str(p.get("ip", "")).split("/")[0] for p in peers}

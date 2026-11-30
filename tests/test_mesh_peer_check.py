@@ -72,11 +72,55 @@ class Preflight(unittest.TestCase):
     def tearDown(self):
         self._t.cleanup()
 
-    def run_sites(self, env):
-        base = {k: v for k, v in __import__("os").environ.items() if not k.endswith("_NB_API_TOKEN")}
+    def run_sites(self, env, *extra):
+        base = {k: v for k, v in __import__("os").environ.items() if not k.endswith("_NB_API_TOKEN") and k != "GOAT_DEPLOY_OFFLINE"}
+        base["GOAT_STANDUP_STATE_DIR"] = str(self.repo / "state")
         base.update(env)
-        return subprocess.run([sys.executable, str(CHECK), str(self.repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini"), "--sites", "--repo", str(self.repo)],
+        return subprocess.run([sys.executable, str(CHECK), str(self.repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini"), "--sites", "--repo", str(self.repo), *extra],
                               capture_output=True, text=True, env=base, timeout=60)
+
+    def last_map(self, peers):
+        f = self.repo / "state/mesh-peer-map/zagros.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"at": "2026-11-30T00:00:00Z", "peers": peers}))
+
+    def test_an_islanded_run_with_no_last_map_runs_on_the_pin_with_a_warning(self):
+        for env, extra in (({}, ("--offline",)), ({"GOAT_DEPLOY_OFFLINE": "1"}, ())):
+            with self.subTest(env=env):
+                r = self.run_sites(env, *extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("islanded run: zagros has no last peer map", r.stderr)
+
+    def test_an_islanded_run_is_judged_against_the_last_map(self):
+        self.last_map([{"id": "pa", "ip": "100.127.0.11"}, {"id": "pc", "ip": "100.127.0.12"}])
+        r = self.run_sites({}, "--offline")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("judged against its last peer map, from 2026-11-30T00:00:00Z", r.stderr)
+        self.assertIn("GB-461: mgmt-b: its peer pb is not in the account any more", r.stderr)
+
+    def test_a_limit_judges_only_the_lines_it_names(self):
+        self.last_map([{"id": "pa", "ip": "100.127.0.11"}])
+        self.assertEqual(self.run_sites({}, "--offline", "--limit", "mgmt-a").returncode, 0)
+        self.assertEqual(self.run_sites({}, "--offline", "--limit", "all:!mgmt-b").returncode, 0)
+        # mgmt-b is named, or the pattern names a group this file does not show
+        # (a parent group): every line is judged.
+        for lim in ("mgmt-b", "mgmt-*", "zagros_hosts", "zagros", "@hosts.txt"):
+            with self.subTest(limit=lim):
+                self.assertEqual(self.run_sites({}, "--offline", "--limit", lim).returncode, 1)
+
+    def test_the_last_map_is_what_the_api_answered(self):
+        spec = importlib.util.spec_from_file_location("mesh_peer_check", CHECK)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        import os
+        os.environ["GOAT_STANDUP_STATE_DIR"] = str(self.repo / "state")
+        try:
+            m.keep_map(str(self.repo), "zagros", [{"id": "pa", "ip": "100.127.0.11/32", "name": "x"}])
+            at, peers = m.last_map(str(self.repo), "zagros")
+        finally:
+            del os.environ["GOAT_STANDUP_STATE_DIR"]
+        self.assertTrue(at)
+        self.assertEqual(peers, [{"id": "pa", "ip": "100.127.0.11/32"}])
 
     def test_a_missing_token_names_the_variable(self):
         r = self.run_sites({})
@@ -107,7 +151,7 @@ class PreflightArgs(unittest.TestCase):
         start = src.index("goat_mesh_peer_check() {")
         body = src[start:src.index("\n}\n", start) + 3]
         (self.d / "ops/scripts").mkdir(parents=True)
-        (self.d / "ops/scripts/mesh-peer-check.py").write_text("import sys\nprint('CHECKED ' + sys.argv[1])\nsys.exit(7)\n")
+        (self.d / "ops/scripts/mesh-peer-check.py").write_text("import sys\nprint('CHECKED ' + ' '.join(sys.argv[1:]))\nsys.exit(7)\n")
         (self.d / "fn.sh").write_text("REPO_ROOT=" + str(self.d) + "\n" + body + "\ngoat_mesh_peer_check \"$@\"\n")
         inv = self.d / "inv"
         inv.mkdir()
@@ -131,6 +175,13 @@ class PreflightArgs(unittest.TestCase):
                 self.assertIn("CHECKED", r.stderr)
         r = self.run_fn("x.yml", env={"ANSIBLE_INVENTORY": "inv/mgmt-hosts-mesh.ini"})
         self.assertEqual(r.returncode, 7)
+
+    def test_the_plays_limit_reaches_the_check(self):
+        for args in (["-l", "mgmt-a"], ["--limit", "mgmt-a"], ["--limit=mgmt-a"], ["-lmgmt-a"]):
+            with self.subTest(args=args):
+                r = self.run_fn("-i", "inv/mgmt-hosts-mesh.ini", *args, "x.yml")
+                self.assertIn("--limit mgmt-a", r.stderr)
+        self.assertNotIn("--limit", self.run_fn("-i", "inv/mgmt-hosts-mesh.ini", "x.yml").stderr)
 
     def test_a_named_mesh_inventory_that_is_missing_refuses(self):
         r = self.run_fn("-i", "inv/nope/mgmt-hosts-mesh.ini", "x.yml")

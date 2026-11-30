@@ -433,13 +433,17 @@ fi
 # there refuses rather than skips. Run with the argument guards, before the
 # staleness bypass: GOAT_SKIP_ANSIBLE_PREFLIGHT never skips it.
 goat_mesh_peer_check() {
-  local srcs=() a next=0 s f
+  local srcs=() a next=0 s f lim="" nextl=0
   for a in "$@"; do
     if [ "$next" = 1 ]; then srcs+=("$a"); next=0; continue; fi
+    if [ "$nextl" = 1 ]; then lim="$a"; nextl=0; continue; fi
     case "$a" in
       -i|--inventory|--inventory-file) next=1 ;;
       --inventory=*) srcs+=("${a#--inventory=}") ;;
       -i*) srcs+=("${a#-i}") ;;
+      -l|--limit) nextl=1 ;;
+      --limit=*) lim="${a#--limit=}" ;;
+      -l*) lim="${a#-l}" ;;
     esac
   done
   [ -n "${ANSIBLE_INVENTORY:-}" ] && srcs+=("$ANSIBLE_INVENTORY")
@@ -460,7 +464,9 @@ goat_mesh_peer_check() {
   done
   for f in ${files[@]+"${files[@]}"}; do
     grep -q 'netbird_peer_id=' "$f" 2>/dev/null || continue
-    python3 "$REPO_ROOT/ops/scripts/mesh-peer-check.py" "$f" --sites --repo "$REPO_ROOT" >&2 || return $?
+    # Only the machines the play's --limit names; an islanded run
+    # (GOAT_DEPLOY_OFFLINE=1) is judged against each site's last peer map.
+    python3 "$REPO_ROOT/ops/scripts/mesh-peer-check.py" "$f" --sites --repo "$REPO_ROOT" ${lim:+--limit "$lim"} >&2 || return $?
   done
   return 0
 }
