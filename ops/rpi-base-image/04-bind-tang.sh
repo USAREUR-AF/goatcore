@@ -135,7 +135,8 @@ if [ -n "$SLOT" ]; then
     ok "already bound to $TANG_URL with the key $TANG_THP, in keyslot $SLOT"
 else
     BEFORE="$(slots)"
-    CFG="$(jose fmt -j '{}' -q "$TANG_URL" -Ss url -q "$TANG_THP" -Ss thp -o-)"
+    # The pin's configuration as JSON, built by a JSON encoder from the two checked values.
+    CFG="$(python3 -c 'import json,sys; print(json.dumps({"url": sys.argv[1], "thp": sys.argv[2]}))' "$TANG_URL" "$TANG_THP")"
     if [ -n "$LUKS_KEY_FILE" ]; then
         clevis luks bind -k "$LUKS_KEY_FILE" -d "$ROOT_PART" tang "$CFG"
     else

@@ -101,14 +101,14 @@ refused "a thumbprint that is not one is refused" "never trusts a key on first s
 # make the JSON's thp empty if pasted into it: the whole value is checked.
 refused "a multi-line thumbprint is refused" "never trusts a key on first sight" TANG_URL="$URL" TANG_THP="$(printf '","n":\n0e0000000000000000000000000\n,"m":"')"
 # Clevis does not trust an advertisement no key of that thumbprint signed.
-refused "another key's thumbprint binds nothing" "[Tt]rust\|advertisement" TANG_URL="$URL" TANG_THP="$OTHER_THP"
+refused "another key's thumbprint binds nothing" "did not sign the advertisement" TANG_URL="$URL" TANG_THP="$OTHER_THP"
 
 # 2. A binding.
 rc=0; run_step TANG_URL="$URL" TANG_THP="$THP" > "$WORK/out" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && [ "$(slots)" = 2 ] && grep -q "the Tang binding opens" "$WORK/out"; then pass "bound in a second keyslot, and the binding opens the device"; else fail "binding: exit $rc, $(slots) keyslots"; sed 's/^/    /' "$WORK/out"; fi
 kdfs="$($SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; print(" ".join(sorted({k["kdf"]["type"] for k in json.load(sys.stdin)["keyslots"].values()})))')"
 if [ "$kdfs" = pbkdf2 ]; then pass "every keyslot is pbkdf2"; else fail "keyslot KDFs: $kdfs"; fi
-tang_kdf="$($SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; k=json.load(sys.stdin)["keyslots"]; t=[v["kdf"] for s, v in k.items() if s != "0"]; print(len(t), t[0]["hash"], t[0]["iterations"])')"
+tang_kdf="$($SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; k=json.load(sys.stdin)["keyslots"]; t=[v["kdf"] for s, v in k.items() if s != "0"]; print(len(t), t[0]["hash"], t[0]["iterations"]) if t else print(0)')"
 if [ "$tang_kdf" = "1 sha256 600000" ]; then pass "the Tang keyslot is pbkdf2-sha256 with 600000 iterations"; else fail "the Tang keyslot: $tang_kdf"; fi
 if $SUDO clevis luks unlock -d "$LOOP" -n "$MAP" && [ -b "/dev/mapper/$MAP" ]; then pass "clevis luks unlock maps the device through the server"; else fail "clevis luks unlock"; fi
 $SUDO cryptsetup close "$MAP" 2>/dev/null || true
