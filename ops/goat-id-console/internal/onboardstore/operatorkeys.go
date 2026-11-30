@@ -378,10 +378,12 @@ func (s *Store) RequestOperatorKey(ctx context.Context, k *OperatorKey) (*Operat
 		row.ID, row.RequestedBy); err != nil {
 		return nil, fmt.Errorf("record operator key requester: %w", err)
 	}
+	// With a site configured the new row is owned by this site (owner.go).
+	col, ph, args := s.ownerInsert([]any{row.ID, row.CreatedAt, row.Handle, row.Email, row.Env, row.Reason, row.Status})
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO operator_keys (id, created_at, handle, email, env, reason, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		row.ID, row.CreatedAt, row.Handle, row.Email, row.Env, row.Reason, row.Status)
+		INSERT INTO operator_keys (id, created_at, handle, email, env, reason, status`+col+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7`+ph+`)`,
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("insert operator key: %w", err)
 	}
@@ -414,6 +416,11 @@ func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, de
 	if IsReservedOperatorKeyHandle(row.Handle) {
 		return nil, fmt.Errorf("%w: %q", ErrOperatorKeyReservedHandle, row.Handle)
 	}
+	// With a site configured only the owner site decides (owner.go). Checked
+	// before anything is minted, and again by the UPDATE's own filter.
+	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
+		return nil, err
+	}
 	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
 		return nil, err
 	}
@@ -422,12 +429,17 @@ func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, de
 		return nil, err
 	}
 	now := time.Now().Unix()
-	if _, err := s.db.ExecContext(ctx, `
+	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyActive, secret, OperatorKeyFingerprint(secret), decidedBy, now, id})
+	res, err := s.db.ExecContext(ctx, `
 		UPDATE operator_keys
 		   SET status = $1, secret = $2, fingerprint = $3, decided_by = $4, decided_at = $5
-		 WHERE id = $6`,
-		OperatorKeyActive, secret, OperatorKeyFingerprint(secret), decidedBy, now, id); err != nil {
+		 WHERE id = $6`+owned,
+		args...)
+	if err != nil {
 		return nil, fmt.Errorf("approve operator key: %w", err)
+	}
+	if err := s.ownedWriteLanded(ctx, "operator_keys", id, res); err != nil {
+		return nil, err
 	}
 	return s.OperatorKey(ctx, id)
 }
@@ -443,13 +455,22 @@ func (s *Store) RejectOperatorKey(ctx context.Context, id, decidedBy, note strin
 	if row.Status != OperatorKeyRequested {
 		return nil, fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
 	}
+	// With a site configured only the owner site decides (owner.go).
+	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
+		return nil, err
+	}
 	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
 		return nil, err
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4 WHERE id = $5`,
-		OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id); err != nil {
+	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id})
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4 WHERE id = $5`+owned,
+		args...)
+	if err != nil {
 		return nil, fmt.Errorf("reject operator key: %w", err)
+	}
+	if err := s.ownedWriteLanded(ctx, "operator_keys", id, res); err != nil {
+		return nil, err
 	}
 	return s.OperatorKey(ctx, id)
 }
@@ -483,6 +504,19 @@ func (s *Store) CollectOperatorKey(ctx context.Context, id, handle string) (stri
 	// who could name an id would be handed somebody else's credential.
 	if !strings.EqualFold(row.Handle, handle) {
 		return "", ErrNotFound
+	}
+	// With a site configured only the owner site hands the key over
+	// (owner.go). Checked after the requester binding, so a caller who is not
+	// the requester still learns nothing about the row. The row is locked by
+	// the read above.
+	if !s.site.SingleSite() {
+		var owner string
+		if err := tx.GetContext(ctx, &owner, `SELECT owner_site FROM operator_keys WHERE id = $1`, id); err != nil {
+			return "", fmt.Errorf("collect operator key: read owner: %w", err)
+		}
+		if !s.owns(owner) {
+			return "", ErrNotOwnerSite
+		}
 	}
 	if row.Status != OperatorKeyActive {
 		return "", fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
