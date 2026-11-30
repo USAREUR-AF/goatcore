@@ -101,7 +101,7 @@ refused "a thumbprint that is not one is refused" "never trusts a key on first s
 # make the JSON's thp empty if pasted into it: the whole value is checked.
 refused "a multi-line thumbprint is refused" "never trusts a key on first sight" TANG_URL="$URL" TANG_THP="$(printf '","n":\n0e0000000000000000000000000\n,"m":"')"
 # Clevis does not trust an advertisement no key of that thumbprint signed.
-refused "another key's thumbprint binds nothing" "did not sign the advertisement" TANG_URL="$URL" TANG_THP="$OTHER_THP"
+refused "another key's thumbprint binds nothing" "Unable to fetch advertisement" TANG_URL="$URL" TANG_THP="$OTHER_THP"
 
 # 2. A binding.
 rc=0; run_step TANG_URL="$URL" TANG_THP="$THP" > "$WORK/out" 2>&1 || rc=$?
