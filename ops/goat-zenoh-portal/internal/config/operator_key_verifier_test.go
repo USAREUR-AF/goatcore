@@ -72,3 +72,47 @@ func TestOperatorKeyStore_refusesAMalformedVerifier(t *testing.T) {
 		}
 	}
 }
+
+// A revoked key stays revoked when the directory holds its verifier: the
+// revocation ledger is keyed on the key's sha256, which is what a verifier
+// line carries, so the verifier is refused under any handle as the key itself
+// would be (review of the verifier lines).
+func TestOperatorKeyStore_verifierOfARevokedKeyIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	const k = "op_00112233445566778899aabbccddeeff"
+	writeKeyFile(t, dir, TombstoneFileName("alice"), "alice\n")
+	writeKeyFile(t, dir, "alice.key", "alice:"+verifierOf(k)+"\n")
+	writeKeyFile(t, dir, "mallory.key", "mallory:"+verifierOf(k)+"\n")
+	s := mustStore(t, map[string]string{"alice": k}, dir)
+	if got := s.Match([]byte(k)); got != "" {
+		t.Fatalf("revoked key presented: actor %q, want none", got)
+	}
+	for _, h := range s.Handles() {
+		if h == "alice" || h == "mallory" {
+			t.Fatalf("Handles() = %v still lists a revoked key's verifier", s.Handles())
+		}
+	}
+}
+
+// Environment keys stay plaintext: a value in the verifier form is refused,
+// so a verifier is only ever a directory line (review of the verifier lines).
+func TestOperatorKeyStore_refusesAVerifierInTheEnvironment(t *testing.T) {
+	if _, err := NewOperatorKeyStore(map[string]string{"bob": "sha256=abc"}, t.TempDir()); err == nil {
+		t.Fatal("an env key in the verifier form was accepted")
+	}
+	if _, err := parseOperatorAPIKeys("bob:" + verifierOf("op_x")); err == nil {
+		t.Fatal("PORTAL_OPERATOR_API_KEYS with a verifier was accepted")
+	}
+}
+
+// A line under a reserved service handle is skipped before its key is looked
+// at, so a malformed verifier there does not stop every other key loading, as
+// a plaintext line there does not (review of the verifier lines).
+func TestOperatorKeyStore_skipsAReservedHandleBeforeCheckingItsVerifier(t *testing.T) {
+	dir := t.TempDir()
+	writeKeyFile(t, dir, "svc.key", ServiceHandleIDConsole+":sha256=not-hex\nada:op_ada\n")
+	s := mustStore(t, nil, dir)
+	if got := s.Match([]byte("op_ada")); got != "ada" {
+		t.Fatalf("ada's key: actor %q, want ada", got)
+	}
+}

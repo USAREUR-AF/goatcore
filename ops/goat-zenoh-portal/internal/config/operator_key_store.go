@@ -92,6 +92,13 @@ func NewOperatorKeyStore(env map[string]string, dir string) (*OperatorKeyStore, 
 // that exists but cannot be read or parsed is a hard error: booting without
 // the revocations it records would re-accept revoked env keys (GHSA-2w7v).
 func NewOperatorKeyStoreWithLedger(env map[string]string, dir, ledger string) (*OperatorKeyStore, error) {
+	// Environment keys are plaintext. A value in the verifier form is refused,
+	// so an accepted value in that form is always a directory verifier line.
+	for handle, key := range env {
+		if strings.HasPrefix(key, operatorKeyVerifierPrefix) {
+			return nil, fmt.Errorf("environment operator key for %q is in the verifier form (%s…); environment keys are plaintext, and only a directory line may hold a verifier", handle, operatorKeyVerifierPrefix)
+		}
+	}
 	s := &OperatorKeyStore{env: cloneKeys(env), dir: strings.TrimSpace(dir)}
 	if err := s.loadRevocationLedger(ledger); err != nil {
 		return nil, err
@@ -132,6 +139,9 @@ func (s *OperatorKeyStore) Match(token []byte) string {
 // approved it (docs/design/island-mode-multi-writer.md §3.2). Keys are 128
 // random bits, so an unsalted sha256 is a sufficient verifier.
 const operatorKeyVerifierPrefix = "sha256="
+
+// IsOperatorKeyVerifier reports whether v is in the verifier form.
+func IsOperatorKeyVerifier(v string) bool { return strings.HasPrefix(v, operatorKeyVerifierPrefix) }
 
 // operatorKeyVerifier returns the verifier form of a presented token.
 func operatorKeyVerifier(token []byte) []byte {
@@ -411,12 +421,12 @@ func mergeOperatorKeysFromDirReportingShadowed(dir string, into, pinned map[stri
 			if handle == "" || key == "" {
 				return nil, nil, fmt.Errorf("operator-keys file %q line %d has an empty handle or key", path, lineIndex+1)
 			}
-			if strings.HasPrefix(key, operatorKeyVerifierPrefix) && !validOperatorKeyVerifier(key) {
-				return nil, nil, fmt.Errorf("operator-keys file %q line %d has a verifier that is not %s followed by 64 lowercase hex digits", path, lineIndex+1, operatorKeyVerifierPrefix)
-			}
 			if reservedOperatorHandle(handle) {
 				refusedSet[handle] = struct{}{}
 				continue
+			}
+			if strings.HasPrefix(key, operatorKeyVerifierPrefix) && !validOperatorKeyVerifier(key) {
+				return nil, nil, fmt.Errorf("operator-keys file %q line %d has a verifier that is not %s followed by 64 lowercase hex digits", path, lineIndex+1, operatorKeyVerifierPrefix)
 			}
 			if _, isPinned := pinned[handle]; isPinned {
 				shadowSet[handle] = struct{}{}
