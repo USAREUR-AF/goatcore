@@ -59,7 +59,7 @@ class EdgeKeys(unittest.TestCase):
         )
         stand_in.chmod(0o755)
 
-    def play(self, install_certs=True):
+    def play(self, install_certs=True, new_keys=False, cns=None):
         pb = self.d / "play.yml"
         result = self.d / "requests.json"
         pb.write_text(
@@ -76,10 +76,11 @@ class EdgeKeys(unittest.TestCase):
         extra = {
             "_ze_keys_partner": "xab",
             "_ze_keys_install": install_certs,
+            "_ze_keys_new": new_keys,
             "_ze_keys_dir": str(self.tls),
             "_ze_keys_owner": os.getuid(),
             "_ze_keys_group": os.getgid(),
-            "goat_zenoh_edge_key_cns": {"peering-outward": OUT_CN, "peering-inward": IN_CN},
+            "goat_zenoh_edge_key_cns": cns or {"peering-outward": OUT_CN, "peering-inward": IN_CN},
             "ansible_python_interpreter": shutil.which("python3"),
         }
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
@@ -143,6 +144,55 @@ class EdgeKeys(unittest.TestCase):
         self.assertIn("goat_zenoh_edge_install_certs", r.stdout + r.stderr)
         self.assertFalse(self.key("peering-outward").exists())
         self.assertFalse(self.log.exists() and "umask" in self.log.read_text())
+
+    def place_key(self, leaf):
+        self.tls.mkdir(parents=True, exist_ok=True)
+        self.tls.chmod(0o700)
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(self.key(leaf))],
+                       check=True, capture_output=True)
+        self.key(leaf).chmod(0o600)
+        return self.key(leaf).read_bytes()
+
+    def test_a_key_phase_2_did_not_make_is_refused(self):
+        # A key another path put here (a one-driver peering's phase 12 installs the
+        # controller's key at this same path) is never sent for signing as the edge's.
+        before = self.place_key("peering-outward")
+        r, requests = self.play()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("peering_prepare_new_edge_keys", r.stdout + r.stderr)
+        self.assertIsNone(requests)
+        self.assertEqual(self.key("peering-outward").read_bytes(), before)
+
+    def test_a_key_its_marker_does_not_name_is_refused(self):
+        r, _ = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.key("peering-outward").unlink()
+        self.place_key("peering-outward")
+        r, requests = self.play()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("peering_prepare_new_edge_keys", r.stdout + r.stderr)
+        self.assertIsNone(requests)
+
+    def test_new_edge_keys_replaces_both_keys_and_their_requests(self):
+        r, first = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        old = {leaf: self.key(leaf).read_bytes() for leaf in ("peering-outward", "peering-inward")}
+        r, second = self.play(new_keys=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for leaf in ("peering-outward", "peering-inward"):
+            self.assertNotEqual(self.key(leaf).read_bytes(), old[leaf], leaf)
+            self.assertNotEqual(second[leaf], first[leaf], leaf)
+            self.assertEqual(stat.S_IMODE(self.key(leaf).stat().st_mode), 0o600, leaf)
+        self.assertEqual(sorted(p.name for p in self.tls.iterdir() if p.name.endswith("-key.pem")),
+                         ["peering-inward-key.pem", "peering-outward-key.pem"], "no old key is kept")
+        r, third = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(third, second, "a plain run after it keeps the new keys")
+
+    def test_a_name_with_a_line_break_is_refused(self):
+        r, requests = self.play(cns={"peering-outward": OUT_CN + "\n", "peering-inward": IN_CN})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIsNone(requests)
 
 
 if __name__ == "__main__":

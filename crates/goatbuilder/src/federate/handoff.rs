@@ -1327,6 +1327,73 @@ mod tests {
     }
 
     #[test]
+    fn the_record_must_be_the_one_phase_8_last_marked_or_that_one_with_lines_added() {
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join("r.json");
+        let marker = d.path().join("r.expected");
+        let line = "{\"leaf\": \"peering-outward\", \"public_key_sha256\": \"aa\"}\n";
+        std::fs::write(&record, line).unwrap();
+        mark_record(&marker, "xab", &record).unwrap();
+        let marked = marked_record(&marker).unwrap().unwrap();
+        assert_eq!(marked.record, record.display().to_string());
+        assert!(key_record_expected("", Some(&marked), &record).is_ok(), "as marked");
+        // phase 8 appends; a record with lines added after the marked ones is the same record
+        std::fs::write(&record, format!("{line}{{\"leaf\": \"peering-inward\", \"public_key_sha256\": \"bb\"}}\n")).unwrap();
+        assert!(key_record_expected("", Some(&marked), &record).is_ok(), "appended to");
+        for (what, body) in [("emptied", ""), ("replaced", "{\"leaf\": \"x\", \"public_key_sha256\": \"cc\"}\n")] {
+            std::fs::write(&record, body).unwrap();
+            let e = key_record_expected("", Some(&marked), &record).unwrap_err();
+            assert!(e.detail.starts_with(KEY_RECORD), "{what}: {}", e.detail);
+        }
+        // moved intact: accepted; moved and changed: refused
+        let moved = d.path().join("elsewhere.json");
+        std::fs::write(&moved, line).unwrap();
+        assert!(key_record_expected("", Some(&marked), &moved).is_ok(), "moved intact");
+        std::fs::write(&moved, "").unwrap();
+        assert!(key_record_expected("", Some(&marked), &moved).is_err(), "moved and emptied");
+    }
+
+    #[test]
+    fn an_empty_record_is_refused_once_one_is_expected() {
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join("r.json");
+        std::fs::write(&record, "").unwrap();
+        let r = record.display().to_string();
+        assert!(key_record_expected(&r, None, &record).is_err(), "the journal expects it");
+        assert!(key_record_expected("", None, &record).is_ok(), "a first signing");
+    }
+
+    #[test]
+    fn a_declared_record_with_a_parent_step_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let sneaky = format!("{}/nope/../../work/rec.json", d.path().join("x").display());
+        assert!(key_record(Some(&sneaky), d.path().join("default.json"), &work).is_err());
+        let fine = d.path().join("state/rec.json").display().to_string();
+        assert!(key_record(Some(&fine), d.path().join("default.json"), &work).is_ok());
+    }
+
+    #[test]
+    fn phase_8_flags_quote_their_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join("it's/rec.json");
+        let flags = key_record_flag(&record);
+        assert_eq!(flags, format!(" --key-record '{}'", record.display().to_string().replace('\'', "'\\''")));
+    }
+
+    #[test]
+    fn a_phase_2_result_with_a_field_beside_its_own_is_refused() {
+        let req = "-----BEGIN CERTIFICATE REQUEST-----\nAA==\n-----END CERTIFICATE REQUEST-----\n";
+        let mut doc = serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge",
+            "interface": null, "public_key": null,
+            "requests": {"peering-outward": req, "peering-inward": req}});
+        assert_eq!(phase_2_edge_result(&doc, "xab"), Ok(()));
+        doc["extra"] = serde_json::json!("MHcCAQEEIA==");
+        assert!(phase_2_edge_result(&doc, "xab").unwrap_err().contains("extra"));
+    }
+
+    #[test]
     fn two_drivers_only_when_declared_two() {
         assert!(two(Some("two")));
         assert!(!two(Some("one")));
