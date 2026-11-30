@@ -1487,6 +1487,26 @@ const BUILDERS: [(&str, &[&str]); 10] = [
     ("obs.yml", &["prometheus", "alertmanager", "obs-exporters"]),
 ];
 
+/// The declared services join-node does not build at a joining site because
+/// something else must come first, with what it waits on and why, as the
+/// not-run listing names them (gate row I3). Each was read from its play
+/// (herd-connector, whose play is not in this repository, from its catalog
+/// entry).
+/// Two classes: a service whose play writes an OAuth2 client into the site's
+/// Hydra, an identity-store write at a second site, waits for the
+/// multi-writer schema and the write class turned on there (gate rows I1,
+/// I4), as the admin surfaces do; a service whose play registers a SPIFFE
+/// entry needs the site's own SPIRE server (ADR 1164, designed).
+const WAITS: [(&str, &str, &str); 7] = [
+    ("grafana", "gate rows I1, I4", "its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site"),
+    ("isitup", "gate rows I1, I4", "its play writes its OAuth2 client into the site's Hydra (isitup-oidc-client), an identity-store write at a second site"),
+    ("consistency-console", "gate rows I1, I4", "its play writes its OAuth2 client into the site's Hydra (consistency-console-oidc-client), an identity-store write at a second site"),
+    ("compliance-proxy", "gate rows I1, I4", "its oauth2-proxy needs a client registered in the site's Hydra, an identity-store write at a second site"),
+    ("onboard-intake-collector", "gate rows I1, I4", "it forwards to the portal, an admin surface a second site does not run yet, and is single-homed with the queue the onboarding runner drains"),
+    ("grant-keyd", "ADR 1164", "its play registers a SPIFFE entry with the site's own SPIRE server, which is designed, not built"),
+    ("herd-connector", "ADR 1164", "its catalog entry registers a SPIFFE entry (/herd-connector) with the site's own SPIRE server, which is designed, not built"),
+];
+
 /// What a site's bootstrap play (site-bootstrap.yml, through mgmt-host.yml)
 /// builds: the replication core of passes 1 and 3, and admit-audit (its role,
 /// on unless the site sets `admit_audit_enabled: false`).
@@ -1550,6 +1570,8 @@ fn unbuilt(repo: &Path, o: &Options, phases: &[Phase], services: &serde_json::Ma
         }
         let why = if by_other.contains(name.as_str()) {
             format!("declared at {}, built by `join-node --class {other}`, not by this run", o.node)
+        } else if let Some((_, waits, because)) = WAITS.iter().find(|(svc, _, _)| *svc == name.as_str()) {
+            format!("declared at {}, and waits on {waits}: {because}", o.node)
         } else {
             format!("declared at {}, and no join-node step builds it yet (gate row I3)", o.node)
         };
@@ -3082,6 +3104,43 @@ mod tests {
         assert!(e.to_string().contains("minio (ops/ansible/minio-bootstrap.yml)"), "{e}");
     }
 
+    /// Gate row I3, the not-run listing: a declared service join-node does not
+    /// build because something else comes first is named with what it waits
+    /// on: an identity-store write at a second site (gate rows I1, I4), or the
+    /// site's own SPIRE server (ADR 1164). Any other is named with gate row
+    /// I3. Every service named so is in the end-state catalog and is built by
+    /// no step of the plan.
+    #[test]
+    fn a_service_that_waits_on_another_row_is_named_with_it() {
+        let t = joiner_checkout();
+        fake_model(
+            t.path(),
+            r#"{
+                "zenoh-router": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "isitup": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "grant-keyd": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]}
+            }"#,
+        );
+        let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
+        assert!(rows.contains(&"isitup \u{2014} declared at node-x, and waits on gate rows I1, I4: its play writes its OAuth2 client into the site's Hydra (isitup-oidc-client), an identity-store write at a second site".to_string()), "{rows:#?}");
+        assert!(rows.contains(&"grant-keyd \u{2014} declared at node-x, and waits on ADR 1164: its play registers a SPIFFE entry with the site's own SPIRE server, which is designed, not built".to_string()), "{rows:#?}");
+        assert!(rows.contains(&"netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string()), "{rows:#?}");
+        let catalog: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/endstate/catalog.yaml")).unwrap()).unwrap();
+        let services = catalog.get("services").unwrap_or(&catalog);
+        for (svc, waits, _) in WAITS {
+            assert!(services.get(svc).is_some(), "{svc} is not in the end-state catalog");
+            assert!(!BUILDERS.iter().any(|(_, b)| b.contains(&svc)) || svc == "grafana", "{svc} is built by a step and waits on nothing");
+            assert!(waits == "gate rows I1, I4" || waits == "ADR 1164", "{svc}: {waits}");
+        }
+        // The plays that write a Hydra client say so.
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
+        for (svc, role) in [("isitup", "isitup-oidc-client"), ("consistency-console", "consistency-console-oidc-client")] {
+            let play = std::fs::read_to_string(real.join(format!("{svc}-deploy.yml"))).unwrap();
+            assert!(play.contains(role), "{svc}'s play no longer runs {role}: re-read it, and move it out of WAITS if it builds at a second site");
+        }
+    }
+
     /// A health publisher join-node deploys runs with its own leaf, which
     /// phase 13 mints from the site's leaf manifest and stages onto the node.
     /// A publisher the model marks present whose leaf the manifest does not
@@ -3360,7 +3419,8 @@ mod tests {
         assert_eq!(skip.kind, "SKIP");
         assert!(skip.label.contains("obs_colocated_site_zones") && skip.label.contains("--from 13"), "{}", skip.label);
         assert!(!ph.iter().any(|p| p.kind == "A" && p.cmd.contains(" obs.yml ")), "no obs.yml step without the declaration");
-        assert_eq!(not_run_rows(t.path(), &o), ["prometheus", "alertmanager", "grafana", "obs-exporters"].map(i3).to_vec());
+        let grafana = "grafana \u{2014} declared at node-x, and waits on gate rows I1, I4: its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site".to_string();
+        assert_eq!(not_run_rows(t.path(), &o), vec![i3("prometheus"), i3("alertmanager"), grafana.clone(), i3("obs-exporters")]);
 
         // Declared: the step runs obs.yml on the node, Grafana off, last in phase 13.
         std::fs::write(&gv, format!("{text}obs_colocated_site_zones:\n  zagros-b: zagros.example.org\n")).unwrap();
@@ -3370,7 +3430,7 @@ mod tests {
         assert!(last13.label.starts_with("[obs, single-host]") && last13.label.contains("ZAGROS_B_POSTGRES_EXPORTER_PASS"), "{}", last13.label);
         assert!(last13.cmd.contains("obs.yml -e target=zagros_b_hosts -l node-x -e grafana_enabled=false"), "{}", last13.cmd);
         assert!(last13.cmd.contains("lookup(\"env\", \"ZAGROS_B_PG_PASS\")"), "{}", last13.cmd);
-        assert_eq!(not_run_rows(t.path(), &o), vec![i3("grafana")]);
+        assert_eq!(not_run_rows(t.path(), &o), vec![grafana]);
 
         // A site with its own obs host: no obs.yml step on the core node.
         std::fs::write(&gv, format!("{text}has_obs_host: true\nobs_colocated_site_zones:\n  zagros-b: zagros.example.org\n")).unwrap();

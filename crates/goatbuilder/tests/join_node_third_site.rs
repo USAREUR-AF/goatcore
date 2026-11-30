@@ -1273,8 +1273,9 @@ fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
 /// run ran, or named under the run's not-run heading. The admin surfaces are
 /// the catalog's gaps (gate row I1, I4); gamma is a single-host site, so its
 /// obs stack is declared on the core node, where no verb builds it yet
-/// (`obs.yml` by hand), and each of the four is named with gate row I3. No
-/// service is left out in silence.
+/// (`obs.yml` by hand): three are named with gate row I3, and Grafana, whose
+/// OAuth2 client is an identity-store write at a second site, with gate rows
+/// I1, I4. No service is left out in silence.
 #[test]
 fn every_service_gamma_declares_is_built_or_named() {
     let s = site();
@@ -1357,7 +1358,7 @@ fn every_service_gamma_declares_is_built_or_named() {
         let d = line(svc).unwrap_or_else(|| panic!("{svc} not named: {named:#?}"));
         assert!(d.ends_with("(gate row I1, I4)"), "{d}");
     }
-    let obs = ["prometheus", "alertmanager", "grafana", "obs-exporters"];
+    let obs = ["prometheus", "alertmanager", "obs-exporters"];
     for svc in obs {
         assert_eq!(
             line(svc),
@@ -1365,6 +1366,12 @@ fn every_service_gamma_declares_is_built_or_named() {
             "{named:#?}"
         );
     }
+    // Grafana's OAuth2 client is an identity-store write at a second site.
+    assert_eq!(
+        line("grafana"),
+        Some("grafana \u{2014} declared at gamma-core-1, and waits on gate rows I1, I4: its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site"),
+        "{named:#?}"
+    );
     assert!(
         !named.iter().any(|d| d.ends_with("(gate row I3)")
             && !obs.iter().any(|o| d.starts_with(&format!("{o} \u{2014} ")))),
