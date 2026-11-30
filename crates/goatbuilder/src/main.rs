@@ -36,6 +36,7 @@ mod image;
 mod i18n;
 mod inputs;
 mod inspect;
+mod joinmany;
 mod joinnode;
 mod ladder;
 mod output;
@@ -531,6 +532,13 @@ pub enum Cmd {
         /// Not taken with `--via usb`.
         #[arg(long)]
         address: Option<String>,
+        /// Another machine of the same site and class, joined in the same run:
+        /// <node>=<address>. Repeat for each. --mode sequential joins them one
+        /// after another; --mode max-speed joins them side by side, each its own
+        /// leg and log, the phases that write the mesh account (10) and a core
+        /// machine's replication set (13) one machine at a time.
+        #[arg(long = "and", value_name = "NODE=ADDRESS", conflicts_with_all = ["reseed", "slots"])]
+        and: Vec<String>,
         /// A site bundle (goatbuilder bundle): its images are loaded on the
         /// node first in phase 13, whose plays then pull only what the bundle
         /// lacked. Refused before phase 1 when it is not this run's (GB-458).
@@ -554,6 +562,15 @@ pub enum Cmd {
         /// Print every phase and command; run nothing.
         #[arg(long)]
         dry_run: bool,
+        /// How the steps run: sequential or max-speed. join-node's graph is a
+        /// chain of its phases until its edges are proved, so both run today's
+        /// order; the graph drawn before the first step says so.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// The view of the run's graph drawn before its first step: main (a
+        /// run's default) or detailed (every step; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
         /// Rebuild the node from its founder after a slot it needs was lost (a
         /// joiner site or a phone cut off past its slot cap): eight steps,
         /// journaled, resumed where one refused. Rows only the node holds are
@@ -1970,8 +1987,9 @@ fn main() {
             }
             None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, bundle: None, check: false }, *services),
         },
-        Cmd::JoinNode { env, site, node, class, address, bundle, pass_var, via, from, to, dry_run, reseed, slots, peer, accept, ack } => {
-            let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run, bundle: bundle.as_deref() };
+        Cmd::JoinNode { env, site, node, class, address, and, bundle, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
+            let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+            let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph, bundle: bundle.as_deref() };
             if !peer.is_empty() && !*slots && !*reseed {
                 Err(goat_errors::coded("GB-247", "--peer names a site whose side of the slots --slots or --reseed reads; give it with one of them").into())
             } else if accept.is_some() && !*reseed {
@@ -1985,6 +2003,17 @@ fn main() {
                     joinnode::reseed(&repo, &o)
                 } else {
                     reseed::rebuild(&repo, &o, peer, accept.as_deref())
+                }
+            } else if !and.is_empty() {
+                let mut machines = vec![(node.clone(), address.clone().unwrap_or_default())];
+                let parsed: std::result::Result<Vec<(String, String)>, String> = and.iter().map(|a| joinmany::parse_and(a)).collect();
+                if let Err(e) = &parsed {
+                    Err(goat_errors::coded("GB-247", e.clone()).into())
+                } else if machines[0].1.is_empty() || *via == "usb" {
+                    Err(goat_errors::coded("GB-247", "--and joins machines reached at an address: give --address for --node, and no --via usb").into())
+                } else {
+                    machines.extend(parsed.unwrap_or_default());
+                    joinmany::join_many(&repo, &o, &machines)
                 }
             } else {
                 joinnode::join_node(&repo, &o)

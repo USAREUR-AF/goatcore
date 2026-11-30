@@ -444,7 +444,8 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true, bundle: None };
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
+        };
         let src = |text: &str| {
             std::fs::write(&cfg, text).unwrap();
             inputs(d.path(), &o, &none)
@@ -491,7 +492,8 @@ mod tests {
                         via,
                         from: 1,
                         to: 15,
-                        dry_run: true, bundle: None };
+                        parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
+                    };
                     let inputs = inputs(&repo, &o, &env);
                     let mut missing = Vec::new();
                     for c in joinnode::plan_commands(&repo, &o).unwrap() {
@@ -534,7 +536,8 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true, bundle: None };
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
+        };
         let inputs = inputs(&repo, &o, &env);
         let render = |n: &str| {
             inputs
