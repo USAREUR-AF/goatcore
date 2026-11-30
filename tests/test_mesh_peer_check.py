@@ -37,6 +37,8 @@ class Check(unittest.TestCase):
         r = self.run_check([{"id": "pa", "ip": "100.127.0.11"}, {"id": "px", "ip": "100.127.0.12"}])
         self.assertEqual(r.returncode, 1)
         self.assertIn("GB-461: mgmt-b: its peer pb is not in the account any more, and 100.127.0.12 may belong to another", r.stderr)
+        # A peer deleted away from the checkout: the refusal names the forget step.
+        self.assertIn("forget it: python3 ops/scripts/forget-peer-records.py --peer-id pb --ip 100.127.0.12", r.stderr)
 
     def test_a_peer_that_moved_is_refused_naming_the_holder(self):
         r = self.run_check([{"id": "pa", "ip": "100.127.0.21"}, {"id": "px", "ip": "100.127.0.11"}, {"id": "pb", "ip": "100.127.0.12"}])

@@ -104,7 +104,8 @@ def judge(rows, peers):
             continue
         live = by_id.get(pid)
         if live is None:
-            bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another")
+            bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another; "
+                       f"forget it: python3 ops/scripts/forget-peer-records.py --peer-id {pid} --ip {addr}")
         elif live != addr:
             other = holder.get(addr)
             bad.append(f"{host}: its peer {pid} is at {live} now, not {addr}" + (f", which peer {other} holds" if other else ""))
@@ -177,7 +178,8 @@ def main(argv):
             continue
         live = by_id.get(pid)
         if live is None:
-            bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another")
+            bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another; "
+                       f"forget it: python3 ops/scripts/forget-peer-records.py --peer-id {pid} --ip {addr}")
         elif live != addr:
             other = holder.get(addr)
             bad.append(f"{host}: its peer {pid} is at {live} now, not {addr}" + (f", which peer {other} holds" if other else ""))

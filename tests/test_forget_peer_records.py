@@ -66,6 +66,16 @@ class Forget(unittest.TestCase):
         self.assertEqual(self.forget("--peer-id", "x;y").returncode, 2)
         self.assertEqual(self.forget("--peer-id", "pa", "--ip", "1.2.3.4;rm").returncode, 2)
 
+    def test_every_checkout_side_peer_delete_forgets_the_peer(self):
+        # Each NetBird peer delete run from a checkout is followed by the forget,
+        # so no inventory line or host key outlives its peer.
+        for rel in ("ops/scripts/lifecycle-sweep.py", "ops/scripts/rosenpass_revoke_and_reinvite.py"):
+            lines = (ROOT / rel).read_text().splitlines()
+            deletes = [i for i, ln in enumerate(lines) if '"/api/peers/"' in ln and '"DELETE"' in ln]
+            self.assertTrue(deletes, rel)
+            for i in deletes:
+                self.assertIn("forget_peer_records(", lines[i + 1], f"{rel}:{i + 1}")
+
 
 if __name__ == "__main__":
     unittest.main()

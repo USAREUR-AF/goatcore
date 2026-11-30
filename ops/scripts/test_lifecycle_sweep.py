@@ -95,6 +95,11 @@ class LifecycleSweepTest(unittest.TestCase):
         self.nb = MockNetBird()
         self.patch_api = patch("lifecycle_sweep.api", side_effect=self.nb.api)
         self.patch_api.start()
+        # What a delete forgets from the checkout, recorded, never the real tree.
+        self.forgot = []
+        self.patch_forget = patch("lifecycle_sweep.forget_peer_records", side_effect=lambda i, ip: self.forgot.append((i, ip)))
+        self.patch_forget.start()
+        self.addCleanup(self.patch_forget.stop)
 
         self.temp_dir = tempfile.TemporaryDirectory()
         self.d = Path(self.temp_dir.name)
@@ -439,7 +444,7 @@ class LifecycleSweepTest(unittest.TestCase):
 
     def test_revoke_deletes_hold_record(self):
         self.nb.groups = [{"id": "g1", "name": "ZAGROS-PROBATION-DEVELOPER", "peers": [{"id": "p1"}]}]
-        self.nb.peers = [{"id": "p1", "name": "peer-bob", "connected": False, "last_seen": make_time(65), "groups": [self.nb.groups[0]]}]
+        self.nb.peers = [{"id": "p1", "name": "peer-bob", "ip": "100.127.0.40", "connected": False, "last_seen": make_time(65), "groups": [self.nb.groups[0]]}]
         
         with open(self.hold_records, "w") as fh:
             fh.write(full_rec({"peer_id": "p2", "hold_group": "ZAGROS-PROBATION-OBSERVER", "prior_groups": ["ZAGROS-OBSERVER"], "v": 1, "lane": "dormancy", "site": "zagros"}) + "\n")
@@ -452,6 +457,8 @@ class LifecycleSweepTest(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             rec = json.loads(lines[0])
             self.assertEqual(rec["peer_id"], "p2")
+        # The deleted peer's records go from the checkout, by its id and address.
+        self.assertEqual(self.forgot, [("p1", "100.127.0.40")])
 
     def test_quarantined_device_is_exempt_through_its_hold_record(self):
         """ADR 1216: a switch quarantined before the rule holds only its hold
