@@ -59,7 +59,7 @@ class EdgeKeys(unittest.TestCase):
         )
         stand_in.chmod(0o755)
 
-    def play(self, install_certs=True, new_keys=False, cns=None, check=False):
+    def play(self, install_certs=True, new_keys=False, cns=None, check=False, certs=None):
         pb = self.d / "play.yml"
         result = self.d / "requests.json"
         if result.exists():
@@ -79,6 +79,7 @@ class EdgeKeys(unittest.TestCase):
             "_ze_keys_partner": "xab",
             "_ze_keys_install": install_certs,
             "_ze_keys_new": new_keys,
+            "_ze_keys_certs": certs or {},
             "_ze_keys_dir": str(self.tls),
             "_ze_keys_owner": os.getuid(),
             "_ze_keys_group": os.getgid(),
@@ -218,6 +219,17 @@ class EdgeKeys(unittest.TestCase):
         r, _ = self.play(check=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual({p.name: p.read_bytes() for p in self.tls.iterdir()}, before)
+
+    def test_new_edge_keys_reads_the_certificate_where_the_deployment_puts_it(self):
+        r, _ = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        elsewhere = self.d / "certs" / "outward.pem"
+        elsewhere.parent.mkdir()
+        subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(self.key("peering-outward")), "-subj", "/CN=" + OUT_CN,
+                        "-days", "1", "-out", str(elsewhere)], check=True, capture_output=True)
+        r, _ = self.play(new_keys=True, certs={"peering-outward": str(elsewhere)})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("installed", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
