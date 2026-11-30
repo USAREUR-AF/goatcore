@@ -151,3 +151,29 @@ func TestOpenLogsWhatItDidAboutVersion2(t *testing.T) {
 		t.Fatalf("single-site Open on a version 2 registry logged %q", out)
 	}
 }
+
+// An org console started with no site on an org registry at schema version 2
+// whose orgs table replicates refuses to open: with no owner filter it would
+// edit every site's orgs (review of the keys' owner_site). The test stands in
+// for Spock's catalogue with a table of the same name and the column read.
+func TestSingleSiteOpenRefusesAReplicatedOrgRegistry(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	s := openAt(t, dsn, siteid.Identity{Site: "site_a", Hub: "site_a"})
+	for _, q := range []string{
+		`CREATE SCHEMA IF NOT EXISTS spock`,
+		`CREATE TABLE IF NOT EXISTS spock.replication_set_table (set_id oid, set_reloid regclass)`,
+		`INSERT INTO spock.replication_set_table VALUES (1, to_regclass(quote_ident(current_schema()) || '.orgs'))`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = s.db.ExecContext(context.Background(), `DELETE FROM spock.replication_set_table
+			WHERE set_reloid = to_regclass(quote_ident(current_schema()) || '.orgs')`)
+	})
+	if _, err := Open(dsn); err == nil || !strings.Contains(err.Error(), "GOAT_SITE") {
+		t.Fatalf("Open with no site on a replicated version 2 org registry: err = %v, want a refusal naming GOAT_SITE", err)
+	}
+}

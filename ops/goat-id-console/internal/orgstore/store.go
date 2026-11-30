@@ -194,6 +194,15 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
 	logOwnerSiteMigration(before, st.site)
+	// Version 2 carries owner_site on orgs. A console with no site on a
+	// registry whose orgs replicate would edit every site's orgs, so it does
+	// not start (owner.go).
+	if st.site.SingleSite() {
+		if err := pgstore.RefuseSiteLessOnReplicated(ctx, db, 2, "orgs", "org registry"); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
 	if err := pgstore.RequireTables(ctx, db, Tables...); err != nil {
 		_ = db.Close()
 		return nil, err
