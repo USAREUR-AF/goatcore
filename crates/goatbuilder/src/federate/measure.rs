@@ -79,6 +79,10 @@ pub struct Target {
     pub local: bool,
     /// Every variable the inventory gives the host (group_vars and host_vars).
     pub vars: Value,
+    /// The goatnet's known_hosts the host's key is checked against
+    /// ([`crate::hostkeys`]), as [`read_inventory`] names it. Without one, ssh
+    /// still checks strictly, against the operator's own file.
+    pub known_hosts: Option<String>,
 }
 
 impl Target {
@@ -122,13 +126,22 @@ pub fn read_inventory(repo: &Path, inventories: &[&str]) -> Result<Value> {
             ),
         ));
     }
-    serde_json::from_slice(&out.stdout).map_err(|_| {
+    let mut inv: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
         coded(
             "GB-110",
             format!("ansible-inventory printed something that is not JSON; ran: {shown}"),
         )
-    })
+    })?;
+    // The file every host of this inventory is checked against (target_in).
+    if let Some(o) = inv.as_object_mut() {
+        o.insert(KNOWN_HOSTS_KEY.into(), serde_json::json!(crate::hostkeys::file(repo)));
+    }
+    Ok(inv)
 }
+
+/// Where [`read_inventory`] leaves the goatnet's known_hosts in the inventory
+/// it returns; no Ansible group can be named this.
+const KNOWN_HOSTS_KEY: &str = "_goat_known_hosts";
 
 /// The hosts of `group` and of its child groups, as a play's `hosts:` sees them.
 fn group_hosts(inv: &Value, group: &str) -> Vec<String> {
@@ -257,6 +270,7 @@ pub fn target_in(inv: &Value, group: &str, pick: Option<&str>, flag: &str) -> Re
         become_root,
         local,
         vars,
+        known_hosts: inv.get(KNOWN_HOSTS_KEY).and_then(|v| v.as_str()).map(String::from),
     })
 }
 
@@ -444,12 +458,15 @@ impl HostProbe {
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=10",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
+        // The host's key is checked, never taken on first use.
+        match &t.known_hosts {
+            Some(f) => v.extend(crate::hostkeys::opts(f)),
+            None => v.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]),
+        }
         if let Some(p) = t.port {
             v.extend(["-p".into(), p.to_string()]);
         }
@@ -1374,6 +1391,16 @@ mod tests {
     }
 
     #[test]
+    fn a_host_key_is_checked_against_the_goatnet_file_never_taken_on_first_use() {
+        let mut inv = inventory();
+        inv[KNOWN_HOSTS_KEY] = json!("/o/inventory/zagros/known_hosts");
+        let t = target_in(&inv, "peering_edges", None, "--edge-host").unwrap();
+        let argv = HostProbe::new(t).argv("wg", &["show", "interfaces"]).join(" ");
+        assert!(argv.contains("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/o/inventory/zagros/known_hosts -o GlobalKnownHostsFile=/dev/null"), "{argv}");
+        assert!(!argv.contains("accept-new") && !argv.contains("StrictHostKeyChecking=no"), "{argv}");
+    }
+
+    #[test]
     fn a_host_is_reached_with_the_inventorys_address_user_port_key_and_jump() {
         let t = target_in(&inventory(), "peering_edges", None, "--edge-host").unwrap();
         assert_eq!(
@@ -1395,7 +1422,7 @@ mod tests {
                 "-o",
                 "ConnectTimeout=10",
                 "-o",
-                "StrictHostKeyChecking=accept-new",
+                "StrictHostKeyChecking=yes",
                 "-p",
                 "2222",
                 "-i",
@@ -1587,6 +1614,7 @@ mod tests {
             become_root: None,
             local: false,
             vars: serde_json::json!({}),
+            known_hosts: None,
         };
         assert_eq!(spire_conf(&core), derive::SPIRE_SERVER_CONF);
         core.vars = serde_json::json!({"spire_config_dir": "/etc/spire/server/"});

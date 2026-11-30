@@ -43,6 +43,9 @@ struct HostMap {
     /// The `--site` goatnet's door, for the one host of a `--site` map: tried
     /// when the host does not answer directly (see [`load_reached`], [`ssh_args`]).
     door: Option<DoorWay>,
+    /// The goatnet's known_hosts every connection to the host checks its key
+    /// against ([`crate::hostkeys`]).
+    known_hosts: String,
 }
 
 /// How one host is reached when it does not answer directly. Both answers are
@@ -118,6 +121,7 @@ fn load_ledger_at(repo: &Path, component: &str, site: Option<&str>) -> Result<(V
                     container_shown: shown(h.get("container_name")),
                     site: s(h.get("site")),
                     door: None,
+                    known_hosts: crate::hostkeys::file(repo),
                 })
                 .collect()
         })
@@ -231,27 +235,37 @@ fn ssh_args(h: &HostMap, say: bool) -> Vec<String> {
     }
 }
 
+/// The host's key is checked against the goatnet's known_hosts, as every play
+/// checks it ([`crate::hostkeys`]).
+fn key_args(h: &HostMap) -> Vec<String> {
+    crate::hostkeys::opts(&h.known_hosts)
+}
+
 fn direct_args(h: &HostMap) -> Vec<String> {
-    ["-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=4", "-o", "BatchMode=yes"].iter().map(|x| x.to_string()).chain([format!("{}@{}", h.user, h.host)]).collect()
+    let mut a = key_args(h);
+    a.extend(["-o", "ConnectTimeout=4", "-o", "BatchMode=yes"].iter().map(|x| x.to_string()));
+    a.push(format!("{}@{}", h.user, h.host));
+    a
 }
 
 /// Through a door the ssh still goes to `user@<the host's address>`; a
 /// ProxyCommand carries it over the door's tunnel port (`-W %h:%p`), as
 /// ops/validation/probes.py `_ssh_jump` does. Only that hop, whose key changes
 /// with the tunnel, skips the host-key check; the host's own key is checked
-/// (`accept-new`), so a door that lands elsewhere can never stand in for it.
+/// against the goatnet's known_hosts, so a door that lands elsewhere can never
+/// stand in for it.
 fn jump_args(h: &HostMap, door_user: &str, port: u16) -> Vec<String> {
-    vec![
+    let mut a = key_args(h);
+    a.extend([
         "-o".into(),
         "ConnectTimeout=4".into(),
         "-o".into(),
         "BatchMode=yes".into(),
         "-o".into(),
-        "StrictHostKeyChecking=accept-new".into(),
-        "-o".into(),
         format!("ProxyCommand=ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p {port} -W %h:%p {door_user}@127.0.0.1"),
         format!("{}@{}", h.user, h.host),
-    ]
+    ]);
+    a
 }
 
 fn ssh(h: &HostMap, cmd: &str) -> Option<String> {
@@ -719,7 +733,7 @@ mod tests {
     /// The three flip shapes pick as the script picks: compose_files, then env_file, then the compose file.
     #[test]
     fn flip_shape_follows_the_scripts_order() {
-        let base = HostMap { host: "h".into(), user: "u".into(), container: "c".into(), compose: "/opt/c/docker-compose.yml".into(), env_file: String::new(), env_var: String::new(), compose_files: vec![], host_shown: "h".into(), container_shown: "c".into(), site: String::new(), door: None };
+        let base = HostMap { host: "h".into(), user: "u".into(), container: "c".into(), compose: "/opt/c/docker-compose.yml".into(), env_file: String::new(), env_var: String::new(), compose_files: vec![], host_shown: "h".into(), container_shown: "c".into(), site: String::new(), door: None, known_hosts: "/kh".into() };
         assert_eq!(shape_for(&base), "compose");
         let env = HostMap { env_file: "/opt/c/.env".into(), env_var: "C_IMAGE".into(), ..base.clone() };
         assert_eq!(shape_for(&env), "env_file");
@@ -860,7 +874,7 @@ mod more_tests {
         // tunnel hop skips the check.
         let a = jump_args(&hosts[0], "doorkeeper", 12203);
         assert_eq!(a.last().unwrap(), "ops@100.127.0.9", "{a:?}");
-        assert!(a.iter().any(|x| x == JUMP) && a.iter().any(|x| x == "StrictHostKeyChecking=accept-new"), "{a:?}");
+        assert!(a.iter().any(|x| x == JUMP) && a.iter().any(|x| x == "StrictHostKeyChecking=yes") && a.iter().any(|x| x.starts_with("UserKnownHostsFile=") && x.ends_with("ops/ansible/inventory/known_hosts")), "{a:?}");
         assert!(!a.iter().any(|x| x == "UserKnownHostsFile=/dev/null" || x == "StrictHostKeyChecking=no"), "{a:?}");
         // The dry run names the door only once it is in use.
         assert_eq!(ssh_dest(&hosts[0]), "ops@100.127.0.9");
@@ -934,6 +948,7 @@ mod more_tests {
             container_shown: "netvis".into(),
             site: String::new(),
             door: None,
+            known_hosts: "/kh".into(),
         }
     }
 

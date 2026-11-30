@@ -174,13 +174,14 @@ fn reach(repo: &Path, o: &Options, peers: &[String], flag: &str) -> Result<Reach
     // Each address checked on its own: an empty or placeholder one stops the
     // step before the helper starts.
     let mut prefix = format!(
-        "cd '{r}/ops/ansible' && node=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} --host {n}) && site=$(python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} | head -n 1) || {{ echo {no_node}; exit 1; }}; case \"$node\" in ''|*@|*TBD_*) echo {no_node}; exit 1 ;; esac; case \"$site\" in ''|*@|*TBD_*) echo {ns}; exit 1 ;; esac; ",
+        "cd '{r}/ops/ansible' && python3 ../scripts/mesh-peer-check.py inventory/mgmt-hosts-mesh.ini --sites --repo '{r}' && node=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} --host {n}) && site=$(python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} | head -n 1) || {{ echo {no_node}; exit 1; }}; case \"$node\" in ''|*@|*TBD_*) echo {no_node}; exit 1 ;; esac; case \"$site\" in ''|*@|*TBD_*) echo {ns}; exit 1 ;; esac; ",
         n = sh_word(o.node),
         ns = no_site(&format!("the founder {founder_site}"), &founder_group),
     );
     let psql = |who: &str, container: &str| {
         format!(
-            "\"ssh ${who} sudo docker exec -i {} psql -U postgres\"",
+            "\"ssh {} ${who} sudo docker exec -i {} psql -U postgres\"",
+            crate::hostkeys::shell(repo),
             sh_word(container)
         )
     };

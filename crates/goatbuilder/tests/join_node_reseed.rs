@@ -81,6 +81,7 @@ fn site(enrolled: bool) -> Site {
         &checkout,
     );
     std::fs::create_dir_all(checkout.join("ops/scripts")).unwrap();
+    std::fs::copy(r.join("ops/scripts/mesh-peer-check.py"), checkout.join("ops/scripts/mesh-peer-check.py")).unwrap();
     std::fs::copy(
         r.join("ops/scripts/inventory-hosts.py"),
         checkout.join("ops/scripts/inventory-hosts.py"),
@@ -225,13 +226,13 @@ fn a_run_takes_the_eight_steps_in_order_against_the_node_and_its_founder() {
     let first = &s.log()[0];
     assert!(
         first.contains(&format!(
-            "--node-psql ssh operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
         )),
         "{first}"
     );
     assert!(
         first.contains(
-            "--site-psql ssh operator@100.127.0.1 sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null operator@100.127.0.1 sudo docker exec -i postgres-a psql -U postgres"
         ),
         "{first}"
     );
@@ -383,16 +384,16 @@ fn the_detector_runs_without_yes_and_lists_every_slot() {
     assert!(line.starts_with("slots "), "{line}");
     assert!(
         line.contains(&format!(
-            "--node-psql ssh operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
         )),
         "{line}"
     );
     assert!(
-        line.contains("--site-psql ssh operator@100.127.0.1 "),
+        line.contains("GlobalKnownHostsFile=/dev/null operator@100.127.0.1 "),
         "{line}"
     );
     assert!(
-        line.contains("--peer-psql beta=ssh operator@100.127.0.2 sudo docker exec -i postgres-a psql -U postgres"),
+        line.contains("GlobalKnownHostsFile=/dev/null operator@100.127.0.2 sudo docker exec -i postgres-a psql -U postgres"),
         "{line}"
     );
     let slot_lines: Vec<_> = v["checks"]
@@ -464,7 +465,7 @@ fn an_unaccepted_export_stops_the_run_and_accept_resumes_it_with_the_peers() {
         s.log()
     );
     assert!(
-        s.log()[0].contains("--peer-psql beta=ssh operator@100.127.0.2 "),
+        s.log()[0].contains("GlobalKnownHostsFile=/dev/null operator@100.127.0.2 "),
         "{:?}",
         s.log()
     );

@@ -31,6 +31,7 @@ mod federate;
 mod fresh;
 mod fun;
 mod grow;
+mod hostkeys;
 mod image;
 mod i18n;
 mod inputs;

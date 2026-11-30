@@ -892,7 +892,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // names it, loaded after the goatnet's inventories. From phase 12 the
     // node is reached at its mesh address, as every other node.
     let base = usb_base(repo, site, node);
-    let node_ssh = if usb { format!("ssh -F {} {user_w}@{node}", sh_quote(&format!("{base}.ssh"))) } else { format!("ssh {user_w}@{addr}") };
+    let node_ssh = if usb { format!("ssh -F {} {user_w}@{node}", sh_quote(&format!("{base}.ssh"))) } else { format!("ssh {} {user_w}@{addr}", crate::hostkeys::shell(repo)) };
     // The clock check (phase 3) connects as the other steps before phase 12 do.
     let clock_to = if usb { format!("-F {} {} {user_w}@{node}", sh_quote(&format!("{base}.ssh")), sh_word(node)) } else { format!("{} {user_w}@{addr}", sh_word(node)) };
     let inv_before = if usb { format!("{inv} -i {}", sh_quote(&format!("{base}.ini"))) } else { inv.to_string() };
@@ -1112,17 +1112,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     if let Some(Ok(at)) = &declared_at {
         // Nothing may reach the node over the mesh (ADR 1131): it is finished
         // at the address its site declares, the one --address names too.
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {user_w}@{} {unmask}", sh_word(at))));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {} {user_w}@{} {unmask}", crate::hostkeys::shell(repo), sh_word(at))));
     } else if o.via == "door" {
         // Through the env door, this machine is not on the goatnet's mesh, so
         // the node's mesh address is not one it can reach directly.
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {user_w}@{addr} {unmask}")));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {} {user_w}@{addr} {unmask}", crate::hostkeys::shell(repo))));
     } else {
         // From phase 12 the node is reached at its mesh address, as the plays
         // of phase 13 reach it: the one phase 10 recorded in the mesh
         // inventory. The LAN address (--address) is for phases 1 to 11.
         let missing = sh_quote(&format!("inventory/mgmt-hosts-mesh.ini gives {node} no mesh address under [{group}]; phase 10 records it"));
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh \"$t\" {unmask}")));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh {} \"$t\" {unmask}", crate::hostkeys::shell(repo))));
     }
     // Standup's acceptance line: the site's end-state model first, so a row
     // whose services the site declares absent reads N/A, not FAIL (ADR 1206).
@@ -2305,7 +2305,7 @@ mod tests {
             assert!(!p.cmd.contains("-usb."), "phase {} is after enrolment: {}", p.n, p.cmd);
         }
         let p14 = ph.iter().find(|p| p.n == 14).unwrap();
-        assert!(p14.cmd.contains("inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user <deploy.ssh_user> --host node-x") && p14.cmd.contains("ssh \"$t\" 'sudo systemctl unmask"), "{}", p14.cmd);
+        assert!(p14.cmd.contains("inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user <deploy.ssh_user> --host node-x") && p14.cmd.contains("\"$t\" 'sudo systemctl unmask") && p14.cmd.contains("ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="), "{}", p14.cmd);
         // Every other class and transport plans as before: no phone script, no USB file.
         for class in ["core", "obs"] {
             for via in ["mesh", "door"] {

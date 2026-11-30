@@ -376,7 +376,7 @@ fn a_network_jump_node_is_finished_at_its_declared_address() {
     // Phase 12 holds the node to its declared address, not the mesh one; phase 14 reaches it there.
     let p12 = out.split("=== Phase 12").nth(1).unwrap_or("");
     assert!(p12.contains("--inventory inventory/zagros-network-jump.ini") && p12.contains("[ \\\"$d\\\" != \\\"$m\\\" ]"), "{p12}");
-    assert!(out.contains("ssh operator@192.0.2.9 'sudo systemctl unmask"), "{out}");
+    assert!(out.contains(" operator@192.0.2.9 'sudo systemctl unmask") && out.contains("ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="), "{out}");
     assert!(!phases_with(&out, "--inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host nj-1) && [ -n").contains(&14), "{out}");
     // Left without --address, the run reaches it at the declared one from phase 1.
     let (rc, out) = run(t.path(), &["join-node", "zagros", "--site", "zagros", "--node", "nj-1", "--class", "network-jump", "--dry-run"]);

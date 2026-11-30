@@ -122,7 +122,7 @@ fn site(prepared: bool) -> Site {
         &r.join("ops/goatbuilder/endstate"),
         &checkout.join("ops/goatbuilder/endstate"),
     );
-    std::fs::create_dir_all(checkout.join("ops/scripts")).unwrap();
+    std::fs::create_dir_all(checkout.join("ops/scripts/lib")).unwrap();
     // The data router's play: a run is refused without it (GB-377). ansible is
     // a stand-in, so an empty one is enough.
     std::fs::write(checkout.join("ops/ansible/zenoh-deploy.yml"), "---\n").unwrap();
@@ -160,6 +160,9 @@ fn site(prepared: bool) -> Site {
         "ops/scripts/phone-node-ssh.sh",
         // Phase 1: the phone answers over USB.
         "ops/scripts/join-node-reach.sh",
+        // The goatnet known_hosts the two scripts above record into and check.
+        "ops/scripts/goatnet-known-hosts.py",
+        "ops/scripts/lib/goat-known-hosts.sh",
         "ops/scripts/phone-node-provision.sh",
         "ops/scripts/phone-node-guest-prepare.sh",
         "ops/scripts/phone-node-integrity.sh",
@@ -800,14 +803,13 @@ fn a_phone_joins_over_usb_from_phase_1_to_15() {
     for p in &plays[bootstrap..] {
         assert!(!p.contains("-usb.ini"), "after enrolment, the mesh: {p}");
     }
+    // Its host key checked against the goatnet's known_hosts.
+    let tail = format!(
+        " operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer",
+        s.mesh
+    );
     assert!(
-        lines.contains(
-            &format!(
-                "ssh operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer",
-                s.mesh
-            )
-            .as_str()
-        ),
+        lines.iter().any(|l| l.starts_with("ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=") && l.ends_with(tail.as_str())),
         "phase 14 reaches the node at its mesh address:\n{log}"
     );
     let gv = std::fs::read_to_string(

@@ -81,7 +81,7 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
     );
     std::fs::remove_file(checkout.join("README.md")).unwrap();
     // The real gates, the real mesh record and the real secrets injector.
-    std::fs::create_dir_all(checkout.join("ops/scripts")).unwrap();
+    std::fs::create_dir_all(checkout.join("ops/scripts/lib")).unwrap();
     // The end-state model, which says which health publishers the site declares.
     copy_tree(
         &r.join("ops/goatbuilder/endstate"),
@@ -104,6 +104,9 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         "ops/scripts/seed-ssh-key.sh",
         // Phase 1: the node answers.
         "ops/scripts/join-node-reach.sh",
+        // The goatnet known_hosts the two scripts above record into and check.
+        "ops/scripts/goatnet-known-hosts.py",
+        "ops/scripts/lib/goat-known-hosts.sh",
         "ops/secrets/posture.py",
         "ops/scripts/require-secret.sh",
         // Every health publisher's play: a play in the checkout is not a
