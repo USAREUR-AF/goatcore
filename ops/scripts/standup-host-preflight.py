@@ -52,10 +52,13 @@ import getpass
 import re
 import shlex
 import subprocess
+import os
 import sys
 from pathlib import Path
 
 OK, BAD, WARN, UNK, PEND = "[✓]", "[✗]", "[!]", "[?]", "[~]"
+# The goatnet's known_hosts, beside its inventories (ops/ansible/ansible.cfg).
+KNOWN_HOSTS = os.environ.get("GOAT_KNOWN_HOSTS") or str(Path(__file__).resolve().parents[1] / "ansible" / "inventory" / "known_hosts")
 
 
 class Host:
@@ -76,8 +79,13 @@ class Host:
         to tell an unknown from a negative."""
         try:
             p = subprocess.run(
-                ["ssh", "-o", "StrictHostKeyChecking=no",
-                 "-o", "UserKnownHostsFile=/dev/null",
+                # The site's first contact: a host's key is recorded in the
+                # goatnet's known_hosts, which every play then checks against
+                # (ansible.cfg), and a different key already there is refused
+                # by ssh itself.
+                ["ssh", "-o", "StrictHostKeyChecking=accept-new",
+                 "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
+                 "-o", "GlobalKnownHostsFile=/dev/null",
                  # Without this, ssh's own "Permanently added ... to the list of
                  # known hosts" lands on stderr and gets read back as if it were
                  # the command's answer.

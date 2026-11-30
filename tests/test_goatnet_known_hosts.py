@@ -1,0 +1,75 @@
+"""goatnet-known-hosts.py records a machine's SSH host keys under its names and
+never replaces a different one (GB-457); forget removes them; check reads them.
+All keys are synthetic."""
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "ops/scripts/goatnet-known-hosts.py"
+ED_A = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA root@a"
+ED_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB root@b"
+EC_A = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureA root@a"
+
+
+def run(*args, stdin=""):
+    return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, timeout=30)
+
+
+class KnownHosts(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.f = Path(self._t.name) / "inventory" / "known_hosts"
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def test_record_writes_every_name_and_is_idempotent(self):
+        r = run("record", str(self.f), "100.127.0.31", "node-x", stdin=ED_A + "\n" + EC_A + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.f.read_text()
+        self.assertIn("100.127.0.31,node-x ssh-ed25519 ", text)
+        self.assertIn("100.127.0.31,node-x ecdsa-sha2-nistp256 ", text)
+        self.assertEqual(stat.S_IMODE(os.stat(self.f).st_mode), 0o644)
+        r = run("record", str(self.f), "100.127.0.31", "node-x", stdin=ED_A + "\n" + EC_A + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.f.read_text(), text, "a second record of the same keys changes nothing")
+        self.assertEqual(run("check", str(self.f), "100.127.0.31", "node-x").returncode, 0)
+
+    def test_a_different_key_at_a_recorded_name_is_refused_and_nothing_changes(self):
+        run("record", str(self.f), "100.127.0.31", "node-x", stdin=ED_A)
+        before = self.f.read_text()
+        # Another machine now answers at the recorded address.
+        r = run("record", str(self.f), "100.127.0.31", "node-y", stdin=ED_B)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("GB-457: 100.127.0.31 (ssh-ed25519) already holds a different host key", r.stderr)
+        self.assertEqual(self.f.read_text(), before)
+        # Forgotten on purpose, then recorded.
+        self.assertEqual(run("forget", str(self.f), "100.127.0.31", "node-x").returncode, 0)
+        self.assertNotIn("100.127.0.31", self.f.read_text())
+        self.assertEqual(run("record", str(self.f), "100.127.0.31", "node-y", stdin=ED_B).returncode, 0)
+
+    def test_check_names_what_is_missing(self):
+        run("record", str(self.f), "100.127.0.31", stdin=ED_A)
+        r = run("check", str(self.f), "100.127.0.31", "100.127.0.32")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no host key recorded for 100.127.0.32", r.stdout)
+
+    def test_usage_and_bad_input_are_refused(self):
+        self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin="not a key\n").returncode, 2)
+        self.assertEqual(run("record", str(self.f), "bad name;x", stdin=ED_A).returncode, 2)
+        self.assertEqual(run("nope", str(self.f), "a").returncode, 2)
+        self.assertFalse(self.f.exists(), "nothing written")
+
+    def test_hashed_and_comment_lines_are_kept_and_never_matched(self):
+        self.f.parent.mkdir(parents=True)
+        self.f.write_text("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n")
+        self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin=ED_A).returncode, 0)
+        self.assertTrue(self.f.read_text().startswith("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

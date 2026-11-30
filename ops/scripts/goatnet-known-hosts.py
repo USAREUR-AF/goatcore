@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""goatnet-known-hosts.py: the SSH host keys of a goatnet's machines, in one
+known_hosts file that every play checks against (ops/ansible/ansible.cfg).
+
+  record <file> <name> [<name> ...]   read the machine's host public keys on stdin
+                                       (one `<type> <base64> [comment]` per line)
+                                       and record them under every name
+  forget <file> <name> [<name> ...]   remove every line that names one of them
+  check  <file> <name> [<name> ...]   exit 0 when each name has a key recorded
+
+record never replaces a key: a name that already holds a different key of the
+same type is refused (exit 3, GB-457), and nothing is written. A machine rebuilt
+on purpose is forgotten first (`forget`), by a person who knows why its key
+changed. Hashed entries (`|1|...`) are kept as they are and never matched.
+
+The file holds public keys only. It is written through a temporary file beside
+it and renamed, mode 0644.
+
+Exit: 0 done; 2 usage; 3 refused.
+"""
+import os
+import sys
+import tempfile
+
+KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+             "ecdsa-sha2-nistp521", "ssh-rsa")
+
+
+def die(code, msg):
+    print(f"goatnet-known-hosts: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_keys(text):
+    keys = {}
+    for raw in text.splitlines():
+        parts = raw.split()
+        if len(parts) < 2 or parts[0] not in KEY_TYPES:
+            continue
+        keys[parts[0]] = parts[1]
+    return keys
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def entry(line):
+    """(names, type, key) of a plain known_hosts line, or None."""
+    parts = line.split()
+    if len(parts) < 3 or line.lstrip().startswith(("#", "|", "@")):
+        return None
+    return parts[0].split(","), parts[1], parts[2]
+
+
+def write(path, lines):
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".known-hosts-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("".join(ln + "\n" for ln in lines))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def valid_name(n):
+    return n and all(c.isalnum() or c in ".-_:[]" for c in n)
+
+
+def main(argv):
+    if len(argv) < 3 or argv[0] not in ("record", "forget", "check"):
+        die(2, "usage: goatnet-known-hosts.py record|forget|check <file> <name> [<name> ...]")
+    verb, path, names = argv[0], argv[1], argv[2:]
+    bad = [n for n in names if not valid_name(n)]
+    if bad:
+        die(2, f"not a host name or address: {', '.join(bad)}")
+    lines = read_lines(path)
+    if verb == "check":
+        held = {n for ln in lines if (e := entry(ln)) for n in e[0]}
+        missing = [n for n in names if n not in held]
+        if missing:
+            print(f"no host key recorded for {', '.join(missing)} in {path}")
+            return 1
+        return 0
+    if verb == "forget":
+        kept = [ln for ln in lines if not ((e := entry(ln)) and set(e[0]) & set(names))]
+        if kept != lines:
+            write(path, kept)
+        print(f"forgot {len(lines) - len(kept)} line(s) for {', '.join(names)}")
+        return 0
+    keys = parse_keys(sys.stdin.read())
+    if not keys:
+        die(2, "no host public key on stdin")
+    held = {}
+    for ln in lines:
+        e = entry(ln)
+        if e:
+            for n in e[0]:
+                held.setdefault(n, {})[e[1]] = e[2]
+    clash = [(n, t) for n in names for t, k in keys.items() if held.get(n, {}).get(t) not in (None, k)]
+    if clash:
+        what = ", ".join(f"{n} ({t})" for n, t in clash)
+        die(3, f"GB-457: {what} already holds a different host key in {path}. The machine at that name is "
+               f"not the one recorded. Nothing was recorded. If the machine was rebuilt on purpose, forget its "
+               f"old keys first: goatnet-known-hosts.py forget {path} {' '.join(names)}")
+    new = [f"{','.join(names)} {t} {k}" for t, k in sorted(keys.items())
+           if any(held.get(n, {}).get(t) is None for n in names)]
+    if new:
+        write(path, lines + new)
+    print(f"recorded {len(new)} key line(s) for {', '.join(names)}" if new else f"already recorded for {', '.join(names)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -34,6 +34,11 @@
 #                                 by name; the key carries exactly those, and a node
 #                                 already enrolled is refused unless its peer holds
 #                                 exactly those (All left out).
+#   mesh_known_hosts_file         the goatnet's known_hosts every play checks
+#                                 against (default inventory/known_hosts); the
+#                                 node's SSH host keys are recorded there under
+#                                 its mesh address and inventory name, and a
+#                                 different key already there is refused (GB-457).
 #   mesh_enroll_groups_from_peer  true: the key carries the groups the minting
 #                                 host's own peer holds, read from that database
 #                                 (All left out), and the play refuses before any
@@ -487,6 +492,31 @@
     - name: mesh-enroll | the mesh IP this host holds
       ansible.builtin.set_fact:
         mesh_enrolled_ip: "{{ ((_me_after.stdout | from_json).netbirdIp).split('/') | first }}"
+
+    # Every play checks a machine's SSH host key against the goatnet's own
+    # known_hosts (ansible.cfg). The node's keys are read over the session
+    # this play already holds, and recorded under its new mesh address and
+    # its inventory name. A different key already recorded under either is
+    # refused (GB-457): the machine at that address is not this one.
+    - name: mesh-enroll | the node's SSH host public keys, read on the node
+      ansible.builtin.shell: cat /etc/ssh/ssh_host_*_key.pub
+      register: _me_hostkeys
+      changed_when: false
+
+    - name: mesh-enroll | record the node's host keys under its mesh address
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../scripts/goatnet-known-hosts.py"
+          - record
+          - "{{ mesh_known_hosts_file | default(playbook_dir ~ '/inventory/known_hosts') }}"
+          - "{{ mesh_enrolled_ip }}"
+          - "{{ inventory_hostname }}"
+        stdin: "{{ _me_hostkeys.stdout }}"
+      delegate_to: localhost
+      become: false
+      register: _me_recorded
+      changed_when: "'recorded' in _me_recorded.stdout and 'already' not in _me_recorded.stdout"
 
 - name: mesh-enroll — report each host's mesh IP to the operator machine
   hosts: "{{ target | mandatory }}"

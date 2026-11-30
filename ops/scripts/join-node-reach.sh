@@ -107,6 +107,18 @@ case "${1:-}" in
     if [ -e "$bound" ]; then
       err="no answer within the ${limit} s bound, JOIN_NODE_REACH_LIMIT${err:+; ssh said: $(printf '%s\n' "$err" | grep -v '^Warning: Permanently added' | head -n 1)}"
     fi
+    # The node's host key is recorded in the goatnet's known_hosts, which every
+    # play checks against (ansible.cfg), under its address and, when given, its
+    # inventory name. A different key already recorded there is refused
+    # (GB-457): the machine at that address is not the one recorded.
+    node="${3:-}"
+    record_key() {
+      local gkh="${GOAT_KNOWN_HOSTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ansible/inventory/known_hosts}"
+      awk '{ print $2, $3 }' "$kh" | python3 "$(dirname "${BASH_SOURCE[0]}")/goatnet-known-hosts.py" record "$gkh" "$host" ${node:+"$node"}
+    }
+    if [ "$rc" -eq 0 ] || [ -s "$kh" ]; then
+      record_key || exit 1
+    fi
     if [ "$rc" -eq 0 ]; then
       echo ">> $target answers over SSH, and logs in"
       exit 0
