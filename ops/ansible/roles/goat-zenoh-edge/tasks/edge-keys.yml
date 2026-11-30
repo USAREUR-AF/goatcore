@@ -12,6 +12,12 @@
 # in goat_zenoh_edge_key_requests ({leaf: PEM}): its subject is exactly CN = the name
 # goat_zenoh_edge_key_cns gives the leaf, and it carries no extension. Phase 8 signs
 # it on the controller (mint-peering-leaves.sh --request).
+# _ze_keys_certs ({leaf: path}) names where the role installs each leaf's
+# certificate (goat_zenoh_edge_outward_cert, goat_zenoh_edge_inward_cert), so the
+# check for an installed certificate reads it where a deployment puts it.
+# Check mode: the tasks that only read run under --check too, but a host with no
+# keys yet has nothing to make a request from, so --check there stops at the key
+# check; run phase 2's edge half for real once to make the keys.
 
 - name: edge keys | the role installs this peering's certificates, so it may hold their keys
   ansible.builtin.assert:
@@ -62,7 +68,7 @@
   ansible.builtin.shell:
     cmd: >-
       k={{ (_ze_keys_dir ~ '/' ~ item ~ '-key.pem') | quote }};
-      c={{ (_ze_keys_dir ~ '/' ~ item ~ '.pem') | quote }};
+      c={{ ((_ze_keys_certs | default({}))[item] | default('', true) or (_ze_keys_dir ~ '/' ~ item ~ '.pem')) | quote }};
       [ -f "$k" ] && [ -f "$c" ] || { echo none; exit 0; };
       a=$(openssl pkey -in "$k" -pubout 2>/dev/null); b=$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null);
       if [ -n "$a" ] && [ "$a" = "$b" ]; then echo installed; else echo none; fi
@@ -78,7 +84,7 @@
       - item.stdout == 'none'
     fail_msg: >-
       peering_prepare_new_edge_keys is set, but a certificate for the edge's current
-      {{ item.item }} key is installed at {{ _ze_keys_dir }}/{{ item.item }}.pem, so the
+      {{ item.item }} key is installed beside it, so the
       peering runs on that key and it is not removed. Remove the setting; replacing the
       keys of a running peering is a rotation, not phase 2.
     quiet: true
