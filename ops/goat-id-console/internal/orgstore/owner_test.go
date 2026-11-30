@@ -155,7 +155,7 @@ func TestOpenLogsWhatItDidAboutVersion2(t *testing.T) {
 // An org console started with no site on an org registry at schema version 2
 // whose orgs table replicates refuses to open: with no owner filter it would
 // edit every site's orgs (review of the keys' owner_site). The test stands in
-// for Spock's catalogue with a table of the same name and the column read.
+// for Spock's catalog with a table of the same name and the column read.
 func TestSingleSiteOpenRefusesAReplicatedOrgRegistry(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.DSN(t)

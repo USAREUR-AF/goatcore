@@ -2,6 +2,7 @@ package onboardstore
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -101,7 +102,7 @@ func TestOpenWithASiteAppliesVersion3OnAVersion2Store(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What version 2 alone leaves behind.
-	if _, err := single.DB().Exec(ownerSiteSQL); err != nil {
+	if _, err := single.DB().ExecContext(context.Background(), ownerSiteSQL); err != nil {
 		t.Fatal(err)
 	}
 	_ = single.Close()
