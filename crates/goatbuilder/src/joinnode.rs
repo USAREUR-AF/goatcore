@@ -725,6 +725,9 @@ impl Converge<'_> {
 /// - FUSION, the gear class of a box that publishes derived data, for the
 ///   goat-processors type only (ADR 1275 2d: the `goat` CLI's node classes
 ///   name it for that function);
+/// - SIMPLE-BOUNDARY, for the simple-boundary type only, and TAP, for the
+///   network-tap type only: node classes that are never delegable (ADR 1275
+///   2a and 2b);
 /// - PEERING-EDGE, for the federation-boundary type only (ADR 1219; ADR 1275
 ///   Decision 4), and placed, never minted: see `PLACED_GROUPS`.
 ///
@@ -733,7 +736,7 @@ impl Converge<'_> {
 /// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
 /// reaching it, or, for a group in UNREACHED_GROUPS, no rule reaches it at
 /// all. Never PLATFORM-ADMIN or another person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("PEERING-EDGE", "federation-boundary")];
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("PEERING-EDGE", "federation-boundary")];
 
 /// The declarable groups nothing on the mesh may reach (ADR 1131 §2:
 /// "Reachable by Nothing"). Their machines are finished at a declared address
@@ -1337,9 +1340,12 @@ pub(crate) fn model_services(repo: &Path, site: &str) -> std::result::Result<ser
 /// The health publishers join-node deploys at a joining site's core node, in
 /// the order it runs them, each with its play. The service names are the
 /// end-state catalog's (ops/goatbuilder/endstate/catalog.yaml).
-const PUBLISHERS: [(&str, &str); 6] = [
+const PUBLISHERS: [(&str, &str); 9] = [
     ("fabric-health", "fabric-health-deploy.yml"),
     ("mesh-health", "mesh-health-deploy.yml"),
+    ("peer-health", "peer-health-deploy.yml"),
+    ("node-net-health", "node-net-health-deploy.yml"),
+    ("ntp-health-pub", "ntp-health-pub-deploy.yml"),
     ("presence-health", "presence-health-deploy.yml"),
     ("time-health", "time-health-deploy.yml"),
     ("consistency-health", "consistency-health-deploy.yml"),
@@ -1911,7 +1917,7 @@ mod tests {
         // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
         // neither.
         let not = declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap();
-        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, PEERING-EDGE for federation-boundary only)"), "{not}");
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap only, PEERING-EDGE for federation-boundary only)"), "{not}");
         assert!(declared_group_problem(t.path(), "zagros", "acme", "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "PLATFORM-ADMIN").is_some());
         assert!(declared_group_problem(t.path(), "zagros", "obs", "PLATFORM-ADMIN").is_some());
@@ -1922,7 +1928,7 @@ mod tests {
         }
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
         let mut judged = 0;
-        for class in ["network-tap", "octo-pod"] {
+        for class in ["octo-pod"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
             judged += 1;
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
@@ -2056,6 +2062,41 @@ mod tests {
         }
         assert!(declared_group_problem(t.path(), "zagros", "federation-boundary", "INFRA").is_some(), "never the substrate tier");
         assert!(PLACED_GROUPS.iter().all(|g| DECLARABLE_GROUPS.iter().any(|(d, _)| d == g)), "a placed group is a declarable one");
+    }
+
+    /// A simple-boundary node joins its account's SIMPLE-BOUNDARY group and a
+    /// network-tap node its TAP group, each alone (ADR 1275 2a and 2b), where
+    /// before both were refused at phase 10 (GB-430). Each class is its own
+    /// type's: no other type, an overlay's included, may declare it. The same
+    /// checks as for any declared group: the taxonomy has the class, and a
+    /// one-way rule lets PLATFORM-ADMIN reach it at least on SSH.
+    #[test]
+    fn a_simple_boundary_and_a_network_tap_node_join_their_own_class() {
+        for (class, suffix) in [("simple-boundary", "SIMPLE-BOUNDARY"), ("network-tap", "TAP")] {
+            let t = joiner_checkout();
+            let acl = t.path().join("ops/ansible");
+            std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("GB-431: --class {class} declares the NetBird groups {suffix}")) && ph[0].cmd.contains(&format!("the taxonomy of zagros has no {suffix} group")), "{class}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{class}: nothing minted");
+            std::fs::write(acl.join("netbird_acl_taxonomy.yml"), format!("netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: {suffix}\n    - suffix: PLATFORM-ADMIN\n")).unwrap();
+            let matrix = |rule: String| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+            // A rule from the class to PLATFORM-ADMIN is not the admin reaching the node.
+            matrix(format!("{{name: out, sources: [{suffix}], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}}"));
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching {suffix}")), "{class}: {}", ph[0].cmd);
+            matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}}"));
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{class}: {}", ph[0].cmd);
+            let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).unwrap_or_else(|| panic!("{class} enrols"));
+            assert!(p10.cmd.contains(&format!("-e '{{\"mesh_enroll_group_names\":[\"ZG-{suffix}\"]}}'")), "{class}: {}", p10.cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "{class}: never the founder peer's groups, never P2P");
+            for other in ["obs", "breakglass", "core", "acme", "simple-boundary", "network-tap"].into_iter().filter(|o| *o != class) {
+                let not = declared_group_problem(t.path(), "zagros", other, suffix).unwrap();
+                assert!(not.contains(&format!("{suffix} is not a group a {other} type may declare")), "{not}");
+            }
+            assert!(declared_group_problem(t.path(), "zagros", class, "INFRA").is_some(), "{class}: never the substrate tier");
+        }
     }
 
     /// A goat-processors node joins its account's FUSION group and no other
@@ -3035,7 +3076,7 @@ mod tests {
                 "traefik": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "portal": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "an admin surface waits"}},
-                "peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "prometheus": {"present": true, "class": "obs", "hosts": ["node-x"]},
                 "goat-docs": {"present": true, "class": "mgmt", "hosts": ["node-y"]},
                 "isitup": {"present": false, "class": "mgmt", "hosts": ["node-x"], "reason": "`isitup_enabled` is false in group_vars"},
@@ -3048,7 +3089,7 @@ mod tests {
             vec![
                 "portal \u{2014} declared, not yet built at this site: an admin surface waits (gate row I1, I4)".to_string(),
                 "isitup \u{2014} `isitup_enabled` is false in group_vars".to_string(),
-                "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
+                "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
                 "prometheus \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
             ]
         );
@@ -3069,7 +3110,7 @@ mod tests {
             t.path(),
             r#"{
                 "zenoh-router": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
-                "peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "prometheus": {"present": true, "class": "obs", "hosts": ["node-x"]}
             }"#,
         );
@@ -3077,14 +3118,14 @@ mod tests {
         assert_eq!(
             core,
             vec![
-                "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
+                "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
                 "prometheus \u{2014} declared at node-x, built by `join-node --class obs`, not by this run".to_string(),
             ]
         );
         let obs = not_run_rows(t.path(), &opts("zagros-b", "obs", "zagros"));
         assert!(!obs.iter().any(|d| d.starts_with("prometheus ")), "{obs:#?}");
         assert!(obs.iter().any(|d| d == "zenoh-router \u{2014} declared at node-x, built by `join-node --class core`, not by this run"), "{obs:#?}");
-        assert!(obs.iter().any(|d| d == "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)"), "{obs:#?}");
+        assert!(obs.iter().any(|d| d == "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)"), "{obs:#?}");
     }
 
     /// The site's bootstrap play builds admit-audit (site-bootstrap.yml,
@@ -3152,11 +3193,11 @@ mod tests {
     #[test]
     fn a_node_the_model_does_not_place_is_read_by_its_class() {
         let t = joiner_checkout();
-        fake_model(t.path(), r#"{"zenoh-router": {"present": true, "class": "mgmt", "hosts": []}, "peer-health": {"present": true, "class": "mgmt"}, "grafana": {"present": true, "class": "obs"}}"#);
+        fake_model(t.path(), r#"{"zenoh-router": {"present": true, "class": "mgmt", "hosts": []}, "netvis": {"present": true, "class": "mgmt"}, "grafana": {"present": true, "class": "obs"}}"#);
         let core = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
-        assert_eq!(core, vec!["peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string()]);
+        assert_eq!(core, vec!["netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string()]);
         let obs = not_run_rows(t.path(), &opts("zagros-b", "obs", "zagros"));
-        assert!(!obs.iter().any(|d| d.starts_with("grafana ") || d.starts_with("peer-health ")), "{obs:#?}");
+        assert!(!obs.iter().any(|d| d.starts_with("grafana ") || d.starts_with("netvis ")), "{obs:#?}");
     }
 
     /// A founder site's node is standup's to build: join-node names no
@@ -3166,7 +3207,7 @@ mod tests {
     fn a_founder_sites_node_names_no_unbuilt_service() {
         let t = joiner_checkout();
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "goatnet_founder: true\nsite_enrollment_dns: netbird.example.net\n").unwrap();
-        fake_model(t.path(), r#"{"peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
+        fake_model(t.path(), r#"{"netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
         assert_eq!(not_run_rows(t.path(), &opts("zagros-b", "core", "zagros")), vec!["nothing: the model names no gap here, and the site turns nothing off".to_string()]);
     }
 
