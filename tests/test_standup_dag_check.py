@@ -100,6 +100,25 @@ class Check(unittest.TestCase):
             by["portal"]["needs"] = ["acl-gate", "si-gate", "inputs-after"]
         self.refused(changed(f), "portal is a phase-12 wave step and needs inputs-after")
 
+    def test_two_writers_of_one_thing_that_could_share_a_wave(self):
+        def f(by, _):
+            by["account-baseline"]["needs"] = ["acl"]
+        self.refused(changed(f), "si-mint and account-baseline both write netbird:site and could run in one wave")
+
+    def test_the_netbird_account_writers_run_one_wave_after_another(self):
+        steps = [s for s in graph() if s.get("phase") == 12 and not s.get("leg") and not s.get("serial")]
+        needs = {s["id"]: s.get("needs") or [] for s in steps}
+        wave = {}
+
+        def w(i):
+            if i not in wave:
+                wave[i] = 1 + max((w(n) for n in needs[i] if n in needs), default=0)
+            return wave[i]
+
+        writers = [s["id"] for s in steps if "netbird:site" in (s.get("writes") or [])]
+        self.assertEqual(writers, ["acl", "founder-enrol", "infra-peers", "si-mint", "account-baseline"])
+        self.assertEqual([w(i) for i in writers], sorted(set(w(i) for i in writers)), {i: w(i) for i in writers})
+
     def test_the_shell_reads_only_phase_12s_wave_steps(self):
         out = subprocess.run(["python3", str(TOOL), "--shell"], capture_output=True, text=True, check=True).stdout
         self.assertIn("DAG_N=16\n", out)

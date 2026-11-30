@@ -9,7 +9,8 @@
                            cycle, every node a phase (1 to 14) and a why, a leg's join
                            after its phase, a serial pin with its reason, writes tokens
                            of the declared kinds, and phase 12's wave steps needing
-                           only phase 12's wave steps
+                           only phase 12's wave steps, and no two wave steps
+                           writing the same thing able to run together
 """
 import sys
 from pathlib import Path
@@ -68,6 +69,24 @@ def check(steps, waves=True):
         for w in s.get("writes") or []:
             if not str(w).startswith(WRITES) or str(w).endswith(":"):
                 errs.append(f"{s['id']} writes {w!r}, not a token of the kinds {', '.join(WRITES)}")
+    # Two wave steps that write the same thing must never run together: one of
+    # them needs the other, directly or through other steps.
+    if waves:
+        ws = wave_steps(steps)
+        needs = {s["id"]: set(s.get("needs") or []) for s in ws}
+
+        def reaches(a, b, seen=None):
+            seen = seen or set()
+            for n in needs.get(a, ()):
+                if n == b or (n not in seen and reaches(n, b, seen | {n})):
+                    return True
+            return False
+
+        for i, a in enumerate(ws):
+            for b in ws[i + 1:]:
+                shared = set(a.get("writes") or []) & set(b.get("writes") or [])
+                if shared and not reaches(a["id"], b["id"]) and not reaches(b["id"], a["id"]):
+                    errs.append(f"{a['id']} and {b['id']} both write {', '.join(sorted(shared))} and could run in one wave: one must need the other")
     wave = {s["id"] for s in wave_steps(steps)} if waves else set()
     for s in (wave_steps(steps) if waves else []):
         for n in s.get("needs") or []:
