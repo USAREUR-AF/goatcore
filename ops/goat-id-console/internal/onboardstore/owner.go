@@ -22,7 +22,9 @@ import (
 //     the release-claim requeue, ArchiveStaleInvites, the lazy invite expiry)
 //     act only on rows this site owns;
 //   - a row with an empty owner_site, written before the site was configured,
-//     counts as the hub's until BackfillOwnerSite names the hub on it.
+//     is the hub's, and stays so: no write ever fills it in, since a rewrite of
+//     every such row at the hub could replace, on heal, a change another site
+//     made to one of them while cut off (last-write-wins is per whole row).
 //
 // ClaimOffboard is not owner-filtered: an offboard may run at any site
 // (docs/design/island-mode-write-inventory.md, C11).
@@ -90,40 +92,4 @@ func (s *Store) actionOwner(ctx context.Context, id string) (string, error) {
 		return "", fmt.Errorf("read action owner: %w", err)
 	}
 	return owner, nil
-}
-
-// BackfillOwnerSite names the hub as the owner of every row that has none: the
-// rows written before a site was configured. It runs only at the hub
-// (ErrNotHub anywhere else, ErrNoSite on a single-site store), because the
-// same update made at two sites while they are cut off would be two writes to
-// one row. It returns the number of rows changed per table and is idempotent.
-func (s *Store) BackfillOwnerSite(ctx context.Context) (map[string]int64, error) {
-	if s.site.SingleSite() {
-		return nil, ErrNoSite
-	}
-	if !s.site.IsHub() {
-		return nil, fmt.Errorf("%w: this site is %s and the hub is %s; run the backfill at the hub", ErrNotHub, s.site.Site, s.site.Hub)
-	}
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("backfill owner_site: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }() //nolint:errcheck // no-op after Commit
-	changed := make(map[string]int64, len(OwnedTables))
-	for _, t := range OwnedTables {
-		// t is one of the compile-time names above, never input.
-		res, err := tx.ExecContext(ctx, `UPDATE `+t+` SET owner_site = $1 WHERE owner_site = ''`, s.site.Hub)
-		if err != nil {
-			return nil, fmt.Errorf("backfill owner_site: %s: %w", t, err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, fmt.Errorf("backfill owner_site: %s: count affected rows: %w", t, err)
-		}
-		changed[t] = n
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("backfill owner_site: commit: %w", err)
-	}
-	return changed, nil
 }

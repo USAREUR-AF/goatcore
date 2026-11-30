@@ -117,9 +117,10 @@ Built of class 2, in the console's onboarding store (`internal/onboardstore/owne
   `not_owner` for a row another site owns. The stale-claim requeue, the release-claim
   requeue and the stale-invite archive act only on rows this site owns. An expired invite
   read at a site that does not own it is returned as expired and not written.
-- A row written before the site was set has an empty `owner_site` and counts as the hub's.
-  `store-migrate backfill-owner-site` names the hub on every such row and refuses to run
-  at any site but the hub.
+- A row written before the site was set has an empty `owner_site` and is the hub's, for
+  good. Nothing fills the column in later: a rewrite of every such row at the hub would be
+  one whole-row write per row, and on heal last-write-wins could let it replace a change
+  another site made to that row while cut off.
 - The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
 
 Not built: `owner_site` on the other class 2 records, the owner check on proposal
@@ -372,7 +373,7 @@ class starts from:
 | Class | Turned on | Also set | Checked on the goatnet | Rollback |
 |---|---|---|---|---|
 | 1 | `1` in `island_write_classes` | none | a write of each class 1 kind at the new site appears at every other site; no exception rows for those tables | remove `1`; rows written stay, as they are new rows no other site claims |
-| 2 | `2` | the site's name in every surface (P5), at the hub first; then `store-migrate backfill-owner-site` at the hub, which names the hub as owner of every older row; then the other sites. Until the backfill, a row with no owner is claimed only at the hub | no row with an empty `owner_site`; a claim or edit at a site that does not own the record is refused; each runner claims only its site's work | remove `2`, then the hub takes over each record the closed site owns (an `ownership_takeovers` row per record, §3.1), so none is left with an owner that may not write |
+| 2 | `2` | the site's name in every surface (P5), at the hub first, then the other sites. A row with no owner is the hub's, so only the hub claims it | a claim or edit at a site that does not own the record is refused; each runner claims only its site's work | remove `2`, then the hub takes over each record the closed site owns (an `ownership_takeovers` row per record, §3.1), so none is left with an owner that may not write |
 | 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it |
 | 4 | `4` | the resolution queue reachable at the hub | a value created at two sites appears once in the queue; alert on an unresolved entry older than 1 h (§4) | remove `4`; the hub resolves what is in the queue |
 | 5 | `5` | the cut-off mode of each regeneration job | a regeneration at a cut-off site updates existing ids only; creates and deletes happen at the hub after heal | remove `5`; regeneration runs at the hub only, as today |

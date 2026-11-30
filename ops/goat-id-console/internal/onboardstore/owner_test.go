@@ -195,60 +195,6 @@ func TestSingleSiteClaimUnchangedAndSchemaStaysAtVersion1(t *testing.T) {
 	}
 }
 
-func TestBackfillOwnerSiteRefusesOffHub(t *testing.T) {
-	ctx := context.Background()
-	dsn := pgtest.DSN(t)
-	single, err := Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = single.Close() })
-	older := approvedProposal(t, single, "older-row")
-	if _, err := single.MintInvite(ctx, &Invite{Sponsor: "op", Env: "zagros", ExpiresAt: time.Now().Add(time.Hour).Unix()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := single.BackfillOwnerSite(ctx); !errors.Is(err, ErrNoSite) {
-		t.Fatalf("single-site backfill: err = %v, want ErrNoSite", err)
-	}
-
-	b := openAt(t, dsn, siteOther)
-	mine := approvedProposal(t, b, "owned-by-b")
-	if _, err := b.BackfillOwnerSite(ctx); !errors.Is(err, ErrNotHub) {
-		t.Fatalf("backfill at site_b: err = %v, want ErrNotHub", err)
-	}
-	if got, _ := b.GetProposal(ctx, older.ID); got == nil || got.OwnerSite != "" {
-		t.Fatalf("a refused backfill changed the older row: %+v", got)
-	}
-
-	a := openAt(t, dsn, siteHub)
-	changed, err := a.BackfillOwnerSite(ctx)
-	if err != nil {
-		t.Fatalf("backfill at the hub: %v", err)
-	}
-	if changed["onboard_proposals"] != 1 || changed["onboard_invites"] != 1 || changed["onboard_actions"] != 0 {
-		t.Fatalf("rows changed = %v, want 1 proposal, 1 invite, 0 actions", changed)
-	}
-	if got, _ := a.GetProposal(ctx, older.ID); got == nil || got.OwnerSite != "site_a" {
-		t.Fatalf("older row after the backfill: %+v, want owner site_a", got)
-	}
-	if got, _ := a.GetProposal(ctx, mine.ID); got == nil || got.OwnerSite != "site_b" {
-		t.Fatalf("the backfill changed a row that had an owner: %+v", got)
-	}
-	again, err := a.BackfillOwnerSite(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for table, n := range again {
-		if n != 0 {
-			t.Fatalf("second backfill changed %d row(s) of %s, want 0", n, table)
-		}
-	}
-	// Named for the hub, the older row is no longer claimable anywhere else.
-	if err := b.ClaimProposal(ctx, older.ID); !errors.Is(err, ErrNotOwnerSite) {
-		t.Fatalf("claim at site_b after the backfill: err = %v, want ErrNotOwnerSite", err)
-	}
-}
-
 func TestClaimActionOwnerFiltered(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.DSN(t)

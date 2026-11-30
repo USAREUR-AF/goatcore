@@ -18,10 +18,6 @@ var (
 	// is in the state the claim requires but another site owns it (owner.go).
 	// Callers map it to HTTP 409.
 	ErrNotOwnerSite = errors.New("another site owns this record")
-	// ErrNoSite is returned by BackfillOwnerSite on a single-site store.
-	ErrNoSite = errors.New("no site is configured (GOAT_SITE and GOAT_HUB_SITE are unset)")
-	// ErrNotHub is returned by BackfillOwnerSite at any site but the hub.
-	ErrNotHub = errors.New("this site is not the goatnet's hub")
 	// ErrProposalNotOffboardRequested is returned by ClaimOffboard when the
 	// proposal exists but no cut is queued (never requested, already claimed,
 	// or already terminal). Callers map it to HTTP 409.
