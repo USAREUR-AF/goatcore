@@ -60,6 +60,10 @@ The plaintext setup-key returned by `create-setup-key` and
 replays show only `setup_key_id`. If you actually need a fresh
 plaintext, run `rotate-setup-key --idempotency-key <fresh-key>`.
 
+`rotate-setup-key` refuses a single-use key that has already enrolled a
+machine: rotating resets the use count, so it would admit one more. Mint a
+new key with `create-setup-key` instead.
+
 ## Operator usage (production)
 
 The mgmt-host compose stack defines a profile-gated `mgmt-host-bootstrap`
