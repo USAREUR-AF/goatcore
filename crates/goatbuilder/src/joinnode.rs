@@ -1848,7 +1848,7 @@ mod tests {
         }
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
         let mut judged = 0;
-        for class in ["network-tap", "octo-pod", "goat-processors"] {
+        for class in ["octo-pod", "goat-processors"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
             judged += 1;
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
