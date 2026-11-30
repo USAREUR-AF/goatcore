@@ -476,9 +476,8 @@ fn phase_2_edge_result(doc: &serde_json::Value, with: &str) -> Result<(), String
         return Err(format!("its requests are for {names:?}; phase 8 signs exactly {want:?}"));
     }
     for (leaf, body) in requests {
-        let text = body.as_str().unwrap_or_default();
-        if text.matches("-----BEGIN ").count() != 1 || !text.contains("-----BEGIN CERTIFICATE REQUEST-----") || !text.contains("-----END CERTIFICATE REQUEST-----") {
-            return Err(format!("its request for {leaf} is not one CERTIFICATE REQUEST block"));
+        if !one_request_block(body.as_str().unwrap_or_default()) {
+            return Err(format!("its request for {leaf} is not exactly one CERTIFICATE REQUEST block"));
         }
     }
     Ok(())
@@ -511,6 +510,23 @@ pub fn phase_8_requests(work: &Path, state: &super::state::State, record: &Path)
     }
     flags.push_str(&key_record_flag(record));
     Ok(flags)
+}
+
+/// Exactly one PEM CERTIFICATE REQUEST block and nothing else: base64 lines
+/// between the two armour lines, a final newline allowed.
+fn one_request_block(text: &str) -> bool {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let mut lines = body.split('\n');
+    if lines.next() != Some("-----BEGIN CERTIFICATE REQUEST-----") {
+        return false;
+    }
+    let rest: Vec<&str> = lines.collect();
+    match rest.split_last() {
+        Some((&"-----END CERTIFICATE REQUEST-----", inner)) if !inner.is_empty() => inner
+            .iter()
+            .all(|l| !l.is_empty() && l.len() <= 76 && l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))),
+        _ => false,
+    }
 }
 
 /// `s` as one shell word.
@@ -632,12 +648,18 @@ fn marker_unreadable(marker: &Path, why: &str) -> Check {
 
 /// Write the marker for `record`: a temporary file beside it, then a rename.
 /// The error says what failed; the caller refuses with it (GB-340).
+pub fn record_digest(record: &Path) -> Result<(u64, String), String> {
+    let bytes = std::fs::read(record).map_err(|e| format!("the record {} cannot be read ({e})", record.display()))?;
+    Ok((bytes.len() as u64, hex_sha256(&bytes)))
+}
+
+/// Write the marker for `record`, with the record's length and sha256 now.
 pub fn mark_record(marker: &Path, peering: &str, record: &Path) -> Result<(), String> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made ({e})", dir.display()))?;
-    let bytes = std::fs::read(record).map_err(|e| format!("the record {} cannot be read ({e})", record.display()))?;
+    let (len, sum) = record_digest(record)?;
     let doc = serde_json::json!({"schema": MARKER_SCHEMA, "peering": peering, "record": record.display().to_string(),
-        "len": bytes.len(), "sha256": hex_sha256(&bytes), "at": super::state::now()});
+        "len": len, "sha256": sum, "at": super::state::now()});
     let tmp = dir.join(format!(".{}.{}.tmp", marker.file_name().and_then(|n| n.to_str()).unwrap_or("marker"), std::process::id()));
     std::fs::write(&tmp, format!("{doc:#}\n")).map_err(|e| format!("{} cannot be written ({e})", tmp.display()))?;
     std::fs::rename(&tmp, marker).map_err(|e| format!("{} cannot be renamed to {} ({e})", tmp.display(), marker.display()))
@@ -649,8 +671,17 @@ pub fn mark_record(marker: &Path, peering: &str, record: &Path) -> Result<(), St
 /// run would use. The record must begin with exactly the bytes the marker hashed
 /// (the helper only appends), wherever it now lives, so a record emptied, edited or
 /// swapped for another is never taken for the one that lists the keys signed before.
-pub fn key_record_expected(journaled: &str, marked: Option<&Marked>, record: &Path) -> Result<(), Check> {
-    let expected: Vec<&str> = [Some(journaled).filter(|j| !j.is_empty()), marked.map(|m| m.record.as_str())].into_iter().flatten().collect();
+pub fn key_record_expected(journaled: Option<&Marked>, marked: Option<&Marked>, record: &Path) -> Result<(), Check> {
+    // A record that is a link could be pointed anywhere between runs: refused, first signing included.
+    if std::fs::symlink_metadata(record).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(Check {
+            name: "handoff".into(),
+            ok: false,
+            detail: format!("{KEY_RECORD}: the edge key record {} is a symbolic link; phase 8 keeps the record as a plain file, so phase 8 did not run", record.display()),
+            fix: Some(format!("replace {} with the file it points to, then run phase 8 again", record.display())),
+        });
+    }
+    let expected: Vec<&str> = [journaled, marked].into_iter().flatten().map(|m| m.record.as_str()).collect();
     if expected.is_empty() {
         return Ok(());
     }
@@ -672,7 +703,7 @@ pub fn key_record_expected(journaled: &str, marked: Option<&Marked>, record: &Pa
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(refuse(format!("its key record {} is empty", record.display()), put_back));
     }
-    if let Some(m) = marked {
+    for m in [journaled, marked].into_iter().flatten() {
         match (m.len, m.sha256.as_deref()) {
             (Some(len), Some(sum)) => {
                 let len = usize::try_from(len).unwrap_or(usize::MAX);
@@ -680,7 +711,7 @@ pub fn key_record_expected(journaled: &str, marked: Option<&Marked>, record: &Pa
                     return Err(refuse(format!("its key record {} is not the one phase 8 last wrote (it was emptied, edited or replaced since)", record.display()), put_back));
                 }
             }
-            _ => return Err(refuse(format!("its marker names {} without the length and digest phase 8 writes", m.record), put_back)),
+            _ => return Err(refuse(format!("the journal or the marker names {} without the length and digest phase 8 writes", m.record), put_back)),
         }
     }
     Ok(())

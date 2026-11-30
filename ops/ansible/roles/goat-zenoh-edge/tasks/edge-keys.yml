@@ -58,6 +58,35 @@
 # signing as the edge's own. _ze_keys_new (peering_prepare_new_edge_keys) removes
 # both keys and their markers first, so the edge makes new ones: the way out when
 # phase 8 refuses a key as reused, or a key here is not the edge's.
+- name: edge keys | whether a certificate for each current key is installed
+  ansible.builtin.shell:
+    cmd: >-
+      k={{ (_ze_keys_dir ~ '/' ~ item ~ '-key.pem') | quote }};
+      c={{ (_ze_keys_dir ~ '/' ~ item ~ '.pem') | quote }};
+      [ -f "$k" ] && [ -f "$c" ] || { echo none; exit 0; };
+      a=$(openssl pkey -in "$k" -pubout 2>/dev/null); b=$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null);
+      if [ -n "$a" ] && [ "$a" = "$b" ]; then echo installed; else echo none; fi
+  loop: [peering-outward, peering-inward]
+  register: _ze_edge_key_installed
+  changed_when: false
+  check_mode: false
+  when: _ze_keys_new | default(false) | bool
+
+- name: edge keys | new keys only while no certificate for the current ones is installed
+  ansible.builtin.assert:
+    that:
+      - item.stdout == 'none'
+    fail_msg: >-
+      peering_prepare_new_edge_keys is set, but a certificate for the edge's current
+      {{ item.item }} key is installed at {{ _ze_keys_dir }}/{{ item.item }}.pem, so the
+      peering runs on that key and it is not removed. Remove the setting; replacing the
+      keys of a running peering is a rotation, not phase 2.
+    quiet: true
+  loop: "{{ _ze_edge_key_installed.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: _ze_keys_new | default(false) | bool
+
 - name: edge keys | on request, remove the keys and their markers so new ones are made
   ansible.builtin.file:
     path: "{{ _ze_keys_dir }}/{{ item }}"
@@ -82,6 +111,7 @@
   loop: [peering-outward, peering-inward]
   register: _ze_edge_key_seen
   changed_when: false
+  check_mode: false
 
 - name: edge keys | refuse a key phase 2 did not make
   ansible.builtin.assert:
@@ -167,6 +197,7 @@
   loop: [peering-outward, peering-inward]
   register: _ze_edge_key_requests
   changed_when: false
+  check_mode: false
 
 - name: edge keys | the requests, for phase 2's result
   ansible.builtin.set_fact:

@@ -1052,7 +1052,17 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 let marker = handoff::key_record_marker(&default);
                 let record = handoff::marked_record(&marker).and_then(|marked| {
                     let record = handoff::key_record(peering.edge_key_record.as_deref(), default.clone(), Path::new(&work))?;
-                    handoff::key_record_expected(&r.state.edge_key_record, marked.as_ref(), &record).map(|()| record)
+                    handoff::key_record_expected(
+                        (!r.state.edge_key_record.is_empty())
+                            .then(|| handoff::Marked {
+                                record: r.state.edge_key_record.clone(),
+                                len: r.state.edge_key_record_len,
+                                sha256: (!r.state.edge_key_record_sha256.is_empty()).then(|| r.state.edge_key_record_sha256.clone()),
+                            })
+                            .as_ref(),
+                        marked.as_ref(),
+                        &record,
+                    ).map(|()| record)
                 });
                 match record.and_then(|record| handoff::phase_8_requests(Path::new(&work), &r.state, &record).map(|flags| (flags, record))) {
                     Ok((flags, record)) => {
@@ -1434,7 +1444,14 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 // The journal and the marker beside our CA's state both say a
                 // record now exists; the marker outlives <work>.
                 r.state.edge_key_record = record.display().to_string();
-                if let Err(e) = handoff::mark_record(marker, o.with, record) {
+                // The journal holds the record to its length and digest too, so the
+                // check stands with the marker gone.
+                let marked = handoff::record_digest(record).and_then(|(len, sum)| {
+                    r.state.edge_key_record_len = Some(len);
+                    r.state.edge_key_record_sha256 = sum;
+                    handoff::mark_record(marker, o.with, record)
+                });
+                if let Err(e) = marked {
                     let d = format!("{}: phase 8 signed the edge's keys into {}, but the marker that says so beside our CA's state was not written: {e}", handoff::KEY_RECORD, record.display());
                     checks.push(Check { name: "handoff".into(), ok: false, detail: d.clone(), fix: Some(format!("make {} writable, then run phase 8 again; the journal names the record, so it is used again", marker.parent().map(|p| p.display().to_string()).unwrap_or_default())) });
                     r.end(ph, state::Outcome::Failed, &d);

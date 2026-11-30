@@ -436,17 +436,21 @@ one is not designed.
   and that finds none at the place it would use, an empty one, or one that does not begin with
   exactly the bytes the marker hashed (the helper only appends), is refused before it signs
   anything (GB-340), because a record emptied, edited or swapped would forget keys signed
-  before. A record moved intact to a new `edge_key_record:` passes the same check. A
-  declared `edge_key_record:` with a `..` step is refused. A
+  before. The journal holds the same length and sha256, so the check stands with the marker
+  gone. A record moved intact to a new `edge_key_record:` passes the same check. A record
+  that is a symbolic link, and a declared `edge_key_record:` with a `..` step, are refused. A
   fresh or wiped `<work>` is refused the same way, by the marker. A marker that cannot be read
   is refused too. The refusal names both places when the setting moved and the file did not.
   The edge's own keys carry a marker too: phase 2 writes `.edge-made-<leaf>` beside each key it
   makes, holding the sha256 of the key's public half, and refuses to send for signing a key
   there that no marker names (a one-driver peering's phase 12 installs the controller's key at
   the same path). `peering_prepare_new_edge_keys: true` in the edge group's group_vars, for one
-  run of phase 2's edge half, removes both keys and their markers so the edge makes new ones:
+  run of phase 2's edge half, removes both keys and their markers so the edge makes new ones,
+  and is refused while a certificate for a current key is installed beside it (the peering runs
+  on that key; replacing it is a rotation):
   the way out of a reused-key refusal (GB-313) or a key that is not the edge's. Phase 2's result
-  holds exactly its six fields; a result with any other is refused at import.
+  holds exactly its six fields, and each request is exactly one PEM block; anything else is
+  refused at import.
   The one phase 8 that may start a record is a peering's first signing, with neither a journal
   entry nor a marker. A marker that cannot be written after phase 8 signed fails the phase,
   and the next run, whose journal names the record, writes it. The record and the marker live
