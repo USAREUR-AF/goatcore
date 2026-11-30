@@ -2227,3 +2227,44 @@ fn an_ipsec_phase_11_is_refused_as_not_built() {
     assert!(all.contains("GB-267") && all.contains("ipsec-fips"), "{all}");
     assert!(!w.log().contains("play "), "{}", w.log());
 }
+
+/// Phase 11's import, when the run waiting at 11 was a deploy of an approved
+/// plan, records the plan's baseline as deploy does after a phase it ran
+/// passes (`<work>/plan/deployed.json`, bound to the plan's hash), so a later
+/// run of that plan compares its inputs with what phase 11 left, not with
+/// what phase 10 left or with the plan itself.
+#[test]
+fn an_imported_phase_11_records_the_deploy_baseline() {
+    let w = world();
+    plays_writing_phase_11(&w, &phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]));
+    rendered_for_the_edge(&w);
+    let plan = planned_with_two_drivers(&w);
+    let (out, v) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &admission_digest(&w, &plan)]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(v["handoff"]["phase"], 11, "{}", says(&out));
+    let baseline = w.work.join("plan/deployed.json");
+    // What phase 10 left; removed, so the import is what writes it again.
+    assert!(baseline.is_file(), "deploy's phase 10 recorded no baseline");
+    std::fs::remove_file(&baseline).unwrap();
+    let body = std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap();
+    let f = w.root.path().join("result-11.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    assert!(out.status.success(), "{}", says(&out));
+    let b: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&baseline).expect("the import recorded no baseline")).unwrap();
+    assert_eq!(b["plan_hash"], plan.as_str(), "{b}");
+    assert!(b["sections"].is_object(), "{b}");
+}
+
+/// A plain run waiting at 11 executed no plan: its import writes no baseline.
+#[test]
+fn an_imported_phase_11_of_a_plain_run_writes_no_baseline() {
+    let w = world();
+    at_phase_11(&w);
+    let body = std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap();
+    let f = w.root.path().join("result-11.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(!w.work.join("plan/deployed.json").exists());
+}
