@@ -467,7 +467,8 @@ fn stamp_phase_11(e: &EdgeRun) -> anyhow::Result<()> {
     obj.insert("commit".into(), serde_json::Value::String(e.commit.clone()));
     obj.insert("carried".into(), serde_json::Value::String(e.carried.clone()));
     let tmp = e.result.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&doc)?).map_err(|err| unwritten(format!("cannot be rewritten ({err})")))?;
+    let out = serde_json::to_vec_pretty(&doc).map_err(|err| unwritten(format!("cannot be written as JSON ({err})")))?;
+    std::fs::write(&tmp, out).map_err(|err| unwritten(format!("cannot be rewritten ({err})")))?;
     std::fs::rename(&tmp, &e.result).map_err(|err| unwritten(format!("cannot be rewritten ({err})")))?;
     Ok(())
 }
