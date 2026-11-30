@@ -1885,6 +1885,17 @@ mod tests {
     }
 
     #[test]
+    fn the_rendered_link_is_read_from_the_renderers_names_and_a_conflict_is_refused() {
+        let t = |s: &str| ("f.yml".to_string(), s.to_string());
+        let ok = [t("goat_peering_local_link_ip: \"169.254.10.0\"\ngoat_peering_remote_link_ip: \"169.254.10.1\"\n"), t("other: 1\n")];
+        assert_eq!(rendered_link(&ok), Ok(("169.254.10.0".to_string(), "169.254.10.1".to_string())));
+        assert!(rendered_link(&[t("peering_wg_local_link_ip: 169.254.10.0\npeering_wg_remote_link_ip: 169.254.10.1\n")]).is_err(), "the role's names are not the rendered ones");
+        let conflict = [t("goat_peering_local_link_ip: \"169.254.10.0\"\ngoat_peering_remote_link_ip: \"169.254.10.1\"\n"), t("goat_peering_remote_link_ip: \"169.254.99.1\"\n")];
+        assert!(rendered_link(&conflict).unwrap_err().contains("169.254.99.1"));
+        assert!(rendered_link(&[t("goat_peering_local_link_ip: 5\ngoat_peering_remote_link_ip: \"169.254.10.1\"\n")]).is_err(), "a value that is not an address");
+    }
+
+    #[test]
     fn two_drivers_only_when_declared_two() {
         assert!(two(Some("two")));
         assert!(!two(Some("one")));

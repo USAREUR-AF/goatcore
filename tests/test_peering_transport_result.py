@@ -127,6 +127,7 @@ class TransportResult(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("exactly one host", r.stdout + r.stderr)
         self.assertFalse(result.exists())
+        self.assertNotIn("stand-in goat-peering-wg ran", r.stdout, "the role changed hosts before the refusal")
 
 
 if __name__ == "__main__":
