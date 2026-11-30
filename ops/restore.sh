@@ -26,6 +26,9 @@ set -euo pipefail
 #   bash ops/restore.sh goat-backup-20260324  # restores specific backup
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Every ssh here checks the machine's host key against the goatnet's known_hosts.
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$SCRIPT_DIR/scripts/lib/goat-known-hosts.sh"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 RESTORE_DIR="$SCRIPT_DIR/restore-tmp"
 
@@ -45,19 +48,20 @@ BACKUP_KIND="${GOAT_DEPLOYMENT:-goat}-backup"
 
 # SSH setup — key auth preferred, sshpass fallback
 SSH_TARGET="$NETHOST_USER@$NETHOST_HOST"
-SCP_PREFIX="scp -o StrictHostKeyChecking=no"
+SCP_PREFIX="scp $GOAT_HOSTKEY_STR"
 SUDO_PREFIX="sudo"
-if ! ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o PasswordAuthentication=no "$SSH_TARGET" "echo ok" >/dev/null 2>&1; then
+if ! ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=5 -o PasswordAuthentication=no "$SSH_TARGET" "echo ok" >/dev/null 2>&1; then
   : "${NETHOST_PASS:?SSH key auth failed and NETHOST_PASS not set}"
-  SCP_PREFIX="sshpass -p '$NETHOST_PASS' scp -o StrictHostKeyChecking=no"
+  SCP_PREFIX="sshpass -p '$NETHOST_PASS' scp $GOAT_HOSTKEY_STR"
   SUDO_PREFIX="echo $NETHOST_PASS | sudo -S"
 fi
 
 run_remote() {
   if [ -n "${NETHOST_PASS:-}" ]; then
-    eval "sshpass -p '$NETHOST_PASS' ssh -o StrictHostKeyChecking=no $SSH_TARGET '$1'"
+    eval "sshpass -p '$NETHOST_PASS' ssh $GOAT_HOSTKEY_STR $SSH_TARGET '$1'"
   else
-    ssh -o StrictHostKeyChecking=no "$SSH_TARGET" "$1"
+    # shellcheck disable=SC2029  # $1 is the command for the host
+    ssh "${GOAT_HOSTKEY_OPTS[@]}" "$SSH_TARGET" "$1"
   fi
 }
 

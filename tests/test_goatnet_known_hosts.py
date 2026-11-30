@@ -134,6 +134,25 @@ class KnownHosts(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.ssh_base(12203)
 
+    def test_the_string_form_splits_back_into_the_same_options(self):
+        lib = SCRIPT.parent / "lib/goat-known-hosts.sh"
+        spaced = Path(self._t.name) / "a dir" / "known_hosts"
+        out = subprocess.run(["bash", "-c", '. "$1"; eval "set -- $GOAT_HOSTKEY_STR"; printf "%s\\n" "$@"; echo --; printf "%s\\n" "${GOAT_HOSTKEY_OPTS[@]}"', "_", str(lib)],
+                             env={**os.environ, "GOAT_KNOWN_HOSTS": str(spaced)}, capture_output=True, text=True, timeout=30).stdout
+        evald, arr = out.split("--\n")
+        self.assertEqual(evald, arr)
+        self.assertIn(f"UserKnownHostsFile={spaced}\n", arr)
+
+    def test_backup_restore_and_the_relay_check_the_host_key(self):
+        ops = SCRIPT.parents[1]
+        for f in ("backup.sh", "restore.sh", "relay/deploy-relay.sh"):
+            text = (ops / f).read_text()
+            self.assertNotIn("StrictHostKeyChecking=no", text, f)
+            self.assertIn("scripts/lib/goat-known-hosts.sh", text, f)
+            for line in text.splitlines():
+                if ("ssh " in line or "scp " in line) and "-o ConnectTimeout" in line and not line.lstrip().startswith("#"):
+                    self.assertIn("GOAT_HOSTKEY_", line, f"{f}: {line}")
+
 
 if __name__ == "__main__":
     unittest.main()

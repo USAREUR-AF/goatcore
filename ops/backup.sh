@@ -21,6 +21,9 @@ set -euo pipefail
 # Usage: bash ops/backup.sh
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Every ssh here checks the machine's host key against the goatnet's known_hosts.
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$SCRIPT_DIR/scripts/lib/goat-known-hosts.sh"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 SNAPSHOT_DIR="$SCRIPT_DIR/snapshots"
 
@@ -39,12 +42,12 @@ fi
 : "${NETBIRD_DOMAIN:?Set NETBIRD_DOMAIN}"
 
 # SSH command — use key auth if available, fall back to sshpass
-SSH_CMD="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 $NETHOST_USER@$NETHOST_HOST"
-SCP_CMD="scp -o StrictHostKeyChecking=no"
-if ! ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o PasswordAuthentication=no "$NETHOST_USER@$NETHOST_HOST" "echo ok" >/dev/null 2>&1; then
+SSH_CMD="ssh $GOAT_HOSTKEY_STR -o ConnectTimeout=10 $NETHOST_USER@$NETHOST_HOST"
+SCP_CMD="scp $GOAT_HOSTKEY_STR"
+if ! ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=5 -o PasswordAuthentication=no "$NETHOST_USER@$NETHOST_HOST" "echo ok" >/dev/null 2>&1; then
   : "${NETHOST_PASS:?SSH key auth failed and NETHOST_PASS not set}"
-  SSH_CMD="sshpass -p '$NETHOST_PASS' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 $NETHOST_USER@$NETHOST_HOST"
-  SCP_CMD="sshpass -p '$NETHOST_PASS' scp -o StrictHostKeyChecking=no"
+  SSH_CMD="sshpass -p '$NETHOST_PASS' ssh $GOAT_HOSTKEY_STR -o ConnectTimeout=10 $NETHOST_USER@$NETHOST_HOST"
+  SCP_CMD="sshpass -p '$NETHOST_PASS' scp $GOAT_HOSTKEY_STR"
 fi
 
 run_remote() {

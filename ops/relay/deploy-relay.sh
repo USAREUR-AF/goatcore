@@ -57,6 +57,9 @@ RELAYS=(
 )
 
 target="${1:-all}"
+# Every ssh here checks the machine's host key against the goatnet's known_hosts.
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(cd "$(dirname "$0")" && pwd)/../scripts/lib/goat-known-hosts.sh"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 err() { echo "[$(date +%H:%M:%S)] ERROR: $*" >&2; }
@@ -143,9 +146,9 @@ get_relay_auth_secret() {
   # Build SSH command
   local ssh_cmd
   if [ -n "${NETHOST_PASS:-}" ]; then
-    ssh_cmd="sshpass -p '$NETHOST_PASS' ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 $NETHOST_SSH"
+    ssh_cmd="sshpass -p '$NETHOST_PASS' ssh $GOAT_HOSTKEY_STR -o ConnectTimeout=10 $NETHOST_SSH"
   else
-    ssh_cmd="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 $NETHOST_SSH"
+    ssh_cmd="ssh $GOAT_HOSTKEY_STR -o ConnectTimeout=10 $NETHOST_SSH"
   fi
 
   # Read authSecret from Netbird config.yaml on NETHOST
