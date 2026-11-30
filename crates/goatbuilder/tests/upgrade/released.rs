@@ -146,3 +146,125 @@ pub fn published_signature(version: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let bundle = out.pop().unwrap();
     Some((out.pop().unwrap(), bundle))
 }
+
+/// The build under test, and its version as `--version` reports it.
+///
+/// Without `GOATBUILDER_CANDIDATE`, cargo's build of this tree. With it set to
+/// a directory holding a release's published files for this platform
+/// (`goatbuilder-<os>-<arch>`, `SHA256SUMS` and `SHA256SUMS.cosign-bundle`, as
+/// `ops/goatbuilder/upgrade-candidate.sh` downloads them), that release's
+/// binary: gate rows E1 to E3 name the 1.0 build, not a build of `main`. The
+/// binary must be the one its `SHA256SUMS` lists; a candidate that is set and
+/// unusable is a failure, never a quiet return to cargo's build.
+#[allow(dead_code)] // each test file includes this module and uses part of it
+pub struct UnderTest {
+    pub bin: PathBuf,
+    pub version: String,
+    /// The candidate's published `SHA256SUMS` and bundle; `None` for cargo's build.
+    pub published: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+#[allow(dead_code)] // each test file includes this module and uses part of it
+pub fn under_test() -> &'static UnderTest {
+    static U: std::sync::OnceLock<UnderTest> = std::sync::OnceLock::new();
+    U.get_or_init(|| {
+        let u = match std::env::var_os("GOATBUILDER_CANDIDATE") {
+            Some(dir) => candidate(std::path::Path::new(&dir), &asset())
+                .unwrap_or_else(|e| panic!("GOATBUILDER_CANDIDATE: {e}")),
+            None => {
+                let bin = PathBuf::from(env!("CARGO_BIN_EXE_goatbuilder"));
+                let version = version_of(&bin).expect("cargo's build reports its version");
+                UnderTest {
+                    bin,
+                    version,
+                    published: None,
+                }
+            }
+        };
+        eprintln!(
+            "build under test: {} ({}), {}",
+            u.bin.display(),
+            u.version,
+            if u.published.is_some() {
+                "a published candidate"
+            } else {
+                "cargo's build of this tree"
+            }
+        );
+        u
+    })
+}
+
+/// `goatbuilder --version`'s last word.
+fn version_of(bin: &std::path::Path) -> Result<String, String> {
+    let o = std::process::Command::new(bin)
+        .arg("--version")
+        .env("GOAT_NO_FUN", "1")
+        .output()
+        .map_err(|e| format!("{} does not run: {e}", bin.display()))?;
+    if !o.status.success() {
+        return Err(format!("{} --version exits {:?}", bin.display(), o.status.code()));
+    }
+    String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .last()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} --version printed nothing", bin.display()))
+}
+
+/// The candidate in `dir`, checked: its binary for `asset` is the one its
+/// `SHA256SUMS` lists, and its bundle is present.
+#[allow(dead_code)] // each test file includes this module and uses part of it
+pub fn candidate(dir: &std::path::Path, asset: &str) -> Result<UnderTest, String> {
+    let read = |f: &str| {
+        std::fs::read(dir.join(f)).map_err(|e| format!("{}: {e}", dir.join(f).display()))
+    };
+    let bin = dir.join(asset);
+    let bytes = read(asset)?;
+    let sums = read("SHA256SUMS")?;
+    let bundle = read("SHA256SUMS.cosign-bundle")?;
+    let got: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect();
+    let listed = String::from_utf8_lossy(&sums).lines().find_map(|l| {
+        let (sum, name) = l.split_once("  ")?;
+        (name == asset).then(|| sum.to_string())
+    });
+    match listed {
+        Some(want) if want == got => {}
+        Some(want) => {
+            return Err(format!(
+                "{} has SHA-256 {got}; its SHA256SUMS lists {want}",
+                bin.display()
+            ))
+        }
+        None => return Err(format!("{}/SHA256SUMS lists no {asset}", dir.display())),
+    }
+    let version = version_of(&bin)?;
+    Ok(UnderTest {
+        bin,
+        version,
+        published: Some((sums, bundle)),
+    })
+}
+
+/// The pinned 0.x releases from `from` that are older than the build under
+/// test, oldest first: an upgrade goes forward. With cargo's build, which
+/// reports the newest release until it is bumped, that is every one of them.
+#[allow(dead_code)] // each test file includes this module and uses part of it
+pub fn pinned_0x_before_under_test(from: (u32, u32, u32)) -> Vec<String> {
+    let u = under_test();
+    pinned_0x_before(from, u.published.as_ref().map(|_| u.version.as_str()))
+}
+
+/// The pinned 0.x releases from `from` older than `candidate` by semver
+/// precedence (`1.0.0-rc.1` is newer than every 0.x), oldest first; every one
+/// of them when there is no candidate.
+#[allow(dead_code)] // each test file includes this module and uses part of it
+pub fn pinned_0x_before(from: (u32, u32, u32), candidate: Option<&str>) -> Vec<String> {
+    pinned_0x(from)
+        .into_iter()
+        .filter(|v| candidate.is_none_or(|c| goat_selfupdate::is_outdated(&v[1..], c)))
+        .collect()
+}
