@@ -29,6 +29,17 @@ SKIPPED = "SKIPPED"          # dependency unmet
 NA = "N/A"                   # not applicable to this env
 
 
+
+def _hostkey_opts() -> str:
+    """The goatnet's host-key options as one shell word list
+    (ops/scripts/lib/goat_known_hosts.py)."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("goat_known_hosts", Path(__file__).resolve().parents[1] / "scripts" / "lib" / "goat_known_hosts.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.ssh_opts_str()
+
 @dataclass
 class Verdict:
     status: str
@@ -466,13 +477,12 @@ def cmd_assert(params) -> Verdict:
         # inspection (`docker ps`, reads under /etc or /opt) must run under sudo -n.
         # Without it these rows FAILed on "permission denied ... docker.sock".
         remote = cmd if cmd.lstrip().startswith("sudo ") else f"sudo -n {cmd}"
-        # StrictHostKeyChecking=accept-new: a probe is read-only validation, and a
-        # host it has never reached before (a freshly-enrolled joiner's mesh IP —
-        # delta-core-b) would otherwise be rejected "Host key verification failed" and
-        # graded FAIL for a host that is perfectly healthy. accept-new trusts on
-        # first contact and pins thereafter, which is the right posture for a gate.
+        # The host's key is checked against the goatnet's known_hosts, as every
+        # play checks it (ops/ansible/ansible.cfg): a freshly enrolled machine's
+        # mesh address is recorded at its enrolment (mesh-enroll-host.yml), so a
+        # host this probe has not met before is still one the goatnet knows.
         full = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}"
-                f"-o StrictHostKeyChecking=accept-new {host} {shlex.quote(remote)}")
+                f"{_hostkey_opts()} {host} {shlex.quote(remote)}")
     try:
         out = subprocess.run(full, shell=True, capture_output=True, text=True,
                              timeout=_timeout(params, 20))
@@ -542,7 +552,7 @@ def _host_run(host, cmd, timeout=30):
     else:
         remote = f"sudo -n sh -c {shlex.quote(cmd)}"
         full = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}"
-                f"-o StrictHostKeyChecking=accept-new {host} {shlex.quote(remote)}")
+                f"{_hostkey_opts()} {host} {shlex.quote(remote)}")
     try:
         proc = subprocess.run(full, shell=True, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -955,7 +965,7 @@ def _sub_via_goat(params, key, secs, publish_nonce=None):
 
     def wrap(c):
         if remote:
-            return (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}-o StrictHostKeyChecking=accept-new "
+            return (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}{_hostkey_opts()} "
                     f"{via} {shlex.quote('cd /tmp && ' + c)}")
         return c
     env = dict(os.environ, NO_COLOR="1", GOAT_NO_FUN="1", RUST_LOG="error")
@@ -1370,7 +1380,7 @@ def _goat_version(binary, via, remote):
     if key not in _VERSIONS:
         cmd = f"{binary} --version"
         if remote:
-            cmd = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}-o StrictHostKeyChecking=accept-new "
+            cmd = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}{_hostkey_opts()} "
                    f"{via} {shlex.quote(cmd)}")
         try:
             out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)
@@ -1395,7 +1405,7 @@ def goat_cli(params) -> Verdict:
     via = params.get("via")
     remote = bool(via) and via not in ("localhost", "127.0.0.1")
     if remote:
-        cmd = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}-o StrictHostKeyChecking=accept-new "
+        cmd = (f"ssh -o BatchMode=yes -o ConnectTimeout=6 {_ssh_jump()}{_hostkey_opts()} "
                f"{via} {shlex.quote('cd /tmp && ' + cmd)}")
     elif not shutil.which(binary):
         return Verdict(UNKNOWN, f"`{binary}` is not on PATH here", "goat-cli")
