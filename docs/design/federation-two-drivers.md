@@ -367,14 +367,20 @@ import is the controller's whole part of it.
   peer, that peer's key the one the partner's package here offers (`transport_offer.public_key`),
   and its allowed addresses each a `/32`. Anything else is GB-277, and nothing is placed or
   recorded. The import places the file, journals its sha256, and records phase 11 passed, bound
-  to it; `then` is `--from 12`.
+  to it; `then` is `--from 12`. When the run waiting at phase 11 was a `federate deploy`, the
+  import also records that plan's baseline (`<work>/plan/deployed.json`, bound to the plan's
+  hash), as deploy records it after a phase it runs passes (`deploy::record_baseline_of`), so the
+  plan's next phase is compared with what phase 11 left; a plan changed since its approval gets
+  no baseline, and a deploy of it refuses (GB-187).
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_11_carry`, `phase_11_half`,
 `import`; tests `phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads`,
 `the_edge_driver_runs_phase_11_and_the_controller_imports_it`,
 `a_phase_11_edge_result_that_does_not_hold_is_not_imported`,
 `the_edge_driver_refuses_a_phase_11_carried_file_that_changed`,
-`phase_11_with_nothing_rendered_hands_off_nothing` and `an_ipsec_phase_11_is_refused_as_not_built`
+`phase_11_with_nothing_rendered_hands_off_nothing`, `an_ipsec_phase_11_is_refused_as_not_built`,
+`an_imported_phase_11_records_the_deploy_baseline` and
+`an_imported_phase_11_of_a_plain_run_writes_no_baseline`
 in `crates/goatbuilder/tests/federate_two_drivers.rs`, against a stand-in play;
 `tests/test_peering_transport_result.py` runs the real play's own tasks with stand-in roles, `wg`
 and `ip`). Not measured: the test environment's two-driver scenario has not run phase 11. Not

@@ -324,6 +324,27 @@ pub fn record_baseline(a: &Approved) -> Result<()> {
     Ok(())
 }
 
+/// [`record_baseline`] for a phase that passed outside deploy's own loop
+/// under the plan `hash` approved (two drivers: phase 11 passes at its
+/// import, federate/handoff.rs). Recorded only while the plan at `path` is
+/// still that plan; false when it is gone, does not read as a plan, or is
+/// another plan (a deploy of it refuses before it runs a phase).
+pub fn record_baseline_of(repo: &Path, path: &Path, peering: &str, hash: &str) -> Result<bool> {
+    match fplan::read(path) {
+        Ok(p) if p.hash == hash => {}
+        _ => return Ok(false),
+    }
+    record_baseline(&Approved {
+        repo: repo.to_path_buf(),
+        peering: peering.to_string(),
+        path: path.to_path_buf(),
+        hash: hash.to_string(),
+        how: String::new(),
+        resources: Vec::new(),
+    })?;
+    Ok(true)
+}
+
 /// The command that runs deploy again with the same approval.
 fn again(o: &Options, hash: &str, plan_flag: Option<&Path>) -> String {
     let mut c = format!("goatbuilder federate deploy {}", o.with);

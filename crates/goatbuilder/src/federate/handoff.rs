@@ -1011,7 +1011,7 @@ pub fn import(a: &ImportArgs, work: &Path, repo: &Path) -> anyhow::Result<crate:
             a.with
         ))
     })?;
-    place(a, work, &bytes, &sha, Vec::new())
+    place(a, work, repo, &bytes, &sha, Vec::new())
 }
 
 /// Phase 3's import: the core half's file checks on the edge half, each
@@ -1071,7 +1071,7 @@ fn import_edge_half(a: &ImportArgs, work: &Path, repo: &Path) -> anyhow::Result<
         fix: None,
     }];
     checked.push(Check { name: "edge-half".into(), ok: true, detail: handed_key_agrees(work, a, &half)?, fix: None });
-    place(a, work, &bytes, &sha, checked)
+    place(a, work, repo, &bytes, &sha, checked)
 }
 
 /// Phase 3's edge half against phase 2's edge result, when phase 2 ran with
@@ -1139,6 +1139,7 @@ fn handed_key_agrees(
 fn place(
     a: &ImportArgs,
     work: &Path,
+    repo: &Path,
     bytes: &[u8],
     sha: &str,
     checked: Vec<Check>,
@@ -1179,6 +1180,13 @@ fn place(
     // An edge phase has no core half: its import is the controller's whole
     // part of it, so the phase passes here, bound to the result.
     let edge_only = side_of(a.phase) == Side::Edge;
+    // The plan the run waiting here executed, when it was a deploy.
+    let deployed = state
+        .phases
+        .get(&a.phase)
+        .and_then(|p| state.runs.iter().find(|r| r.id == p.run))
+        .map(|r| r.plan.clone())
+        .filter(|h| !h.is_empty());
     if edge_only {
         let inputs = state.phases.get(&a.phase).map(|p| p.inputs.clone()).unwrap_or_default();
         state.record(&run, a.phase, super::state::Outcome::Passed, inputs, bound.clone(), format!("the edge driver's result imported at {bound}; phase {} has no core half", a.phase));
@@ -1187,6 +1195,21 @@ fn place(
     state.save(work)?;
     let next = if edge_only { a.phase + 1 } else { a.phase };
     let mut rows = checked;
+    // An edge phase passed under a deploy's approved plan: the plan's
+    // baseline is recorded, as deploy records it after a phase it ran
+    // passes, so the next phase of that plan is compared with what this one
+    // left (deploy::record_baseline).
+    // A plan is bound to its working directory (GB-201), so the plan a
+    // deploy here executed is `<work>/plan.json`.
+    if let (true, Some(hash)) = (edge_only, deployed.as_deref()) {
+        let path = work.join("plan.json");
+        let at = work.join("plan");
+        rows.push(match super::deploy::record_baseline_of(repo, &path, &a.with, hash) {
+            Ok(true) => Check { name: "baseline".into(), ok: true, detail: format!("phase {} passed under the approved plan {hash}: its baseline is recorded ({})", a.phase, at.join("deployed.json").display()), fix: None },
+            Ok(false) => Check { name: "baseline".into(), ok: true, detail: format!("not recorded: the plan at {} is gone, does not read, or is no longer {hash}, the one the deploy waiting here approved; a deploy of it refuses before it runs a phase", path.display()), fix: None },
+            Err(e) => Check { name: "baseline".into(), ok: false, detail: format!("phase {} passed under the approved plan {hash}, and its baseline could not be recorded: {e:#}", a.phase), fix: Some(format!("make {} writable, then import the same file again", at.display())) },
+        });
+    }
     rows.extend([
         Check { name: "import".into(), ok: true, detail: format!("phase {}'s edge result for {} is the file the edge driver confirmed ({bound}); placed at {}", a.phase, a.with, dest.display()), fix: None },
         Check { name: "next".into(), ok: true, detail: format!("carry on here: goatbuilder federate {} --from {next}", a.with), fix: None },
