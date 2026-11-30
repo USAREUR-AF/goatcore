@@ -377,10 +377,11 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         http_time, clock_step = "false", "true"
         for f in layers:
             if f.is_file():
-                text = f.read_text()
-                oob = _extract(text, "breakglass_oob_interface") or oob
-                http_time = _extract(text, "breakglass_http_time_enabled") or http_time
-                clock_step = _extract(text, "breakglass_clock_step_enabled") or clock_step
+                # Its own name: `text` is the site's, and every value below is read from it.
+                layer = f.read_text()
+                oob = _extract(layer, "breakglass_oob_interface") or oob
+                http_time = _extract(layer, "breakglass_http_time_enabled") or http_time
+                clock_step = _extract(layer, "breakglass_clock_step_enabled") or clock_step
         values["breakglass_clock_step_armed"] = bool(bg) and _bool(http_time) and _bool(clock_step)
         oob = oob.strip("\"'")
         values["breakglass_has_oob"] = bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))

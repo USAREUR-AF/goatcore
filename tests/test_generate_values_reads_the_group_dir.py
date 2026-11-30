@@ -48,6 +48,33 @@ class ReadsTheGroupDirectory(unittest.TestCase):
         v = self.values({"vars.yml": "site_id: zagros\nhas_obs_host: false\nhas_obs_host: true\n"})
         self.assertIs(v["has_obs_host"], True)
 
+    def test_a_break_glass_groups_file_does_not_replace_the_sites_values(self):
+        # The break-glass block read each of the break-glass group's vars files into
+        # the same name as the site's text, so every value read after it came from
+        # that file: a goatlite with a break-glass machine read goatlite false and no
+        # CA option, and two founder rows failed at its join's phase 15 (measured).
+        d = Path(tempfile.mkdtemp())
+        g = d / "group_vars/zagros_hosts"
+        g.mkdir(parents=True)
+        (g / "vars.yml").write_text('site_id: zagros\nsite_dns_zone: zagros.lan\ngoatlite_host: "192.0.2.10"\n'
+                                    "dashboard_cert_delivery_mode: file\nhas_breakglass_node: true\n")
+        bg = d / "group_vars/zagros_breakglass_hosts"
+        bg.mkdir(parents=True)
+        (bg / "vars.yml").write_text("breakglass_oob_interface: oob0\nnetbird_version: \"0.75.1\"\n")
+        inv = d / "inventory/mgmt-hosts.ini"
+        inv.parent.mkdir(parents=True)
+        inv.write_text("[zagros_hosts]\nmgmt-zagros-01 ansible_host=192.0.2.10\n")
+        (d / "inventory/zagros-breakglass-nodes.ini").write_text("[zagros_breakglass_hosts]\nzagros-bg-1 ansible_host=192.0.2.15\n")
+        saved = gv.INV
+        gv.INV = inv
+        try:
+            v = gv.generate("zagros", gv_dir=g, inv_path=inv)
+        finally:
+            gv.INV = saved
+        self.assertEqual(v.get("breakglass_oob_interface"), "oob0", "the break-glass group's own value is read")
+        self.assertIs(v["goatlite"], True)
+        self.assertTrue(v["curl_ca_opt"].startswith("--cacert /etc/zagros-ca/root-cert.pem"), v["curl_ca_opt"])
+
     def test_a_file_that_is_not_vars_is_not_read(self):
         v = self.values({"vars.yml": "site_id: zagros\nhas_obs_host: false\n", "notes.txt": "has_obs_host: true\n"})
         self.assertIs(v["has_obs_host"], False)
