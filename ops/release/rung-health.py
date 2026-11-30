@@ -61,6 +61,8 @@ SCHEMA = "rung-health-v1"
 def _load(name, rel):
     spec = importlib.util.spec_from_file_location(name, REPO / rel)
     mod = importlib.util.module_from_spec(spec)
+    # Registered first: a module that defines a dataclass looks itself up there.
+    sys.modules.setdefault(name, mod)
     spec.loader.exec_module(mod)
     return mod
 
@@ -191,22 +193,23 @@ def connection_map(component, goatnet):
     return hosts, None
 
 
-def ssh_base(port=None):
+def ssh_base(port=None, alias=None):
+    """ssh's words for one probe. A machine of the goatnet is checked against
+    its known_hosts. Through a door's forwarded local port (127.0.0.1:<port>)
+    the key is looked up under the machine's own name (HostKeyAlias), so the
+    record names the machine, never the port, and a door that lands elsewhere
+    is refused."""
     probes = _load("probes", "ops/validation/probes.py")
     gkh = _load("goat_known_hosts", "ops/scripts/lib/goat_known_hosts.py")
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6"]
-    if port is None:
-        # A machine of the goatnet, checked against its known_hosts. A forwarded
-        # local port (below) is a tunnel the operator opened to one host, kept
-        # as it was.
-        cmd += gkh.ssh_opts()
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", *gkh.ssh_opts()]
     jump = probes._ssh_jump().strip()
     if jump and port is None:
         # _ssh_jump returns "-o ProxyCommand=<quoted>"; split it as the shell would.
         cmd += shlex.split(jump)
     if port is not None:
-        cmd += ["-p", str(port), "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null"]
+        if not alias:
+            raise ValueError("a door's port needs the machine's name to check its key")
+        cmd += ["-p", str(port), "-o", f"HostKeyAlias={alias}"]
     return cmd
 
 
@@ -226,7 +229,7 @@ def run_remote(target, containers, port=None):
     remote = "sudo -n python3 -c " + shlex.quote(REMOTE) + " " + \
         " ".join(shlex.quote(c) for c in containers)
     dest = target if port is None else "%s@127.0.0.1" % target.split("@", 1)[0]
-    p = subprocess.run(ssh_base(port) + [dest, remote], capture_output=True, text=True, timeout=300)
+    p = subprocess.run(ssh_base(port, target.split("@", 1)[-1]) + [dest, remote], capture_output=True, text=True, timeout=300)
     if p.returncode != 0:
         return None, (p.stderr.strip() or f"ssh exited {p.returncode}")[:300]
     try:

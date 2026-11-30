@@ -725,6 +725,21 @@ goat_ghcr_parity_check() {
 }
 goat_ghcr_parity_check
 
+# The mesh inventory's machines, by NetBird peer: a line that names its peer
+# (netbird_peer_id=, recorded at enrolment) must still point at that peer's
+# live address, or the run is refused before any play (GB-461): another peer
+# may hold the address now. A missing site token names its variable; an
+# unreachable management API refuses too (ops/scripts/mesh-peer-check.py).
+goat_mesh_peer_check() {
+  local a mesh=""
+  for a in "$@"; do case "$a" in *mgmt-hosts-mesh.ini) mesh="$a" ;; esac; done
+  [ -n "$mesh" ] || return 0
+  case "$mesh" in /*) ;; *) mesh="$PWD/$mesh" ;; esac
+  [ -f "$mesh" ] && grep -q 'netbird_peer_id=' "$mesh" || return 0
+  python3 "$REPO_ROOT/ops/scripts/mesh-peer-check.py" "$mesh" --sites --repo "$REPO_ROOT" >&2
+}
+goat_mesh_peer_check "$@" || exit $?
+
 # Only enforce whole-tree staleness on trunk branches. Feature-branch worktrees
 # are SUPPOSED to be ahead/behind of origin/<branch> — the safety-critical check
 # above is what covers them.

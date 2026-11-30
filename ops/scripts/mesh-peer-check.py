@@ -8,12 +8,18 @@ hold it now.
   mesh-peer-check.py <inventory file> --peers <file>     the peers as JSON
   mesh-peer-check.py <inventory file> --api <url>        GET <url>/api/peers with the
                                                           token in MESH_PEER_CHECK_TOKEN
+  mesh-peer-check.py <inventory file> --sites [--repo D]  ansible-preflight.sh's form: for
+        each site whose lines name peers, GET https://<public_mgmt_fqdn>/api/peers with
+        that site's <SITE>_NB_API_TOKEN (group_vars/<site>_hosts); the site of a group is
+        its group_vars site_id, else its name without _hosts / _obs_hosts
 
 The peers are the management API's list: [{"id": ..., "ip": ...}, ...]. A line
 without netbird_peer_id is reported and not judged. Never prints a token.
 
-Exit: 0 every named peer holds its line's address; 1 refused; 2 usage or the
-peers could not be read.
+Exit: 0 every named peer holds its line's address (or no line names one);
+1 refused (a peer gone or moved, or a site's token not set, naming the variable);
+2 usage, or the peers could not be read (an unreachable management API is never
+a pass).
 """
 import argparse
 import json
@@ -21,6 +27,7 @@ import os
 import re
 import sys
 import urllib.request
+from pathlib import Path
 
 
 def lines(path):
@@ -54,13 +61,94 @@ def read_peers(a):
         return json.loads(r.read())
 
 
+def group_site(repo, group):
+    gv = Path(repo) / "ops/ansible/group_vars" / group
+    for f in sorted(gv.glob("*.yml")) if gv.is_dir() else []:
+        m = re.search(r"^site_id:\s*['\"]?([A-Za-z0-9_-]+)", f.read_text(), re.M)
+        if m:
+            return m.group(1)
+    for suffix in ("_obs_hosts", "_hosts"):
+        if group.endswith(suffix):
+            return group[: -len(suffix)].replace("_", "-")
+    return group
+
+
+def site_api(repo, site):
+    gv = Path(repo) / "ops/ansible/group_vars" / (site.replace("-", "_") + "_hosts")
+    for f in sorted(gv.glob("*.yml")) if gv.is_dir() else []:
+        m = re.search(r"^public_mgmt_fqdn:\s*['\"]?([A-Za-z0-9.-]+)", f.read_text(), re.M)
+        if m:
+            return "https://" + m.group(1)
+    return None
+
+
+def fetch(api, token):
+    req = urllib.request.Request(api.rstrip("/") + "/api/peers", headers={"Authorization": f"Token {token}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def judge(rows, peers):
+    by_id = {str(p["id"]): str(p.get("ip", "")).split("/")[0] for p in peers}
+    holder = {ip: pid for pid, ip in by_id.items()}
+    bad = []
+    for group, host, addr, pid in rows:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+            bad.append(f"{host}: netbird_peer_id {pid!r} is not a peer id")
+            continue
+        live = by_id.get(pid)
+        if live is None:
+            bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another")
+        elif live != addr:
+            other = holder.get(addr)
+            bad.append(f"{host}: its peer {pid} is at {live} now, not {addr}" + (f", which peer {other} holds" if other else ""))
+        else:
+            print(f"  {host} [{group}] {addr}: peer {pid}, live")
+    return bad
+
+
+def sites_mode(inventory, repo):
+    named = [r for r in lines(inventory) if r[3]]
+    if not named:
+        return 0
+    by_site = {}
+    for r in named:
+        by_site.setdefault(group_site(repo, r[0]), []).append(r)
+    bad = []
+    for site, rows in sorted(by_site.items()):
+        var = site.upper().replace("-", "_") + "_NB_API_TOKEN"
+        token = os.environ.get(var, "")
+        if not token:
+            print(f"GB-461: {len(rows)} mesh inventory line(s) of {site} name their NetBird peer, and {var} is not set, "
+                  f"so the peers cannot be checked before the run. Set {var} (the site's admin token), then run again. Nothing was run.", file=sys.stderr)
+            return 1
+        api = site_api(repo, site)
+        if not api:
+            print(f"mesh-peer-check: group_vars/{site.replace('-', '_')}_hosts declares no public_mgmt_fqdn; the peers of {site} cannot be read", file=sys.stderr)
+            return 2
+        try:
+            peers = fetch(api, token)
+        except Exception as e:  # noqa: BLE001 — an unreachable API is never a pass
+            print(f"mesh-peer-check: the management API of {site} ({api}) did not answer ({type(e).__name__}); "
+                  f"the peers cannot be checked, so nothing was run", file=sys.stderr)
+            return 2
+        bad += judge(rows, peers)
+    for b in bad:
+        print(f"GB-461: {b}. Nothing was run. Record the machine again (join-node phase 10), or remove its line.", file=sys.stderr)
+    return 1 if bad else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("inventory")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--peers")
     src.add_argument("--api")
+    src.add_argument("--sites", action="store_true")
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     a = ap.parse_args(argv)
+    if a.sites:
+        return sites_mode(a.inventory, a.repo)
     try:
         peers = read_peers(a)
         by_id = {str(p["id"]): str(p.get("ip", "")).split("/")[0] for p in peers}
@@ -86,7 +174,7 @@ def main(argv):
             print(f"  {host} [{group}] {addr}: peer {pid}, live")
     if bad:
         for b in bad:
-            print(f"GB-457: {b}. Nothing was run. Record the machine again (join-node phase 10), or remove its line.", file=sys.stderr)
+            print(f"GB-461: {b}. Nothing was run. Record the machine again (join-node phase 10), or remove its line.", file=sys.stderr)
         return 1
     return 0
 

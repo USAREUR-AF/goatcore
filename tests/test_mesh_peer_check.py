@@ -36,7 +36,7 @@ class Check(unittest.TestCase):
     def test_a_peer_gone_and_its_address_held_by_another_is_refused(self):
         r = self.run_check([{"id": "pa", "ip": "100.127.0.11"}, {"id": "px", "ip": "100.127.0.12"}])
         self.assertEqual(r.returncode, 1)
-        self.assertIn("GB-457: mgmt-b: its peer pb is not in the account any more, and 100.127.0.12 may belong to another", r.stderr)
+        self.assertIn("GB-461: mgmt-b: its peer pb is not in the account any more, and 100.127.0.12 may belong to another", r.stderr)
 
     def test_a_peer_that_moved_is_refused_naming_the_holder(self):
         r = self.run_check([{"id": "pa", "ip": "100.127.0.21"}, {"id": "px", "ip": "100.127.0.11"}, {"id": "pb", "ip": "100.127.0.12"}])
@@ -50,6 +50,47 @@ class Check(unittest.TestCase):
         r = subprocess.run([sys.executable, str(CHECK), str(self.d / "mesh.ini"), "--api", "https://mesh.zagros.example.org"],
                            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(r.returncode, 2, "no token: never a pass")
+
+
+class Preflight(unittest.TestCase):
+    """The form ansible-preflight.sh runs: each site's peers, read with that
+    site's own token; a missing token names the variable, an unreachable API is
+    a refusal (exit 2), and no token is ever printed."""
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.repo = Path(self._t.name)
+        inv = self.repo / "ops/ansible/inventory"
+        inv.mkdir(parents=True)
+        (inv / "mgmt-hosts-mesh.ini").write_text(INV)
+        gv = self.repo / "ops/ansible/group_vars/zagros_hosts"
+        gv.mkdir(parents=True)
+        (gv / "vars.yml").write_text("site_id: zagros\npublic_mgmt_fqdn: mesh.zagros.invalid\n")
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def run_sites(self, env):
+        base = {k: v for k, v in __import__("os").environ.items() if not k.endswith("_NB_API_TOKEN")}
+        base.update(env)
+        return subprocess.run([sys.executable, str(CHECK), str(self.repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini"), "--sites", "--repo", str(self.repo)],
+                              capture_output=True, text=True, env=base, timeout=60)
+
+    def test_a_missing_token_names_the_variable(self):
+        r = self.run_sites({})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ZAGROS_NB_API_TOKEN is not set", r.stderr)
+        self.assertIn("GB-461", r.stderr)
+
+    def test_an_unreachable_api_is_a_refusal_and_the_token_is_never_printed(self):
+        r = self.run_sites({"ZAGROS_NB_API_TOKEN": "fixture-token-not-a-secret"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("did not answer", r.stderr)
+        self.assertNotIn("fixture-token-not-a-secret", r.stdout + r.stderr)
+
+    def test_an_inventory_with_no_peer_ids_needs_no_token(self):
+        (self.repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini").write_text("[zagros_hosts]\nmgmt-a ansible_host=100.127.0.11\n")
+        self.assertEqual(self.run_sites({}).returncode, 0)
 
 
 class Record(unittest.TestCase):

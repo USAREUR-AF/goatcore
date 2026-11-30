@@ -79,6 +79,20 @@ class KnownHosts(unittest.TestCase):
         tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "ops/ansible/inventory/"], capture_output=True, text=True).stdout.split()
         self.assertFalse([f for f in tracked if f.endswith("known_hosts")], tracked)
 
+    def test_a_probe_through_a_door_checks_the_machine_by_its_name(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rung_health", SCRIPT.parents[2] / "ops/release/rung-health.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        cmd = m.ssh_base(12203, "mgmt-zagros-01-a")
+        joined = " ".join(cmd)
+        self.assertIn("StrictHostKeyChecking=yes", joined)
+        self.assertIn("HostKeyAlias=mgmt-zagros-01-a", joined)
+        self.assertNotIn("StrictHostKeyChecking=no", joined)
+        self.assertNotIn("UserKnownHostsFile=/dev/null", joined)
+        with self.assertRaises(ValueError):
+            m.ssh_base(12203)
+
 
 if __name__ == "__main__":
     unittest.main()
