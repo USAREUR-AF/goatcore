@@ -192,7 +192,7 @@ class EdgeKeyDefaults(unittest.TestCase):
         play = yaml.safe_load(PLAY.read_text())[0]
         task = next(t for t in play["tasks"] if "edge-keys.yml" in str(t.get("ansible.builtin.include_tasks", "")))
         defaults = yaml.safe_load((REPO / "ops/ansible/roles/goat-zenoh-edge/defaults/main.yml").read_text())
-        env = jinja2.Environment()
+        env = jinja2.Environment(autoescape=True)
         ctx = {"goat_zenoh_edge_partner_id": "xab"}
 
         def render(text):
