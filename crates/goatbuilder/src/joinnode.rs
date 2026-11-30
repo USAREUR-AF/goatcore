@@ -704,15 +704,15 @@ impl Converge<'_> {
         }
         let missing: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
         if !missing.is_empty() {
-            return Err(goat_errors::coded("GB-288", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })).into());
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })).into());
         }
         if present.iter().any(|(name, _)| *name == "audit-subscriber") {
             // The audit subscriber is a fabric client: it reads the router's
-            // stack name (GB-361) and runs with its own leaf (GB-364).
+            // stack name (GB-361) and runs with its own leaf (GB-463 without one).
             let site_id = crate::federate::preflight::group_var(repo, site_group, "site_id").unwrap_or_else(|| site.to_string());
             crate::zenoh_stack::check(repo, site_group, &site_id, &["audit-subscriber"])?;
             if !l.staged.iter().any(|s| s == "audit-subscriber") {
-                return Err(goat_errors::coded("GB-364", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
+                return Err(goat_errors::coded("GB-463", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
             }
         }
         // Each credential the plays read, by name, never by value: required
@@ -2946,15 +2946,15 @@ mod tests {
         // Built, so not named as a service no step builds.
         let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
         assert!(!rows.iter().any(|d| d.starts_with("minio ") || d.starts_with("audit-subscriber ")), "{rows:#?}");
-        // The audit subscriber with no leaf in the manifest: refused at plan time (GB-364).
+        // The audit subscriber with no leaf in the manifest: refused at plan time (GB-463).
         std::fs::write(t.path().join("ops/enrollment/manifests/zagros-b-certs.yaml"), "site_id: zagros-b\nout_dir: /s/zagros-b-leaves\nleaves:\n  - name: router\n    cn: goat-zenoh-router\n  - name: fabric-health\n    cn: fabric-health-trial-peer\n").unwrap();
         let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-364"), "{e}");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
         assert!(e.to_string().contains("audit-subscriber"), "{e}");
-        // Declared, and no play in the checkout: refused at plan time (GB-288).
+        // Declared, and no play in the checkout: refused at plan time (GB-463).
         std::fs::remove_file(a.join("minio-bootstrap.yml")).unwrap();
         let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-288"), "{e}");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
         assert!(e.to_string().contains("minio (ops/ansible/minio-bootstrap.yml)"), "{e}");
     }
 
