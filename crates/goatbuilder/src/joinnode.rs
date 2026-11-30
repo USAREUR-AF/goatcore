@@ -723,6 +723,34 @@ impl Converge<'_> {
             let ledger = if *name == "minio" { "minio" } else { "audit-subscriber" };
             needed.extend(crate::doctor::secrets_needed(repo, &groups, name, ledger, &repo.join("ops/ansible").join(play)).into_values());
         }
+        // Every name, each alternative too, is a plain environment variable
+        // name before any command is built: the names come from parsing the
+        // site's group_vars and the roles, and one with a quote, a space or a
+        // `$(...)` would otherwise become shell.
+        let plain = regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("a valid pattern");
+        for env in &needed {
+            if let Some(bad) = env.split('|').find(|a| !plain.is_match(a)) {
+                // The file that names it: one whose text holds it, else the
+                // one that sets site_id, which roles compute names from.
+                let in_group = |pred: &dyn Fn(&str) -> bool| {
+                    groups.iter().find_map(|g| {
+                        let dir = repo.join("ops/ansible/group_vars").join(g);
+                        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).collect();
+                        files.sort();
+                        files.into_iter().find(|f| std::fs::read_to_string(f).is_ok_and(|t| pred(&t)))
+                    })
+                };
+                let shown = |f: std::path::PathBuf| f.strip_prefix(repo).unwrap_or(&f).display().to_string();
+                let at = match in_group(&|t| t.contains(bad)) {
+                    Some(f) => shown(f),
+                    None => match in_group(&|t| t.lines().any(|l| l.starts_with("site_id:"))) {
+                        Some(f) => format!("{} (its site_id, which the roles build the name from)", shown(f)),
+                        None => format!("the roles' defaults, or ops/ansible/group_vars/{site_group}/"),
+                    },
+                };
+                return Err(goat_errors::coded("GB-462", format!("{at} names {bad:?} as the environment variable holding a credential the site's storage reads, and that is not a variable name (letters, digits and underscores, not starting with a digit): join-node requires each such credential by name before the node changes, and builds no command from a name that is not one. Correct the name in {at}")).into());
+            }
+        }
         let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
         let names: Vec<&str> = present.iter().map(|(name, _)| *name).collect();
         let what = format!("read by {} at {site} (gate row I3)", names.join(" and "));
@@ -2862,6 +2890,23 @@ mod tests {
 
     /// A stand-in for the end-state model: prints `services` (JSON) as the
     /// model's services, whatever site it is asked about.
+    /// Every file under `dir`, recursively.
+    fn walkdir_files(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     fn fake_model(repo: &Path, services: &str) {
         let d = repo.join("ops/goatbuilder/endstate");
         std::fs::create_dir_all(&d).unwrap();
@@ -2943,6 +2988,26 @@ mod tests {
             assert!(g.cmd.contains("/ops/scripts/with-secrets' "), "{}", g.cmd);
             assert!(ph.iter().position(|p| std::ptr::eq(p, *g)).unwrap() < first_later);
         }
+        // A name that is not a variable name is refused before any command is
+        // built from it (GB-462), naming the file it came from: here the real
+        // audit subscriber's role computes its S3 key's name from a site_id
+        // that carries shell.
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
+        std::fs::copy(real.join("audit-subscriber-deploy.yml"), a.join("audit-subscriber-deploy.yml")).unwrap();
+        for role in ["audit-subscriber", "rollback-ledger"] {
+            for f in walkdir_files(&real.join("roles").join(role)) {
+                let dest = a.join("roles").join(role).join(f.strip_prefix(real.join("roles").join(role)).unwrap());
+                std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                std::fs::copy(&f, &dest).unwrap();
+            }
+        }
+        std::fs::write(&gv, "site_id: \"zagros-b$(touch /tmp/pwned)\"\naudit_subscriber_s3_endpoint: \"http://127.0.0.1:9000\"\n").unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("a hostile name is refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-462"), "{e}");
+        assert!(e.to_string().contains("ops/ansible/group_vars/zagros_b_hosts/storage.yml"), "{e}");
+        std::fs::write(a.join("audit-subscriber-deploy.yml"), "---\n# audit_subscriber_s3_access_key\n").unwrap();
+        std::fs::remove_dir_all(a.join("roles")).unwrap();
+        std::fs::write(&gv, "minio_root_user: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_USER') }}\"\nminio_root_password: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_PASSWORD') }}\"\naudit_subscriber_s3_access_key: \"{{ lookup('env', 'ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY') }}\"\n").unwrap();
         // Built, so not named as a service no step builds.
         let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
         assert!(!rows.iter().any(|d| d.starts_with("minio ") || d.starts_with("audit-subscriber ")), "{rows:#?}");
