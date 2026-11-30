@@ -99,7 +99,7 @@ PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NET=zagr
 # (docs/design/goatbuilder-run-graph.md): sequential or max-speed. Unset: each
 # verb's own default.
 MODEARG=""
-case "${MODE:-}" in
+case "$MODE" in
   "") ;;
   sequential|max-speed) MODEARG=" --mode $MODE" ;;
   *) die "--mode is sequential or max-speed" ;;
