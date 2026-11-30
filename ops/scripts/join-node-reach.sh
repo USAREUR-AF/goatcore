@@ -81,7 +81,7 @@ case "${1:-}" in
     limit="${JOIN_NODE_REACH_LIMIT:-30}"
     case "$limit" in ''|*[!0-9]*) echo "join-node-reach: JOIN_NODE_REACH_LIMIT is '$limit', not a number of seconds" >&2; exit 2 ;; esac
     opts=(-o BatchMode=yes -o ConnectTimeout=10 -o NumberOfPasswordPrompts=0
-      -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" -o GlobalKnownHostsFile=/dev/null)
+      -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no)
     # A KnownHostsCommand in the operator's ssh_config (OpenSSH 8.5 and later)
     # would vouch for the node and keep its key out of the run's file.
     if ssh -G -o KnownHostsCommand=none "$target" >/dev/null 2>&1; then
@@ -114,7 +114,12 @@ case "${1:-}" in
     node="${3:-}"
     record_key() {
       local gkh="${GOAT_KNOWN_HOSTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ansible/inventory/known_hosts}"
-      awk '{ print $2, $3 }' "$kh" | python3 "$(dirname "${BASH_SOURCE[0]}")/goatnet-known-hosts.py" record "$gkh" "$host" ${node:+"$node"}
+      # Under the name ssh itself wrote (the address, or [address]:port for a
+      # non-default port), which is the name every later ssh looks up.
+      # An older ssh also writes the address it checked (name,address).
+      local seen; seen="$(awk 'NR == 1 { gsub(",", " ", $1); print $1 }' "$kh")"
+      # shellcheck disable=SC2086  # the names are split on purpose
+      awk '{ print $2, $3 }' "$kh" | python3 "$(dirname "${BASH_SOURCE[0]}")/goatnet-known-hosts.py" record "$gkh" ${seen:-"$host"} ${node:+"$node"}
     }
     if [ "$rc" -eq 0 ] || [ -s "$kh" ]; then
       record_key || exit 1

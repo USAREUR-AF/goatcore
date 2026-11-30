@@ -34,6 +34,8 @@
 # Needs: goat (PATH), node + npm, and a one-time
 #   (cd ops/goat-id-console/web/e2e && npm ci && npx playwright install chromium)
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 
 CTX="" ; ENV_NAME="" ; KEEP=0 ; VIA="" ; STAGE="intake"
 while [ $# -gt 0 ]; do
@@ -67,7 +69,9 @@ via_ssh() {
     local _jt="${GOAT_ROWS_SSH_JUMP%:*}" _jp="${GOAT_ROWS_SSH_JUMP##*:}"
     _jump=(-o "ProxyCommand=ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p $_jp -W %h:%p $_jt")
   fi
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  # The host is checked against the goatnet's known_hosts; only the door's
+  # tunnel hop, which carries the TCP connection, keeps its own options.
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "${GOAT_HOSTKEY_OPTS[@]}" \
     ${_jump[@]+"${_jump[@]}"} ${_port:+-p "$_port"} "$_host" "$@"
 }
 

@@ -86,6 +86,7 @@ class Host:
                 ["ssh", "-o", "StrictHostKeyChecking=accept-new",
                  "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
                  "-o", "GlobalKnownHostsFile=/dev/null",
+                 "-o", "HashKnownHosts=no",
                  # Without this, ssh's own "Permanently added ... to the list of
                  # known hosts" lands on stderr and gets read back as if it were
                  # the command's answer.

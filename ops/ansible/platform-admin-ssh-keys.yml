@@ -91,10 +91,13 @@
         ansible_host: "{{ item.ssh_host }}"
         ansible_user: "{{ item.ssh_user }}"
         ansible_connection: ssh
+        # Its host key is checked as every play's is (ansible.cfg: the goatnet's
+        # known_hosts, StrictHostKeyChecking=yes); a grant never lands on a
+        # machine the goatnet has not recorded.
         # An entry may carry `ssh_jump` (a breakglass-path scope reaches site-LAN
         # addresses through the site's breakglass node, so the grant lands on the
         # path that still works when the mesh is down).
-        ansible_ssh_common_args: "-o ConnectTimeout=20 -o ServerAliveInterval=10 -o BatchMode=yes -o StrictHostKeyChecking=accept-new {{ pa_ssh_common_args }}{{ (' -o ProxyJump=' ~ item.ssh_jump) if item.ssh_jump | default('') else '' }}"
+        ansible_ssh_common_args: "-o ConnectTimeout=20 -o ServerAliveInterval=10 -o BatchMode=yes {{ pa_ssh_common_args }}{{ (' -o ProxyJump=' ~ item.ssh_jump) if item.ssh_jump | default('') else '' }}"
         pa_login_user: "{{ item.ssh_user }}"
         groups: pa_targets
       changed_when: false

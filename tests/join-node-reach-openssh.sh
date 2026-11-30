@@ -107,9 +107,9 @@ STALL
 cat > "$WORK/client.sh" <<EOF
 set -u
 if command -v apt-get >/dev/null; then
-  apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-client >/dev/null
+  apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-client python3 >/dev/null
 else
-  apk add -q --no-cache openssh-client bash util-linux-misc >/dev/null
+  apk add -q --no-cache openssh-client bash util-linux-misc python3 >/dev/null
 fi
 echo "client \$(ssh -V 2>&1)"
 mkdir -p /root/.ssh && cp /k/id /root/.ssh/id && chmod 600 /root/.ssh/id
@@ -179,7 +179,7 @@ fail=0
 for img in $CLIENTS; do
   # Every case is bounded, so a client's whole run is too: one that hangs is a
   # failure (its container is removed with the rest), never a stall.
-  out="$(docker run --rm --name "$P-client" --network "$NET" -v "$WORK:/k:ro" -v "$REACH:/r/join-node-reach.sh:ro" "$img" \
+  out="$(docker run --rm --name "$P-client" --network "$NET" -v "$WORK:/k:ro" -v "$REACH:/r/join-node-reach.sh:ro" -v "$REPO/ops/scripts/goatnet-known-hosts.py:/r/goatnet-known-hosts.py:ro" -e GOAT_KNOWN_HOSTS=/tmp/goatnet-known_hosts "$img" \
     timeout "$((CASES * (LIMIT + 5) + 300))" sh /k/client.sh 2>&1)" || true
   printf '%s\n' "$out" | grep '^client ' | sed "s|^|$img |"
   printf '%s\n' "$out" | { grep '^skip ' || true; } | sed "s|^|$img |"

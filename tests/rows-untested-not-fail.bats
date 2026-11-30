@@ -89,6 +89,7 @@ SH
 @test "smoke: sponsor withdrawal capability is checked with only the sponsor context" {
   mkdir -p "$TMP/repo/ops/scripts" "$TMP/repo/ops/goat-id-console/web/e2e/node_modules"
   cp "$REPO_ROOT/ops/scripts/onboard-intake-smoke.sh" "$TMP/repo/ops/scripts/"
+  mkdir -p "$TMP/repo/ops/scripts/lib" && cp "$REPO_ROOT/ops/scripts/lib/goat-known-hosts.sh" "$TMP/repo/ops/scripts/lib/"
   cat > "$TMP/bin/goat" <<'SH'
 #!/bin/sh
 echo "$*" >> "$GOAT_CALLS"
@@ -138,6 +139,7 @@ SH
 @test "smoke: a real invite refusal still exits with its failure status" {
   mkdir -p "$TMP/repo/ops/scripts" "$TMP/repo/ops/goat-id-console/web/e2e/node_modules"
   cp "$REPO_ROOT/ops/scripts/onboard-intake-smoke.sh" "$TMP/repo/ops/scripts/"
+  mkdir -p "$TMP/repo/ops/scripts/lib" && cp "$REPO_ROOT/ops/scripts/lib/goat-known-hosts.sh" "$TMP/repo/ops/scripts/lib/"
   cat > "$TMP/bin/goat" <<'SH'
 #!/bin/sh
 case "$*" in
