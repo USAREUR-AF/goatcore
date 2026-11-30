@@ -1,0 +1,69 @@
+"""mesh-peer-check.py resolves each mesh inventory line's NetBird peer id to the
+live address and refuses a run when the peer is gone or has moved; the mesh
+record writes the id on the line (standup-mesh-record.py --peer-ids)."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK = ROOT / "ops/scripts/mesh-peer-check.py"
+INV = "[zagros_hosts]\nmgmt-a ansible_host=100.127.0.11 netbird_peer_id=pa\nmgmt-b ansible_host=100.127.0.12 netbird_peer_id=pb\nold ansible_host=100.127.0.13\n"
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.d = Path(self._t.name)
+        (self.d / "mesh.ini").write_text(INV)
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def run_check(self, peers):
+        (self.d / "peers.json").write_text(json.dumps(peers))
+        return subprocess.run([sys.executable, str(CHECK), str(self.d / "mesh.ini"), "--peers", str(self.d / "peers.json")],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_live_peers_at_their_addresses_pass(self):
+        r = self.run_check([{"id": "pa", "ip": "100.127.0.11"}, {"id": "pb", "ip": "100.127.0.12"}])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("old [zagros_hosts] 100.127.0.13: no netbird_peer_id on its line; not judged", r.stdout)
+
+    def test_a_peer_gone_and_its_address_held_by_another_is_refused(self):
+        r = self.run_check([{"id": "pa", "ip": "100.127.0.11"}, {"id": "px", "ip": "100.127.0.12"}])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("GB-457: mgmt-b: its peer pb is not in the account any more, and 100.127.0.12 may belong to another", r.stderr)
+
+    def test_a_peer_that_moved_is_refused_naming_the_holder(self):
+        r = self.run_check([{"id": "pa", "ip": "100.127.0.21"}, {"id": "px", "ip": "100.127.0.11"}, {"id": "pb", "ip": "100.127.0.12"}])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("mgmt-a: its peer pa is at 100.127.0.21 now, not 100.127.0.11, which peer px holds", r.stderr)
+
+    def test_unreadable_peers_never_pass(self):
+        (self.d / "peers.json").write_text("not json")
+        r = subprocess.run([sys.executable, str(CHECK), str(self.d / "mesh.ini"), "--peers", str(self.d / "peers.json")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        r = subprocess.run([sys.executable, str(CHECK), str(self.d / "mesh.ini"), "--api", "https://mesh.zagros.example.org"],
+                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 2, "no token: never a pass")
+
+
+class Record(unittest.TestCase):
+    def test_the_mesh_record_writes_the_peer_id_on_the_line(self):
+        spec = importlib.util.spec_from_file_location("smr", ROOT / "ops/scripts/standup-mesh-record.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        text, st = m.set_line_var("[g]\nh1 ansible_host=100.127.0.11\n", "g", "h1", "netbird_peer_id", "pa")
+        self.assertEqual((text, st), ("[g]\nh1 ansible_host=100.127.0.11 netbird_peer_id=pa\n", "set"))
+        text, st = m.set_line_var(text, "g", "h1", "netbird_peer_id", "pa")
+        self.assertEqual(st, "same")
+        text, st = m.set_line_var(text, "g", "h1", "netbird_peer_id", "pz")
+        self.assertIn("netbird_peer_id=pz", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -34,6 +34,8 @@
 #                                 by name; the key carries exactly those, and a node
 #                                 already enrolled is refused unless its peer holds
 #                                 exactly those (All left out).
+#   mesh_peer_ids_out             where to write {host: NetBird peer id} beside
+#                                 mesh_ips_out (standup-mesh-record.py --peer-ids)
 #   mesh_known_hosts_file         the goatnet's known_hosts every play checks
 #                                 against (default inventory/known_hosts); the
 #                                 node's SSH host keys are recorded there under
@@ -518,6 +520,53 @@
       register: _me_recorded
       changed_when: "'recorded' in _me_recorded.stdout and 'already' not in _me_recorded.stdout"
 
+    # The node's NetBird peer, by its id: a record keyed by the id, not the
+    # address, is resolved to the live address before a run, so a later peer
+    # given the same address is never taken for this one.
+    - name: mesh-enroll | the account the node's peer id is read in
+      ansible.builtin.command:
+        argv: [docker, exec, postgres-a, psql, -U, postgres, -d, netbird, -tAc, "SELECT id FROM accounts"]
+      delegate_to: "{{ _me_first_host }}"
+      register: _me_id_accounts
+      changed_when: false
+
+    - name: mesh-enroll | the node's NetBird peer id, read by its mesh address
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - postgres-a
+          - psql
+          - -U
+          - postgres
+          - -d
+          - netbird
+          - -tAc
+          - >-
+            SELECT id FROM peers
+            WHERE account_id = '{{ _me_id_accounts.stdout_lines | select | first | trim }}'
+            AND ip = '"{{ mesh_enrolled_ip }}"'
+      delegate_to: "{{ _me_first_host }}"
+      register: _me_peer_id
+      changed_when: false
+
+    - name: mesh-enroll | exactly one peer holds the node's address
+      ansible.builtin.assert:
+        that:
+          - (_me_id_accounts.stdout_lines | select | list | length) == 1
+          - (_me_peer_id.stdout_lines | select | list | length) == 1
+          - (_me_peer_id.stdout_lines | select | first | trim) is match('^[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          {{ inventory_hostname }} ({{ mesh_enrolled_ip }}): the management database answers
+          {{ _me_peer_id.stdout_lines | select | list | length }} peer(s) at that address in
+          {{ _me_id_accounts.stdout_lines | select | list | length }} account(s); exactly one is
+          needed to record the node by its peer id.
+        quiet: true
+
+    - name: mesh-enroll | the node's peer id
+      ansible.builtin.set_fact:
+        mesh_enrolled_peer_id: "{{ _me_peer_id.stdout_lines | select | first | trim }}"
+
 - name: mesh-enroll — report each host's mesh IP to the operator machine
   hosts: "{{ target | mandatory }}"
   gather_facts: false
@@ -528,6 +577,16 @@
         dest: "{{ mesh_ips_out | mandatory }}"
         content: >-
           {{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, 'mesh_enrolled_ip'))) | to_nice_json }}
+        mode: "0600"
+      delegate_to: localhost
+      run_once: true
+
+    - name: "mesh-enroll | write each host and its NetBird peer id for standup-mesh-record.py"
+      when: mesh_peer_ids_out | default('') | length > 0
+      ansible.builtin.copy:
+        dest: "{{ mesh_peer_ids_out }}"
+        content: >-
+          {{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, 'mesh_enrolled_peer_id'))) | to_nice_json }}
         mode: "0600"
       delegate_to: localhost
       run_once: true

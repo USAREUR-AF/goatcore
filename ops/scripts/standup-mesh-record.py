@@ -103,6 +103,26 @@ def set_mesh_inventory(text, group, host, ip):
     return "".join(out), status
 
 
+def set_line_var(text, group, host, key, value):
+    """Set `key=value` on host's line in [group] (added when absent). Returns
+    (text, status): 'set', 'same' or 'absent'."""
+    out, in_group, status = [], False, "absent"
+    for line in text.splitlines(keepends=True):
+        s = line.strip()
+        if s.startswith("["):
+            in_group = s == f"[{group}]"
+        elif in_group and s and not s.startswith(("#", ";")) and s.split()[0] == host:
+            pat = rf"\b{re.escape(key)}=\S+"
+            if re.search(pat, line):
+                new = re.sub(pat, f"{key}={value}", line, count=1)
+            else:
+                new = line.rstrip("\n") + f" {key}={value}" + ("\n" if line.endswith("\n") else "")
+            status = "same" if new == line else "set"
+            line = new
+        out.append(line)
+    return "".join(out), status
+
+
 def add_mesh_line(text, group, host, ip):
     """Add host's line, ansible_host=ip, at the end of [group], or a new
     [group] section at the end of the file when it has none."""
@@ -182,6 +202,7 @@ def main(argv):
     ap.add_argument("--group", help="the node's group, when it is not the site's core group")
     ap.add_argument("--add-missing", action="store_true", help="add a host's mesh inventory line when it has none")
     ap.add_argument("--repo", default=str(DEFAULT_REPO))
+    ap.add_argument("--peer-ids", help="{host: NetBird peer id} from mesh-enroll-host.yml (mesh_peer_ids_out): each host's mesh line records its peer id")
     a = ap.parse_args(argv)
     repo = Path(a.repo)
     core = a.site.replace("-", "_") + "_hosts"
@@ -248,6 +269,17 @@ def main(argv):
             else:
                 print(f"  {host}: mgmt-hosts-mesh.ini ansible_host={ips[host]}{' — unchanged' if st == 'same' else ''}")
             changed |= st == "set"
+        if a.peer_ids:
+            ids = json.loads(Path(a.peer_ids).read_text())
+            for host in hosts:
+                pid = str(ids.get(host) or "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+                    print(f"standup-mesh-record: {a.peer_ids} gives {host} no NetBird peer id; refusing", file=sys.stderr)
+                    return 1
+                itext, st = set_line_var(itext, group, host, "netbird_peer_id", pid)
+                if st != "absent":
+                    print(f"  {host}: mgmt-hosts-mesh.ini netbird_peer_id={pid}{' — unchanged' if st == 'same' else ''}")
+                changed |= st == "set"
         inv.parent.mkdir(parents=True, exist_ok=True)
         inv.write_text(itext)
         record_written(repo, [inv])
