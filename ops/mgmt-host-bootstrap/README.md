@@ -23,7 +23,7 @@ local docker-compose).
 ```
 mgmt-host-bootstrap --help
 mgmt-host-bootstrap create-account     --owner <email> --site-name <short>      [--idempotency-key <key>]
-mgmt-host-bootstrap create-setup-key   --account <id>  --role <peer|admin|operator|bootstrap> --ttl <duration>  [--idempotency-key <key>]
+mgmt-host-bootstrap create-setup-key   --account <id>  --role <peer|admin|operator|bootstrap> --ttl <duration>  [--usage <n>, default 1: single use; above 1 a bounded reusable key]  [--idempotency-key <key>]
 mgmt-host-bootstrap rotate-setup-key   --id <sk_id>                              [--idempotency-key <key>]
 mgmt-host-bootstrap revoke-peer        --id <peer_id>                            [--idempotency-key <key>]
 mgmt-host-bootstrap list-peers         [--account <id>]

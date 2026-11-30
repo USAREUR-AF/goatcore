@@ -477,7 +477,7 @@ func cmdCreateSetupKey(dsn *string) *cobra.Command {
 	cmd.Flags().StringVar(&role, "role", "peer", "Role: bootstrap|admin|operator|peer")
 	cmd.Flags().StringVar(&ttl, "ttl", "", "Time-to-live (e.g. 24h, 168h, 720h, 2160h). Required.")
 	cmd.Flags().StringVar(&name, "name", "", "Display name for this key")
-	cmd.Flags().IntVar(&usage, "usage", 200, "Usage limit (0 = unlimited; default 200)")
+	cmd.Flags().IntVar(&usage, "usage", 1, "Usage limit: 1 (the default) makes a single-use key; more makes a reusable key, which also needs --ttl. 0 (unlimited) is refused")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "",
 		"Explicit idempotency key (default: sha256 of inputs)")
 	cmd.Flags().StringSliceVar(&autoGroups, "auto-groups", nil,
@@ -488,6 +488,23 @@ func cmdCreateSetupKey(dsn *string) *cobra.Command {
 	return cmd
 }
 
+// setupKeyType is the NetBird key type for a usage limit and lifetime: a
+// single-use key ("one-off") by default, and a reusable one only with a
+// finite usage limit and a lifetime. An unlimited or open-ended key is refused.
+func setupKeyType(usage int, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		return "", fmt.Errorf("--ttl must be a positive duration: a setup key always expires")
+	}
+	switch {
+	case usage == 1:
+		return "one-off", nil
+	case usage > 1:
+		return "reusable", nil
+	default:
+		return "", fmt.Errorf("--usage %d: a setup key needs a usage limit (1 for single use, or a bound above 1 for a reusable key)", usage)
+	}
+}
+
 func runCreateSetupKey(ctx context.Context, span trace.Span, dsn, accountID, role, ttl, name string, usage int, idempotencyKey string, autoGroups []string) error {
 	if accountID == "" || role == "" {
 		return fmt.Errorf("--account and --role required")
@@ -495,6 +512,10 @@ func runCreateSetupKey(ctx context.Context, span trace.Span, dsn, accountID, rol
 	d, err := time.ParseDuration(ttl)
 	if err != nil {
 		return fmt.Errorf("parse --ttl %q: %w", ttl, err)
+	}
+	keyType, err := setupKeyType(usage, d)
+	if err != nil {
+		return err
 	}
 	if name == "" {
 		name = fmt.Sprintf("%s-key-%s", role, time.Now().UTC().Format("20060102-150405"))
@@ -542,12 +563,12 @@ INSERT INTO setup_keys (
   revoked, used_times, usage_limit, ephemeral,
   auto_groups
 ) VALUES (
-  $1, $2, $3, $4, $5, 'reusable',
+  $1, $2, $3, $4, $5, $9,
   NOW(), NOW() + $6::interval, NOW(),
   false, 0, $7, false,
   $8
 ) ON CONFLICT (id) DO NOTHING`, skID, accountID, keyHash, keySecret, name,
-				fmt.Sprintf("%d seconds", int(d.Seconds())), usage, autoGroupsJSON)
+				fmt.Sprintf("%d seconds", int(d.Seconds())), usage, autoGroupsJSON, keyType)
 			if err != nil {
 				return "", fmt.Errorf("insert setup_key: %w", err)
 			}
