@@ -325,6 +325,13 @@ netbird_acl_taxonomy:
         \ (ADR 1113 \xA73), but the peer itself is operator-enrolled. Inbound from INFRA is deliberately\
         \ NOT declared yet \u2014 the connector control port is an ADR 1131 open item, and the intent\
         \ lands with the port rather than a placeholder, so the class is fail-closed until it does."
+    - suffix: PEERING-EDGE
+      description: "Node-class (ADR 1219): a federation edge router, a peer of its own goatnet's mesh,\
+        \ held alone. It initiates only toward FABRIC-CORE on tcp 7447 and INFRA on udp 5353 (the mesh\
+        \ nameserver); only PLATFORM-ADMIN reaches it, on tcp 22. Placed by the membership declaration\
+        \ (exact: [<P>-PEERING-EDGE]), never minted: join-node enrols the machine with no group and waits\
+        \ for the placement (ADR 1275 Decision 4). The rules are each deployment's own intents; none is\
+        \ declared here, so a site without them refuses the join (GB-431)."
     - suffix: P2P
       description: 'CAPABILITY group, not a role (ratified 2026-07-16/17): graduated lateral reach. Members
         can INITIATE to any peer (one-way rule D); non-members navigate only the restrictive paths. Role
