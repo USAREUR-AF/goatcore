@@ -59,7 +59,7 @@ class EdgeKeys(unittest.TestCase):
         )
         stand_in.chmod(0o755)
 
-    def play(self, install_certs=True, new_keys=False, cns=None):
+    def play(self, install_certs=True, new_keys=False, cns=None, check=False):
         pb = self.d / "play.yml"
         result = self.d / "requests.json"
         if result.exists():
@@ -88,7 +88,7 @@ class EdgeKeys(unittest.TestCase):
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
                    ANSIBLE_RETRY_FILES_ENABLED="0", ANSIBLE_LOCALHOST_WARNING="0",
                    ANSIBLE_INVENTORY_UNPARSED_WARNING="0")
-        r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(pb), "-e", json.dumps(extra)],
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(pb), "-e", json.dumps(extra)] + (["--check"] if check else []),
                            env=env, capture_output=True, text=True, timeout=180)
         return r, (json.loads(result.read_text()) if result.exists() else None)
 
@@ -197,6 +197,27 @@ class EdgeKeys(unittest.TestCase):
         r, requests = self.play(cns={"peering-outward": OUT_CN + "\n", "peering-inward": IN_CN})
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIsNone(requests)
+
+    def test_new_edge_keys_is_refused_while_a_certificate_for_a_key_is_installed(self):
+        # Once phase 12 has installed a certificate for the edge's key, the peering runs on it:
+        # the switch left set never deletes a live key.
+        r, _ = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = self.key("peering-outward").read_bytes()
+        subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(self.key("peering-outward")), "-subj", "/CN=" + OUT_CN,
+                        "-days", "1", "-out", str(self.tls / "peering-outward.pem")], check=True, capture_output=True)
+        r, requests = self.play(new_keys=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("installed", r.stdout + r.stderr)
+        self.assertEqual(self.key("peering-outward").read_bytes(), before)
+
+    def test_a_check_mode_run_on_keys_already_made_changes_nothing_and_passes(self):
+        r, _ = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = {p.name: p.read_bytes() for p in self.tls.iterdir()}
+        r, _ = self.play(check=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tls.iterdir()}, before)
 
 
 if __name__ == "__main__":

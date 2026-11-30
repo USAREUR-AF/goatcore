@@ -1371,15 +1371,15 @@ mod tests {
     fn a_missing_record_is_refused_when_the_journal_or_the_marker_expects_it() {
         let d = tempfile::tempdir().unwrap();
         let record = d.path().join("r.json");
-        assert!(key_record_expected("", None, &record).is_ok(), "a first signing");
+        assert!(key_record_expected(None, None, &record).is_ok(), "a first signing");
         let r = record.display().to_string();
-        assert!(key_record_expected(&r, None, &record).is_err());
+        assert!(key_record_expected(Some(&Marked { record: r.clone(), len: None, sha256: None }), None, &record).is_err(), "a journal without the digest");
         let marked = |at: &str| Marked { record: at.to_string(), len: Some(0), sha256: Some(hex_sha256(b"")) };
-        assert!(key_record_expected("", Some(&marked(&r)), &record).is_err());
-        let moved = key_record_expected("", Some(&marked("/before/r.json")), &record).unwrap_err();
+        assert!(key_record_expected(None, Some(&marked(&r)), &record).is_err());
+        let moved = key_record_expected(None, Some(&marked("/before/r.json")), &record).unwrap_err();
         assert!(moved.detail.contains("/before/r.json") && moved.detail.contains(&r), "{}", moved.detail);
         std::fs::write(&record, "{}\n").unwrap();
-        assert!(key_record_expected(&r, Some(&marked(&r)), &record).is_ok());
+        assert!(key_record_expected(Some(&marked(&r)), Some(&marked(&r)), &record).is_ok());
     }
 
     #[test]
@@ -1392,21 +1392,21 @@ mod tests {
         mark_record(&marker, "xab", &record).unwrap();
         let marked = marked_record(&marker).unwrap().unwrap();
         assert_eq!(marked.record, record.display().to_string());
-        assert!(key_record_expected("", Some(&marked), &record).is_ok(), "as marked");
+        assert!(key_record_expected(None, Some(&marked), &record).is_ok(), "as marked");
         // phase 8 appends; a record with lines added after the marked ones is the same record
         std::fs::write(&record, format!("{line}{{\"leaf\": \"peering-inward\", \"public_key_sha256\": \"bb\"}}\n")).unwrap();
-        assert!(key_record_expected("", Some(&marked), &record).is_ok(), "appended to");
+        assert!(key_record_expected(None, Some(&marked), &record).is_ok(), "appended to");
         for (what, body) in [("emptied", ""), ("replaced", "{\"leaf\": \"x\", \"public_key_sha256\": \"cc\"}\n")] {
             std::fs::write(&record, body).unwrap();
-            let e = key_record_expected("", Some(&marked), &record).unwrap_err();
+            let e = key_record_expected(None, Some(&marked), &record).unwrap_err();
             assert!(e.detail.starts_with(KEY_RECORD), "{what}: {}", e.detail);
         }
         // moved intact: accepted; moved and changed: refused
         let moved = d.path().join("elsewhere.json");
         std::fs::write(&moved, line).unwrap();
-        assert!(key_record_expected("", Some(&marked), &moved).is_ok(), "moved intact");
+        assert!(key_record_expected(None, Some(&marked), &moved).is_ok(), "moved intact");
         std::fs::write(&moved, "").unwrap();
-        assert!(key_record_expected("", Some(&marked), &moved).is_err(), "moved and emptied");
+        assert!(key_record_expected(None, Some(&marked), &moved).is_err(), "moved and emptied");
     }
 
     #[test]
@@ -1415,8 +1415,8 @@ mod tests {
         let record = d.path().join("r.json");
         std::fs::write(&record, "").unwrap();
         let r = record.display().to_string();
-        assert!(key_record_expected(&r, None, &record).is_err(), "the journal expects it");
-        assert!(key_record_expected("", None, &record).is_ok(), "a first signing");
+        assert!(key_record_expected(Some(&Marked { record: r.clone(), len: Some(0), sha256: Some(hex_sha256(b"")) }), None, &record).is_err(), "the journal expects it");
+        assert!(key_record_expected(None, None, &record).is_ok(), "a first signing");
     }
 
     #[test]
@@ -1447,6 +1447,39 @@ mod tests {
         assert_eq!(phase_2_edge_result(&doc, "xab"), Ok(()));
         doc["extra"] = serde_json::json!("MHcCAQEEIA==");
         assert!(phase_2_edge_result(&doc, "xab").unwrap_err().contains("extra"));
+    }
+
+    #[test]
+    fn with_the_marker_gone_the_journal_still_holds_the_record_to_its_digest() {
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join("r.json");
+        let line = b"{\"leaf\": \"peering-outward\", \"public_key_sha256\": \"aa\"}\n";
+        std::fs::write(&record, line).unwrap();
+        let journal = Marked { record: record.display().to_string(), len: Some(line.len() as u64), sha256: Some(hex_sha256(line)) };
+        assert!(key_record_expected(Some(&journal), None, &record).is_ok());
+        std::fs::write(&record, b"{\"leaf\": \"dummy\", \"public_key_sha256\": \"zz\"}\n").unwrap();
+        assert!(key_record_expected(Some(&journal), None, &record).unwrap_err().detail.starts_with(KEY_RECORD), "a dummy record");
+    }
+
+    #[test]
+    fn a_symlinked_record_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real.json");
+        std::fs::write(&real, "{}\n").unwrap();
+        let link = d.path().join("r.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(key_record_expected(None, None, &link).unwrap_err().detail.contains("link"), "even at a first signing");
+    }
+
+    #[test]
+    fn a_request_is_exactly_one_pem_block() {
+        let req = "-----BEGIN CERTIFICATE REQUEST-----\nQUFB\n-----END CERTIFICATE REQUEST-----\n";
+        let doc = |r: &str| serde_json::json!({"schema": PHASE_2_SCHEMA, "peering": "xab", "side": "edge",
+            "interface": null, "public_key": null, "requests": {"peering-outward": r, "peering-inward": req}});
+        assert_eq!(phase_2_edge_result(&doc(req), "xab"), Ok(()));
+        for bad in [format!("{req}MHcCAQEEIA=="), format!("junk\n{req}"), req.replace("QUFB", "QU!B")] {
+            assert!(phase_2_edge_result(&doc(&bad), "xab").is_err(), "{bad}");
+        }
     }
 
     #[test]
