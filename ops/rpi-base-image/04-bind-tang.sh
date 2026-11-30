@@ -122,12 +122,12 @@ print(json.dumps(adv))
 
 step "Step 2/5: Bind the root to Tang (trusted by thumbprint)"
 SLOT=""
-while read -r TOKEN TSLOT; do
-    [ -n "${TOKEN:-}" ] || continue
-    if trusts_thp "$TOKEN"; then
-        SLOT="$TSLOT"
+while read -r tok tslot; do
+    [ -n "${tok:-}" ] || continue
+    if trusts_thp "$tok"; then
+        SLOT="$tslot"
     else
-        error "keyslot $TSLOT (token $TOKEN) is bound to $TANG_URL with a key that is not $TANG_THP: remove it (clevis luks unbind -d $ROOT_PART -s $TSLOT), then run this again"
+        error "keyslot $tslot (token $tok) is bound to $TANG_URL with a key that is not $TANG_THP: remove it (clevis luks unbind -d $ROOT_PART -s $tslot), then run this again"
         exit 1
     fi
 done <<< "$(tang_bindings)"
