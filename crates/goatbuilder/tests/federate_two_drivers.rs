@@ -2083,7 +2083,7 @@ fn phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads() {
         .iter()
         .map(|c| (c["file"].as_str().unwrap().to_string(), c["sha256"].as_str().unwrap().to_string()))
         .collect();
-    let want: Vec<String> = vec![format!("{g}/federation-xab-transport.yml"), format!("{g}/federation-xab.yml"), "theirs.canonical.json".into()];
+    let want: Vec<String> = vec![format!("{g}/federation-xab-transport.yml"), format!("{g}/federation-xab.yml"), "agreement.json".into(), "theirs.canonical.json".into()];
     assert_eq!(carried.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), want, "{h}");
     let command: Vec<String> = argv_of(&h, "command", "", "");
     for (file, sha) in &carried {

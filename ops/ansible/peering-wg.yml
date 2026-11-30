@@ -56,3 +56,8 @@
         name: goat-host-firewall
         tasks_from: off.yml
       when: not (goat_host_firewall_baseline | default(false) | bool)
+    # Two drivers (drivers: two): the edge driver's phase 11 hands the controller what
+    # the interface holds; docs/design/federation-two-drivers.md.
+    - name: Phase 11's edge result for the controller
+      ansible.builtin.include_tasks: tasks/peering-transport-result.yml
+      when: (peering_transport_result | default('')) | length > 0
