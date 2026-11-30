@@ -324,25 +324,25 @@ pub fn record_baseline(a: &Approved) -> Result<()> {
     Ok(())
 }
 
-/// [`record_baseline`] for a phase that passed outside deploy's own loop
-/// under the plan `hash` approved (two drivers: phase 11 passes at its
-/// import, federate/handoff.rs). Recorded only while the plan at `path` is
-/// still that plan; false when it is gone, does not read as a plan, or is
-/// another plan (a deploy of it refuses before it runs a phase).
-pub fn record_baseline_of(repo: &Path, path: &Path, peering: &str, hash: &str) -> Result<bool> {
+/// The check phase 11's import makes on a two-driver deploy (phase 11 ran on
+/// the edge driver and changes nothing here): when the plan at `path` is
+/// still the approved `hash`, nothing it was made from changed since deploy's
+/// last phase (phase 10's baseline), else GB-188. A plan gone or replaced
+/// passes here; a deploy of it refuses before it runs a phase.
+pub fn holds_at_import(repo: &Path, path: &Path, peering: &str, hash: &str) -> Result<()> {
     match fplan::read(path) {
         Ok(p) if p.hash == hash => {}
-        _ => return Ok(false),
+        _ => return Ok(()),
     }
-    record_baseline(&Approved {
+    let a = Approved {
         repo: repo.to_path_buf(),
         peering: peering.to_string(),
         path: path.to_path_buf(),
         hash: hash.to_string(),
         how: String::new(),
         resources: Vec::new(),
-    })?;
-    Ok(true)
+    };
+    inputs_hold_since(&a, baseline(&a).as_ref())
 }
 
 /// The command that runs deploy again with the same approval.

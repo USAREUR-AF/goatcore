@@ -81,7 +81,9 @@ fn phase_1_stops_with_the_contracts_hand_off_object() {
             "--to",
             "1",
             "--expect-commit",
-            &commit
+            &commit,
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(h["commit"], commit.as_str());
@@ -266,7 +268,9 @@ fn phase_2_stops_with_the_contracts_hand_off_object() {
             "--to",
             "2",
             "--expect-commit",
-            &commit
+            &commit,
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(h["carry"], serde_json::json!([]));
@@ -1056,7 +1060,9 @@ fn phase_3_stops_with_the_edge_half_hand_off_object() {
             "--to",
             "3",
             "--expect-commit",
-            &commit
+            &commit,
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(h["commit"], commit.as_str());

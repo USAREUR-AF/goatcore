@@ -1196,7 +1196,11 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             match handoff::clean_commit(repo) {
                 Ok(commit) => {
                     let us = o.r#as.map(String::from).or_else(|| our_id(&work));
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry);
+                    let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
+                    if let Some(env) = o.env {
+                        scope.extend(["--env".to_string(), env.to_string()]);
+                    }
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
                     checks.extend(stop.rows);
                     handed = Some(stop.object);
                     if let Some(r) = run.as_mut() {

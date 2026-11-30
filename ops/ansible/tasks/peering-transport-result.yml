@@ -8,6 +8,17 @@
 # `wg show <if> allowed-ips` gives each peer's public key and allowed addresses and no
 # other column (roles/goat-peering-wg/tasks/readback.yml says why): the result holds only
 # public keys and addresses.
+- name: peering transport result | one host, so one result
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all | length == 1
+    fail_msg: >-
+      peering_transport_result is one file on the driver, and this play runs on
+      {{ ansible_play_hosts_all | length }} hosts ({{ ansible_play_hosts_all | join(', ') }}):
+      a two-driver peering's phase 11 runs on exactly one host, its edge. Limit the
+      edge group to that host.
+  run_once: true
+
 - name: peering transport result | the peering it is for
   ansible.builtin.assert:
     that:

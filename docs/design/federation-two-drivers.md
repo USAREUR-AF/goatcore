@@ -352,26 +352,36 @@ import is the controller's whole part of it.
   the agreement, and the partner's package (from `FED_COUNTERPARTY`, else
   `<work>/theirs.canonical.json`, carried as `theirs.canonical.json`). `command` names each with
   `--expect <file>=<sha256>`, and the stop's text names each file to copy to the same path under
-  the edge driver's `<work>`. When one is missing here, the stop gives no object and nothing of
+  the edge driver's `<work>`. `command` also names the controller's `--edge-group` (and `--env`
+  when the run has one), so the edge runs on the same group. When one is missing here, the stop gives no object and nothing of
   phase 11 runs (GB-344). A phase 11 that is not the wireguard play (`peering-edge.yml` for
   ipsec-fips, or no play for the agreement's transport) is refused as not built (GB-267).
 - **`command`** (`--side edge --from 11 --to 11`) checks the commit and every carried file
-  (GB-278), then runs `peering-wg.yml` with `peering_transport_result=<work>/handoff/11/edge.json`,
+  (GB-278); it needs the carried files named (`--expect`), and since the play loads every file
+  in the folder of the rendered group_vars, that folder must hold exactly the carried files: any
+  other file, folder or link there is refused before anything runs (GB-278). It then runs
+  `peering-wg.yml` with one JSON `-e` naming `peering_transport_result=<work>/handoff/11/edge.json`,
   `peering_transport_peering=<peering>` and `fed_counterparty=<work>/theirs.canonical.json`, the
   edge driver's own `<work>` (`handoff::phase_11_half`). The play's last task
-  (`ops/ansible/tasks/peering-transport-result.yml`) reads the interface back with `wg show
-  <interface> allowed-ips` and `ip -o -4 addr show dev <interface>` and writes what it holds on
-  the driver: public keys and addresses, no other column.
+  (`ops/ansible/tasks/peering-transport-result.yml`) runs on exactly one host, reads the interface
+  back with `wg show <interface> allowed-ips` and `ip -o -4 addr show dev <interface>` and writes
+  what it holds on the driver: public keys and addresses, no other column. The edge driver's
+  goatbuilder then adds the commit it ran at and `carried`, the sha256 of the sorted
+  `<file>=<sha256>` lines it was carried, before it hashes the file for the confirm code.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
   schema, the peering, the edge side, the wireguard transport, an interface name, exactly one
   peer, that peer's key the one the partner's package here offers (`transport_offer.public_key`),
-  and its allowed addresses each a `/32`. Anything else is GB-277, and nothing is placed or
+  its one allowed address the partner's link address and the interface holding ours (both as
+  phase 9 rendered them, `peering_wg_remote_link_ip` and `peering_wg_local_link_ip`), and that it
+  is this hand-off's result: its `commit` is the controller's checkout's and its `carried` the
+  digest of what this hand-off carries now. Anything else is GB-277, and nothing is placed or
   recorded. The import places the file, journals its sha256, and records phase 11 passed, bound
-  to it; `then` is `--from 12`. When the run waiting at phase 11 was a `federate deploy`, the
-  import also records that plan's baseline (`<work>/plan/deployed.json`, bound to the plan's
-  hash), as deploy records it after a phase it runs passes (`deploy::record_baseline_of`), so the
-  plan's next phase is compared with what phase 11 left; a plan changed since its approval gets
-  no baseline, and a deploy of it refuses (GB-187).
+  to it; `then` is `--from 12`, which on a two-driver peering is refused as not built until
+  phase 12's hand-off is (GB-267). When the run waiting at phase 11 was a `federate deploy`,
+  phase 11 ran on the edge and changes nothing on the controller, so the import first holds the
+  plan to phase 10's baseline (`<work>/plan/deployed.json`, `deploy::holds_at_import`): anything
+  the plan was made from that changed while the run waited is refused (GB-188) before anything is
+  placed or recorded, and the baseline is left as phase 10 wrote it.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_11_carry`, `phase_11_half`,
 `import`; tests `phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads`,
@@ -379,7 +389,8 @@ Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_11_carry`, `
 `a_phase_11_edge_result_that_does_not_hold_is_not_imported`,
 `the_edge_driver_refuses_a_phase_11_carried_file_that_changed`,
 `phase_11_with_nothing_rendered_hands_off_nothing`, `an_ipsec_phase_11_is_refused_as_not_built`,
-`an_imported_phase_11_records_the_deploy_baseline` and
+`the_edge_driver_refuses_a_file_phase_11_did_not_carry`,
+`an_imported_phase_11_holds_the_deploy_to_phase_10s_baseline` and
 `an_imported_phase_11_of_a_plain_run_writes_no_baseline`
 in `crates/goatbuilder/tests/federate_two_drivers.rs`, against a stand-in play;
 `tests/test_peering_transport_result.py` runs the real play's own tasks with stand-in roles, `wg`
@@ -400,7 +411,7 @@ entry. Every `import` is `["goatbuilder", "federate", "import", "xab", "<N>",
 | 1 | preflight's edge checks only | none | `handoff/1/edge.json` (the edge checks' results) | `--from 1`: the core checks and `signing-ca`, then the join |
 | 2 | the federation interface and its key, and the edge's two leaf keys and their certificate requests (built: `peering-prepare.yml` with `peering_prepare_half=edge` and `peering_prepare_edge_keys`, which runs goat-zenoh-edge's `tasks/edge-keys.yml`: each key made once under umask 077 in the role's certificate directory (0700), 0600 as made; refused while `goat_zenoh_edge_install_certs` is off) | none | `handoff/2/edge.json` (`goatbuilder.phase2-edge/v2`: the interface and its public key, or none on an edge with no WireGuard interface, and one certificate request per edge leaf, `peering-outward` and `peering-inward`, each exactly `CN=<the name phase 8 derives>`; no private key; the import refuses a v1 result, a `PRIVATE KEY` block, another leaf's request or a body that is not one request) | `--from 2`: the SPIRE bundle export on the SPIRE server host (`peering_prepare_half=core`), which reaches no edge host |
 | 3 | the edge half above | none | `handoff/3/edge-half.json` (`goatbuilder.phase3-edge-half/v1`) | `--from 3`: the core half, then phases 4 to 10 on the controller |
-| 11 | the transport: `peering-wg.yml` with `peering_transport_result` (built for wireguard; ipsec-fips's `peering-edge.yml` is not built, GB-267) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`: the play's pre-task reads that folder under `fed_work`, `ops/ansible/tasks/peering-applied-vars.yml`, not the copies phase 10 places in the checkout); `agreement.json` (`work`: the edge driver's plan reads its transport to choose the play); `theirs.canonical.json` (`work`: the partner's package, `fed_counterparty`, whose offered key the role dials) | `handoff/11/edge.json` (`goatbuilder.phase11-edge/v1`: the interface, each peer's public key and allowed addresses, the interface's addresses) | `--from 12`: phase 11 has no core half; its import journals it passed, and the controller goes on to 12, which stops for 12's edge half |
+| 11 | the transport: `peering-wg.yml` with `peering_transport_result` (built for wireguard; ipsec-fips's `peering-edge.yml` is not built, GB-267) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`: the play's pre-task reads that folder under `fed_work`, `ops/ansible/tasks/peering-applied-vars.yml`, not the copies phase 10 places in the checkout); `agreement.json` (`work`: the edge driver's plan reads its transport to choose the play); `theirs.canonical.json` (`work`: the partner's package, `fed_counterparty`, whose offered key the role dials) | `handoff/11/edge.json` (`goatbuilder.phase11-edge/v1`: the interface, each peer's public key and allowed addresses, the interface's addresses) | `--from 12`: phase 11 has no core half; its import journals it passed. On a two-driver peering `--from 12` is refused as not built (GB-267) until phase 12's hand-off is |
 | 12 | the edge router | `pki/peering-outward.pem` and `pki/peering-inward.pem` (`work`: the two edge certificates phase 8 signed from phase 2's requests; the edge's keys never left it); `pki/our-ca.pem` (`work`); `theirs-ca.pem` (`work`: the partner CA, `goat_zenoh_edge_partner_ca_src`, installed at `goat_zenoh_edge_partner_ca_path`); `ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`checkout`: the rendered edge files) | `handoff/12/edge.json` (the edge router's running state and its configuration digest) | `--from 12`: the republisher on the core, from `…/federation-xab-republish.yml` |
 | 13 | the edge's SPIRE forwards (`goat-peering-bundle-in-xab`, `goat-peering-bundle-out-xab`) | `ops/ansible/group_vars/<edge>/federation-xab-transport.yml` (`checkout`): the partner's trust domain and the two link addresses (`goat_peering_partner_trust_domain`, `goat_peering_local_link_ip`, `goat_peering_remote_link_ip`, `crates/goat-federation/src/render.rs`; the SPIRE role reads them through its own `peering_spire_*` defaults). The bundle endpoint (`peering_spire_server_addr`, `peering_spire_bundle_port`) is in the edge group's own group_vars, pinned by `commit`. The bundle files `ours.spiffe-bundle` and `theirs.spiffe-bundle` are not carried: only the tasks delegated to the SPIRE server host read them, and those run in the controller's half | `handoff/13/edge.json` | `--from 13`: the tasks delegated to the SPIRE server host |
 | 14 | the edge's log, filtered as below | none | `handoff/14/edge.json` (only the edge's log lines that carry the core half's ids) | `["goatbuilder","federate","test","xab"]`: matches the edge's lines to the core half's result by id, and decides |
