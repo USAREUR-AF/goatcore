@@ -42,6 +42,23 @@ def wave_steps(steps):
     return [s for s in steps if s.get("phase") == 12 and not s.get("leg") and not s.get("serial")]
 
 
+def wave_levels(steps):
+    """Each wave step's wave: one more than the latest wave step it needs."""
+    ws = {s["id"]: [n for n in (s.get("needs") or [])] for s in wave_steps(steps)}
+    level = {}
+
+    def w(i, seen=()):
+        if i not in level:
+            if i in seen:
+                return 0
+            level[i] = 1 + max((w(n, seen + (i,)) for n in ws[i] if n in ws), default=0)
+        return level[i]
+
+    for i in ws:
+        w(i)
+    return level
+
+
 def check(steps, waves=True):
     ids = [s["id"] for s in steps]
     errs = []
@@ -87,6 +104,15 @@ def check(steps, waves=True):
                 shared = set(a.get("writes") or []) & set(b.get("writes") or [])
                 if shared and not reaches(a["id"], b["id"]) and not reaches(b["id"], a["id"]):
                     errs.append(f"{a['id']} and {b['id']} both write {', '.join(sorted(shared))} and could run in one wave: one must need the other")
+    # A wave step that restarts a service runs alone in its wave: a step beside
+    # it would call the service while it restarts.
+    if waves:
+        level = wave_levels(steps)
+        for s in wave_steps(steps):
+            if s.get("restarts"):
+                beside = sorted(o for o, w in level.items() if w == level[s["id"]] and o != s["id"])
+                if beside:
+                    errs.append(f"{s['id']} restarts {', '.join(s['restarts'])} and shares wave {level[s['id']]} with {', '.join(beside)}: it must run alone")
     wave = {s["id"] for s in wave_steps(steps)} if waves else set()
     for s in (wave_steps(steps) if waves else []):
         for n in s.get("needs") or []:

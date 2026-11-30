@@ -119,6 +119,28 @@ class Check(unittest.TestCase):
         self.assertEqual(writers, ["acl", "founder-enrol", "infra-peers", "si-mint", "account-baseline"])
         self.assertEqual([w(i) for i in writers], sorted(set(w(i) for i in writers)), {i: w(i) for i in writers})
 
+    def test_a_step_beside_a_restart_is_refused(self):
+        def f(by, _):
+            by["account-baseline"]["needs"] = ["acl", "si-mint"]
+        self.refused(changed(f), "account-baseline restarts netbird-management and shares wave 5 with si-gate: it must run alone")
+
+    def test_the_management_restart_runs_alone_between_the_gate_and_the_portal(self):
+        steps = [s for s in graph() if s.get("phase") == 12 and not s.get("leg") and not s.get("serial")]
+        needs = {s["id"]: s.get("needs") or [] for s in steps}
+        wave = {}
+
+        def w(i):
+            if i not in wave:
+                wave[i] = 1 + max((w(n) for n in needs[i] if n in needs), default=0)
+            return wave[i]
+
+        for i in needs:
+            w(i)
+        b = wave["account-baseline"]
+        self.assertEqual([i for i in needs if wave[i] == b], ["account-baseline"])
+        self.assertLess(wave["si-gate"], b)
+        self.assertLess(b, wave["portal"])
+
     def test_the_shell_reads_only_phase_12s_wave_steps(self):
         out = subprocess.run(["python3", str(TOOL), "--shell"], capture_output=True, text=True, check=True).stdout
         self.assertIn("DAG_N=16\n", out)

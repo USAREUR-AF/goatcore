@@ -346,9 +346,10 @@ steps:
   - id: account-baseline
     phase: 12
     label: "netbird account baseline"
-    needs: [acl, si-mint]
+    needs: [acl, si-gate]
     writes: [netbird:site]
-    why: "writes the mesh-DNS nameserver group into the same NetBird account the steps before it write; serialised after the mint, as the plan runs them"
+    restarts: [netbird-management]
+    why: "writes the mesh-DNS nameserver group into the same NetBird account the steps before it write, then reloads NetBird management (goat-netbird-account-init.yml); a call to the management API during the reload fails, so it runs alone in its wave, after the identity gate, as the plan runs it"
   - id: mesh-dns
     phase: 12
     label: "mesh CoreDNS"
@@ -357,8 +358,8 @@ steps:
   - id: portal
     phase: 12
     label: "portal (registry"
-    needs: [acl-gate, si-gate]
-    why: "\"every later phase that crosses the mesh depends on [the declared ACL]\"; every consumer role \"refuses to deploy without its token\""
+    needs: [acl-gate, si-gate, account-baseline]
+    why: "\"every later phase that crosses the mesh depends on [the declared ACL]\"; every consumer role \"refuses to deploy without its token\"; after the account baseline's reload of NetBird management, as the plan runs it"
   - id: pubsub-mirror
     phase: 12
     label: "pubsub-state Repl mirror"
