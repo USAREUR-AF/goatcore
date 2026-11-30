@@ -63,7 +63,7 @@ class ThenObs(unittest.TestCase):
         vars_block = body[body.index("obs_scrape_targets:"):body.index("\nEOF", body.index("obs_scrape_targets:"))]
         for line in ("site_id: $JSITE", "join_founder_site: $NET", "site_dns_zone: $zone",
                      "site_enrollment_dns: netbird.$zone", 'mesh_enrollment_url: "https://netbird.$zone:443"',
-                     'netbird_version: "$NB_VERSION"'):
+                     'netbird_version: "$NB_VERSION"', "luks_passphrase_envvar: ${JUP}_OBS_LUKS_PASS"):
             self.assertIn(line, vars_block)
 
     def test_the_record_names_the_declaration(self):
