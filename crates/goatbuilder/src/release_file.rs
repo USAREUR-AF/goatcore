@@ -228,7 +228,12 @@ impl Source {
                 let api = if base == "https://github.com" { "https://api.github.com".to_string() } else { format!("{base}/api") };
                 // Provenance only: another predicate is never read.
                 let url = format!("{api}/repos/{}/attestations/sha256:{sha256}?predicate_type=provenance&per_page=30", pin.repo);
-                let agent = ureq::AgentBuilder::new().timeout_connect(*connect).timeout_read(*stall).build();
+                // A redirect never carries the token on: set here, not left to ureq's default.
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(*connect)
+                    .timeout_read(*stall)
+                    .redirect_auth_headers(ureq::RedirectAuthHeaders::Never)
+                    .build();
                 let mut req = agent.get(&url).set("Accept", "application/vnd.github+json").timeout(SMALL_DEADLINE);
                 // A token in the environment lifts the API's per-address limit for
                 // unauthenticated reads; it is sent to GitHub's API alone, and never
