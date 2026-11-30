@@ -245,7 +245,8 @@ is the way back.
 6. Rollback inside 28 days: `export`, then pin the blue image
    (`ops/ansible/id-console-postgres-rollback.yml`). `export` copies schema version 1
    only. A console that has been given a site (§9.1 P5) has its onboarding store at
-   version 2, and its way back is point-in-time restore.
+   version 2, and its way back is to restore the backup taken before the site was set
+   (§3.1).
 
 **Step B — schema, on Postgres**
 
