@@ -5,6 +5,7 @@
 //	store-migrate export [--store onboard|org|all]   Postgres -> new SQLite files (rollback)
 //	store-migrate dump   --store onboard|org (--sqlite PATH | --dsn DSN)
 //	store-migrate checkpoint [--store onboard|org|all]   fold the WAL into each SQLite file
+//	store-migrate backfill-owner-site                    name the hub as owner of onboarding rows that have none
 //
 // Locations default to the environment the console uses: ONBOARD_DB_DSN and
 // ORG_DB_DSN for Postgres, ONBOARD_DB_PATH and ORG_DB_PATH for the SQLite files
@@ -17,6 +18,14 @@
 // file's write-ahead log into the file and leaves it in rollback-journal mode,
 // so the file can be archived read-only on its own (the cutover runs it after
 // stopping the console).
+//
+// backfill-owner-site is for a goatnet whose sites are being given their names
+// (docs/design/island-mode-multi-writer.md §3.1 class 2, §9.3). It reads
+// GOAT_SITE and GOAT_HUB_SITE as the console does, refuses to run anywhere but
+// the hub, brings the onboarding store to the schema version that has
+// owner_site, and sets owner_site to the hub on every proposal, invite and
+// action that has none. It prints the rows changed per table and changes
+// nothing on a second run.
 package main
 
 import (
@@ -28,7 +37,9 @@ import (
 	"os"
 	"text/tabwriter"
 
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgstore"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/siteid"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/storemigrate"
 )
 
@@ -72,6 +83,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch cmd {
+	case "backfill-owner-site":
+		return backfillOwnerSite(ctx, *loc.dsn["onboard"], stdout, stderr)
 	case "import", "export":
 		failed := false
 		for _, st := range stores {
@@ -127,6 +140,43 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		usage(stderr)
 		return 2
 	}
+}
+
+// backfillOwnerSite runs the hub-only owner backfill on the onboarding store.
+// Exit 2: the site is not configured, or this is not the hub, or no DSN.
+func backfillOwnerSite(ctx context.Context, dsn string, stdout, stderr io.Writer) int {
+	site, err := siteid.FromEnv()
+	if err != nil {
+		fmt.Fprintf(stderr, "backfill-owner-site: %v\n", err)
+		return 2
+	}
+	if site.SingleSite() {
+		fmt.Fprintf(stderr, "backfill-owner-site: %v; set both to this site's name and the hub's\n", onboardstore.ErrNoSite)
+		return 2
+	}
+	if !site.IsHub() {
+		fmt.Fprintf(stderr, "backfill-owner-site: refused: this site is %s and the hub is %s; run it at the hub\n", site.Site, site.Hub)
+		return 2
+	}
+	if dsn == "" {
+		fmt.Fprintln(stderr, "backfill-owner-site: need the onboarding store's Postgres DSN (--onboard-dsn or ONBOARD_DB_DSN)")
+		return 2
+	}
+	st, err := onboardstore.Open(dsn, onboardstore.WithSite(site))
+	if err != nil {
+		fmt.Fprintf(stderr, "backfill-owner-site: %v\n", err)
+		return 1
+	}
+	defer func() { _ = st.Close() }() //nolint:errcheck // process exit
+	changed, err := st.BackfillOwnerSite(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "backfill-owner-site: %v\n", err)
+		return 1
+	}
+	for _, t := range onboardstore.OwnedTables {
+		_, _ = fmt.Fprintf(stdout, "%s\towner_site = %s on %d row(s)\n", t, site.Hub, changed[t]) //nolint:errcheck // report to stdout
+	}
+	return 0
 }
 
 func selectStores(which string) ([]storemigrate.Store, error) {
@@ -196,5 +246,6 @@ func dump(ctx context.Context, w io.Writer, st storemigrate.Store, sqlitePath, d
 func usage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `usage: store-migrate import|export [--store onboard|org|all] [--onboard-sqlite PATH] [--org-sqlite PATH] [--onboard-dsn DSN] [--org-dsn DSN]
        store-migrate dump --store onboard|org (--sqlite PATH | --dsn DSN)
-       store-migrate checkpoint [--store onboard|org|all] [--onboard-sqlite PATH] [--org-sqlite PATH]`) //nolint:errcheck // usage to stderr
+       store-migrate checkpoint [--store onboard|org|all] [--onboard-sqlite PATH] [--org-sqlite PATH]
+       store-migrate backfill-owner-site [--onboard-dsn DSN]   (hub only; reads GOAT_SITE and GOAT_HUB_SITE)`) //nolint:errcheck // usage to stderr
 }

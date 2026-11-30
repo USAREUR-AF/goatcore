@@ -142,6 +142,10 @@ type Proposal struct {
 	// dead runner abandoned (goat#977). 0 when never claimed, claimed before
 	// this column existed, or requeued.
 	ClaimedAt int64 `db:"claimed_at" json:"claimed_at,omitempty"`
+	// OwnerSite is the Spock node name of the site that owns this row: the
+	// site that created it, or the hub after the backfill (owner.go). Empty on
+	// a single-site console and on a row no owner has been named for yet.
+	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
 }
 
 // Proposal lifecycle states.
@@ -299,7 +303,7 @@ func (s *Store) CreateProposal(ctx context.Context, p *Proposal) error {
 	if err := s.admitRunnerQueue7788(ctx, p, p.Status); err != nil {
 		return err
 	}
-	return createProposal(ctx, s.db, p)
+	return s.createProposal(ctx, s.db, p)
 }
 
 // prepareProposal fills the defaults CreateProposal documents.
@@ -328,14 +332,18 @@ func prepareProposal(p *Proposal) error {
 
 // createProposal is CreateProposal's INSERT, runnable inside a transaction.
 // The 0/1 flag columns are BIGINT, so the Go bools are written as integers.
-func createProposal(ctx context.Context, q sqlx.ExecerContext, p *Proposal) error {
+// With a site configured the row is owned by this site.
+func (s *Store) createProposal(ctx context.Context, q sqlx.ExecerContext, p *Proposal) error {
+	col, ph, args := s.ownerInsert([]any{
+		p.ID, p.CreatedAt, p.Sponsor, p.SponsorName, p.Env, p.Handle, p.Email, p.Status, p.ManifestJSON, p.LintJSON, p.DecidedBy, p.DecidedAt, p.Note, flag(p.Escalated), flag(p.Complete), p.Petitions, p.Tier, p.OrgSource})
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO onboard_proposals (id, created_at, sponsor, sponsor_name, env, handle, email, status, manifest_json, lint_json, decided_by, decided_at, note, escalated, complete, petitions, tier, org_source)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-		p.ID, p.CreatedAt, p.Sponsor, p.SponsorName, p.Env, p.Handle, p.Email, p.Status, p.ManifestJSON, p.LintJSON, p.DecidedBy, p.DecidedAt, p.Note, flag(p.Escalated), flag(p.Complete), p.Petitions, p.Tier, p.OrgSource)
+		`INSERT INTO onboard_proposals (id, created_at, sponsor, sponsor_name, env, handle, email, status, manifest_json, lint_json, decided_by, decided_at, note, escalated, complete, petitions, tier, org_source`+col+`)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18`+ph+`)`,
+		args...)
 	if err != nil {
 		return fmt.Errorf("insert proposal: %w", err)
 	}
+	p.OwnerSite = s.site.Site
 	return nil
 }
 
@@ -850,13 +858,28 @@ func (s *Store) SetProposalRepoOverrides(ctx context.Context, id, repoOverridesJ
 // ErrNotFound when the id is unknown, or ErrProposalNotApproved when it exists
 // but isn't approved (already claimed / onboarded / rejected). The onboard-runner
 // calls this before it mints; only the winner proceeds.
+//
+// With a site configured the claim also requires that this site owns the row
+// (owner.go): every site holds its own copy of a replicated row, so the status
+// guard alone lets a runner at each site win. A row another site owns returns
+// ErrNotOwnerSite. The row is taken with FOR UPDATE SKIP LOCKED, so a second
+// claimer at this site finds nothing instead of waiting for the first.
+// Single-site the statement is the one the store has always run.
 func (s *Store) ClaimProposal(ctx context.Context, id string) error {
 	if err := s.admitAction7788(ctx, id, ActionClaim7788); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE onboard_proposals SET status = $1, claimed_at = $2 WHERE id = $3 AND status = $4`,
-		ProposalOnboarding, time.Now().Unix(), id, ProposalApproved)
+	query := `UPDATE onboard_proposals SET status = $1, claimed_at = $2 WHERE id = $3 AND status = $4`
+	args := []any{ProposalOnboarding, time.Now().Unix(), id, ProposalApproved}
+	if !s.site.SingleSite() {
+		var owned string
+		owned, args = s.ownerFilter("owner_site", args)
+		query = `UPDATE onboard_proposals SET status = $1, claimed_at = $2
+		  WHERE id = (SELECT id FROM onboard_proposals
+		               WHERE id = $3 AND status = $4` + owned + `
+		                 FOR UPDATE SKIP LOCKED)`
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("claim proposal: %w", err)
 	}
@@ -865,10 +888,15 @@ func (s *Store) ClaimProposal(ctx context.Context, id string) error {
 	if n == 1 {
 		return nil
 	}
-	// No row flipped: either the id is unknown or its status wasn't approved.
-	// Load once to disambiguate so the caller can return the right HTTP code.
-	if _, err := s.GetProposal(ctx, id); err != nil {
+	// No row flipped: the id is unknown, its status wasn't approved, or
+	// another site owns it. Load once to disambiguate so the caller can return
+	// the right HTTP code.
+	p, err := s.GetProposal(ctx, id)
+	if err != nil {
 		return err // ErrNotFound (or a real DB error)
+	}
+	if p.Status == ProposalApproved && !s.owns(p.OwnerSite) {
+		return ErrNotOwnerSite
 	}
 	return ErrProposalNotApproved
 }
@@ -1177,10 +1205,12 @@ func (s *Store) RequeueStaleClaims(ctx context.Context, after time.Duration) ([]
 	if after <= 0 {
 		after = DefaultClaimRequeueAfter
 	}
+	// Only rows this site owns (owner.go): a claim replicates to every site,
+	// and a sweep at each of them would requeue the same row on its own copy.
+	owned, args := s.ownerFilter("owner_site", []any{ProposalOnboarding, ProposalOffboarding})
 	var ps []Proposal
 	if err := s.db.SelectContext(ctx, &ps,
-		`SELECT * FROM onboard_proposals WHERE status IN ($1, $2)`,
-		ProposalOnboarding, ProposalOffboarding); err != nil {
+		`SELECT * FROM onboard_proposals WHERE status IN ($1, $2)`+owned, args...); err != nil {
 		return nil, fmt.Errorf("requeue stale claims: list: %w", err)
 	}
 	now := time.Now()
