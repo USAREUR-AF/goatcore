@@ -16,7 +16,6 @@ only. Its working files (the request, the signing database) live in a private
 folder inside the probe folder and are removed before it returns.
 """
 import argparse
-import base64
 import calendar
 import hashlib
 import json
@@ -348,7 +347,7 @@ def main():
         openssl('ca', '-batch', '-notext', '-config', ab(cnf), '-extensions', 'leaf', '-cert', ab(a.ca_cert),
                 '-keyfile', ab(a.ca_key), '-in', ab(csr), '-out', ab(cert),
                 '-startdate', utc(not_before), '-enddate', utc(not_after), cwd=ab(work))
-        os.chmod(cert, 0o644)
+        os.chmod(cert, 0o600)  # the probe folder is private; the launcher sets the edge copy's modes
     except BaseException:
         for f in (key, cert):
             try:
