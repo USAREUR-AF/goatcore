@@ -435,6 +435,12 @@ fn phase_2_edge_result(doc: &serde_json::Value, with: &str) -> Result<(), String
     if doc["side"] != "edge" {
         return Err(format!("it holds the {} side's half, not the edge's", doc["side"]));
     }
+    // Exactly the fields the edge half writes: anything beside them could carry what
+    // must not leave the edge, so a result with one is refused.
+    const FIELDS: [&str; 6] = ["schema", "peering", "side", "interface", "public_key", "requests"];
+    if let Some(extra) = doc.as_object().and_then(|o| o.keys().find(|k| !FIELDS.contains(&k.as_str()))) {
+        return Err(format!("it holds the field {extra}, which a phase 2 edge result never carries"));
+    }
     match (&doc["interface"], &doc["public_key"]) {
         (serde_json::Value::Null, serde_json::Value::Null) => Ok::<(), String>(()),
         (serde_json::Value::String(i), serde_json::Value::String(k)) => {
@@ -501,10 +507,20 @@ pub fn phase_8_requests(work: &Path, state: &super::state::State, record: &Path)
         };
         let path = work.join(format!("handoff/2/{leaf}.csr"));
         std::fs::write(&path, pem).map_err(|e| stop(format!("{} cannot be written ({e})", path.display())))?;
-        flags.push_str(&format!(" --request '{leaf}={}'", path.display()));
+        flags.push_str(&format!(" --request {}", shell_quote(&format!("{leaf}={}", path.display()))));
     }
-    flags.push_str(&format!(" --key-record '{}'", record.display()));
+    flags.push_str(&key_record_flag(record));
     Ok(flags)
+}
+
+/// `s` as one shell word.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Phase 8's `--key-record` flag for `record`, quoted as one word.
+pub fn key_record_flag(record: &Path) -> String {
+    format!(" --key-record {}", shell_quote(&record.display().to_string()))
 }
 
 /// The refusal of a two-driver phase 8 whose edge key record is missing or in
@@ -549,6 +565,9 @@ pub fn key_record(declared: Option<&str>, default: PathBuf, work: &Path) -> Resu
     if !path.is_absolute() {
         return Err(refuse(format!("the peering's edge_key_record: {declared} is not an absolute path, so where the record lives would depend on where goatbuilder runs")));
     }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(refuse(format!("the peering's edge_key_record: {declared} holds a '..' step; name the folder directly")));
+    }
     let real = resolved(&path);
     let real_work = resolved(work);
     if real.starts_with(&real_work) {
@@ -573,9 +592,19 @@ pub fn key_record_marker(default: &Path) -> PathBuf {
 
 const MARKER_SCHEMA: &str = "goatbuilder.edge-key-record-expected/v1";
 
+/// What a marker says: the record phase 8 signed into, and that record's length
+/// and sha256 when phase 8 last finished. The helper only appends to a record, so
+/// the record must still begin with exactly those bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marked {
+    pub record: String,
+    pub len: Option<u64>,
+    pub sha256: Option<String>,
+}
+
 /// The record the marker names, or None when there is no marker. A marker
 /// that cannot be read is the refusal: it says a record should exist.
-pub fn marked_record(marker: &Path) -> Result<Option<String>, Check> {
+pub fn marked_record(marker: &Path) -> Result<Option<Marked>, Check> {
     let text = match std::fs::read_to_string(marker) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -583,7 +612,11 @@ pub fn marked_record(marker: &Path) -> Result<Option<String>, Check> {
     };
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| marker_unreadable(marker, &e.to_string()))?;
     match (doc["schema"].as_str(), doc["record"].as_str()) {
-        (Some(MARKER_SCHEMA), Some(r)) if !r.is_empty() => Ok(Some(r.to_string())),
+        (Some(MARKER_SCHEMA), Some(r)) if !r.is_empty() => Ok(Some(Marked {
+            record: r.to_string(),
+            len: doc["len"].as_u64(),
+            sha256: doc["sha256"].as_str().map(str::to_string),
+        })),
         _ => Err(marker_unreadable(marker, &format!("it is not a {MARKER_SCHEMA} document naming a record"))),
     }
 }
@@ -602,36 +635,55 @@ fn marker_unreadable(marker: &Path, why: &str) -> Check {
 pub fn mark_record(marker: &Path, peering: &str, record: &Path) -> Result<(), String> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made ({e})", dir.display()))?;
-    let doc = serde_json::json!({"schema": MARKER_SCHEMA, "peering": peering, "record": record.display().to_string(), "at": super::state::now()});
+    let bytes = std::fs::read(record).map_err(|e| format!("the record {} cannot be read ({e})", record.display()))?;
+    let doc = serde_json::json!({"schema": MARKER_SCHEMA, "peering": peering, "record": record.display().to_string(),
+        "len": bytes.len(), "sha256": hex_sha256(&bytes), "at": super::state::now()});
     let tmp = dir.join(format!(".{}.{}.tmp", marker.file_name().and_then(|n| n.to_str()).unwrap_or("marker"), std::process::id()));
     std::fs::write(&tmp, format!("{doc:#}\n")).map_err(|e| format!("{} cannot be written ({e})", tmp.display()))?;
     std::fs::rename(&tmp, marker).map_err(|e| format!("{} cannot be renamed to {} ({e})", tmp.display(), marker.display()))
 }
 
-/// A missing key record is refused once phase 8 has signed: `journaled` is the
-/// record the journal names (empty before the first signing), `marked` the one
-/// the marker beside our CA's state names, and `record` the one this run would
-/// use. A fresh record would forget every key signed before.
-pub fn key_record_expected(journaled: &str, marked: Option<&str>, record: &Path) -> Result<(), Check> {
-    let expected: Vec<&str> = [Some(journaled).filter(|j| !j.is_empty()), marked].into_iter().flatten().collect();
-    if expected.is_empty() || record.is_file() {
+/// A missing, emptied or replaced key record is refused once phase 8 has signed:
+/// `journaled` is the record the journal names (empty before the first signing),
+/// `marked` what the marker beside our CA's state says, and `record` the one this
+/// run would use. The record must begin with exactly the bytes the marker hashed
+/// (the helper only appends), wherever it now lives, so a record emptied, edited or
+/// swapped for another is never taken for the one that lists the keys signed before.
+pub fn key_record_expected(journaled: &str, marked: Option<&Marked>, record: &Path) -> Result<(), Check> {
+    let expected: Vec<&str> = [Some(journaled).filter(|j| !j.is_empty()), marked.map(|m| m.record.as_str())].into_iter().flatten().collect();
+    if expected.is_empty() {
         return Ok(());
     }
-    let elsewhere: Vec<&str> = expected.iter().copied().filter(|e| Path::new(e) != record).collect();
-    let moved = if elsewhere.is_empty() {
-        String::new()
-    } else {
-        format!(" Phase 8 signed into {}; this run's record is {}: a moved edge_key_record: needs the file moved with it.", elsewhere.join(" and "), record.display())
-    };
-    Err(Check {
+    let refuse = |why: String, fix: String| Check {
         name: "handoff".into(),
         ok: false,
-        detail: format!(
-            "{KEY_RECORD}: phase 8 has signed the edge's keys for this peering before, and its key record {} is missing. A fresh record would forget every key signed before, so a reused key would be signed; phase 8 did not run.{moved}",
-            record.display()
-        ),
-        fix: Some(format!("put the record back at {} (it holds only public-key fingerprints, so a copy from a backup of the state folder is fine), then run phase 8 again", record.display())),
-    })
+        detail: format!("{KEY_RECORD}: phase 8 has signed the edge's keys for this peering before, and {why}; a record that does not list every key signed before would let a reused key be signed, so phase 8 did not run"),
+        fix: Some(fix),
+    };
+    let put_back = format!("put the record back at {} from a backup of the state folder (it holds only public-key fingerprints), then run phase 8 again", record.display());
+    let bytes = match std::fs::read(record) {
+        Ok(b) => b,
+        Err(_) => {
+            let elsewhere: Vec<&str> = expected.iter().copied().filter(|e| Path::new(e) != record).collect();
+            let moved = if elsewhere.is_empty() { String::new() } else { format!(" (phase 8 signed into {}; a moved edge_key_record: needs the file moved with it)", elsewhere.join(" and ")) };
+            return Err(refuse(format!("its key record {} is missing{moved}", record.display()), put_back));
+        }
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Err(refuse(format!("its key record {} is empty", record.display()), put_back));
+    }
+    if let Some(m) = marked {
+        match (m.len, m.sha256.as_deref()) {
+            (Some(len), Some(sum)) => {
+                let len = usize::try_from(len).unwrap_or(usize::MAX);
+                if bytes.len() < len || hex_sha256(&bytes[..len]) != sum {
+                    return Err(refuse(format!("its key record {} is not the one phase 8 last wrote (it was emptied, edited or replaced since)", record.display()), put_back));
+                }
+            }
+            _ => return Err(refuse(format!("its marker names {} without the length and digest phase 8 writes", m.record), put_back)),
+        }
+    }
+    Ok(())
 }
 
 /// The result a phase-`n` hand-off names, under the writer's `<work>`:
@@ -1304,8 +1356,11 @@ mod tests {
         let marker = key_record_marker(&d.path().join("alpha-ca/xab-edge-leaf-keys.json"));
         assert!(marker.ends_with("alpha-ca/xab-edge-leaf-keys.expected"));
         assert_eq!(marked_record(&marker).unwrap(), None);
-        mark_record(&marker, "xab", Path::new("/r/xab.json")).unwrap();
-        assert_eq!(marked_record(&marker).unwrap().as_deref(), Some("/r/xab.json"));
+        let rec = d.path().join("xab.json");
+        std::fs::write(&rec, "{}\n").unwrap();
+        mark_record(&marker, "xab", &rec).unwrap();
+        assert_eq!(marked_record(&marker).unwrap().map(|m| m.record), Some(rec.display().to_string()));
+        assert!(mark_record(&marker, "xab", &d.path().join("absent.json")).is_err(), "a record that cannot be read is not marked");
         std::fs::write(&marker, "not json").unwrap();
         assert!(marked_record(&marker).unwrap_err().detail.starts_with(KEY_RECORD));
         std::fs::write(&marker, r#"{"schema": "other/v1", "record": "/r/xab.json"}"#).unwrap();
@@ -1319,11 +1374,12 @@ mod tests {
         assert!(key_record_expected("", None, &record).is_ok(), "a first signing");
         let r = record.display().to_string();
         assert!(key_record_expected(&r, None, &record).is_err());
-        assert!(key_record_expected("", Some(&r), &record).is_err());
-        let moved = key_record_expected("", Some("/before/r.json"), &record).unwrap_err();
+        let marked = |at: &str| Marked { record: at.to_string(), len: Some(0), sha256: Some(hex_sha256(b"")) };
+        assert!(key_record_expected("", Some(&marked(&r)), &record).is_err());
+        let moved = key_record_expected("", Some(&marked("/before/r.json")), &record).unwrap_err();
         assert!(moved.detail.contains("/before/r.json") && moved.detail.contains(&r), "{}", moved.detail);
-        std::fs::write(&record, "").unwrap();
-        assert!(key_record_expected(&r, Some(&r), &record).is_ok());
+        std::fs::write(&record, "{}\n").unwrap();
+        assert!(key_record_expected(&r, Some(&marked(&r)), &record).is_ok());
     }
 
     #[test]

@@ -50,6 +50,7 @@
       ansible.builtin.include_tasks: roles/goat-zenoh-edge/tasks/edge-keys.yml
       vars:
         _ze_keys_install: "{{ goat_zenoh_edge_install_certs | default(false) }}"
+        _ze_keys_new: "{{ peering_prepare_new_edge_keys | default(false) }}"
         _ze_keys_partner: "{{ goat_zenoh_edge_partner_id | default('') }}"
         _ze_keys_dir: "{{ goat_zenoh_edge_cert_dir | default('/etc/goat-zenoh-edge-' ~ (goat_zenoh_edge_partner_id | default('')) ~ '/tls') }}"
         _ze_keys_owner: "{{ goat_zenoh_edge_cert_owner | default('root') }}"

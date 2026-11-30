@@ -1589,9 +1589,13 @@ fn a_two_driver_phase_8_signs_the_requests_it_imported() {
     let w = world();
     plays_logging_their_arguments(&w, &public_b64("xaa"));
     let log = w.root.path().join("log");
+    // The stand-in appends to --key-record, as the helper does for each key it signs.
     federate_world::exe(
         &w.repo.join("ops/federation/standup/mint-peering-leaves.sh"),
-        &format!("#!/bin/sh\necho \"mint $*\" >> '{}'\nexit 0\n", log.display()),
+        &format!(
+            "#!/bin/sh\necho \"mint $*\" >> '{}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = --key-record ] && {{ mkdir -p \"$(dirname \"$2\")\"; echo '{{\"leaf\": \"peering-outward\"}}' >> \"$2\"; }}; shift; done\nexit 0\n",
+            log.display()
+        ),
     );
     let commit = two_drivers(&w);
     let (out, _) = w.run(&["hello-ally", "--as", "xaa", "--from", "2", "--to", "2"]);

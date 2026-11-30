@@ -62,6 +62,8 @@ class EdgeKeys(unittest.TestCase):
     def play(self, install_certs=True, new_keys=False, cns=None):
         pb = self.d / "play.yml"
         result = self.d / "requests.json"
+        if result.exists():
+            result.unlink()  # each run's result is its own
         pb.write_text(
             "- hosts: localhost\n"
             "  connection: local\n"
@@ -185,9 +187,11 @@ class EdgeKeys(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.key(leaf).stat().st_mode), 0o600, leaf)
         self.assertEqual(sorted(p.name for p in self.tls.iterdir() if p.name.endswith("-key.pem")),
                          ["peering-inward-key.pem", "peering-outward-key.pem"], "no old key is kept")
-        r, third = self.play()
+        new = {leaf: self.key(leaf).read_bytes() for leaf in ("peering-outward", "peering-inward")}
+        r, _ = self.play()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(third, second, "a plain run after it keeps the new keys")
+        for leaf in ("peering-outward", "peering-inward"):
+            self.assertEqual(self.key(leaf).read_bytes(), new[leaf], "a plain run after it keeps the new keys")
 
     def test_a_name_with_a_line_break_is_refused(self):
         r, requests = self.play(cns={"peering-outward": OUT_CN + "\n", "peering-inward": IN_CN})

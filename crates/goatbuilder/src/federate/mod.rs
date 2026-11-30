@@ -1052,7 +1052,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 let marker = handoff::key_record_marker(&default);
                 let record = handoff::marked_record(&marker).and_then(|marked| {
                     let record = handoff::key_record(peering.edge_key_record.as_deref(), default.clone(), Path::new(&work))?;
-                    handoff::key_record_expected(&r.state.edge_key_record, marked.as_deref(), &record).map(|()| record)
+                    handoff::key_record_expected(&r.state.edge_key_record, marked.as_ref(), &record).map(|()| record)
                 });
                 match record.and_then(|record| handoff::phase_8_requests(Path::new(&work), &r.state, &record).map(|flags| (flags, record))) {
                     Ok((flags, record)) => {

@@ -1234,6 +1234,7 @@ gb-340-cause-1 = the state folder holding the record was cleaned or restored wit
 gb-340-cause-2 = edge_key_record: was changed after phase 8 signed, and the file was not moved with it
 gb-340-cause-3 = edge_key_record: names a relative path, or a path inside the peering's working folder (directly or through a link)
 gb-340-cause-4 = the marker beside our CA's state was damaged or replaced
+gb-340-cause-5 = the record was emptied, edited or replaced since phase 8 last wrote it
 gb-341-title = the IPsec rotation was not tested with this strongSwan
 gb-341-what = An IPsec credential rotation (goat-peering-edge) relies on what strongSwan does when the switch loads the credentials: that swanctl --load-creds unloads the old leaf's key, and what --load-creds --clear and --list-certs show after it. That was measured on a real charon of the series in peering_edge_rotation_strongswan_tested (5.9 and 6.0 by default: 5.9.8 and 6.0.4). Before anything moves, the rotation reads the running charon's version (swanctl --version --daemon --raw). It reported a series not in the list, or no version at all, so nothing was moved.
 gb-341-cause-1 = the edge runs a strongSwan release of another series than the rotation was measured on

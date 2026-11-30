@@ -28,8 +28,8 @@
 - name: edge keys | each leaf has the name its request carries
   ansible.builtin.assert:
     that:
-      - goat_zenoh_edge_key_cns['peering-outward'] | default('') is match('^[A-Za-z0-9_.-]+$')
-      - goat_zenoh_edge_key_cns['peering-inward'] | default('') is match('^[A-Za-z0-9_.-]+$')
+      - goat_zenoh_edge_key_cns['peering-outward'] | default('') is match('^[A-Za-z0-9_.-]+\\Z')
+      - goat_zenoh_edge_key_cns['peering-inward'] | default('') is match('^[A-Za-z0-9_.-]+\\Z')
     fail_msg: >-
       goat_zenoh_edge_key_cns must name peering-outward and peering-inward with their
       common names (phase 2's edge half sets them); it is {{ goat_zenoh_edge_key_cns | default({}) }}.
@@ -51,17 +51,67 @@
     group: "{{ _ze_keys_group }}"
     mode: "0644"
 
-- name: edge keys | make each key once, under umask 077
+# Each key phase 2 makes gets a marker beside it, .edge-made-<leaf>, holding the
+# sha256 of the key's public half. A key here without its marker, or whose public
+# half the marker does not name, was put here some other way (a one-driver peering's
+# phase 12 installs the controller's key at this same path), and is never sent for
+# signing as the edge's own. _ze_keys_new (peering_prepare_new_edge_keys) removes
+# both keys and their markers first, so the edge makes new ones: the way out when
+# phase 8 refuses a key as reused, or a key here is not the edge's.
+- name: edge keys | on request, remove the keys and their markers so new ones are made
+  ansible.builtin.file:
+    path: "{{ _ze_keys_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - peering-outward-key.pem
+    - peering-inward-key.pem
+    - .edge-made-peering-outward
+    - .edge-made-peering-inward
+  when: _ze_keys_new | default(false) | bool
+
+- name: edge keys | the public half of each key already here, and its marker
   ansible.builtin.shell:
-    cmd: "umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out {{ item.key | quote }}"
+    cmd: >-
+      k={{ (_ze_keys_dir ~ '/' ~ item ~ '-key.pem') | quote }};
+      m={{ (_ze_keys_dir ~ '/.edge-made-' ~ item) | quote }};
+      if [ ! -e "$k" ] && [ ! -L "$k" ]; then echo none; exit 0; fi;
+      [ -f "$k" ] && [ ! -L "$k" ] || { echo bad; exit 0; };
+      have=$(openssl pkey -in "$k" -pubout -outform DER | sha256sum | cut -c1-64);
+      want=$(cat "$m" 2>/dev/null | tr -d '[:space:]');
+      if [ -n "$want" ] && [ "$have" = "$want" ]; then echo ours; else echo foreign; fi
+  loop: [peering-outward, peering-inward]
+  register: _ze_edge_key_seen
+  changed_when: false
+
+- name: edge keys | refuse a key phase 2 did not make
+  ansible.builtin.assert:
+    that:
+      - item.stdout in ['none', 'ours']
+    fail_msg: >-
+      {{ _ze_keys_dir }}/{{ item.item }}-key.pem is not a key phase 2's edge half made
+      for this peering (no marker names its public half), so it is never sent for
+      signing as the edge's own. Set peering_prepare_new_edge_keys: true in the edge
+      group's group_vars for one run of phase 2's edge half: it removes this key and
+      makes a new one. Then remove the setting.
+    quiet: true
+  loop: "{{ _ze_edge_key_seen.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: edge keys | make each key once, under umask 077, with its marker
+  ansible.builtin.shell:
+    cmd: >-
+      umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out {{ item.key | quote }}
+      && openssl pkey -in {{ item.key | quote }} -pubout -outform DER | sha256sum | cut -c1-64
+      > {{ item.marker | quote }}
     creates: "{{ item.key }}"
   loop: "{{ _ze_edge_keys }}"
   loop_control:
     label: "{{ item.leaf }}"
   vars:
     _ze_edge_keys:
-      - { leaf: peering-outward, key: "{{ _ze_keys_dir }}/peering-outward-key.pem" }
-      - { leaf: peering-inward, key: "{{ _ze_keys_dir }}/peering-inward-key.pem" }
+      - { leaf: peering-outward, key: "{{ _ze_keys_dir }}/peering-outward-key.pem", marker: "{{ _ze_keys_dir }}/.edge-made-peering-outward" }
+      - { leaf: peering-inward, key: "{{ _ze_keys_dir }}/peering-inward-key.pem", marker: "{{ _ze_keys_dir }}/.edge-made-peering-inward" }
 
 - name: edge keys | each key is a regular file only its owner can read
   ansible.builtin.stat:

@@ -657,7 +657,8 @@ folder `<deploy.state_dir>/<site>-ca/`, beside `ca.key.age`:
   signed edge key. A peering's `edge_key_record:` may put it elsewhere, but never
   inside the peering's working folder.
 - `<peering>-edge-leaf-keys.expected`, the marker phase 8 writes once it has
-  signed, naming where the record is.
+  signed, naming where the record is, with its length and sha256 at that time. A
+  record that is emptied, edited or replaced since is refused (GB-340).
 
 Back up the CA state folder as one unit: the CA key, the record and the marker
 together. Restore it the same way. Losing the folder loses the CA key too, which
