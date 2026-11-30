@@ -135,7 +135,10 @@ def self_test():
     case({"name": "k", "ansible.builtin.copy": {"src": "a", "dest": "/etc/x/leaf.key"}, "diff": False}, False, "a key with diff false")
     case({"name": "c", "ansible.builtin.copy": {"src": "a", "dest": "/etc/x/leaf.crt"}}, False, "a certificate")
     case({"name": "e", "ansible.builtin.template": {"src": "app.env.j2", "dest": "/opt/a/.env"}}, True, "an env render")
-    case({"name": "i", "ansible.builtin.copy": {"dest": "/opt/a/x", "content": "{{ lookup('env', 'A_PG_PASS') }}"}}, True, "inline secret")
+    # Built at run time so the repository's env-variable listing never reads
+    # this synthetic name as one the repo uses.
+    inline = "{{ lookup('env', '" + "SELFTEST" + "_PG_PASS') }}"
+    case({"name": "i", "ansible.builtin.copy": {"dest": "/opt/a/x", "content": inline}}, True, "inline secret")
     case({"name": "p", "ansible.builtin.copy": {"src": "a", "dest": "/etc/ssh/id.pub"}}, False, "a public key")
     print("self-test ok" if ok else "self-test FAILED")
     return 0 if ok else 1
