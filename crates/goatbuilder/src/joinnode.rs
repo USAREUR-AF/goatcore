@@ -698,7 +698,13 @@ impl Converge<'_> {
         let Converge { repo, r, site_group, pre, inv, .. } = *self;
         let (site, node) = (self.o.site, self.o.node);
         let Ok(services) = model_services(repo, site) else { return Ok(()) };
-        let present: Vec<(&str, &str)> = SITE_STORAGE.iter().copied().filter(|(name, _)| services.get(*name).and_then(|s| s.get("present")) == Some(&serde_json::Value::Bool(true))).collect();
+        // Present at the site, and placed on this node: the model's hosts name
+        // it, or, when they name no node of this run, its class is the core
+        // run's (as `unbuilt` reads a node the model does not place).
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let present: Vec<(&str, &str)> = SITE_STORAGE.iter().copied().filter(|(name, _)| services.get(*name).is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && here(s))).collect();
         if present.is_empty() {
             return Ok(());
         }
@@ -3016,6 +3022,10 @@ mod tests {
         let gv = a.join("group_vars/zagros_b_hosts/storage.yml");
         std::fs::write(&gv, "minio_root_user: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_USER') }}\"\nminio_root_password: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_PASSWORD') }}\"\naudit_subscriber_s3_access_key: \"{{ lookup('env', 'ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY') }}\"\n").unwrap();
         std::fs::write(t.path().join("ops/enrollment/manifests/zagros-b-certs.yaml"), "site_id: zagros-b\nout_dir: /s/zagros-b-leaves\nleaves:\n  - name: router\n    cn: goat-zenoh-router\n  - name: fabric-health\n    cn: fabric-health-trial-peer\n  - name: audit-subscriber\n    cn: audit-subscriber\n").unwrap();
+        // Declared at the site, but on another of its machines: not this run's.
+        fake_model(t.path(), r#"{"fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "minio": {"present": true, "class": "mgmt", "hosts": ["node-y"]}, "audit-subscriber": {"present": true, "class": "mgmt", "hosts": ["node-y"]}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().all(|p| !p.label.starts_with("[site storage]")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
         // Not declared: no storage step and no storage gate.
         fake_model(t.path(), r#"{"fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "minio": {"present": false, "class": "mgmt", "hosts": ["node-x"]}, "audit-subscriber": {"present": null, "class": "mgmt", "hosts": ["node-x"]}}"#);
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
