@@ -294,7 +294,7 @@ func TestConcurrentClaimAtOwnerSiteOneWinner(t *testing.T) {
 // replicate refuses to open: with no owner filter its claims and reapers would
 // act on every site's rows, and two sites would mint for one proposal (review
 // finding: the site settings lost on a redeploy). The test stands in for
-// Spock's catalogue with a table of the same name and the column read.
+// Spock's catalog with a table of the same name and the column read.
 func TestSingleSiteOpenRefusesAReplicatedVersion2Store(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.DSN(t)
