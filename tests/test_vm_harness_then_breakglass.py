@@ -80,6 +80,9 @@ class ThenBreakglass(unittest.TestCase):
     def test_the_machine_names_its_out_of_band_interface_and_the_record_names_the_stand_in(self):
         body = self.leg()
         self.assertIn("breakglass_oob_interface: oob0", body)
+        # The host baseline installs the NetBird client only where the machine's group
+        # declares it; without it phase 9 found no client (measured).
+        self.assertIn('netbird_version: \\"$NB_VERSION\\"', body)
         self.assertIn("inventory/$NET-breakglass-nodes.ini", body)
         self.assertIn("the breakglass class at $NET in goatbuilder.yaml", body)
         self.assertIn("the break-glass machine's out-of-band bearer", body)
