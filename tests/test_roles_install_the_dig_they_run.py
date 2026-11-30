@@ -34,11 +34,15 @@ def runs_dig(task):
     return False
 
 
-def installs_dig(task):
+def installs_dig(task, defaults):
     for k in INSTALLS:
         v = task.get(k)
         if isinstance(v, dict):
             names = v.get("name") or v.get("pkg") or []
+            # A role names its packages by a variable of its defaults (tests/test_role_packages_declared.py).
+            m = re.fullmatch(r"\{\{\s*(\w+)\s*\}\}", names.strip()) if isinstance(names, str) else None
+            if m:
+                names = defaults.get(m.group(1)) or []
             names = [names] if isinstance(names, str) else names
             if "bind9-dnsutils" in names or "dnsutils" in names:
                 return True
@@ -58,8 +62,10 @@ class RolesInstallTheDigTheyRun(unittest.TestCase):
         seen = 0
         for f in sorted(ROLES.glob("*/tasks/*.yml")):
             installed = False
+            d = f.parent.parent / "defaults/main.yml"
+            defaults = (yaml.load(d.read_text(), Loader=Loader) or {}) if d.is_file() else {}
             for t in flat(yaml.load(f.read_text(), Loader=Loader) or []):
-                installed = installed or installs_dig(t)
+                installed = installed or installs_dig(t, defaults)
                 if runs_dig(t):
                     seen += 1
                     self.assertTrue(installed, f"{f.relative_to(ROOT)}: {t.get('name')!r} runs dig before any task installs bind9-dnsutils")

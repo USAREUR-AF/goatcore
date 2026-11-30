@@ -104,7 +104,7 @@
 
 - name: The smoke test's dig is installed (Ubuntu's cloud image ships it; Debian's, a phone node's, does not)
   ansible.builtin.apt:
-    name: bind9-dnsutils
+    name: "{{ lan_coredns_packages }}"
     state: present
   become: true
 
