@@ -3,6 +3,7 @@ package onboardstore
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,5 +341,36 @@ func TestConcurrentClaimAtOwnerSiteOneWinner(t *testing.T) {
 		if !errors.Is(err, ErrProposalNotApproved) {
 			t.Fatalf("loser got %v, want ErrProposalNotApproved", err)
 		}
+	}
+}
+
+// A console started with no site on a store at schema version 2 whose tables
+// replicate refuses to open: with no owner filter its claims and reapers would
+// act on every site's rows, and two sites would mint for one proposal (review
+// finding: the site settings lost on a redeploy). The test stands in for
+// Spock's catalogue with a table of the same name and the column read.
+func TestSingleSiteOpenRefusesAReplicatedVersion2Store(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	s := openAt(t, dsn, siteHub)
+	if v := schemaVersion(t, s); v != 2 {
+		t.Fatalf("schema version = %d, want 2 after an open with a site", v)
+	}
+	for _, q := range []string{
+		`CREATE SCHEMA IF NOT EXISTS spock`,
+		`CREATE TABLE IF NOT EXISTS spock.replication_set_table (set_id oid, set_reloid regclass)`,
+		`INSERT INTO spock.replication_set_table VALUES (1, to_regclass(quote_ident(current_schema()) || '.onboard_proposals'))`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = s.DB().ExecContext(context.Background(), `DELETE FROM spock.replication_set_table
+			WHERE set_reloid = to_regclass(quote_ident(current_schema()) || '.onboard_proposals')`)
+	})
+	_, err := Open(dsn)
+	if err == nil || !strings.Contains(err.Error(), "GOAT_SITE") {
+		t.Fatalf("Open with no site on a replicated version 2 store: err = %v, want a refusal naming GOAT_SITE", err)
 	}
 }
