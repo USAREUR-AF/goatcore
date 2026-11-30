@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1114 variables, 149 of them secret-bearing by name.
+# 1117 variables, 151 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -26,7 +26,7 @@
 #
 # Every line here is credential material. Blast radius and rotation cost p
 # er class: docs/design/credential-inventory.md.
-# 149 variables.
+# 151 variables.
 # ==========================================================================
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
@@ -467,6 +467,12 @@ export WG_PEER_KEY=""  # SECRET
 # ops/scripts/test_standup_required_inputs.py
 export X_PASS=""  # SECRET
 
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
+
 # ops/ci/check-netbird-service-identities.py
 export ZAGROS_NB_API_TOKEN=""  # SECRET
 
@@ -481,7 +487,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 965 variables.
+# 966 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -3300,6 +3306,9 @@ export WRITE_STARTED=""
 
 # ops/vm-image/zero-saas/laptop-provision.sh
 export YQ_VERSION=""
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_USER=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export ZBIN_DIR=""
