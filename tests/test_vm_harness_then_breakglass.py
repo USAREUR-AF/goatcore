@@ -40,6 +40,17 @@ class ThenBreakglass(unittest.TestCase):
         body = self.leg()
         self.assertLess(body.index("breakglass: {}}}"), body.index('step "bg-join-$n"'))
         self.assertLess(body.index("has_breakglass_node: true"), body.index('step "bg-join-$n"'))
+        # In the site's vars.yml, the file the acceptance values are generated from
+        # (ops/validation/generate-values.py): in another file the mesh row read N/A.
+        line = next(l for l in body.splitlines() if "has_breakglass_node: false" in l)
+        cmd = re.search(r"(sed -i 's/\^has_breakglass_node.*?vars\.yml)\"", line).group(1).replace("${NET}", "zagros").replace("\\$", "$")
+        with tempfile.TemporaryDirectory() as d:
+            v = Path(d) / "group_vars/zagros_hosts/vars.yml"
+            v.parent.mkdir(parents=True)
+            v.write_text("goatnet_founder: true\nhas_breakglass_node: false\nbreakglass_absent_reason: >-\n  none\n")
+            p = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("\nhas_breakglass_node: true\n", v.read_text())
         self.assertIn("--class breakglass --address $BG_ADDR --from $n --to $n", body)
         self.assertIn("for n in $(seq 1 15)", body, "through phase 15's acceptance rows, the mesh row among them")
 
