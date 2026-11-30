@@ -101,9 +101,12 @@ func (s *Store) finishReissue(ctx context.Context, id, status, resultJSON, errMs
 	if err := tx.GetContext(ctx, &p, `SELECT p.* FROM onboard_proposals p JOIN onboard_actions a ON a.proposal_id = p.id WHERE a.id = $1 FOR UPDATE OF p`, id); err != nil {
 		return nil, fmt.Errorf("load reissue parent: %w", err)
 	}
-	// The result writes the new key onto the proposal, so the proposal must be
-	// this site's as well. Returning here rolls the action update back.
-	if !s.owns(p.OwnerSite) {
+	// A done result writes the new key onto the proposal, so the proposal must
+	// be this site's as well; returning here rolls the action update back. A
+	// failed result writes only the action, which is this site's, so it is
+	// recorded: refusing it would leave the action claimed, and a claimed
+	// reissue blocks the person's offboard at every site.
+	if status == ActionDone && !s.owns(p.OwnerSite) {
 		return nil, ErrNotOwnerSite
 	}
 	refused := status == ActionDone && !actionEligible(p.Status)

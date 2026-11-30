@@ -277,8 +277,8 @@ func TestReissueResultRefusedWhenProposalOwnedElsewhere(t *testing.T) {
 }
 
 // Revocations may be made at any site (write inventory class 3), so these
-// stay unfiltered: the offboard mark, request, claim and result, and an
-// invite revoke.
+// stay unfiltered: the offboard mark, request, claim and result (through
+// SetOffboardResult, the offboard leg's own method), and an invite revoke.
 func TestRevocationsAreNotOwnerFiltered(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.DSN(t)
@@ -292,7 +292,7 @@ func TestRevocationsAreNotOwnerFiltered(t *testing.T) {
 	if err := a.ClaimOffboard(ctx, p.ID); err != nil {
 		t.Fatalf("offboard claim at site_a: %v", err)
 	}
-	if err := a.SetProposalResult(ctx, p.ID, ProposalOffboarded, "", "", "", "", "", false); err != nil {
+	if err := a.SetOffboardResult(ctx, p.ID, ProposalOffboarded, "", ""); err != nil {
 		t.Fatalf("offboard result at site_a: %v", err)
 	}
 	p2 := newProposalIn(t, b, ProposalOnboarded)
@@ -300,8 +300,8 @@ func TestRevocationsAreNotOwnerFiltered(t *testing.T) {
 		t.Fatalf("offboard mark at site_a of a site_b proposal: %v, %v", ok, err)
 	}
 	p3 := newProposalIn(t, b, ProposalOffboarding)
-	if err := a.SetProposalStatus(ctx, p3.ID, ProposalOffboardFailed); err != nil {
-		t.Fatalf("offboard-failed status at site_a: %v", err)
+	if err := a.SetOffboardResult(ctx, p3.ID, ProposalOffboardFailed, "cut failed", ""); err != nil {
+		t.Fatalf("offboard-failed result at site_a: %v", err)
 	}
 
 	inv := &Invite{Sponsor: "op", Env: "zagros", ExpiresAt: time.Now().Add(time.Hour).Unix()}

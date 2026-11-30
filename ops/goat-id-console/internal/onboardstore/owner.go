@@ -93,12 +93,6 @@ func (s *Store) owns(owner string) bool {
 // Handlers use it to refuse a write before its side effects start.
 func (s *Store) Owns(owner string) bool { return s.owns(owner) }
 
-// offboardLeg reports whether status is a result of the offboard leg, which
-// any site may write.
-func offboardLeg(status string) bool {
-	return status == ProposalOffboarded || status == ProposalOffboardFailed
-}
-
 // ownerOf reads the owner_site of one row of an owned table. found is false
 // when the id is unknown. Only called with a site configured, when the column
 // exists; table is one of the compile-time names in OwnedTables.

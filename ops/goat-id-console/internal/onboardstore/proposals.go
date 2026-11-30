@@ -776,10 +776,7 @@ func (s *Store) SetProposalStatus(ctx context.Context, id, status string) error 
 			return err
 		}
 	}
-	owned, args := "", []any{status, id}
-	if !offboardLeg(status) {
-		owned, args = s.ownerFilter("owner_site", args)
-	}
+	owned, args := s.ownerFilter("owner_site", []any{status, id})
 	res, err := s.execAdmitted7788(ctx, id, status,
 		`UPDATE onboard_proposals SET status = $1 WHERE id = $2`+owned, args...)
 	if err != nil {
@@ -788,9 +785,6 @@ func (s *Store) SetProposalStatus(ctx context.Context, id, status string) error 
 	n, raErr := res.RowsAffected()
 	_ = raErr // The driver's RowsAffected error is best-effort; unknown row count falls through as "not found".
 	if n == 0 {
-		if offboardLeg(status) {
-			return ErrNotFound
-		}
 		return s.noRowErr(ctx, "onboard_proposals", id, ErrNotFound)
 	}
 	return nil
@@ -821,11 +815,8 @@ func (s *Store) SetProposalResult(ctx context.Context, id, status, setupKey, han
 	if collabActivated {
 		activatedInt = 1
 	}
-	owned, args := "", []any{status, setupKey, setupKey, handsetKey, handsetKey, bundlePath, bundlePath, note, note,
-		collabAccount, collabAccount, activatedInt, id}
-	if !offboardLeg(status) {
-		owned, args = s.ownerFilter("owner_site", args)
-	}
+	owned, args := s.ownerFilter("owner_site", []any{status, setupKey, setupKey, handsetKey, handsetKey, bundlePath, bundlePath, note, note,
+		collabAccount, collabAccount, activatedInt, id})
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE onboard_proposals SET status = $1,
 		   setup_key      = CASE WHEN $2 <> '' THEN $3 ELSE setup_key      END,
@@ -842,9 +833,6 @@ func (s *Store) SetProposalResult(ctx context.Context, id, status, setupKey, han
 	n, raErr := res.RowsAffected()
 	_ = raErr // The driver's RowsAffected error is best-effort; unknown row count falls through as "not found".
 	if n == 0 {
-		if offboardLeg(status) {
-			return ErrNotFound
-		}
 		return s.noRowErr(ctx, "onboard_proposals", id, ErrNotFound)
 	}
 	return nil
@@ -1079,11 +1067,11 @@ func (s *Store) reenterApproved(ctx context.Context, id, from, update string, ar
 	defer func() { _ = tx.Rollback() }()
 	// The whole row is read under the lock: the runner-queue check
 	// (GHSA-7788) ranks its tier and manifest before it re-enters `approved`.
-	// Only at the owner site (owner.go).
+	// That check runs first, at every site, so a request it refuses is refused
+	// as such; then only the owner site writes (owner.go).
 	var row Proposal
-	owned, readArgs := s.ownerFilter("owner_site", []any{id, from})
 	err = tx.GetContext(ctx, &row,
-		`SELECT * FROM onboard_proposals WHERE id = $1 AND status = $2`+owned+` FOR UPDATE`, readArgs...)
+		`SELECT * FROM onboard_proposals WHERE id = $1 AND status = $2 FOR UPDATE`, id, from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, s.noRowErr(ctx, "onboard_proposals", id, nil)
 	}
@@ -1092,6 +1080,9 @@ func (s *Store) reenterApproved(ctx context.Context, id, from, update string, ar
 	}
 	if err := s.admitRunnerQueue7788(ctx, &row, ProposalApproved); err != nil {
 		return false, err
+	}
+	if !s.owns(row.OwnerSite) {
+		return false, ErrNotOwnerSite
 	}
 	manifest := row.ManifestJSON
 	if fixed, changed := dropUnjustifiedTTL(manifest); changed {
