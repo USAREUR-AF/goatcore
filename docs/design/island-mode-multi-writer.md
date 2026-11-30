@@ -109,13 +109,21 @@ digest backfill, ssh installer reports) move to per-site tables.
 
 Built of class 2, in the console's onboarding store (`internal/onboardstore/owner.go`):
 
-- `owner_site` on `onboard_proposals`, `onboard_invites` and `onboard_actions`, as schema
-  version 2. A console applies it only when it has a site (§9.1 P5); a single-site console
-  stays at version 1 and no statement names the column.
+- `owner_site` on `onboard_proposals`, `onboard_invites` and `onboard_actions`, and
+  `claim_site` on `onboard_proposals`, as schema version 2. A console applies it only when
+  it has a site (§9.1 P5); a single-site console stays at version 1 and no statement names
+  the columns. A console with no site refuses to start on a version 2 store whose tables
+  are in a Spock replication set: with no owner filter it would claim every site's rows.
+- Version 2 changes the tables, and DDL does not replicate (§2), so every site's store
+  reaches version 2 in one coordinated upgrade (`coordinated-upgrade.yml`), before the
+  onboarding store joins a replication set: a row carrying `owner_site` cannot be applied
+  at a site whose table lacks the column.
 - With a site, a new row is owned by that site. The runner's claim of a proposal or an
   action takes only a row this site owns, with `FOR UPDATE SKIP LOCKED`, and answers 409
   `not_owner` for a row another site owns. The stale-claim requeue, the release-claim
-  requeue and the stale-invite archive act only on rows this site owns. An expired invite
+  requeue and the stale-invite archive act only on rows this site owns, except that an
+  offboard claim, which any site may take, is requeued only by the site that took it
+  (`claim_site`). An expired invite
   read at a site that does not own it is returned as expired and not written.
 - A row written before the site was set has an empty `owner_site` and is the hub's, for
   good. Nothing fills the column in later: a rewrite of every such row at the hub would be
@@ -123,8 +131,11 @@ Built of class 2, in the console's onboarding store (`internal/onboardstore/owne
   another site made to that row while cut off.
 - The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
 
-Not built: `owner_site` on the other class 2 records, the owner check on proposal
-decisions and invite edits, slot ranges, and `ownership_takeovers`.
+Not built: `owner_site` on the other class 2 records; the owner check on proposal
+decisions and invite edits, and on consuming an invite and queuing an action, so that one
+invite or one action request made at two sites while cut off yields one mint; a check that
+`GOAT_SITE` names this database's Spock node (with the replication sets, P3); slot ranges;
+and `ownership_takeovers`.
 
 ### 3.2 Data that stays local and never replicates
 
