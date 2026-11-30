@@ -719,13 +719,22 @@ impl Converge<'_> {
 /// - BREAKGLASS, a node-class tier whose reach its own ADR bounds, for the
 ///   breakglass type only (ADR 1114);
 /// - INFRA, the substrate tier, for the obs type only (ADR 1275: standup's
-///   phase 12 already puts a founder site's obs hosts in it).
+///   phase 12 already puts a founder site's obs hosts in it);
+/// - NETWORK-JUMP, the network-gear jump box's tier, for the network-jump type
+///   only (ADR 1280; ADR 1131 lets nothing reach it).
 ///
-/// No other type may declare either, an overlay's included. Both are held to
-/// the same checks (`declared_group_problem`): the site's taxonomy has the
+/// No other type may declare any of them, an overlay's included. Each is held
+/// to the checks of `declared_group_problem`: the site's taxonomy has the
 /// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
-/// reaching it. Never PLATFORM-ADMIN or another person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs")];
+/// reaching it, or, for a group in UNREACHED_GROUPS, no rule reaches it at
+/// all. Never PLATFORM-ADMIN or another person tier.
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump")];
+
+/// The declarable groups nothing on the mesh may reach (ADR 1131 §2:
+/// "Reachable by Nothing"). Their machines are finished at a declared address
+/// (`reach: declared`, GB-432), so no admin rule is needed, and any rule that
+/// reaches the group is the fault (ADR 1280).
+const UNREACHED_GROUPS: &[&str] = &["NETWORK-JUMP"];
 
 /// Why a type's declared group cannot be minted at `site`: not a node-class
 /// tier a type may declare, not in the site's taxonomy (so the ACL step never
@@ -757,9 +766,15 @@ fn declared_group_problem(repo: &Path, site: &str, class: &str, suffix: &str) ->
     if !in_taxonomy {
         return Some(format!("the taxonomy of {site} has no {suffix} group, so the declared ACL never made it"));
     }
-    let reached = matrix
-        .and_then(|e| e.get("rules").and_then(|r| r.as_sequence()).map(|r| r.iter().any(|x| reaches(x, REACHED_BY, suffix))))
-        .unwrap_or(false);
+    let rules: Vec<serde_yaml::Value> = matrix.and_then(|e| e.get("rules").and_then(|r| r.as_sequence()).cloned()).unwrap_or_default();
+    if UNREACHED_GROUPS.contains(&suffix) {
+        let into: Vec<String> = rules.iter().filter(|x| names_as_reachable(x, suffix)).map(|x| x.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)").to_string()).collect();
+        if !into.is_empty() {
+            return Some(format!("the rule intents of {site} let a peer reach {suffix} ({}), and nothing may reach it (ADR 1131 §2; a rule naming it as a destination, whatever its action, protocol or ports, or as a source of a rule that is bidirectional or leaves bidirectional out, counts)", into.join(", ")));
+        }
+        return None;
+    }
+    let reached = rules.iter().any(|x| reaches(x, REACHED_BY, suffix));
     if !reached {
         return Some(format!("no rule of the rule intents of {site} declares {REACHED_BY} reaching {suffix} (action: accept, protocol: all with no port list or tcp with port 22, bidirectional: false, {REACHED_BY} a source and {suffix} a destination; a drop rule, a rule whose ports leave out 22, a bidirectional one and a qualified name such as HOST:{suffix}, another scope's group, are not counted), so no platform admin could reach a node in it"));
     }
@@ -805,6 +820,18 @@ fn reaches(rule: &serde_yaml::Value, from: &str, to: &str) -> bool {
     }
     let has = |k: &str, name: &str| rule.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some(name)));
     has("sources", from) && has("destinations", to)
+}
+
+/// Whether one rule of a site's rule intents names the site's own `group` as
+/// something a peer may open a connection to: as a destination, whatever the
+/// rule's action, protocol or ports (a declaration that names the group there
+/// is not the one ADR 1131 describes), or as a source of a rule that is
+/// bidirectional or leaves `bidirectional` out (the ACL play applies such a
+/// rule both ways). A scope-qualified name (`HOST:<suffix>`) is another
+/// scope's group and does not count.
+fn names_as_reachable(rule: &serde_yaml::Value, group: &str) -> bool {
+    let has = |k: &str| rule.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some(group)));
+    has("destinations") || (has("sources") && rule.get("bidirectional").and_then(|v| v.as_bool()) != Some(false))
 }
 
 /// The taxonomy prefix of a site's NetBird groups (`site_prefix` in
@@ -1152,7 +1179,47 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
     targets.check_family(repo, t, o.site, o.node)?;
     // A network tap states its mode (listen or inline); there is no default.
     // A type's inputs are set, and not the role's placeholder (GB-414).
-    targets.declarations(repo, t, o.site, o.node).map(|_| ())
+    targets.declarations(repo, t, o.site, o.node)?;
+    obs_site_facts(repo, t, o)
+}
+
+/// The site facts an obs machine's own plays read: the client it enrols with
+/// (netbird-client-pin does nothing without it), where it enrols and against
+/// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
+/// role's registry row and secret names).
+const OBS_SITE_FACTS: &[&str] = &["netbird_version", "mesh_enrollment_url", "site_id", "site_dns_zone", "site_enrollment_dns", "join_founder_site"];
+
+/// GB-454: an obs machine at a joining site sits in its own group, not under
+/// the site's (obs-host-bootstrap.yml keeps it out of [mgmt_hosts]), so it
+/// takes none of the facts the site's core group carries. Each one its plays
+/// read must resolve for the machine itself; every missing one is named at
+/// once, before anything runs. A founder site's obs host is built by standup's
+/// obs leg, which enrols it through the site, and is not judged here.
+fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<()> {
+    let site_vars = repo.join("ops/ansible/group_vars").join(format!("{}_hosts", o.site.replace('-', "_"))).join("vars.yml");
+    if o.class != "obs" || !declares_joiner(&site_vars) {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    for key in OBS_SITE_FACTS {
+        if !targets::resolves(repo, t, o.site, o.node, key)? {
+            missing.push(*key);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(goat_errors::coded(
+        "GB-454",
+        format!(
+            "{}, an obs machine at the joining site {}, does not resolve {}: its group is not under the site's group, so it takes none of the site's facts; declare them in group_vars/{} (the client it enrols with, where it enrols, the founder whose CA it enrols against, the site's name and zone). Nothing on the machine was changed",
+            o.node,
+            o.site,
+            missing.join(", "),
+            t.group(o.site)
+        ),
+    )
+    .into())
 }
 
 pub fn join_node(repo: &Path, o: &Options) -> Result<Report> {
@@ -1822,7 +1889,7 @@ mod tests {
         // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
         // neither.
         let not = declared_group_problem(t.path(), "zagros", "breakglass", "INFRA").unwrap();
-        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only)"), "{not}");
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only)"), "{not}");
         assert!(declared_group_problem(t.path(), "zagros", "acme", "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "PLATFORM-ADMIN").is_some());
         assert!(declared_group_problem(t.path(), "zagros", "obs", "PLATFORM-ADMIN").is_some());
@@ -1832,8 +1899,10 @@ mod tests {
             assert!(not.contains(&format!("BREAKGLASS is not a group a {other} type may declare")), "{not}");
         }
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", "BREAKGLASS").is_none());
-        for class in ["network-jump"] {
+        let mut judged = 0;
+        for class in ["network-tap", "octo-pod", "goat-processors"] {
             let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
+            judged += 1;
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
             assert!(ph[0].n == 1 && ph[0].kind == "GATE" && ph[0].cmd.contains("GB-430: join-node enrols a --class") && ph[0].cmd.ends_with("exit 1"), "{class}: {} {}", ph[0].label, ph[0].cmd);
             assert!(ph.iter().any(|p| p.n == 10 && p.kind == "GATE" && p.cmd.contains("GB-430")), "{class}");
@@ -1845,6 +1914,56 @@ mod tests {
             resume.from = 5;
             let ph = plan(t.path(), &resume).unwrap();
             assert!(ph[0].n == 5 && ph[0].cmd.contains("GB-430"), "{class}: a resume from 5 is refused at 5, before the baseline");
+        }
+        assert!(judged > 0, "no class that declares no groups was planned");
+    }
+
+    /// A network-jump machine joins its account's NETWORK-JUMP group alone
+    /// (ADR 1280), and only where the site's taxonomy has the group and no rule
+    /// of its rule intents lets a peer reach it (ADR 1131 §2: reachable by
+    /// nothing). No admin rule is asked for: it is finished at its declared
+    /// address (GB-432). Any rule naming the group as a destination, and a
+    /// rule that runs both ways from it, is refused (GB-431).
+    #[test]
+    fn a_network_jump_node_joins_network_jump_alone_where_nothing_reaches_it() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets/network-jump.yaml");
+        let text = std::fs::read_to_string(shipped).unwrap();
+        assert!(text.contains("\nmesh_groups: [NETWORK-JUMP]\n") && text.contains("\nreach: declared\n"), "{text}");
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::create_dir_all(&acl).unwrap();
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        let out = "{name: gear, sources: [NETWORK-JUMP], destinations: [NETWORK], protocol: tcp, ports: ['22'], action: accept, bidirectional: false}";
+        matrix(out);
+        let no = declared_group_problem(t.path(), "zagros", "network-jump", "NETWORK-JUMP").unwrap();
+        assert!(no.contains("the taxonomy of zagros has no NETWORK-JUMP group"), "{no}");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: NETWORK-JUMP\n").unwrap();
+        // Its own outbound rule reaches nothing into it; no admin rule is needed.
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", "NETWORK-JUMP"), None);
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules: []\n").unwrap();
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", "NETWORK-JUMP"), None, "a group with no rules");
+        for (why, rule) in [
+            ("an admin accept on any port", "{name: adm, sources: [PLATFORM-ADMIN], destinations: [NETWORK-JUMP], protocol: all, action: accept, bidirectional: false}"),
+            ("an INFRA accept on one port", "{name: ctl, sources: [INFRA], destinations: [NETWORK-JUMP], protocol: tcp, ports: ['8443'], action: accept, bidirectional: false}"),
+            ("a drop rule naming it as a destination", "{name: drop, sources: [P2P], destinations: [NETWORK-JUMP], protocol: all, action: drop, bidirectional: false}"),
+            ("a bidirectional rule from it", "{name: both, sources: [NETWORK-JUMP], destinations: [NETWORK], protocol: tcp, ports: ['22'], action: accept, bidirectional: true}"),
+            ("a rule from it that leaves bidirectional out (applied as bidirectional)", "{name: bare, sources: [NETWORK-JUMP], destinations: [INFRA], protocol: udp, ports: ['5353'], action: accept}"),
+        ] {
+            matrix(rule);
+            let p = declared_group_problem(t.path(), "zagros", "network-jump", "NETWORK-JUMP").unwrap_or_default();
+            assert!(p.contains("the rule intents of zagros let a peer reach NETWORK-JUMP (") && p.contains("nothing may reach it (ADR 1131"), "{why}: {p}");
+        }
+        // Another scope's group of that name is not this site's.
+        matrix("{name: host, sources: [PLATFORM-ADMIN], destinations: ['HOST:NETWORK-JUMP'], protocol: all, action: accept, bidirectional: false}");
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", "NETWORK-JUMP"), None);
+        // Only the network-jump type may declare it; it may declare nothing else.
+        for other in ["breakglass", "obs", "core", "acme"] {
+            let not = declared_group_problem(t.path(), "zagros", other, "NETWORK-JUMP").unwrap();
+            assert!(not.contains(&format!("NETWORK-JUMP is not a group a {other} type may declare")), "{not}");
+        }
+        for g in ["INFRA", "BREAKGLASS", "NETWORK", "PLATFORM-ADMIN", "P2P"] {
+            assert!(declared_group_problem(t.path(), "zagros", "network-jump", g).is_some(), "{g}");
         }
     }
 
@@ -1879,6 +1998,47 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
         let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("a founder site's obs node enrols");
         assert!(p10.cmd.contains("[\"ZG-INFRA\"]") && !p10.cmd.contains("mesh_enroll_groups_from_peer"), "{}", p10.cmd);
+    }
+
+    /// An obs machine at a joining site sits in its own group, not under the
+    /// site's, so the site facts its plays read must resolve for it: each
+    /// missing one is named in one refusal (GB-454), before anything runs. A
+    /// founder site's obs host (standup's obs leg) and other classes are not
+    /// judged, and a value from the machine's own host_vars counts.
+    #[test]
+    fn an_obs_machine_at_a_joining_site_needs_the_site_facts_its_plays_read() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let obs = targets.require("obs").unwrap();
+        let ogv = t.path().join("ops/ansible/group_vars/zagros_b_obs_hosts");
+        std::fs::create_dir_all(&ogv).unwrap();
+        std::fs::write(ogv.join("vars.yml"), "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\n").unwrap();
+        let err = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err();
+        assert_eq!(err.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-454"));
+        let e = err.to_string();
+        assert!(e.contains("node-x, an obs machine at the joining site zagros-b"), "{e}");
+        for k in OBS_SITE_FACTS {
+            assert!(e.contains(k), "{k} named: {e}");
+        }
+        assert!(e.contains("group_vars/zagros_b_obs_hosts"), "{e}");
+        // Five in the group, the sixth in the machine's own host_vars: nothing missing.
+        std::fs::write(
+            ogv.join("vars.yml"),
+            "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\nnetbird_version: \"0.75.1\"\nmesh_enrollment_url: \"https://netbird.example.net:443\"\nsite_enrollment_dns: netbird.example.net\njoin_founder_site: zagros\nsite_dns_zone: zagros.example.org\n",
+        )
+        .unwrap();
+        let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
+        assert!(e.contains("does not resolve site_id:"), "only the one left: {e}");
+        std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "site_id: zagros-b\n").unwrap();
+        obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap();
+        // An empty value is not a value.
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "site_id: \"\"\n").unwrap();
+        assert!(obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string().contains("site_id"));
+        // Not judged: a core at the same site, and an obs host at a founder site.
+        let core = targets.require("core").unwrap();
+        obs_site_facts(t.path(), core, &opts("zagros-b", "core", "zagros")).unwrap();
+        obs_site_facts(t.path(), obs, &opts("zagros", "obs", "zagros")).unwrap();
     }
 
     /// A goatlite named after a goatnet the checkout already lists appends its
