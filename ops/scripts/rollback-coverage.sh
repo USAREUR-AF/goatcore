@@ -23,6 +23,8 @@
 #   (deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml); with neither, ssh
 #   picks the account itself (~/.ssh/config, else the local user name).
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 
 SITE="${1:?usage: $0 <site-label> <host> [ssh_user]}"
 HOST="${2:?usage: $0 <site-label> <host> [ssh_user]}"
@@ -47,7 +49,7 @@ done < <(
 )
 
 # One round-trip: which roles have an on-host ledger dir here.
-LEDGERS="$(ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 "$SSH_TARGET" \
+LEDGERS="$(ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=8 "$SSH_TARGET" \
   'ls -1 /var/lib/goat/ 2>/dev/null' 2>/dev/null || true)"
 deployed_here() { echo "$LEDGERS" | grep -qxF "$1"; }
 

@@ -25,6 +25,8 @@
 #                 checkout — resolved so it works from a worktree).
 
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 
 SSH_TARGET="${1:-}"; shift || true
 [ -n "$SSH_TARGET" ] || { echo "usage: forgejo-mint-pubsub-bot.sh <user@mesh-ip> [--envvar NAME] [--envrc FILE]" >&2; exit 1; }
@@ -59,7 +61,7 @@ fi
 ENVRC="${ENVRC:-${MASTER_ROOT}/.envrc.local.d/30-site-services.envrc}"
 [ -f "$ENVRC" ] || { echo "envrc not found: $ENVRC" >&2; exit 1; }
 
-SSH=(ssh -o ProxyJump=none -o StrictHostKeyChecking=no -o ConnectTimeout=8 -o BatchMode=yes "$SSH_TARGET")
+SSH=(ssh -o ProxyJump=none "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=8 -o BatchMode=yes "$SSH_TARGET")
 
 echo "==> minting pubsub-state-mirror ADMIN bot on $SSH_TARGET"
 "${SSH[@]}" 'sudo docker exec -u git forgejo forgejo admin user delete --username pubsub-state-mirror' >/dev/null 2>&1 || true

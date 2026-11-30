@@ -193,8 +193,13 @@ def connection_map(component, goatnet):
 
 def ssh_base(port=None):
     probes = _load("probes", "ops/validation/probes.py")
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
-           "-o", "StrictHostKeyChecking=accept-new"]
+    gkh = _load("goat_known_hosts", "ops/scripts/lib/goat_known_hosts.py")
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6"]
+    if port is None:
+        # A machine of the goatnet, checked against its known_hosts. A forwarded
+        # local port (below) is a tunnel the operator opened to one host, kept
+        # as it was.
+        cmd += gkh.ssh_opts()
     jump = probes._ssh_jump().strip()
     if jump and port is None:
         # _ssh_jump returns "-o ProxyCommand=<quoted>"; split it as the shell would.

@@ -97,6 +97,16 @@ DIGEST_RE = re.compile(r"@(sha256:[0-9a-f]{64})")
 TAG_RE = re.compile(r"^(?:[^@]*/)?[^/@:]+:([^@\s]+)")
 
 
+def _hostkey_opts():
+    """The goatnet's host-key options (ops/scripts/lib/goat_known_hosts.py)."""
+    import importlib.util
+    from pathlib import Path as _P
+    spec = importlib.util.spec_from_file_location("goat_known_hosts", _P(__file__).resolve().parents[1] / "scripts" / "lib" / "goat_known_hosts.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.ssh_opts()
+
+
 def digest_of(ref: str | None) -> str | None:
     if not ref:
         return None
@@ -154,7 +164,7 @@ def ssh(host: str, port: int, remote_cmd: str, become_pass: str | None) -> tuple
     stdin instead — the failure mode that can leak a sudo password into a
     transcript.
     """
-    cmd = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+    cmd = ["ssh", *_hostkey_opts(),
            "-o", "ConnectTimeout=12", "-o", "BatchMode=yes"]
     if port:
         cmd += ["-p", str(port)]

@@ -38,6 +38,8 @@
 #   - host's running ref not in any known history (host-vs-record divergence).
 
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 # Hold the Mac awake for the whole run (#2122; ops/scripts/lib/keep-awake.sh).
 _keep_awake="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/keep-awake.sh"
 # shellcheck source=ops/scripts/lib/keep-awake.sh
@@ -135,7 +137,7 @@ command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
 # BatchMode: a host that would prompt (no key, a passphrase the agent lacks)
 # fails at once and reads as unreachable, the same in both avenues (ADR 1201).
-SSH_OPTS=(-o StrictHostKeyChecking=no -o ConnectTimeout=4 -o BatchMode=yes)
+SSH_OPTS=("${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=4 -o BatchMode=yes)
 
 # rssh <user> <host> <command...> — run a command on a ledger host. Direct SSH
 # first. A host this laptop cannot reach directly (a goatnet reached through its
@@ -170,7 +172,7 @@ rssh() {
   esac
   if door_jump; then
     note "$host is not reachable directly; jumping through the $SITE door ($DOOR_JUMP)"
-    ssh -o ConnectTimeout=4 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    ssh -o ConnectTimeout=4 -o BatchMode=yes "${GOAT_HOSTKEY_OPTS[@]}" \
       -o "ProxyCommand=ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p ${DOOR_JUMP##*:} -W %h:%p ${DOOR_JUMP%:*}" \
       "${user}@${host}" "$@"; return
   fi

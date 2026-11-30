@@ -66,8 +66,9 @@ zone = site_dns_zone(env)
 op_acct = op_account()  # resolved before anything is created
 portal = f"https://portal.{env}.{zone}"
 onboard = f"https://onboard.{env}.{zone}"
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-       "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
+_gkh = importlib.util.spec_from_file_location("goat_known_hosts", os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "goat_known_hosts.py"))
+_gkh_mod = importlib.util.module_from_spec(_gkh); _gkh.loader.exec_module(_gkh_mod)
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *_gkh_mod.ssh_opts()]
 
 def ssh(host, cmd, data=None, p=""):
     h = host

@@ -29,12 +29,14 @@
 #
 # Requires: passwordless sudo on the target (docker inspect + nsenter).
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 
 TARGET="${1:?usage: $0 <ssh-target> <container> [rest-port]}"
 CONTAINER="${2:?usage: $0 <ssh-target> <container> [rest-port]}"
 PORT="${3:-8000}"
 
-SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15)
+SSH_OPTS=("${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=15)
 
 # One round trip: resolve the container PID, enter its netns, dump the adminspace.
 raw=$(ssh "${SSH_OPTS[@]}" "$TARGET" \

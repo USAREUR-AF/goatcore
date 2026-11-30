@@ -34,6 +34,8 @@ setup() {
 
   cp "$SUBJECT" "$FIXTURE/ops/scripts/rollback.sh"
   chmod +x "$FIXTURE/ops/scripts/rollback.sh"
+  mkdir -p "$FIXTURE/ops/scripts/lib"
+  cp "$(dirname "$SUBJECT")/lib/goat-known-hosts.sh" "$FIXTURE/ops/scripts/lib/"
 
   # This fixture tests rollback's host-side image/environment behavior.
   # Source freshness has its own suite; no fixture commit or signing is needed.
@@ -243,7 +245,9 @@ SH
 
   [ "$status" -eq 0 ] || { printf "%s\n" "$output" >&3; return 1; }
   [[ "$output" == *"jumping through the zagros-dev door (doorkeeper@127.0.0.1:12203)"* ]]
-  grep -F -- "-p 12203 -W %h:%p doorkeeper@127.0.0.1 testuser@${HOST_IP}" "$SSH_LOG" | grep -qF "StrictHostKeyChecking=accept-new"
+  # The machine at the far end of the door is checked against the goatnet's
+  # known_hosts; only the tunnel hop keeps its own options.
+  grep -F -- "-p 12203 -W %h:%p doorkeeper@127.0.0.1 testuser@${HOST_IP}" "$SSH_LOG" | grep -qF "StrictHostKeyChecking=yes -o UserKnownHostsFile=$FIXTURE/ops/ansible/inventory/known_hosts"
   ! grep -qF "testuser@127.0.0.1" "$SSH_LOG"
   [[ "$(cat "$COMPOSE_DIR/docker-compose.yml")" == *"$TARGET_IMAGE"* ]]
 }
