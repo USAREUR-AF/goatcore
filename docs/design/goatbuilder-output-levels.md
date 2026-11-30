@@ -197,9 +197,11 @@ is withheld, and each value becomes `[credential withheld]`:
 A child's output is handled in whole lines, so a line shows when it ends. A
 line a child leaves open (a prompt with no newline) shows when the child exits;
 a program that prompts keeps the terminal instead (the interactive list).
-A setup key the run withheld is shown once at the run's end, to a terminal
-only, never to a pipe or a log, since a person needs it to enrol the first
-machine. **Built**, and tested by `no_level_and_no_log_carries_a_credential_value`
+A setup key reads `[setup key withheld: …]`, naming where to get one. A person
+who needs it asks: `standup --show-setup-key` shows each key the run withheld
+once, at the run's end, to a terminal only; off a terminal the flag is refused
+(GB-434). Without the flag the key is never shown. Keeping the key in the
+declared secret store instead is a follow-up. **Built**, and tested by `no_level_and_no_log_carries_a_credential_value`
 (`crates/goatbuilder/tests/legibility.rs`): a phase prints a synthetic setup key,
 and at `-q`, the default, `-v` and `-vv` it is on neither stream and in no log.
 
@@ -315,7 +317,7 @@ accept them too.
 | The tutor | The stand-up lesson is in goatbuilder's own tutor (`crates/goatbuilder/src/tutor.rs`), which the issue's comment names through `goat tutor`: `goat`'s tutor (`crates/goat-cli/src/cmd/tutor.rs`) has no stand-up lesson. The goatbuilder lesson shows the levels and when to pick each, and its translations are regenerated. |
 | The gym modules | They live in goatstuff (ADR 1132). A goatstuff PR moves any module that runs `standup` or `join-node`, after the goatcore PR that changes the default lands. |
 | Harnesses that keep a run's output as evidence | **Built**: the ones that run goatbuilder on this machine export `GOATBUILDER_LEVEL=verbose` unless already set (`ops/e2e/hermetic.sh`, `rehearsal.sh`, `live-canary.sh`, `feeds-release.sh`, `runner-release.sh`, `pipe-release.sh`, `release-file.sh`, `ops/e2e/vm/run.sh`, `ops/federation-e2e/run.sh` and `live.sh`). The VM founder harness (`ops/e2e/vm/founder.sh`) starts goatbuilder on another machine over SSH, where that variable does not reach, so each of its goatbuilder commands passes `-v`: its step logs keep the phase headings and the tools' output. **Built**. |
-| A value a step prints for the person to keep | Phase 6 prints the goatnet's single-use setup key through Ansible. It is withheld from every level and every log ("No credential value"); a run that withheld one shows it once at its end, on a terminal only, and the goatlite tutorial says so. |
+| A value a step prints for the person to keep | Phase 6 prints the goatnet's single-use setup key through Ansible. It is withheld from every level and every log ("No credential value"); `--show-setup-key` shows it once at the run's end, on a terminal only, and the goatlite tutorial passes it. |
 | `--help` | Every verb's help names `-q`, `-v`, `-vv` and `--progress`; `command-reference.md` is regenerated from it. |
 
 ## The PRs

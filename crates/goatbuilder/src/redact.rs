@@ -13,7 +13,8 @@
 //!   `github_pat_…`), and a PEM private key, as lines of its own or inside one
 //!   line with escaped newlines (Ansible's JSON).
 //!
-//! Each is replaced by [`WITHHELD`]. A lower-case UUID is an identifier, not a
+//! Each is replaced by [`WITHHELD`]; a setup key by [`SETUP_KEY_WITHHELD`], which
+//! says where to get one. A lower-case UUID is an identifier, not a
 //! credential, and is kept.
 
 use std::sync::{Mutex, OnceLock};
@@ -36,6 +37,20 @@ fn setup_key() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\b[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\b").expect("static regex"))
 }
+
+static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `standup --show-setup-key`: the person asked to see the withheld key once.
+pub fn show_setup_keys(on: bool) {
+    SHOW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn showing_setup_keys() -> bool {
+    SHOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a withheld setup key reads as: where to get one.
+pub const SETUP_KEY_WITHHELD: &str = "[setup key withheld: pass --show-setup-key to standup, or make another in the NetBird dashboard under Setup Keys]";
 
 /// The setup keys this run withheld, in the order first seen.
 pub fn setup_keys() -> Vec<String> {
@@ -115,7 +130,8 @@ impl Redactor {
                 k.push(m.as_str().to_string());
             }
         }
-        let mut out = shapes().replace_all(line, WITHHELD).into_owned();
+        let keyed = setup_key().replace_all(line, SETUP_KEY_WITHHELD);
+        let mut out = shapes().replace_all(&keyed, WITHHELD).into_owned();
         // A key block that opens here and does not close on this line.
         if let Some(m) = begin_key().find(&out) {
             self.in_key = true;
@@ -156,7 +172,7 @@ mod tests {
     #[test]
     fn a_setup_key_is_withheld_and_an_identifier_is_kept() {
         let l = "plaintext:    3F2A9C41-7D0B-4E55-9A1C-0B8E6D2F4A11";
-        assert_eq!(line(l), format!("plaintext:    {WITHHELD}"));
+        assert_eq!(line(l), format!("plaintext:    {SETUP_KEY_WITHHELD}"));
         assert!(setup_keys().iter().any(|k| k == "3F2A9C41-7D0B-4E55-9A1C-0B8E6D2F4A11"));
         // Inside Ansible's JSON, too.
         let j = r#"ok: [h] => {"msg": ["CLI output (key plaintext is in here):", "plaintext:    3F2A9C41-7D0B-4E55-9A1C-0B8E6D2F4A11"]}"#;

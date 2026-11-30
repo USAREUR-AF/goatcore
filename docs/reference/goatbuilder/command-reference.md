@@ -242,6 +242,7 @@ A site from nothing to verified: the standup's phases in the doctrine's order wi
 | `--dry-run` | Print every phase and command; run nothing |  |
 | `--parallel` | Run phase 12's independent steps together, wave by wave, as ops/goatbuilder/standup-dag.yaml declares (the script's --parallel) |  |
 | `--check` | Run the acceptance phase (13) on a goatlite, where it is off by default; `goatbuilder assay <site>` runs it on its own. Every other goatnet runs it always |  |
+| `--show-setup-key` | Show the single-use setup key phase 6 makes, once, at the end of the run, to this terminal only. Without it the key is never shown; no log ever holds it. Refused when stderr is not a terminal (GB-434) |  |
 
 ## `goatbuilder teardown`
 

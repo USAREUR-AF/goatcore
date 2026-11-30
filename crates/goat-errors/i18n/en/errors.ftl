@@ -1829,3 +1829,7 @@ gb-453-what = A stand-up writes the secret store during the run: the site's secr
 gb-453-cause-1 = the 1Password desktop app locked, or its approval for this terminal lapsed, during a long run
 gb-453-cause-2 = the signed-in account cannot create items in the vault the service tokens go to
 gb-453-cause-3 = the values file's directory (env-file, sops, git-crypt) is read-only for this user, or git-crypt is locked
+gb-434-title = --show-setup-key needs a terminal
+gb-434-what = standup --show-setup-key shows the single-use setup key phase 6 makes, once, at the end of the run, and only to a terminal: a pipe, a file or a log never gets it. stderr was not a terminal, so nothing ran.
+gb-434-cause-1 = the run's output goes to a file, a pipe or a harness
+gb-434-cause-2 = the flag was passed in a script

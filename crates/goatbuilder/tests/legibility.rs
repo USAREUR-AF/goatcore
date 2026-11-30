@@ -2169,7 +2169,7 @@ fn no_level_and_no_log_carries_a_credential_value() {
         for f in &logs {
             let t = std::fs::read_to_string(f).unwrap_or_default();
             assert!(!t.contains(KEY), "{level}: the key is in {}", f.display());
-            marked |= t.contains("plaintext:    [credential withheld]");
+            marked |= t.contains("plaintext:    [setup key withheld: pass --show-setup-key");
         }
         assert!(marked, "{level}: no log holds the marker where the key was");
     }

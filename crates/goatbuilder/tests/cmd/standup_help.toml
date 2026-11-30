@@ -56,6 +56,9 @@ Options:
                            it always
   -q, --quiet              Show only failures on stderr, and only the verdict and the problems in
                            the table. Each failure prints in full, as at every level
+      --show-setup-key     Show the single-use setup key phase 6 makes, once, at the end of the run,
+                           to this terminal only. Without it the key is never shown; no log ever
+                           holds it. Refused when stderr is not a terminal (GB-434)
       --timeout <SECS>     Seconds to bound the connect/reach phase before failing fast — the one
                            phase that can block on an unreachable host (`update`'s fetch of the
                            served version). Does NOT cap a play's own run or the binary download

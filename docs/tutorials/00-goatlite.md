@@ -266,7 +266,7 @@ The doctor reads your `goatlite.yaml`. With `--all` it prints every row; without
 **On your laptop:**
 
 ```text
-goatbuilder standup pasture
+goatbuilder standup pasture --show-setup-key
 ```
 
 `goatbuilder` first writes the goatnet's configuration files into your checkout from your four facts, then runs the phases. It prints the path of its log first, then each phase's heading and how long it took. That is the default; [chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows) lists the levels that show less or more. The log always holds everything, and a phase that fails prints what failed, why, the fix and the log. The table says what each phase does and what its output says when it worked: that output is in the log, or on the screen at the verbose level (-v).
@@ -278,7 +278,7 @@ goatbuilder standup pasture
 | 3     | The rest of the secrets the goatnet needs are generated into the same local file                               | a line ending "no value was printed"; only you can read the file, and git ignores it                                         |
 | 4     | The goatnet's certificate authority is minted on the box and every service certificate is issued from it       | every certificate present                                                                                                     |
 | 5     | The management stack comes up, up to the account seed, which needs the identity service                        | `failed=0`; the phase ends with exit 0                                                                                        |
-| 6     | The identity service comes up, then the management stack finishes: it waits for its database schema, seeds the account and makes a single-use setup key | `failed=0`; the key is shown once at the run's end, never in a log                                                          |
+| 6     | The identity service comes up, then the management stack finishes: it waits for its database schema, seeds the account and makes a single-use setup key | `failed=0`; with --show-setup-key the key is shown once at the run's end, never in a log                                    |
 | 7, 8  | Not part of a LAN goatnet: they set up the public certificate, the relays and the mesh enrolment an internet goatnet needs | nothing: the run prints no line for them and goes from phase 6 to phase 9                                                     |
 | 9     | The data-fabric router and the workload-identity server come up                                                | both healthy; the router listens on the box's LAN address                                                                     |
 | 10    | The LAN services come up: the dashboard, the name server for your zone, the login pages                        | the dashboard answers on the LAN                                                                                              |
@@ -323,7 +323,7 @@ goatbuilder standup pasture --site pasture --from 12
 
 Your laptop is almost certainly on another mesh already, and this section is where people break that setup, so read the warning before any command. ⚠️ `netbird up` without `--profile` applies to whichever profile was last used. Run it bare and you enrol your existing profile into this goatnet, overwriting its login. Every command below names its profile, so none of them can touch your other mesh.
 
-Every command here runs on your laptop. Phase 6 made the single-use setup key this section uses. No log keeps it: the run showed it once, at its end, for you to copy. If you missed it, make another in the dashboard, under Setup Keys.
+Every command here runs on your laptop. Phase 6 made the single-use setup key this section uses. No log keeps it; because you passed --show-setup-key, the run showed it once, at its end, for you to copy. Without that flag, or if you missed it, make another in the dashboard, under Setup Keys.
 
 **First, trust the goatnet's root certificate.** `netbird up` reaches the goatnet's management service over TLS, with a certificate the goatnet's own authority issued, so the laptop must trust that authority before it enrols; until then the enrolment times out. Phase 1 wrote the root into your checkout at `ops/enrollment/ca/pasture/root-cert.pem` (with your goatnet's name in place of `pasture`). Install it once.
 
