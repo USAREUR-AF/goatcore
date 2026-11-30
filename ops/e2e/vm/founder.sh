@@ -499,6 +499,9 @@ luks_passphrase_envvar: ${JUP}_OBS_LUKS_PASS
 obs_storage_tier: emmc
 prometheus_retention_size: "4GB"
 obs_data_root: "/var/lib/goat-observability"
+# The role's rule list names mesh-liveness.yml, which this tree does not carry; the
+# lab has no mesh-health meter for it to read, so the machine declares it excluded.
+obs_rule_files_exclude: [mesh-liveness.yml]
 EOF
     DECLS+=("the obs machine $OBS: the obs class at $JSITE in goatbuilder.yaml, has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at its mesh address $CORE_MESH:9100 (its exporter is bound there by join-node), no LUKS volume and Docker data at /var/lib/docker, as the goatlite declares its own, and the site facts its plays read (site_id, join_founder_site, site_dns_zone, site_enrollment_dns, mesh_enrollment_url, netbird_version, luks_passphrase_envvar; the emmc storage tier)")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
