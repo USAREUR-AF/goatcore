@@ -99,12 +99,14 @@ fn phase_1_stops_with_the_contracts_hand_off_object() {
             "1",
             "{result}",
             "--sha256",
-            "{code}"
+            "{code}",
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(
         h["then"],
-        strings(&["goatbuilder", "federate", "hello-ally", "--from", "1"])
+        strings(&["goatbuilder", "federate", "hello-ally", "--from", "1", "--edge-group", "hello-ally_edge"])
     );
     // Nothing of phase 1 ran here: the stop comes before acting.
     assert!(
@@ -252,7 +254,9 @@ fn phase_2_stops_with_the_contracts_hand_off_object() {
             "2",
             "{result}",
             "--sha256",
-            "{code}"
+            "{code}",
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(
@@ -277,7 +281,7 @@ fn phase_2_stops_with_the_contracts_hand_off_object() {
     assert_eq!(h["result"], "handoff/2/edge.json");
     assert_eq!(
         h["then"],
-        strings(&["goatbuilder", "federate", "hello-ally", "--from", "2"])
+        strings(&["goatbuilder", "federate", "hello-ally", "--from", "2", "--edge-group", "hello-ally_edge"])
     );
     assert!(
         !w.log().contains("play peering-prepare.yml"),
@@ -851,12 +855,14 @@ fn an_edge_drivers_phase_1_writes_its_result_and_prints_the_way_back() {
             "1",
             "{result}",
             "--sha256",
-            &code
+            &code,
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(
         h["then"],
-        strings(&["goatbuilder", "federate", "hello-ally", "--from", "1"])
+        strings(&["goatbuilder", "federate", "hello-ally", "--from", "1", "--edge-group", "hello-ally_edge"])
     );
     let text = rows(&v, "handoff").join("\n");
     assert!(text.contains(&code), "{text}");
@@ -1078,12 +1084,14 @@ fn phase_3_stops_with_the_edge_half_hand_off_object() {
             "3",
             "{result}",
             "--sha256",
-            "{code}"
+            "{code}",
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(
         h["then"],
-        strings(&["goatbuilder", "federate", "hello-ally", "--from", "3"])
+        strings(&["goatbuilder", "federate", "hello-ally", "--from", "3", "--edge-group", "hello-ally_edge"])
     );
     let text = rows(&v, "handoff").join("\n");
     for member in ["command", "import", "then"] {
@@ -1191,12 +1199,14 @@ fn the_edge_driver_measures_phase_3s_edge_half_and_the_controller_joins_it() {
             "3",
             "{result}",
             "--sha256",
-            &code
+            &code,
+            "--edge-group",
+            "hello-ally_edge"
         ])
     );
     assert_eq!(
         h["then"],
-        strings(&["goatbuilder", "federate", "hello-ally", "--from", "3"])
+        strings(&["goatbuilder", "federate", "hello-ally", "--from", "3", "--edge-group", "hello-ally_edge"])
     );
     let held = String::from_utf8_lossy(&bytes).to_string();
     assert!(
@@ -2117,8 +2127,8 @@ fn phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads() {
     assert_eq!(h["phase"], 11, "{h}");
     assert_eq!(h["run_on"], "edge");
     assert_eq!(h["result"], "handoff/11/edge.json");
-    assert_eq!(h["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12"]));
-    assert_eq!(h["import"], strings(&["goatbuilder", "federate", "import", "hello-ally", "11", "{result}", "--sha256", "{code}"]));
+    assert_eq!(h["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12", "--edge-group", "hello-ally_edge"]));
+    assert_eq!(h["import"], strings(&["goatbuilder", "federate", "import", "hello-ally", "11", "{result}", "--sha256", "{code}", "--edge-group", "hello-ally_edge"]));
     let g = "applied/ops/ansible/group_vars/hello-ally_edge";
     let carried: Vec<(String, String)> = h["carry"]
         .as_array()
@@ -2172,7 +2182,7 @@ fn the_edge_driver_runs_phase_11_and_the_controller_imports_it() {
     let back = &v["handoff"];
     assert_eq!(back["run_on"], "controller", "{}", says(&out));
     assert_eq!(back["phase"], 11);
-    assert_eq!(back["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12"]));
+    assert_eq!(back["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12", "--edge-group", "hello-ally_edge"]));
     let bytes = std::fs::read(&written).expect("the edge driver wrote its result");
     let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(doc["commit"], h["commit"], "the result names the commit the edge ran at: {doc}");

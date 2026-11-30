@@ -1205,6 +1205,10 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     handed = Some(stop.object);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
+                        if ph.n == 11 {
+                            let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+                            r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
                     }
                     stopped = true;
                 }

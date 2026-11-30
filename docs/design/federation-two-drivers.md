@@ -353,17 +353,23 @@ import is the controller's whole part of it.
   `<work>/theirs.canonical.json`, carried as `theirs.canonical.json`). `command` names each with
   `--expect <file>=<sha256>`, and the stop's text names each file to copy to the same path under
   the edge driver's `<work>`. `command` also names the controller's `--edge-group` (and `--env`
-  when the run has one), so the edge runs on the same group. When one is missing here, the stop gives no object and nothing of
+  when the run has one), so the edge runs on the same group; `then` names both and `import`
+  the edge group, and so do the way back's `import` and `then`. The stop journals the
+  object's commit and the digest of what it carries on phase 11's record (`handoff_commit`,
+  `handoff_carried`). When one is missing here, the stop gives no object and nothing of
   phase 11 runs (GB-344). A phase 11 that is not the wireguard play (`peering-edge.yml` for
   ipsec-fips, or no play for the agreement's transport) is refused as not built (GB-267).
 - **`command`** (`--side edge --from 11 --to 11`) checks the commit and every carried file
-  (GB-278); it needs the carried files named (`--expect`), and since the play loads every file
-  in the folder of the rendered group_vars, that folder must hold exactly the carried files: any
-  other file, folder or link there is refused before anything runs (GB-278). It then runs
+  (GB-278); it needs the carried files named (`--expect`), read from its `<work>` alone. Since the
+  play loads every file in the folder of its own edge group's rendered group_vars, that folder
+  (`applied/ops/ansible/group_vars/<the run's edge group>/`) must hold exactly the carried files,
+  both ways: a carried file missing there, a carried group_vars file for another group, and any
+  other file, folder or link there are each refused before anything runs (GB-278). It then runs
   `peering-wg.yml` with one JSON `-e` naming `peering_transport_result=<work>/handoff/11/edge.json`,
   `peering_transport_peering=<peering>` and `fed_counterparty=<work>/theirs.canonical.json`, the
-  edge driver's own `<work>` (`handoff::phase_11_half`). The play's last task
-  (`ops/ansible/tasks/peering-transport-result.yml`) runs on exactly one host, reads the interface
+  edge driver's own `<work>` (`handoff::phase_11_half`). With a result asked for, the play's
+  first task refuses to run on more than one host, before the role changes any. The play's last task
+  (`ops/ansible/tasks/peering-transport-result.yml`) reads the interface
   back with `wg show <interface> allowed-ips` and `ip -o -4 addr show dev <interface>` and writes
   what it holds on the driver: public keys and addresses, no other column. The edge driver's
   goatbuilder then adds the commit it ran at and `carried`, the sha256 of the sorted
@@ -372,16 +378,20 @@ import is the controller's whole part of it.
   schema, the peering, the edge side, the wireguard transport, an interface name, exactly one
   peer, that peer's key the one the partner's package here offers (`transport_offer.public_key`),
   its one allowed address the partner's link address and the interface holding ours (both as
-  phase 9 rendered them, `peering_wg_remote_link_ip` and `peering_wg_local_link_ip`), and that it
-  is this hand-off's result: its `commit` is the controller's checkout's and its `carried` the
-  digest of what this hand-off carries now. Anything else is GB-277, and nothing is placed or
+  phase 9 rendered them, `goat_peering_remote_link_ip` and `goat_peering_local_link_ip`; a key two
+  rendered files set differently is refused), and that it is this hand-off's result: its `commit`
+  and `carried` are the ones the stop journaled, and what this hand-off carries here still has
+  that digest. A result of an earlier hand-off made at the same commit from the same carried set
+  is the same interface state, and is taken as this one's. Anything else is GB-277, and nothing is placed or
   recorded. The import places the file, journals its sha256, and records phase 11 passed, bound
   to it; `then` is `--from 12`, which on a two-driver peering is refused as not built until
   phase 12's hand-off is (GB-267). When the run waiting at phase 11 was a `federate deploy`,
   phase 11 ran on the edge and changes nothing on the controller, so the import first holds the
   plan to phase 10's baseline (`<work>/plan/deployed.json`, `deploy::holds_at_import`): anything
   the plan was made from that changed while the run waited is refused (GB-188) before anything is
-  placed or recorded, and the baseline is left as phase 10 wrote it.
+  placed or recorded, and the baseline is left as phase 10 wrote it. That check runs under the
+  peering's lock; when the plan is gone or replaced, the import says in a row read as not
+  checked that it could not hold it, and a deploy of that plan refuses before it runs a phase.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_11_carry`, `phase_11_half`,
 `import`; tests `phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads`,
