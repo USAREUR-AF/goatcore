@@ -18,7 +18,7 @@
   pre_tasks:
     # Two drivers: phase 11's result is one file on the driver, so the play runs on
     # exactly one host, refused here before the role changes any host.
-    - name: Phase 11's edge result names one host
+    - name: The edge driver's transport result names one host
       ansible.builtin.assert:
         that:
           - ansible_play_hosts_all | length == 1
@@ -71,6 +71,6 @@
       when: not (goat_host_firewall_baseline | default(false) | bool)
     # Two drivers (drivers: two): the edge driver's phase 11 hands the controller what
     # the interface holds; docs/design/federation-two-drivers.md.
-    - name: Phase 11's edge result for the controller
+    - name: The edge driver's transport result for the controller
       ansible.builtin.include_tasks: tasks/peering-transport-result.yml
       when: (peering_transport_result | default('')) | length > 0
