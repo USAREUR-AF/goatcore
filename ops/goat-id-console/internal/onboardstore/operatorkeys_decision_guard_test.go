@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 // A decision changes a key only while it is still requested: a revoke that
@@ -49,5 +50,50 @@ func TestOperatorKeyDecisionLeavesAKeyRevokedSinceItsRead(t *testing.T) {
 					tc.name, got.Status, got.Fingerprint, got.Secret != "")
 			}
 		})
+	}
+}
+
+// A revoke wins over an approval that races it: the approval reports the
+// state it finds, and the key ends revoked with nothing minted, so no key
+// file is written for it. Revoking a revoked key stays a no-op.
+func TestOperatorKeyRevokeWinsOverAnApprovalInItsWindow(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	row, err := s.RequestOperatorKey(ctx, &OperatorKey{Handle: "ada", Env: "zagros"})
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	approved := make(chan error, 1)
+	operatorKeyRevokeAfterRead = func(id string) {
+		go func() {
+			_, err := s.ApproveOperatorKey(context.Background(), id, "admin-two", nil)
+			approved <- err
+		}()
+		// Long enough for an approval that is not blocked to finish.
+		select {
+		case err := <-approved:
+			approved <- err
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() { operatorKeyRevokeAfterRead = nil })
+
+	if _, err := s.RevokeOperatorKey(ctx, row.ID, "admin-one", "revoked"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if err := <-approved; !errors.Is(err, ErrOperatorKeyWrongState) {
+		t.Fatalf("approval racing the revoke: err = %v, want ErrOperatorKeyWrongState", err)
+	}
+	got, err := s.OperatorKey(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != OperatorKeyRevoked || got.Fingerprint != "" {
+		t.Fatalf("key = status %q fingerprint %q; want revoked with nothing minted", got.Status, got.Fingerprint)
+	}
+	operatorKeyRevokeAfterRead = nil
+	again, err := s.RevokeOperatorKey(ctx, row.ID, "admin-one", "again")
+	if err != nil || again.Status != OperatorKeyRevoked {
+		t.Fatalf("revoking a revoked key: %+v, %v; want a no-op", again, err)
 	}
 }
