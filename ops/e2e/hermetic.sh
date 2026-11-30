@@ -98,6 +98,9 @@ printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$REAL_SSH" "$HOME/.ssh/config" > "
 chmod +x "$WORK/bin/ssh"
 export PATH="$WORK/bin:$PATH"
 export ANSIBLE_HOST_KEY_CHECKING=False
+# A lab of throwaway machines this script makes: no goatnet known_hosts, so its plays
+# skip the host-key check that ansible.cfg makes for every goatnet machine.
+export ANSIBLE_SSH_ARGS="${ANSIBLE_SSH_ARGS:--o ControlMaster=auto -o ControlPersist=600s -o ServerAliveInterval=30 -o ServerAliveCountMax=5 -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null}"
 # The bare remote carries no LFS objects (the briefs' PDFs); a clone must not try to smudge them.
 export GIT_LFS_SKIP_SMUDGE=1
 
