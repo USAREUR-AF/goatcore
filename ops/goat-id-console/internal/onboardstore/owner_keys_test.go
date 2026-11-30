@@ -218,3 +218,45 @@ func TestCloseReactivationRequestIsStoredOnlyAtTheOwner(t *testing.T) {
 		t.Fatalf("single-site close = %v, %v; want true, nil", ok, err)
 	}
 }
+
+// Collection, through the method the routes call (CollectOperatorKeyAs), is
+// made only at the key's owner site: the row and its secret replicate, so
+// another site could otherwise hand the same secret over a second time and
+// bind its holder in its own copy (review of the keys' owner_site).
+func TestOperatorKeyIsCollectedOnlyAtItsOwnerSite(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	b := openAt(t, dsn, siteOther)
+	k := requestedOperatorKey(t, b)
+	if _, err := b.ApproveOperatorKey(ctx, k.ID, "admin", nil); err != nil {
+		t.Fatalf("approve at site_b, the owner: %v", err)
+	}
+	if _, err := a.CollectOperatorKeyAs(ctx, k.ID, k.Handle, ""); !errors.Is(err, ErrNotOwnerSite) {
+		t.Fatalf("collect at site_a: err = %v, want ErrNotOwnerSite", err)
+	}
+	if _, err := a.CollectOperatorKeyAs(ctx, k.ID, "somebody-else", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("collect by another handle at site_a: err = %v, want ErrNotFound", err)
+	}
+	secret, err := b.CollectOperatorKeyAs(ctx, k.ID, k.Handle, "")
+	if err != nil || secret == "" {
+		t.Fatalf("collect at site_b, the owner: %q, %v", secret, err)
+	}
+}
+
+// The two-person rule is applied before the owner check, so a requester who
+// tries to approve their own key is refused, and audited, as such at every
+// site (review of the keys' owner_site).
+func TestOperatorKeySelfDecisionIsRefusedBeforeTheOwnerCheck(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	b := openAt(t, dsn, siteOther)
+	k := requestedOperatorKey(t, b)
+	if _, err := a.ApproveOperatorKey(ctx, k.ID, k.Handle, []string{k.Handle}); !errors.Is(err, ErrOperatorKeySelfDecision) {
+		t.Fatalf("self-approval at site_a: err = %v, want ErrOperatorKeySelfDecision", err)
+	}
+	if _, err := a.RejectOperatorKey(ctx, k.ID, k.Handle, "no", []string{k.Handle}); !errors.Is(err, ErrOperatorKeySelfDecision) {
+		t.Fatalf("self-rejection at site_a: err = %v, want ErrOperatorKeySelfDecision", err)
+	}
+}

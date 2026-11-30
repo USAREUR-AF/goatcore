@@ -416,12 +416,14 @@ func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, de
 	if IsReservedOperatorKeyHandle(row.Handle) {
 		return nil, fmt.Errorf("%w: %q", ErrOperatorKeyReservedHandle, row.Handle)
 	}
-	// With a site configured only the owner site decides (owner.go). Checked
-	// before anything is minted, and again by the UPDATE's own filter.
-	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
+	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
 		return nil, err
 	}
-	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
+	// With a site configured only the owner site decides (owner.go). Checked
+	// after the decision check, so a refused self-decision is refused as such
+	// at every site, and before anything is minted; the UPDATE's own filter
+	// checks again.
+	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
 		return nil, err
 	}
 	secret, err := mintOperatorSecret()
@@ -455,11 +457,12 @@ func (s *Store) RejectOperatorKey(ctx context.Context, id, decidedBy, note strin
 	if row.Status != OperatorKeyRequested {
 		return nil, fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
 	}
-	// With a site configured only the owner site decides (owner.go).
-	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
+	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
 		return nil, err
 	}
-	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
+	// With a site configured only the owner site decides (owner.go), after
+	// the decision check.
+	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
 		return nil, err
 	}
 	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id})
@@ -480,59 +483,11 @@ func (s *Store) RejectOperatorKey(ctx context.Context, id, decidedBy, note strin
 // One-time delivery is what keeps a live bearer token out of the database for
 // longer than it takes to hand it over. A second attempt gets
 // ErrOperatorKeyAlreadyDelivered rather than silence, so a person who lost the
-// key learns they need a new one instead of concluding the page is broken.
+// key learns they need a new one instead of concluding the page is broken. It
+// is CollectOperatorKeyAs with no holder identity, so both take the same
+// checks.
 func (s *Store) CollectOperatorKey(ctx context.Context, id, handle string) (string, error) {
-	// One transaction, row locked from the read to the write: two concurrent
-	// collections cannot both see the secret (single delivery). On SQLite the
-	// single connection gave this.
-	tx, err := s.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("collect operator key: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	row := &OperatorKey{}
-	err = tx.GetContext(ctx, row, `SELECT id, created_at, handle, email, env, reason, status, fingerprint,
-	             secret, decided_by, decided_at, delivered_at, revoked_by, revoked_at, note
-	        FROM operator_keys WHERE id = $1 FOR UPDATE`, id)
-	if errors.Is(err, sqlErrNoRows()) {
-		return "", ErrNotFound
-	}
-	if err != nil {
-		return "", fmt.Errorf("collect operator key: %w", err)
-	}
-	// Collection is bound to the requester. Without this, any signed-in person
-	// who could name an id would be handed somebody else's credential.
-	if !strings.EqualFold(row.Handle, handle) {
-		return "", ErrNotFound
-	}
-	// With a site configured only the owner site hands the key over
-	// (owner.go). Checked after the requester binding, so a caller who is not
-	// the requester still learns nothing about the row. The row is locked by
-	// the read above.
-	if !s.site.SingleSite() {
-		var owner string
-		if err := tx.GetContext(ctx, &owner, `SELECT owner_site FROM operator_keys WHERE id = $1`, id); err != nil {
-			return "", fmt.Errorf("collect operator key: read owner: %w", err)
-		}
-		if !s.owns(owner) {
-			return "", ErrNotOwnerSite
-		}
-	}
-	if row.Status != OperatorKeyActive {
-		return "", fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
-	}
-	if row.Secret == "" || row.DeliveredAt != 0 {
-		return "", ErrOperatorKeyAlreadyDelivered
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE operator_keys SET secret = '', delivered_at = $1 WHERE id = $2`,
-		time.Now().Unix(), id); err != nil {
-		return "", fmt.Errorf("mark operator key delivered: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("mark operator key delivered: commit: %w", err)
-	}
-	return row.Secret, nil
+	return s.CollectOperatorKeyAs(ctx, id, handle, "")
 }
 
 // RevokeOperatorKey ends a key's life. The caller removes the key file; the
