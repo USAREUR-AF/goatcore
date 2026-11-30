@@ -638,6 +638,11 @@ func (s *Server) handleOnboardSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, onboardstore.ErrInviteConsumed):
 		onboardError(w, http.StatusConflict, "used_link", "this link has already been used")
 		return
+	case errors.Is(err, onboardstore.ErrNotOwnerSite):
+		// The link belongs to the site that issued it; the holder is not told
+		// which site that is.
+		onboardError(w, http.StatusConflict, codeNotOwner, "this link was issued at another site; open it from the address it was sent from")
+		return
 	default:
 		onboardError(w, http.StatusInternalServerError, "submit_error", "could not submit your details")
 		return

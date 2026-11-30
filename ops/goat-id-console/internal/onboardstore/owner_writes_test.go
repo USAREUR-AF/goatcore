@@ -187,9 +187,11 @@ func TestOwnedWrites(t *testing.T) {
 	}
 }
 
-// An action queued for a proposal is owned by the proposal's owner, whichever
-// site queued it, so only that site's runner claims it.
-func TestQueuedActionTakesProposalOwner(t *testing.T) {
+// An action is queued only at the proposal's owner site, and is owned by it.
+// Queued at two sites while they are cut off, one request would otherwise
+// become two actions, and the owner's runner would mint for both after heal
+// (review of the owner-filtered claim). A proposal with no owner is the hub's.
+func TestActionIsQueuedOnlyAtTheProposalOwner(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.DSN(t)
 	single, err := Open(dsn)
@@ -201,44 +203,51 @@ func TestQueuedActionTakesProposalOwner(t *testing.T) {
 	a := openAt(t, dsn, siteHub)
 	b := openAt(t, dsn, siteOther)
 
-	owner := func(id string) string {
-		t.Helper()
-		var o string
-		if err := a.DB().GetContext(ctx, &o, `SELECT owner_site FROM onboard_actions WHERE id = $1`, id); err != nil {
-			t.Fatal(err)
-		}
-		return o
-	}
-
-	// Queued at the hub for site_b's proposal.
 	p := newProposalIn(t, b, ProposalOnboarded)
-	act, err := a.EnqueueAction(ctx, p.ID, ActionReissueHandset, "admin@example.org")
+	if _, err := a.EnqueueAction(ctx, p.ID, ActionReissueHandset, "admin@example.org"); !errors.Is(err, ErrNotOwnerSite) {
+		t.Fatalf("enqueue at the hub for a site_b proposal: err = %v, want ErrNotOwnerSite", err)
+	}
+	act, err := b.EnqueueAction(ctx, p.ID, ActionReissueHandset, "admin@example.org")
 	if err != nil {
-		t.Fatalf("enqueue at the hub for a site_b proposal: %v", err)
-	}
-	if got := owner(act.ID); got != "site_b" {
-		t.Fatalf("action owner = %q, want site_b (the proposal's owner)", got)
-	}
-	if err := a.ClaimAction(ctx, act.ID, "runner-a"); !errors.Is(err, ErrNotOwnerSite) {
-		t.Fatalf("claim at the queuing site: err = %v, want ErrNotOwnerSite", err)
+		t.Fatalf("enqueue at the proposal's owner: %v", err)
 	}
 	if err := b.ClaimAction(ctx, act.ID, "runner-b"); err != nil {
 		t.Fatalf("claim at the proposal's owner: %v", err)
 	}
 
-	// Queued at site_b for a proposal with no owner: the hub's.
-	act, err = b.EnqueueAction(ctx, unowned.ID, ActionReissueHandset, "admin@example.org")
+	if _, err := b.EnqueueAction(ctx, unowned.ID, ActionReissueHandset, "admin@example.org"); !errors.Is(err, ErrNotOwnerSite) {
+		t.Fatalf("enqueue at site_b for an unowned proposal: err = %v, want ErrNotOwnerSite", err)
+	}
+	if _, err := a.EnqueueAction(ctx, unowned.ID, ActionReissueHandset, "admin@example.org"); err != nil {
+		t.Fatalf("enqueue at the hub for an unowned proposal: %v", err)
+	}
+}
+
+// An invite is consumed only at its owner site. Consumed at two sites while
+// they are cut off, one link would otherwise become two proposals with two
+// owners, and each site's runner would mint (review of the owner-filtered
+// claim). The link stays usable at the owner.
+func TestInviteIsConsumedOnlyAtItsOwnerSite(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	b := openAt(t, dsn, siteOther)
+	tok, err := a.MintInvite(ctx, &Invite{Sponsor: "s@example.org", Env: "zagros", PreboundJSON: "{}"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("mint at site_a: %v", err)
 	}
-	if got := owner(act.ID); got != "" {
-		t.Fatalf("action owner = %q, want empty (the proposal has no owner)", got)
+	build := func(inv *Invite, pid string) (*Proposal, error) {
+		return &Proposal{Handle: "inv-person", Email: "inv-person@example.org", ManifestJSON: "{}"}, nil
 	}
-	if err := b.ClaimAction(ctx, act.ID, "runner-b"); !errors.Is(err, ErrNotOwnerSite) {
-		t.Fatalf("claim at site_b of an action on an unowned proposal: err = %v, want ErrNotOwnerSite", err)
+	if _, err := b.ConsumeInvite(ctx, tok, build); !errors.Is(err, ErrNotOwnerSite) {
+		t.Fatalf("consume at site_b: err = %v, want ErrNotOwnerSite", err)
 	}
-	if err := a.ClaimAction(ctx, act.ID, "runner-a"); err != nil {
-		t.Fatalf("claim at the hub: %v", err)
+	p, err := a.ConsumeInvite(ctx, tok, build)
+	if err != nil {
+		t.Fatalf("consume at site_a, the owner: %v", err)
+	}
+	if p.OwnerSite != "site_a" {
+		t.Fatalf("proposal owner = %q, want site_a", p.OwnerSite)
 	}
 }
 

@@ -131,11 +131,17 @@ Built of class 2, in the console's onboarding store (`internal/onboardstore/owne
   another site made to that row while cut off.
 - The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
 
-Not built: `owner_site` on the other class 2 records; the owner check on proposal
-decisions and invite edits, and on consuming an invite and queuing an action, so that one
-invite or one action request made at two sites while cut off yields one mint; a check that
-`GOAT_SITE` names this database's Spock node (with the replication sets, P3); slot ranges;
-and `ownership_takeovers`.
+- Every other proposal and invite write is made only at the owner site, and answers 409
+  `not_owner` elsewhere: decisions, results, invite edits, archive, restore, retry, field,
+  GitHub and repo-access edits, drafts, and the re-entry to approved. The offboard leg,
+  which any site may run, is the exception. An invite is consumed, and an action queued,
+  only at the owner site, so one link or one request used at two sites while cut off
+  yields one mint.
+- A console refuses a database whose schema version is above the highest it reads.
+
+Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
+database's Spock node (with the replication sets, P3); slot ranges; and
+`ownership_takeovers`.
 
 ### 3.2 Data that stays local and never replicates
 

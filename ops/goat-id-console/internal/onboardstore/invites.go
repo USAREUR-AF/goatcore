@@ -379,6 +379,13 @@ func (s *Store) ConsumeInvite(ctx context.Context, token string, build func(inv 
 	default:
 		return nil, ErrInviteConsumed
 	}
+	// Only at the invite's owner site (owner.go): consumed at two sites while
+	// they are cut off, one link would become two proposals, each minted by
+	// its own site's runner. The new proposal is owned by this site, the
+	// invite's owner.
+	if !s.owns(inv.OwnerSite) {
+		return nil, ErrNotOwnerSite
+	}
 
 	now := time.Now().Unix()
 	pid, err := newProposalID()

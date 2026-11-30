@@ -198,14 +198,17 @@ func (s *Store) EnqueueActionWithParams(ctx context.Context, proposalID, kind, r
 		}
 		return nil, fmt.Errorf("load proposal: %w", err)
 	}
-	// With a site configured the action takes the proposal's owner, not the
-	// site it was queued at (owner.go): the owner's runner claims it, so the
-	// key it mints is written to the proposal at the proposal's owner site.
-	// The row is already locked by the read above.
+	// With a site configured an action is queued only at the proposal's owner
+	// site, and takes that owner (owner.go): queued at two sites while they are
+	// cut off, one request would become two actions, both claimed by the
+	// owner's runner after heal. The row is already locked by the read above.
 	var proposalOwner string
 	if !s.site.SingleSite() {
 		if err := tx.GetContext(ctx, &proposalOwner, `SELECT owner_site FROM onboard_proposals WHERE id = $1`, proposalID); err != nil {
 			return nil, fmt.Errorf("load proposal owner: %w", err)
+		}
+		if !s.owns(proposalOwner) {
+			return nil, ErrNotOwnerSite
 		}
 	}
 	if !actionEligible(status) {

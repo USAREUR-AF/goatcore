@@ -97,7 +97,8 @@ func (s *Server) queueFollowUp(w http.ResponseWriter, r *http.Request, kind, par
 	case errors.Is(err, onboardstore.ErrActionPending):
 		code, outcome = f.pending, "refused"
 		errMsg = err.Error()
-	case errors.Is(err, onboardstore.ErrActionNotOnboarded), errors.Is(err, onboardstore.ErrNotFound):
+	case errors.Is(err, onboardstore.ErrActionNotOnboarded), errors.Is(err, onboardstore.ErrNotFound),
+		errors.Is(err, onboardstore.ErrNotOwnerSite):
 		code, outcome = f.state, "refused"
 		errMsg = err.Error()
 	default:
