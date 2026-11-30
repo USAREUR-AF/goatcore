@@ -2,7 +2,9 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"os"
@@ -104,17 +106,52 @@ func NewOperatorKeyStoreWithLedger(env map[string]string, dir, ledger string) (*
 //
 // It compares against EVERY key before returning rather than short-circuiting,
 // so the time taken does not reveal which handle matched — or that any did.
-// The comparison itself is constant-time.
+// The comparison itself is constant-time. A directory entry held as a
+// verifier ("sha256=<hex>", see operatorKeyVerifierPrefix) matches the token
+// whose sha256 it is; the token's digest is computed once, before the loop.
 func (s *OperatorKeyStore) Match(token []byte) string {
+	digest := operatorKeyVerifier(token)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	matched := ""
 	for handle, key := range s.merged {
-		if subtle.ConstantTimeCompare(token, []byte(key)) == 1 {
+		presented := token
+		if strings.HasPrefix(key, operatorKeyVerifierPrefix) {
+			presented = digest
+		}
+		if subtle.ConstantTimeCompare(presented, []byte(key)) == 1 {
 			matched = handle
 		}
 	}
 	return matched
+}
+
+// operatorKeyVerifierPrefix marks a directory key held as its sha256 digest:
+// "handle:sha256=<64 lowercase hex>". A site can be given a key's verifier,
+// which replicates, without the key itself, which stays at the site that
+// approved it (docs/design/island-mode-multi-writer.md §3.2). Keys are 128
+// random bits, so an unsalted sha256 is a sufficient verifier.
+const operatorKeyVerifierPrefix = "sha256="
+
+// operatorKeyVerifier returns the verifier form of a presented token.
+func operatorKeyVerifier(token []byte) []byte {
+	sum := sha256.Sum256(token)
+	return []byte(operatorKeyVerifierPrefix + hex.EncodeToString(sum[:]))
+}
+
+// validOperatorKeyVerifier reports whether key, which carries the verifier
+// prefix, is exactly the prefix and 64 lowercase hex digits.
+func validOperatorKeyVerifier(key string) bool {
+	h := strings.TrimPrefix(key, operatorKeyVerifierPrefix)
+	if len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Len reports how many keys are currently accepted.
@@ -373,6 +410,9 @@ func mergeOperatorKeysFromDirReportingShadowed(dir string, into, pinned map[stri
 			key := strings.TrimSpace(line[idx+1:])
 			if handle == "" || key == "" {
 				return nil, nil, fmt.Errorf("operator-keys file %q line %d has an empty handle or key", path, lineIndex+1)
+			}
+			if strings.HasPrefix(key, operatorKeyVerifierPrefix) && !validOperatorKeyVerifier(key) {
+				return nil, nil, fmt.Errorf("operator-keys file %q line %d has a verifier that is not %s followed by 64 lowercase hex digits", path, lineIndex+1, operatorKeyVerifierPrefix)
 			}
 			if reservedOperatorHandle(handle) {
 				refusedSet[handle] = struct{}{}
