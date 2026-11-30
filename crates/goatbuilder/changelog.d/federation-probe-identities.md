@@ -27,4 +27,4 @@ folder on memory-backed storage only while the start copies it to the edge
 host. The folder is deleted on any exit, and the deletion is checked and
 recorded in the run's probe manifest as `key_deleted_driver`. A copy that
 was not deleted fails `cleanup/probes`. Before, you issued these identities
-yourself.
+yourself. (#1631)
