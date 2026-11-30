@@ -31,7 +31,7 @@ TANGD=""
 for p in /usr/libexec/tangd /usr/lib/x86_64-linux-gnu/tangd /usr/lib/tang/tangd; do [ -x "$p" ] && TANGD="$p" && break; done
 KEYGEN=""
 for p in /usr/libexec/tangd-keygen /usr/lib/x86_64-linux-gnu/tangd-keygen /usr/lib/tang/tangd-keygen; do [ -x "$p" ] && KEYGEN="$p" && break; done
-[ -n "$TANGD" ] && [ -n "$KEYGEN" ] || { echo "FAIL: tangd or tangd-keygen not found" >&2; exit 2; }
+if [ -z "$TANGD" ] || [ -z "$KEYGEN" ]; then echo "FAIL: tangd or tangd-keygen not found" >&2; exit 2; fi
 
 WORK="$(mktemp -d)"
 MAP="tangtest-$$"
@@ -64,7 +64,7 @@ thp_of() {
 }
 THP="$(thp_of "$WORK/db")"
 OTHER_THP="$(thp_of "$WORK/other")"
-[ -n "$THP" ] && [ -n "$OTHER_THP" ] && [ "$THP" != "$OTHER_THP" ] || { echo "FAIL: could not read the keys' thumbprints" >&2; exit 2; }
+if [ -z "$THP" ] || [ -z "$OTHER_THP" ] || [ "$THP" = "$OTHER_THP" ]; then echo "FAIL: could not read the keys' thumbprints" >&2; exit 2; fi
 
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 URL="http://127.0.0.1:$PORT"
