@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -491,6 +492,16 @@ func cmdCreateSetupKey(dsn *string) *cobra.Command {
 // setupKeyType is the NetBird key type for a usage limit and lifetime: a
 // single-use key ("one-off") by default, and a reusable one only with a
 // finite usage limit and a lifetime. An unlimited or open-ended key is refused.
+// rotateRefusal says why a key may not be rotated. A single-use key that has
+// enrolled a machine is spent: rotating it would reset its use count and hand
+// out a key that enrols one more machine. Mint a new key instead.
+func rotateRefusal(keyType string, usedTimes int) error {
+	if keyType == "one-off" && usedTimes > 0 {
+		return fmt.Errorf("setup key is single use and already used %d time(s): rotating would re-arm it; mint a new key with create-setup-key", usedTimes)
+	}
+	return nil
+}
+
 func setupKeyType(usage int, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", fmt.Errorf("--ttl must be a positive duration: a setup key always expires")
@@ -642,6 +653,18 @@ func runRotateSetupKey(ctx context.Context, span trace.Span, dsn, skID, idempote
 	var rowsAffected int64
 	result, err := runIdempotent(ctx, db, "rotate-setup-key", key,
 		func(tx *sqlx.Tx) (string, error) {
+			var keyType string
+			var usedTimes int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT type, used_times FROM setup_keys WHERE id=$1 FOR UPDATE`, skID).Scan(&keyType, &usedTimes); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return "", fmt.Errorf("no setup_key with id %s", skID)
+				}
+				return "", fmt.Errorf("read setup_key: %w", err)
+			}
+			if err := rotateRefusal(keyType, usedTimes); err != nil {
+				return "", err
+			}
 			plaintext := strings.ToUpper(uuid.New().String())
 			keyHash := hashSetupKey(plaintext)
 			keySecret := hiddenKey(plaintext)

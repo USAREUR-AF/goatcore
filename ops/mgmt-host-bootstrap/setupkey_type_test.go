@@ -34,3 +34,17 @@ func TestSetupKeyType(t *testing.T) {
 		}
 	}
 }
+
+// A spent single-use key is never rotated back into use; an unused one, and a
+// reusable one, may be.
+func TestRotateRefusesASpentSingleUseKey(t *testing.T) {
+	if rotateRefusal("one-off", 1) == nil {
+		t.Error("a used single-use key was allowed to rotate")
+	}
+	if err := rotateRefusal("one-off", 0); err != nil {
+		t.Errorf("an unused single-use key: %v", err)
+	}
+	if err := rotateRefusal("reusable", 4); err != nil {
+		t.Errorf("a reusable key: %v", err)
+	}
+}
