@@ -70,12 +70,29 @@ class PhoneStandIn(unittest.TestCase):
         self.assertIn('NOT_RUN+=("join-node phase 2: preparing the phone', self.src)
         self.assertIn("gate rows H7 and H8", self.src)
 
+    def test_a_phone_is_declared_under_class_phone_and_a_core_is_not(self):
+        # The config preflight gives a phone node its class's values only under
+        # [class_phone] (GB-301 otherwise; measured in the tier's first run).
+        line = next(l.strip() for l in self.src.splitlines() if "printf '\\n[$JG]\\n$NODE " in l)
+        sets = "\n".join(l for l in self.src.splitlines() if l.startswith(("NODE_AT=", "[ \"$CLASS\" != phone ] || { NODE_AT")))
+        for cls, want in (("phone", "\n[beta_hosts]\nbeta-phone-1 ansible_user=ubuntu site_name=beta-a router_role=A signal_uri=netbird.zagros.lan:443\n\n[class_phone]\nbeta-phone-1\n"),
+                          ("core", "\n[beta_hosts]\nbeta-core-1 ansible_host=10.88.0.3 ansible_user=ubuntu site_name=beta-a router_role=A signal_uri=netbird.zagros.lan:443\n")):
+            with tempfile.TemporaryDirectory() as d:
+                inv = Path(d) / "goatcore/ops/ansible/inventory/mgmt-hosts.ini"
+                inv.parent.mkdir(parents=True)
+                inv.write_text("[mgmt_hosts:children]\n")
+                script = (f'on_laptop() {{ HOME={d} bash -c "$1"; }}\nCLASS={cls}; NODE=beta-{cls}-1; NODE_ADDR=10.88.0.3; JG=beta_hosts; JSITE=beta; zone=zagros.lan\n'
+                          + sets + "\n" + line + "\n")
+                p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(inv.read_text(), "[mgmt_hosts:children]\nbeta_hosts\n" + want)
+
     def test_a_phones_inventory_line_carries_no_lan_address(self):
         line = next(l for l in self.src.splitlines() if "printf '\\n[$JG]\\n$NODE " in l)
         self.assertIn("$NODE ${NODE_AT}ansible_user=ubuntu", line)
         for cls, want in (("core", "ansible_host=10.88.0.3 "), ("phone", "")):
-            script = f'NODE_ADDR=10.88.0.3; CLASS={cls}\n' + next(
-                l for l in self.src.splitlines() if l.startswith('NODE_AT=')) + '\nprintf %s "$NODE_AT"'
+            script = f'NODE_ADDR=10.88.0.3; NODE=n; CLASS={cls}\n' + "\n".join(
+                l for l in self.src.splitlines() if l.startswith(("NODE_AT=", '[ "$CLASS" != phone ] || { NODE_AT'))) + '\nprintf %s "$NODE_AT"'
             self.assertEqual(subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout, want)
 
 

@@ -126,7 +126,10 @@ case "$CLASS:$NODE_IMAGE" in
 esac
 # A phone's line carries no LAN address (group_vars/class_phone.yml): join-node reaches it
 # over the debug bridge until it has a mesh address.
-NODE_AT="ansible_host=$NODE_ADDR "; [ "$CLASS" != phone ] || NODE_AT=""
+# and its machine class's values reach it through the [class_phone] section, as a person
+# declares a phone node (the config preflight refuses it otherwise, GB-301).
+NODE_AT="ansible_host=$NODE_ADDR "; CLASS_SECTION=""
+[ "$CLASS" != phone ] || { NODE_AT=""; CLASS_SECTION="\\n[class_phone]\\n$NODE\\n"; }
 # --then obs: an observability machine at the joining site, after its core.
 OBS_N=4; OBS_ADDR="10.88.0.$OBS_N"; OBS_MEM="${FOUNDER_OBS_MB:-3072}"; HOSTS="2 3"
 if [ -n "$THEN" ]; then
@@ -324,7 +327,7 @@ EOF
     DECLS+=("goatbuilder.yaml names both sites")
     # Its line, in the management group (Spock finds peers there), with the facts a
     # management host's line carries. No mesh line: phase 12 writes it.
-    on_laptop "cd ~/goatcore && sed -i '/^\[mgmt_hosts:children\]/a $JG' ops/ansible/inventory/mgmt-hosts.ini && printf '\n[$JG]\n$NODE ${NODE_AT}ansible_user=ubuntu site_name=$JSITE-a router_role=A signal_uri=netbird.$zone:443\n' >> ops/ansible/inventory/mgmt-hosts.ini"
+    on_laptop "cd ~/goatcore && sed -i '/^\[mgmt_hosts:children\]/a $JG' ops/ansible/inventory/mgmt-hosts.ini && printf '\n[$JG]\n$NODE ${NODE_AT}ansible_user=ubuntu site_name=$JSITE-a router_role=A signal_uri=netbird.$zone:443\n${CLASS_SECTION}' >> ops/ansible/inventory/mgmt-hosts.ini"
     DECLS+=("the node's inventory line, its group a child of [mgmt_hosts]")
     # The site's group_vars: the founder's, with what a joining site says differently.
     # join-node reads a site's facts from the top level of its vars.yml.
