@@ -293,7 +293,9 @@ fn there_and_back(old_v_want: &str, old_bin: &Path, published: impl Fn(Vec<u8>) 
     //    bundle, which the real Sigstore signed; cargo's build with the
     //    stand-in Sigstore's signature as the signer's release.
     let there = match &under.published {
-        Some((sums, bundle)) => surface_published(&new_v, new.clone(), sums.clone(), bundle.clone()),
+        Some((sums, bundle)) => {
+            surface_published(&new_v, new.clone(), sums.clone(), bundle.clone())
+        }
         None => surface(&new_v, new.clone()),
     };
     if !goat_selfupdate::is_outdated(&old_v, &new_v) {
@@ -328,6 +330,18 @@ fn there_and_back(old_v_want: &str, old_bin: &Path, published: impl Fn(Vec<u8>) 
             "update to the build under test: {}",
             says(&o)
         );
+        // A published candidate's real signature, checked by the install on
+        // the way there. From 0.7.3 on a release verifies it in process; 0.5.1
+        // checks a signature only with cosign on PATH, and PATH has none here.
+        let in_process = goat_selfupdate::parse_semver(&old_v).is_some_and(|v| v >= (0, 7, 3));
+        if under.published.is_some() && in_process {
+            let signer = format!("SHA256SUMS signed by https://github.com/USAREUR-AF/goatcore/.github/workflows/goatbuilder-release.yml@refs/tags/goatbuilder/v{new_v}");
+            assert!(
+                says(&o).contains(&signer),
+                "{old_v} did not verify the candidate's published signature: {}",
+                says(&o)
+            );
+        }
     }
     assert!(
         installed(&i) == new,

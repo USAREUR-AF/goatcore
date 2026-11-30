@@ -327,7 +327,11 @@ fn e1_a_deployment_made_with_each_pinned_0x_continues() {
         Some("v0.4.3"),
         "pinned: {versions:?}"
     );
-    if released::under_test().published.is_none() {
+    // The newest 0.x is always among them: with cargo's build, and with a
+    // candidate of a later major (a 1.0 candidate is tested from 0.9.0).
+    let u = released::under_test();
+    let later_major = goat_selfupdate::parse_semver(&u.version).is_some_and(|v| v.0 >= 1);
+    if u.published.is_none() || later_major {
         assert_eq!(versions.last(), Some(&released::newest_pinned_0x()));
     }
     for v in &versions {
@@ -505,6 +509,16 @@ fn a_candidate_its_sha256sums_does_not_list_is_refused() {
         .err()
         .expect("a binary its SHA256SUMS does not vouch for is refused");
     assert!(e.contains("its SHA256SUMS lists"), "{e}");
+    // A second line for the asset, or a binary-mode marker, is refused.
+    let d = candidate_dir("1.0.0-rc.1", None);
+    let sums = std::fs::read_to_string(d.path().join("SHA256SUMS")).unwrap();
+    let first = sums.lines().next().unwrap().to_string();
+    std::fs::write(d.path().join("SHA256SUMS"), format!("{sums}{first}\n")).unwrap();
+    let e = released::candidate(d.path(), &released::asset()).err().expect("a duplicate line is refused");
+    assert!(e.contains("2 times"), "{e}");
+    std::fs::write(d.path().join("SHA256SUMS"), first.replacen("  ", " *", 1) + "\n").unwrap();
+    let e = released::candidate(d.path(), &released::asset()).err().expect("a binary-mode line is refused");
+    assert!(e.contains("is not"), "{e}");
     let d = candidate_dir("1.0.0-rc.1", None);
     std::fs::remove_file(d.path().join("SHA256SUMS.cosign-bundle")).unwrap();
     let e = released::candidate(d.path(), &released::asset())

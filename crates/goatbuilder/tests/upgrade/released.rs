@@ -160,6 +160,8 @@ pub fn published_signature(version: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 pub struct UnderTest {
     pub bin: PathBuf,
     pub version: String,
+    /// The binary's SHA-256.
+    pub sha256: String,
     /// The candidate's published `SHA256SUMS` and bundle; `None` for cargo's build.
     pub published: Option<(Vec<u8>, Vec<u8>)>,
 }
@@ -169,18 +171,42 @@ pub fn under_test() -> &'static UnderTest {
     static U: std::sync::OnceLock<UnderTest> = std::sync::OnceLock::new();
     U.get_or_init(|| {
         let u = match std::env::var_os("GOATBUILDER_CANDIDATE") {
-            Some(dir) => candidate(std::path::Path::new(&dir), &asset())
-                .unwrap_or_else(|e| panic!("GOATBUILDER_CANDIDATE: {e}")),
+            Some(dir) => {
+                let u = candidate(std::path::Path::new(&dir), &asset())
+                    .unwrap_or_else(|e| panic!("GOATBUILDER_CANDIDATE: {e}"));
+                // The version the run was asked for is the one the binary reports.
+                if let Ok(want) = std::env::var("GOATBUILDER_CANDIDATE_VERSION") {
+                    assert_eq!(
+                        u.version, want,
+                        "GOATBUILDER_CANDIDATE reports {} and the run names {want}",
+                        u.version
+                    );
+                }
+                u
+            }
             None => {
                 let bin = PathBuf::from(env!("CARGO_BIN_EXE_goatbuilder"));
                 let version = version_of(&bin).expect("cargo's build reports its version");
+                let sha256 = hex(&std::fs::read(&bin).expect("cargo's build"));
                 UnderTest {
                     bin,
                     version,
+                    sha256,
                     published: None,
                 }
             }
         };
+        // A receipt per test binary, naming what it ran, so a caller can prove
+        // the candidate reached every test (ops/goatbuilder/upgrade-candidate.sh).
+        if let Some(dir) = std::env::var_os("GOATBUILDER_CANDIDATE_RECEIPTS") {
+            let me = std::env::current_exe().expect("the test binary's path");
+            let name = me.file_name().expect("a file name").to_string_lossy().to_string();
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.receipt")),
+                format!("{} {}", u.bin.display(), u.sha256),
+            )
+            .expect("write the receipt");
+        }
         eprintln!(
             "build under test: {} ({}), {}",
             u.bin.display(),
@@ -193,6 +219,13 @@ pub fn under_test() -> &'static UnderTest {
         );
         u
     })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
 }
 
 /// `goatbuilder --version`'s last word.
@@ -223,28 +256,39 @@ pub fn candidate(dir: &std::path::Path, asset: &str) -> Result<UnderTest, String
     let bytes = read(asset)?;
     let sums = read("SHA256SUMS")?;
     let bundle = read("SHA256SUMS.cosign-bundle")?;
-    let got: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|x| format!("{x:02x}"))
+    let got = hex(&bytes);
+    // Exactly one line names the asset, as `<sha256>  <asset>`; a binary-mode
+    // marker or a second line is refused (the script applies the same rule).
+    let text = String::from_utf8_lossy(&sums);
+    let named: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| {
+            let name = l.split_whitespace().nth(1).unwrap_or("");
+            name == asset || name.strip_prefix('*') == Some(asset)
+        })
         .collect();
-    let listed = String::from_utf8_lossy(&sums).lines().find_map(|l| {
-        let (sum, name) = l.split_once("  ")?;
-        (name == asset).then(|| sum.to_string())
-    });
-    match listed {
-        Some(want) if want == got => {}
-        Some(want) => {
-            return Err(format!(
-                "{} has SHA-256 {got}; its SHA256SUMS lists {want}",
-                bin.display()
-            ))
-        }
-        None => return Err(format!("{}/SHA256SUMS lists no {asset}", dir.display())),
+    let [line] = named[..] else {
+        return Err(format!(
+            "{}/SHA256SUMS names {asset} {} times, not once",
+            dir.display(),
+            named.len()
+        ));
+    };
+    let Some((want, _)) = line.split_once("  ").filter(|(_, n)| *n == asset) else {
+        return Err(format!("{}/SHA256SUMS: {line:?} is not `<sha256>  {asset}`", dir.display()));
+    };
+    if want != got {
+        return Err(format!(
+            "{} has SHA-256 {got}; its SHA256SUMS lists {want}",
+            bin.display()
+        ));
     }
     let version = version_of(&bin)?;
     Ok(UnderTest {
         bin,
         version,
+        sha256: got,
         published: Some((sums, bundle)),
     })
 }

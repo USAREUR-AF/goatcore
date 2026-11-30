@@ -56,10 +56,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] || usage
-case "$version" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) echo "upgrade-candidate.sh: $version is not a semver version (e.g. 1.0.0-rc.1)" >&2; exit 2 ;;
-esac
+# Strict semver with an optional pre-release part; nothing else reaches a URL.
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+  echo "upgrade-candidate.sh: $version is not a semver version (e.g. 1.0.0-rc.1)" >&2
+  exit 2
+fi
 
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
@@ -72,26 +73,37 @@ arch="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
 asset="goatbuilder-$os-$arch"
 tag="goatbuilder/v$version"
 base="${GOATBUILDER_RELEASES_URL:-https://github.com/usareur-af/goatcore/releases/download}"
-signer="${GOATBUILDER_RELEASE_SIGNER:-USAREUR-AF/goatcore}"
+# The release publisher (ADR 1252). An override still runs, for a fork's own
+# rehearsal, and is never a measurement.
+publisher="USAREUR-AF/goatcore"
+signer="${GOATBUILDER_RELEASE_SIGNER:-$publisher}"
+# A trusted root from the caller's shell would let a stand-in Sigstore's
+# signature verify: the verifier and the tests trust only the embedded roots.
+unset GOATBUILDER_UPDATE_TRUSTED_ROOT
 
 say() { echo "$*" | tee -a "$log"; }
 fail() { say "upgrade $version: FAIL; $*"; exit 3; }
+# Any other failed command after this point is a failed check, never exit 1.
+trap 'say "upgrade $version: FAIL; a step failed (see $log)"; exit 3' ERR
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# The checkout: the candidate's tag, or a rehearsal.
+# The tree the tests build: clean, and the commit the publisher's tag names on
+# the remote, not a local tag anyone can move.
+dirty() { [ -n "$(git status --porcelain)" ]; }
 head="$(git rev-parse HEAD)"
-at_tag=""
-if tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null)" && [ "$tagged" = "$head" ]; then
-  at_tag=1
-fi
+remote_tag="$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)"
+[ -n "$remote_tag" ] || remote_tag="$(git ls-remote origin "refs/tags/$tag" | cut -f1)"
+why_not=""
+[ "$remote_tag" = "$head" ] || why_not="checkout $head is not $tag on origin (${remote_tag:-no such tag}), so the candidate ran against another tree's fixtures"
+[ -z "$why_not" ] && dirty && why_not="the checkout has uncommitted changes, so the tests are not the tag's"
+[ -z "$why_not" ] && [ "$signer" != "$publisher" ] && why_not="the signer is $signer, not the release publisher $publisher"
 
-# 1. The candidate's published files.
-cand="$out/candidate"
-mkdir -p "$cand"
+# 1. The candidate's published files, in a directory of this run alone.
+cand="$(mktemp -d "$out/candidate.XXXXXX")"
 for f in "$asset" SHA256SUMS SHA256SUMS.cosign-bundle; do
   if [ -n "$from" ]; then
     [ -f "$from/$f" ] || fail "--candidate-dir holds no $f"
@@ -100,11 +112,19 @@ for f in "$asset" SHA256SUMS SHA256SUMS.cosign-bundle; do
     curl -fsSL -o "$cand/$f" "$base/$tag/$f" >>"$log" 2>&1 || fail "could not download $tag/$f"
   fi
 done
-chmod +x "$cand/$asset"
+chmod 0555 "$cand/$asset"
+chmod 0444 "$cand/SHA256SUMS" "$cand/SHA256SUMS.cosign-bundle"
+chmod 0555 "$cand"
 got="$(sha256 "$cand/$asset")"
-want="$(awk -v a="$asset" '$2 == a { print $1 }' "$cand/SHA256SUMS")"
-[ -n "$want" ] || fail "the candidate's SHA256SUMS lists no $asset"
+# Exactly one line names the asset, in the two-space form, with no binary-mode
+# marker: the same rule the tests apply.
+lines="$(awk -v a="$asset" '{ sub(/\r$/, "") } $2 == a || $2 == "*" a { n++; l = $0 } END { print n + 0; print l }' "$cand/SHA256SUMS")"
+[ "$(printf '%s\n' "$lines" | sed -n 1p)" = 1 ] || fail "the candidate's SHA256SUMS does not name $asset exactly once"
+want="$(printf '%s\n' "$lines" | sed -n 2p)"
+case "$want" in *"  $asset") want="${want%%  *}" ;; *) fail "the candidate's SHA256SUMS line for $asset is not '<sha256>  $asset'" ;; esac
 [ "$got" = "$want" ] || fail "$asset has SHA-256 $got; its SHA256SUMS lists $want"
+sums_sha="$(sha256 "$cand/SHA256SUMS")"
+bundle_sha="$(sha256 "$cand/SHA256SUMS.cosign-bundle")"
 say "candidate: $tag $asset $got (listed in its SHA256SUMS)"
 
 # 3 before 2: the verifier is the newest pinned release, fetched and checked.
@@ -120,7 +140,12 @@ GOAT_NO_FUN=1 "$verifier" update verify-release --signer "$signer" --version "$v
   || fail "goatbuilder $newest's verify-release refused the candidate's signature (see $log)"
 say "signature: verified by goatbuilder $newest's verify-release, signer $signer, tag $tag"
 
-# 4. The upgrade tests, against the candidate.
+# 4. The upgrade tests, against the candidate. Each test that resolves the
+#    build under test writes a receipt naming the binary it ran; the run counts
+#    only if every receipt names this candidate.
+receipts="$out/receipts"
+mkdir -p "$receipts"
+find "$receipts" -type f -name '*.receipt' -exec rm -f {} +
 say "tests: upgrade, upgrade_federation, upgrade_update, goat_get_verifies_release with GOATBUILDER_CANDIDATE=$cand"
 # UPGRADE_CANDIDATE_CARGO names another cargo command line, e.g. a wrapper
 # that queues builds on a shared machine; it is split on spaces.
@@ -128,17 +153,34 @@ cargo_cmd=(cargo)
 if [ -n "${UPGRADE_CANDIDATE_CARGO:-}" ]; then
   read -r -a cargo_cmd <<< "$UPGRADE_CANDIDATE_CARGO"
 fi
-if ! (cd crates && GOATBUILDER_CANDIDATE="$cand" GOATBUILDER_UPGRADE_DIR="$released" \
+if ! (cd crates && GOATBUILDER_CANDIDATE="$cand" GOATBUILDER_CANDIDATE_VERSION="$version" \
+      GOATBUILDER_CANDIDATE_RECEIPTS="$receipts" GOATBUILDER_UPGRADE_DIR="$released" \
       GOATBUILDER_UPGRADE_REQUIRED=1 GOAT_GET_RELEASE_TEST_REQUIRED=1 "${cargo_cmd[@]}" test --locked -p goatbuilder \
       --test upgrade --test upgrade_federation --test upgrade_update --test goat_get_verifies_release) >>"$log" 2>&1; then
   grep -E '^test .* FAILED$|panicked at' "$log" | head -20 || true
   fail "an upgrade test failed (see $log)"
 fi
-grep -E '^test result:' "$log" | tee -a "$out/test-results.txt" >/dev/null || true
+grep -E '^test result:' "$log" > "$out/test-results.txt" || true
 
-if [ -n "$at_tag" ]; then
-  say "upgrade $version: PASS; E1 E2 E3 E4; $os-$arch; checkout $head at $tag"
+# Every test binary reported the candidate, and nothing was ignored.
+n=0
+for r in "$receipts"/*.receipt; do
+  [ -f "$r" ] || continue
+  n=$((n + 1))
+  [ "$(cat "$r")" = "$cand/$asset $got" ] || fail "a test ran $(cat "$r"), not the candidate"
+done
+[ "$n" -ge 4 ] || fail "only $n of the 4 test binaries reported running the candidate"
+if grep -Eq '^test result: .* [1-9][0-9]* ignored' "$out/test-results.txt"; then
+  fail "a test was ignored"
+fi
+# The files the signature covered are the files the tests ran.
+[ "$(sha256 "$cand/$asset")" = "$got" ] && [ "$(sha256 "$cand/SHA256SUMS")" = "$sums_sha" ] \
+  && [ "$(sha256 "$cand/SHA256SUMS.cosign-bundle")" = "$bundle_sha" ] || fail "the candidate's files changed during the run"
+[ -z "$why_not" ] && dirty && why_not="the checkout changed during the run"
+
+if [ -z "$why_not" ]; then
+  say "upgrade $version: PASS; E1 E2 E3 E4; $os-$arch; candidate $asset $got; signer $signer; checkout $head at $tag"
   exit 0
 fi
-say "upgrade $version: NOT A MEASUREMENT: the tests passed, but checkout $head is not $tag, so the candidate ran against another tree's fixtures"
+say "upgrade $version: NOT A MEASUREMENT: the tests passed, but $why_not"
 exit 2
