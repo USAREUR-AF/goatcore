@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -401,6 +402,10 @@ func (s *Store) RequestOperatorKey(ctx context.Context, k *OperatorKey) (*Operat
 // again by anybody, so answering "that is your own request" to an owner
 // re-clicking a stale Approve button would name the wrong reason — the two-
 // person rule is about who may decide, not about a decision already made.
+// operatorKeyBeforeDecisionWrite, when set (tests only), runs between a
+// decision's read of the key and its write.
+var operatorKeyBeforeDecisionWrite func(id string)
+
 func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, deciderIDs []string) (*OperatorKey, error) {
 	row, err := s.OperatorKey(ctx, id)
 	if err != nil {
@@ -422,12 +427,21 @@ func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, de
 		return nil, err
 	}
 	now := time.Now().Unix()
-	if _, err := s.db.ExecContext(ctx, `
+	if operatorKeyBeforeDecisionWrite != nil {
+		operatorKeyBeforeDecisionWrite(id)
+	}
+	// Only while the key is still requested: a revoke or another decision
+	// made since the read above is kept, and reported as the state found.
+	res, err := s.db.ExecContext(ctx, `
 		UPDATE operator_keys
 		   SET status = $1, secret = $2, fingerprint = $3, decided_by = $4, decided_at = $5
-		 WHERE id = $6`,
-		OperatorKeyActive, secret, OperatorKeyFingerprint(secret), decidedBy, now, id); err != nil {
+		 WHERE id = $6 AND status = $7`,
+		OperatorKeyActive, secret, OperatorKeyFingerprint(secret), decidedBy, now, id, OperatorKeyRequested)
+	if err != nil {
 		return nil, fmt.Errorf("approve operator key: %w", err)
+	}
+	if err := s.operatorKeyDecisionLanded(ctx, id, res); err != nil {
+		return nil, err
 	}
 	return s.OperatorKey(ctx, id)
 }
@@ -446,10 +460,17 @@ func (s *Store) RejectOperatorKey(ctx context.Context, id, decidedBy, note strin
 	if err := s.OperatorKeyDecisionCheck(ctx, row, append([]string{decidedBy}, deciderIDs...)); err != nil {
 		return nil, err
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4 WHERE id = $5`,
-		OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id); err != nil {
+	if operatorKeyBeforeDecisionWrite != nil {
+		operatorKeyBeforeDecisionWrite(id)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4 WHERE id = $5 AND status = $6`,
+		OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id, OperatorKeyRequested)
+	if err != nil {
 		return nil, fmt.Errorf("reject operator key: %w", err)
+	}
+	if err := s.operatorKeyDecisionLanded(ctx, id, res); err != nil {
+		return nil, err
 	}
 	return s.OperatorKey(ctx, id)
 }
@@ -681,4 +702,22 @@ func (s *Store) KnownHandles(ctx context.Context, env string) ([]string, error) 
 		}
 	}
 	return out, nil
+}
+
+// operatorKeyDecisionLanded returns nil when a decision's guarded UPDATE
+// changed the row, and ErrOperatorKeyWrongState with the key's current state
+// when the key was no longer requested.
+func (s *Store) operatorKeyDecisionLanded(ctx context.Context, id string, res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("operator key decision: count affected rows: %w", err)
+	}
+	if n == 1 {
+		return nil
+	}
+	row, err := s.OperatorKey(ctx, id)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
 }
