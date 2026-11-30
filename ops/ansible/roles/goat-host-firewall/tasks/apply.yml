@@ -62,7 +62,10 @@
 # Read before the confirmation overrides it for one task.
 - name: host-firewall | the ssh arguments the inventory sets
   ansible.builtin.set_fact:
-    _hf_inventory_ssh_args: "{{ ansible_ssh_args | default('') }}"
+    # ansible_ssh_args REPLACES ansible.cfg's ssh_args, which hold the goatnet's
+    # known_hosts and StrictHostKeyChecking=yes: the confirm keeps them, from the
+    # inventory's own value when it sets one, else from the config.
+    _hf_inventory_ssh_args: "{{ ansible_ssh_args | default(lookup('ansible.builtin.config', 'ssh_args', plugin_type='connection', plugin_name='ssh')) }}"
 
 - name: host-firewall | load with a rollback armed
   when: _hf_needs_load | bool

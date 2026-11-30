@@ -21,13 +21,15 @@
 #
 # Phase 1 cannot prove a login: before phase 2 seeds this machine's key, a node
 # that takes only its first-login password refuses every batch login, and phase 2
-# is the step that turns that password into key auth. A connection that never
+# is the step that turns that password into key auth. The key that arrived is
+# recorded in the goatnet's known_hosts under the address (and under the node's
+# name once a login proved it), and every later phase checks against it. A connection that never
 # finishes a key exchange with the node is the stop: no route, refused, timed
 # out, a name that does not resolve, a port that does not speak SSH, or a jump
-# host that refuses. The operator's own known_hosts is not read or written here.
-# Phase 2's ssh RECORDS a new node's key there (accept-new); it checks it only
-# for a node this machine already knows. So phase 1 trusts any SSH server at the
-# address on first use: the address is the operator's word for the node.
+# host that refuses. The operator's own known_hosts is not read or written here;
+# phase 2 (seed-ssh-key.sh) checks the node against the goatnet's file. So phase 1
+# trusts the SSH server at the address on first use, once: the address is the
+# operator's word for the node, and a name already recorded is never re-taken.
 #
 # One address is refused before any connection: 192.168.55.0/24, a Jetson's
 # l4tbr0, the USB device-mode bridge on the box itself. Its sshd answers, so the
@@ -121,6 +123,10 @@ case "${1:-}" in
       # shellcheck disable=SC2086  # the names are split on purpose
       awk '{ print $2, $3 }' "$kh" | python3 "$(dirname "${BASH_SOURCE[0]}")/goatnet-known-hosts.py" record "$gkh" ${seen:-"$host"} ${node:+"$node"}
     }
+    # The node's inventory name is bound to the key only after a login proved
+    # this machine is the operator's; a server that only showed its key is
+    # recorded under the address alone.
+    if [ "$rc" -ne 0 ]; then node=""; fi
     if [ "$rc" -eq 0 ] || [ -s "$kh" ]; then
       record_key || exit 1
     fi

@@ -423,7 +423,59 @@ if [ -z "${GOAT_SECRETS_RESOLVED:-}" ]; then
   esac
 fi
 
+# The mesh inventory's machines, by NetBird peer: a line that names its peer
+# (netbird_peer_id=, recorded at enrolment) must still point at that peer's
+# live address, or the run is refused before any play (GB-461): another peer
+# may hold the address now. A missing site token names its variable; an
+# unreachable management API refuses too (ops/scripts/mesh-peer-check.py).
+# Every inventory form is read (-i X, -iX, --inventory X, --inventory=X, a
+# comma list, a directory, ANSIBLE_INVENTORY); a named source that is not
+# there refuses rather than skips. Run with the argument guards, before the
+# staleness bypass: GOAT_SKIP_ANSIBLE_PREFLIGHT never skips it.
+goat_mesh_peer_check() {
+  local srcs=() a next=0 s f
+  for a in "$@"; do
+    if [ "$next" = 1 ]; then srcs+=("$a"); next=0; continue; fi
+    case "$a" in
+      -i|--inventory|--inventory-file) next=1 ;;
+      --inventory=*) srcs+=("${a#--inventory=}") ;;
+      -i*) srcs+=("${a#-i}") ;;
+    esac
+  done
+  [ -n "${ANSIBLE_INVENTORY:-}" ] && srcs+=("$ANSIBLE_INVENTORY")
+  local files=()
+  for a in ${srcs[@]+"${srcs[@]}"}; do
+    local IFS=','
+    for s in $a; do
+      [ -n "$s" ] || continue
+      case "$s" in /*) ;; *) s="$PWD/$s" ;; esac
+      if [ -d "$s" ]; then
+        for f in "$s"/*; do [ -f "$f" ] && files+=("$f"); done
+      elif [ -f "$s" ]; then files+=("$s")
+      elif case "$s" in *mgmt-hosts-mesh*) true ;; *) false ;; esac; then
+        echo "ansible-preflight: REFUSE — the inventory $s is named and is not there; its machines' peers cannot be checked (GB-461)." >&2
+        return 1
+      fi
+    done
+  done
+  for f in ${files[@]+"${files[@]}"}; do
+    grep -q 'netbird_peer_id=' "$f" 2>/dev/null || continue
+    python3 "$REPO_ROOT/ops/scripts/mesh-peer-check.py" "$f" --sites --repo "$REPO_ROOT" >&2 || return $?
+  done
+  return 0
+}
+
 goat_arg_guards "$@"
+# ANSIBLE_SSH_ARGS replaces ansible.cfg's ssh_args, and with them the check of
+# each machine's host key against the goatnet's known_hosts. Only a lab of
+# throwaway machines may do that, and says so (GOAT_LAB_SSH=1).
+if [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "${GOAT_LAB_SSH:-}" != 1 ]; then
+  case "$ANSIBLE_SSH_ARGS" in
+    *UserKnownHostsFile=*StrictHostKeyChecking=yes*|*StrictHostKeyChecking=yes*UserKnownHostsFile=*) ;;
+    *) echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set and drops the goatnet's host-key check (UserKnownHostsFile and StrictHostKeyChecking=yes). Unset it, or keep both options in it. (GB-457)" >&2; exit 1 ;;
+  esac
+fi
+goat_mesh_peer_check "$@" || exit $?
 goat_unresolved_reference_guard
 goat_ladder_gate "$@"
 
@@ -725,20 +777,6 @@ goat_ghcr_parity_check() {
 }
 goat_ghcr_parity_check
 
-# The mesh inventory's machines, by NetBird peer: a line that names its peer
-# (netbird_peer_id=, recorded at enrolment) must still point at that peer's
-# live address, or the run is refused before any play (GB-461): another peer
-# may hold the address now. A missing site token names its variable; an
-# unreachable management API refuses too (ops/scripts/mesh-peer-check.py).
-goat_mesh_peer_check() {
-  local a mesh=""
-  for a in "$@"; do case "$a" in *mgmt-hosts-mesh.ini) mesh="$a" ;; esac; done
-  [ -n "$mesh" ] || return 0
-  case "$mesh" in /*) ;; *) mesh="$PWD/$mesh" ;; esac
-  [ -f "$mesh" ] && grep -q 'netbird_peer_id=' "$mesh" || return 0
-  python3 "$REPO_ROOT/ops/scripts/mesh-peer-check.py" "$mesh" --sites --repo "$REPO_ROOT" >&2
-}
-goat_mesh_peer_check "$@" || exit $?
 
 # Only enforce whole-tree staleness on trunk branches. Feature-branch worktrees
 # are SUPPOSED to be ahead/behind of origin/<branch> — the safety-critical check

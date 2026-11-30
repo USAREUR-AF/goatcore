@@ -9,7 +9,8 @@ Removes, in the tree that holds the inventories:
   - each line of ops/ansible/inventory/mgmt-hosts-mesh.ini that names the peer
     (netbird_peer_id=<id>), or that points at its address when no id is on it;
   - every line of ops/ansible/inventory/known_hosts (or GOAT_KNOWN_HOSTS) that
-    names the address or a removed line's host.
+    names the peer's mesh address (the line enrolment wrote); the machine's other
+    addresses keep their keys.
 Prints what it removed. Exit 0 done (nothing to remove is done); 2 usage.
 """
 import argparse
@@ -21,7 +22,7 @@ from pathlib import Path
 
 
 def drop_mesh_lines(text, peer_id, ip):
-    kept, hosts = [], []
+    kept, hosts, addrs = [], [], []
     for line in text.splitlines(keepends=True):
         s = line.strip()
         if s and not s.startswith(("#", ";", "[")):
@@ -31,9 +32,11 @@ def drop_mesh_lines(text, peer_id, ip):
             addr = kv.get("ansible_host", "").strip("'\"")
             if pid == peer_id or (not pid and ip and addr == ip):
                 hosts.append(words[0])
+                if addr:
+                    addrs.append(addr)
                 continue
         kept.append(line)
-    return "".join(kept), hosts
+    return "".join(kept), hosts, addrs
 
 
 def main(argv):
@@ -47,9 +50,9 @@ def main(argv):
         return 2
     repo = Path(a.repo)
     inv = repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini"
-    hosts = []
+    hosts, addrs = [], []
     if inv.is_file():
-        text, hosts = drop_mesh_lines(inv.read_text(), a.peer_id, a.ip)
+        text, hosts, addrs = drop_mesh_lines(inv.read_text(), a.peer_id, a.ip)
         if hosts:
             inv.write_text(text)
     for h in hosts:
@@ -57,7 +60,9 @@ def main(argv):
     # The address goes too, unless a line kept above still points at it: that
     # line is another peer's, and so are its keys.
     still = inv.is_file() and any(f"ansible_host={a.ip}" in ln.split() for ln in inv.read_text().splitlines()) if a.ip else True
-    names = [n for n in [None if still else a.ip, *hosts] if n]
+    # Only the mesh address's keys go (the line mesh-enroll wrote, under the
+    # address and the name): the machine's other addresses keep their pins.
+    names = sorted({n for n in [None if still else a.ip, *addrs] if n})
     if names:
         kh = os.environ.get("GOAT_KNOWN_HOSTS") or str(repo / "ops/ansible/inventory/known_hosts")
         r = subprocess.run([sys.executable, str(Path(__file__).with_name("goatnet-known-hosts.py")), "forget", kh, *names],

@@ -71,7 +71,7 @@ Usage
 
     # Through an env door (ops/scripts/env-door.sh <env>):
     ops/scripts/deployed-vs-declared.py --goatnet site_a \
-        --host operator@127.0.0.1 --port 12201
+        --host operator@127.0.0.1 --port 12201 --host-key-name <mesh address>
 
 Exit: 0 all matched · 1 drift found · 2 nothing drifted but something was
 indeterminate · 3 usage/config error.
@@ -95,6 +95,9 @@ DIGEST_RE = re.compile(r"@(sha256:[0-9a-f]{64})")
 # (`:1.9.0@sha256:…`) and showing those as "-" made a correct row look like a
 # missing one.
 TAG_RE = re.compile(r"^(?:[^@]*/)?[^/@:]+:([^@\s]+)")
+
+
+HOST_KEY_NAME = ""
 
 
 def _hostkey_opts():
@@ -168,6 +171,10 @@ def ssh(host: str, port: int, remote_cmd: str, become_pass: str | None) -> tuple
            "-o", "ConnectTimeout=12", "-o", "BatchMode=yes"]
     if port:
         cmd += ["-p", str(port)]
+        # Through a door's forwarded port, the key is checked under the
+        # machine's own name (--host-key-name), never the port.
+        if HOST_KEY_NAME:
+            cmd += ["-o", f"HostKeyAlias={HOST_KEY_NAME}"]
     cmd.append(host)
     if become_pass:
         # Password reaches sudo on stdin and NOTHING downstream reads stdin.
@@ -395,9 +402,17 @@ def main() -> int:
                     help="group_vars dir (default: <goatnet>_hosts)")
     ap.add_argument("--host", required=True, help="user@address")
     ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--host-key-name", default="",
+                    help="with --port through a door: the machine's inventory name or mesh address, "
+                         "under which its host key is recorded in the goatnet's known_hosts")
     ap.add_argument("--become-pass-env", default=None,
                     help="env var holding the sudo password (NOT the password)")
     args = ap.parse_args()
+    global HOST_KEY_NAME
+    HOST_KEY_NAME = args.host_key_name
+    if args.port and not HOST_KEY_NAME:
+        ap.error("--port reaches the machine through a forwarded port: name it with --host-key-name, "
+                 "so its host key is checked under the machine's own name")
 
     import os
     become = os.environ.get(args.become_pass_env) if args.become_pass_env else None

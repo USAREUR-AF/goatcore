@@ -92,6 +92,7 @@ export PATH="$WORK/bin:$HERE/stubs:$PATH" ANSIBLE_HOST_KEY_CHECKING=False GIT_LF
 # A lab of throwaway machines this script makes: no goatnet known_hosts, so its plays
 # skip the host-key check that ansible.cfg makes for every goatnet machine.
 export ANSIBLE_SSH_ARGS="${ANSIBLE_SSH_ARGS:--o ControlMaster=auto -o ControlPersist=600s -o ServerAliveInterval=30 -o ServerAliveCountMax=5 -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null}"
+export GOAT_LAB_SSH=1
 export ANSIBLE_CACHE_PLUGIN_CONNECTION="$WORK/facts" ANSIBLE_SSH_CONTROL_PATH_DIR="$WORK/cp"
 # The stubs clone the whole tree to merge a pin: under --work, not a small /tmp.
 export TMPDIR="$WORK/tmp"; mkdir -p "$TMPDIR"

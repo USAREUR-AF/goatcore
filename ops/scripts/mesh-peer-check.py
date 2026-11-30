@@ -56,9 +56,7 @@ def read_peers(a):
     token = os.environ.get("MESH_PEER_CHECK_TOKEN", "")
     if not token:
         raise RuntimeError("MESH_PEER_CHECK_TOKEN is not set")
-    req = urllib.request.Request(a.api.rstrip("/") + "/api/peers", headers={"Authorization": f"Token {token}", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read())
+    return fetch(a.api, token)
 
 
 def group_site(repo, group):
@@ -82,9 +80,17 @@ def site_api(repo, site):
     return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token is never carried to another address: a redirect is an error."""
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def fetch(api, token):
     req = urllib.request.Request(api.rstrip("/") + "/api/peers", headers={"Authorization": f"Token {token}", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.build_opener(_NoRedirect).open(req, timeout=20) as r:
+        if r.status != 200:
+            raise RuntimeError(f"HTTP {r.status}")
         return json.loads(r.read())
 
 
@@ -108,9 +114,14 @@ def judge(rows, peers):
 
 
 def sites_mode(inventory, repo):
-    named = [r for r in lines(inventory) if r[3]]
+    every = lines(inventory)
+    named = [r for r in every if r[3]]
     if not named:
         return 0
+    # A line with no id yet (enrolled before ids were recorded) is not judged;
+    # it is named, so the operator records it again (join-node phase 10).
+    for group, host, addr, _ in (r for r in every if not r[3]):
+        print(f"mesh-peer-check: WARN — {host} [{group}] {addr} names no NetBird peer, so it is not checked; record it again (join-node phase 10)", file=sys.stderr)
     by_site = {}
     for r in named:
         by_site.setdefault(group_site(repo, r[0]), []).append(r)

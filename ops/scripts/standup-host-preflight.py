@@ -61,6 +61,33 @@ OK, BAD, WARN, UNK, PEND = "[✓]", "[✗]", "[!]", "[?]", "[~]"
 KNOWN_HOSTS = os.environ.get("GOAT_KNOWN_HOSTS") or str(Path(__file__).resolve().parents[1] / "ansible" / "inventory" / "known_hosts")
 
 
+MESH = __import__("ipaddress").ip_network("100.64.0.0/10")
+
+
+def first_contact_policy(addr):
+    """StrictHostKeyChecking for this address. A mesh address is never taken on
+    first use: its key comes only from enrolment (mesh-enroll-host.yml), so an
+    address a later peer was given is refused, never pinned. Nor is any name the
+    goatnet file already holds (any key type): ssh's accept-new would add a key of
+    a type not yet held. accept-new only for a LAN or public address the file has
+    never named, which is the site's first contact."""
+    import ipaddress
+    try:
+        if ipaddress.ip_address(addr) in MESH:
+            return "yes"
+    except ValueError:
+        pass
+    try:
+        with open(KNOWN_HOSTS, encoding="utf-8") as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 3 and not ln.lstrip().startswith(("#", "|", "@")) and addr in parts[0].split(","):
+                    return "yes"
+    except FileNotFoundError:
+        pass
+    return "accept-new"
+
+
 class Host:
     def __init__(self, addr, user, args=None):
         self.addr, self.user = addr, user
@@ -82,8 +109,9 @@ class Host:
                 # The site's first contact: a host's key is recorded in the
                 # goatnet's known_hosts, which every play then checks against
                 # (ansible.cfg), and a different key already there is refused
-                # by ssh itself.
-                ["ssh", "-o", "StrictHostKeyChecking=accept-new",
+                # by ssh itself; a mesh address or a name already recorded is
+                # checked, never added (first_contact_policy).
+                ["ssh", "-o", f"StrictHostKeyChecking={first_contact_policy(self.addr)}",
                  "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
                  "-o", "GlobalKnownHostsFile=/dev/null",
                  "-o", "HashKnownHosts=no",
@@ -422,6 +450,15 @@ def main():
     a = ap.parse_args()
 
     print("standup-host-preflight — measuring, changing nothing")
+    # A mesh inventory whose lines name their NetBird peer is checked first, as
+    # ansible-preflight.sh checks it before a play (GB-461): this preflight
+    # reaches the hosts at those addresses too.
+    for f in a.inventory or []:
+        if f.endswith("mgmt-hosts-mesh.ini") and os.path.isfile(f) and "netbird_peer_id=" in open(f, encoding="utf-8").read():
+            rc = subprocess.run([sys.executable, str(Path(__file__).with_name("mesh-peer-check.py")), f, "--sites",
+                                 "--repo", str(Path(__file__).resolve().parents[2])]).returncode
+            if rc != 0:
+                return rc
     inv = load_inventory(a.inventory)
     hs, unresolved = [], []
     for name in a.hosts:

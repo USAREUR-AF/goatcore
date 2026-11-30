@@ -39,9 +39,16 @@ class Forget(unittest.TestCase):
         self.assertNotIn("mgmt-b", mesh)
         self.assertIn("mgmt-a ansible_host=100.127.0.11", mesh)
         kh = (self.inv / "known_hosts").read_text()
-        self.assertNotIn("mgmt-b", kh)
         self.assertNotIn("100.127.0.12", kh)
         self.assertIn("100.127.0.11,mgmt-a", kh)
+
+    def test_the_machines_other_addresses_keep_their_keys(self):
+        subprocess.run([sys.executable, str(KEYS), "record", str(self.inv / "known_hosts"), "192.0.2.12"], input=ED, text=True, check=True, capture_output=True)
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        kh = (self.inv / "known_hosts").read_text()
+        self.assertNotIn("100.127.0.12", kh)
+        self.assertIn("192.0.2.12", kh, "its LAN address is still pinned")
 
     def test_a_line_with_no_id_goes_by_its_address(self):
         r = self.forget("--peer-id", "pobs", "--ip", "100.127.0.13")

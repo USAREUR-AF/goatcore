@@ -30,9 +30,11 @@ fetch_peers() {
     "$API_URL/peers" 2>/dev/null
 }
 
+# Returns non-zero unless the management API answered 2xx: a failed delete
+# leaves the peer and its records alone.
 delete_peer() {
   local peer_id="$1"
-  curl -sk -X DELETE \
+  curl -fsSk -X DELETE \
     -H "Authorization: Token $NETBIRD_API_TOKEN" \
     "$API_URL/peers/$peer_id" 2>/dev/null
 }
@@ -242,15 +244,14 @@ if not to_delete:
     age=$(echo "$line" | cut -d: -f5)
 
     echo "$(date): Deleting stale duplicate: $name ($ip, $age stale) id=$peer_id"
-    delete_peer "$peer_id"
-    forget_records "$peer_id" "$ip"
+    if delete_peer "$peer_id"; then forget_records "$peer_id" "$ip"; else echo "  delete of $peer_id failed; its records are kept" >&2; fi
   done
 }
 
 cmd_delete() {
   local peer_id="${1:?Usage: peer-cleanup.sh --delete <peer-id>}"
   echo "Deleting peer $peer_id..."
-  delete_peer "$peer_id"
+  if ! delete_peer "$peer_id"; then echo "Delete failed; the peer and its records are kept." >&2; return 1; fi
   forget_records "$peer_id" ""
   echo "Done."
 }

@@ -93,6 +93,54 @@ class Preflight(unittest.TestCase):
         self.assertEqual(self.run_sites({}).returncode, 0)
 
 
+class PreflightArgs(unittest.TestCase):
+    """ansible-preflight.sh's goat_mesh_peer_check, run alone with a stand-in
+    check: every inventory form reaches the check, a named mesh inventory that
+    is not there refuses, and it runs before the staleness bypass."""
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.d = Path(self._t.name)
+        src = (ROOT / "ops/scripts/ansible-preflight.sh").read_text()
+        start = src.index("goat_mesh_peer_check() {")
+        body = src[start:src.index("\n}\n", start) + 3]
+        (self.d / "ops/scripts").mkdir(parents=True)
+        (self.d / "ops/scripts/mesh-peer-check.py").write_text("import sys\nprint('CHECKED ' + sys.argv[1])\nsys.exit(7)\n")
+        (self.d / "fn.sh").write_text("REPO_ROOT=" + str(self.d) + "\n" + body + "\ngoat_mesh_peer_check \"$@\"\n")
+        inv = self.d / "inv"
+        inv.mkdir()
+        (inv / "mgmt-hosts-mesh.ini").write_text(INV)
+        (inv / "mgmt-hosts.ini").write_text("[zagros_hosts]\nmgmt-a\n")
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def run_fn(self, *args, env=None):
+        e = {"PATH": "/usr/bin:/bin"}
+        e.update(env or {})
+        return subprocess.run(["bash", str(self.d / "fn.sh"), *args], capture_output=True, text=True, cwd=self.d, env=e, timeout=30)
+
+    def test_every_inventory_form_reaches_the_check(self):
+        for args in (["-i", "inv/mgmt-hosts-mesh.ini"], ["-iinv/mgmt-hosts-mesh.ini"], ["--inventory=inv/mgmt-hosts-mesh.ini"],
+                     ["--inventory", "inv/mgmt-hosts-mesh.ini"], ["-i", "inv/mgmt-hosts.ini,inv/mgmt-hosts-mesh.ini"], ["-i", "inv/"]):
+            with self.subTest(args=args):
+                r = self.run_fn(*args, "x.yml")
+                self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+                self.assertIn("CHECKED", r.stderr)
+        r = self.run_fn("x.yml", env={"ANSIBLE_INVENTORY": "inv/mgmt-hosts-mesh.ini"})
+        self.assertEqual(r.returncode, 7)
+
+    def test_a_named_mesh_inventory_that_is_missing_refuses(self):
+        r = self.run_fn("-i", "inv/nope/mgmt-hosts-mesh.ini", "x.yml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is named and is not there", r.stderr)
+
+    def test_no_peer_ids_needs_no_check_and_the_bypass_comes_after(self):
+        self.assertEqual(self.run_fn("-i", "inv/mgmt-hosts.ini", "x.yml").returncode, 0)
+        src = (ROOT / "ops/scripts/ansible-preflight.sh").read_text()
+        self.assertLess(src.index('goat_mesh_peer_check "$@" || exit $?'), src.index('if [ "${GOAT_SKIP_ANSIBLE_PREFLIGHT:-}" = "1" ]'))
+
+
 class Record(unittest.TestCase):
     def test_the_mesh_record_writes_the_peer_id_on_the_line(self):
         spec = importlib.util.spec_from_file_location("smr", ROOT / "ops/scripts/standup-mesh-record.py")

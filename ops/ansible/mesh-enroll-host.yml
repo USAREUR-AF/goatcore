@@ -512,6 +512,8 @@
           - python3
           - "{{ playbook_dir }}/../scripts/goatnet-known-hosts.py"
           - record
+          # Read on the node over this play's own checked session: every type it holds.
+          - --add-types
           - "{{ mesh_known_hosts_file | default(playbook_dir ~ '/inventory/known_hosts') }}"
           - "{{ mesh_enrolled_ip }}"
           - "{{ inventory_hostname }}"
@@ -524,6 +526,13 @@
     # The node's NetBird peer, by its id: a record keyed by the id, not the
     # address, is resolved to the live address before a run, so a later peer
     # given the same address is never taken for this one.
+    - name: mesh-enroll | the node's reported mesh address is an address
+      ansible.builtin.assert:
+        that:
+          - mesh_enrolled_ip is match('^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$')
+        fail_msg: "{{ inventory_hostname }} reports a mesh address that is not one (100.64.0.0/10); nothing is recorded."
+        quiet: true
+
     - name: mesh-enroll | the account the node's peer id is read in
       ansible.builtin.command:
         argv: [docker, exec, postgres-a, psql, -U, postgres, -d, netbird, -tAc, "SELECT id FROM accounts"]

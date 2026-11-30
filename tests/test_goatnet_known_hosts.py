@@ -19,6 +19,7 @@ def run(*args, stdin=""):
     return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, timeout=30)
 
 
+
 class KnownHosts(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
@@ -64,11 +65,51 @@ class KnownHosts(unittest.TestCase):
         self.assertEqual(run("nope", str(self.f), "a").returncode, 2)
         self.assertFalse(self.f.exists(), "nothing written")
 
-    def test_hashed_and_comment_lines_are_kept_and_never_matched(self):
+    def test_a_hashed_entry_is_refused_and_comments_are_kept(self):
         self.f.parent.mkdir(parents=True)
-        self.f.write_text("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n")
+        self.f.write_text("# kept\n")
         self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin=ED_A).returncode, 0)
-        self.assertTrue(self.f.read_text().startswith("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n"))
+        self.assertTrue(self.f.read_text().startswith("# kept\n"))
+        self.f.write_text("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n")
+        r = run("record", str(self.f), "100.127.0.31", stdin=ED_A)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("hashed entry", r.stderr)
+
+    def test_a_key_of_another_type_under_a_pinned_name_is_refused(self):
+        # The pin covers the name, not one key type: another machine answering
+        # with only an ECDSA key is refused, unless the keys were read on the
+        # machine over a checked session (--add-types, mesh-enroll).
+        run("record", str(self.f), "100.127.0.31", "node-x", stdin=ED_A)
+        before = self.f.read_text()
+        r = run("record", str(self.f), "100.127.0.31", "node-x", stdin=EC_A)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("GB-457: 100.127.0.31 (ecdsa-sha2-nistp256)", r.stderr)
+        self.assertEqual(self.f.read_text(), before)
+        r = run("record", "--add-types", str(self.f), "100.127.0.31", "node-x", stdin=ED_A + "\n" + EC_A)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ecdsa-sha2-nistp256", self.f.read_text())
+
+    def test_a_symlinked_file_is_written_through(self):
+        real = Path(self._t.name) / "real_known_hosts"
+        self.f.parent.mkdir(parents=True)
+        self.f.symlink_to(real)
+        self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin=ED_A).returncode, 0)
+        self.assertTrue(self.f.is_symlink())
+        self.assertIn("100.127.0.31", real.read_text())
+
+    def test_the_host_preflight_never_takes_a_mesh_address_or_a_known_name_on_first_use(self):
+        import importlib.util, os as _os
+        run("record", str(self.f), "192.0.2.5", stdin=ED_A)
+        _os.environ["GOAT_KNOWN_HOSTS"] = str(self.f)
+        try:
+            spec = importlib.util.spec_from_file_location("shp", SCRIPT.parents[0] / "standup-host-preflight.py")
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            self.assertEqual(m.first_contact_policy("100.127.0.31"), "yes", "a mesh address")
+            self.assertEqual(m.first_contact_policy("192.0.2.5"), "yes", "a name already recorded")
+            self.assertEqual(m.first_contact_policy("192.0.2.6"), "accept-new", "the site's first contact")
+        finally:
+            del _os.environ["GOAT_KNOWN_HOSTS"]
 
     def test_a_goatcore_checkout_never_commits_a_known_hosts_file(self):
         # Deployment data: ignored, so `git add` of the whole tree never takes it.
