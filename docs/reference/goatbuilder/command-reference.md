@@ -244,6 +244,7 @@ A site from nothing to verified: the standup's phases in the doctrine's order wi
 | `--mode <MODE>` | How the steps run: sequential, one step at a time (the default until the founder VM harness passes three runs in a row in max-speed), or max-speed, everything the graph allows side by side: the observability legs and the image pull beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml) |  |
 | `--parallel` | Kept for one release: --mode max-speed |  |
 | `--graph <GRAPH>` | The view of the run's graph drawn before its first step: main (one node per phase, the legs and their joins; a run's default) or detailed (every step, and which run together; --dry-run's default) |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the hosts before the pre-pull, which then fetches only what the bundle lacked and names each one. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--check` | Run the acceptance phase (13) on a goatlite, where it is off by default; `goatbuilder assay <site>` runs it on its own. Every other goatnet runs it always |  |
 
 ## `goatbuilder teardown`
@@ -285,6 +286,7 @@ One more machine of a class at a live site, declared → converged → verified:
 | `--node <NODE>` | The node's inventory name |  |
 | `--class <CLASS>` | The machine class: core \| obs \| breakglass \| network-jump \| phone |  |
 | `--address <ADDRESS>` | The node's LAN address (required to run; phase 1 says how to find it). Not taken with `--via usb` |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the node first in phase 13, whose plays then pull only what the bundle lacked. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--pass-var <PASS_VAR>` | The env var holding the node's first-login password (default <SITE>_NODE_PASS) |  |
 | `--via <VIA>` | How this machine reaches the goatnet's hosts: `mesh` (this machine is on its mesh) or `door` (through its env door; the plan opens it first). `usb`, with `--class phone`: the node over the Android debug bridge until it is enrolled, the goatnet's other hosts over the mesh | `mesh` |
 | `--from <FROM>` | Resume from this phase | `1` |
