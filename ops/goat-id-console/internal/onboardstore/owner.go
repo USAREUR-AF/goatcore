@@ -38,6 +38,7 @@ const ownerSiteSQL = `
 ALTER TABLE onboard_proposals ADD COLUMN IF NOT EXISTS owner_site TEXT COLLATE "C" NOT NULL DEFAULT '';
 ALTER TABLE onboard_invites   ADD COLUMN IF NOT EXISTS owner_site TEXT COLLATE "C" NOT NULL DEFAULT '';
 ALTER TABLE onboard_actions   ADD COLUMN IF NOT EXISTS owner_site TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE onboard_proposals ADD COLUMN IF NOT EXISTS claim_site TEXT COLLATE "C" NOT NULL DEFAULT '';
 `
 
 // OwnedTables are the tables that carry owner_site.

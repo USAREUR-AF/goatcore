@@ -146,6 +146,10 @@ type Proposal struct {
 	// site that created it, or the hub after the backfill (owner.go). Empty on
 	// a single-site console and on a row no owner has been named for yet.
 	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
+	// ClaimSite is the site whose runner holds this row's offboard claim
+	// (ClaimOffboard), the one site that requeues it if the runner does not
+	// report back. Empty when no offboard is claimed, or single-site.
+	ClaimSite string `db:"claim_site" json:"-"`
 }
 
 // Proposal lifecycle states.
@@ -717,10 +721,18 @@ func (s *Store) SetOffboardResult(ctx context.Context, id, status, note, operato
 // when it exists but no cut is queued — the runner never cuts anyone on its
 // own initiative.
 func (s *Store) ClaimOffboard(ctx context.Context, id string) error {
+	// An offboard may be claimed at any site (inventory C11). With a site
+	// configured the claim records which one, so that only it requeues the
+	// claim (RequeueStaleClaims).
+	set, args := "", []any{ProposalOffboarding, time.Now().Unix(), id, ProposalOffboardRequested}
+	if !s.site.SingleSite() {
+		args = append(args, s.site.Site)
+		set = fmt.Sprintf(", claim_site = $%d", len(args))
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE onboard_proposals SET status = $1, claimed_at = $2 WHERE id = $3 AND status = $4
+		`UPDATE onboard_proposals SET status = $1, claimed_at = $2`+set+` WHERE id = $3 AND status = $4
          AND NOT EXISTS (SELECT 1 FROM onboard_actions WHERE proposal_id = onboard_proposals.id AND status IN ('claimed', 'delivering'))`,
-		ProposalOffboarding, time.Now().Unix(), id, ProposalOffboardRequested)
+		args...)
 	if err != nil {
 		return fmt.Errorf("claim offboard: %w", err)
 	}
@@ -1205,12 +1217,19 @@ func (s *Store) RequeueStaleClaims(ctx context.Context, after time.Duration) ([]
 	if after <= 0 {
 		after = DefaultClaimRequeueAfter
 	}
-	// Only rows this site owns (owner.go): a claim replicates to every site,
-	// and a sweep at each of them would requeue the same row on its own copy.
-	owned, args := s.ownerFilter("owner_site", []any{ProposalOnboarding, ProposalOffboarding})
+	// Only this site's claims: a claim replicates to every site, and a sweep at
+	// each of them would requeue the same row on its own copy. An onboarding
+	// claim is the owner's (owner.go); an offboard claim is the site that took
+	// it (ClaimOffboard), whoever owns the row.
+	query, args := `SELECT * FROM onboard_proposals WHERE status IN ($1, $2)`, []any{ProposalOnboarding, ProposalOffboarding}
+	if !s.site.SingleSite() {
+		var owned, claimed string
+		owned, args = s.ownerFilter("owner_site", args)
+		claimed, args = s.ownerFilter("claim_site", args)
+		query = `SELECT * FROM onboard_proposals WHERE (status = $1` + owned + `) OR (status = $2` + claimed + `)`
+	}
 	var ps []Proposal
-	if err := s.db.SelectContext(ctx, &ps,
-		`SELECT * FROM onboard_proposals WHERE status IN ($1, $2)`+owned, args...); err != nil {
+	if err := s.db.SelectContext(ctx, &ps, query, args...); err != nil {
 		return nil, fmt.Errorf("requeue stale claims: list: %w", err)
 	}
 	now := time.Now()
@@ -1234,8 +1253,12 @@ func (s *Store) RequeueStaleClaims(ctx context.Context, after time.Duration) ([]
 			target = ProposalOffboardRequested
 		}
 		note := fmt.Sprintf("re-queued: runner did not report back within %s", after)
+		clear := ""
+		if !s.site.SingleSite() {
+			clear = ", claim_site = ''"
+		}
 		res, err := s.db.ExecContext(ctx,
-			`UPDATE onboard_proposals SET status = $1, claimed_at = 0, note = $2 WHERE id = $3 AND status = $4`,
+			`UPDATE onboard_proposals SET status = $1, claimed_at = 0, note = $2`+clear+` WHERE id = $3 AND status = $4`,
 			target, note, p.ID, p.Status)
 		if err != nil {
 			return moved, fmt.Errorf("requeue stale claims: %s: %w", p.ID, err)

@@ -320,3 +320,42 @@ func TestSingleSiteOpenRefusesAReplicatedVersion2Store(t *testing.T) {
 		t.Fatalf("Open with no site on a replicated version 2 store: err = %v, want a refusal naming GOAT_SITE", err)
 	}
 }
+
+// An offboard may be claimed at any site (inventory C11), so the site that
+// took the claim is the one that requeues it when its runner does not report
+// back, whoever owns the row. The owner requeueing it instead would put a live
+// claim at another site back on the queue and run the offboard twice; and the
+// claiming site, if it could not requeue, would strand it (review finding).
+func TestOffboardRequeueOnlyAtTheClaimingSite(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	b := openAt(t, dsn, siteOther)
+	p := &Proposal{ID: "prop-off-claimed-at-b", Sponsor: "s", Env: "zagros", Handle: "off-b", Email: "off-b@example.org",
+		Status: ProposalOffboardRequested, ManifestJSON: "{}"}
+	if err := a.CreateProposal(ctx, p); err != nil {
+		t.Fatalf("seed at site_a: %v", err)
+	}
+	if err := b.ClaimOffboard(ctx, p.ID); err != nil {
+		t.Fatalf("claim offboard at site_b: %v", err)
+	}
+	backdateClaim(t, a, p.ID, time.Now().Add(-20*time.Minute).Unix())
+
+	moved, err := a.RequeueStaleClaims(ctx, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("requeue at site_a: %v", err)
+	}
+	if len(moved) != 0 {
+		t.Fatalf("site_a, the owner, requeued %+v: the claim is site_b's", moved)
+	}
+	moved, err = b.RequeueStaleClaims(ctx, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("requeue at site_b: %v", err)
+	}
+	if len(moved) != 1 || moved[0].ID != p.ID {
+		t.Fatalf("site_b, which claimed it, moved %+v; want exactly %q", moved, p.ID)
+	}
+	if got := proposalStatus(t, a, p.ID); got != ProposalOffboardRequested {
+		t.Fatalf("status = %q, want %q", got, ProposalOffboardRequested)
+	}
+}
