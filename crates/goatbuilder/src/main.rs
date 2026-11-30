@@ -16,6 +16,7 @@ mod ansible_yaml;
 mod argv_secrets;
 mod assay;
 mod awake;
+mod bundle;
 mod complete;
 mod config;
 mod controller;
@@ -35,6 +36,7 @@ mod image;
 mod i18n;
 mod inputs;
 mod inspect;
+mod joinmany;
 mod joinnode;
 mod ladder;
 mod output;
@@ -47,6 +49,7 @@ mod release;
 mod release_deploy;
 mod release_file;
 mod release_play;
+mod redact;
 mod reseed;
 mod rollback;
 mod runner;
@@ -473,6 +476,11 @@ pub enum Cmd {
         /// goatnet runs it always.
         #[arg(long)]
         check: bool,
+        /// Show the single-use setup key phase 6 makes, once, at the end of
+        /// the run, to this terminal only. Without it the key is never shown;
+        /// no log ever holds it. Refused when stderr is not a terminal (GB-434).
+        #[arg(long)]
+        show_setup_key: bool,
     },
     /// A site from verified to nothing — standup's mirror, records kept (a
     /// burn-down appends teardown rows, never erases). On a fixture (`--mock`)
@@ -524,6 +532,13 @@ pub enum Cmd {
         /// Not taken with `--via usb`.
         #[arg(long)]
         address: Option<String>,
+        /// Another machine of the same site and class, joined in the same run:
+        /// <node>=<address>. Repeat for each. --mode sequential joins them one
+        /// after another; --mode max-speed joins them side by side, each its own
+        /// leg and log, the phases that write the mesh account (10) and a core
+        /// machine's replication set (13) one machine at a time.
+        #[arg(long = "and", value_name = "NODE=ADDRESS", conflicts_with_all = ["reseed", "slots"])]
+        and: Vec<String>,
         /// The env var holding the node's first-login password (default <SITE>_NODE_PASS).
         #[arg(long)]
         pass_var: Option<String>,
@@ -582,6 +597,27 @@ pub enum Cmd {
         /// for such a service and refuses before its first phase without it.
         #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
         ack: String,
+    },
+    /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
+    /// the site's pins name, copied by digest with crane into one OCI layout, and
+    /// a manifest of every item, for a stand-up that downloads nothing. The
+    /// package mirror and the binaries are not in it yet.
+    Bundle {
+        /// The environment (goatnet).
+        env: String,
+        /// The site the bundle is for.
+        #[arg(long)]
+        site: String,
+        /// The architecture of the site's machines.
+        #[arg(long, default_value = "amd64")]
+        arch: String,
+        /// Where to write the bundle (default: the state directory,
+        /// site-bundle-<env>-<site>-<arch>).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print what would be copied; write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown
     /// into ops/goatbuilder/goatbuilder.yaml with the same values, the generated
@@ -1408,6 +1444,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::Grow { .. } => "grow",
+        Cmd::Bundle { .. } => "bundle",
         Cmd::Explain { .. } => "explain",
         _ => "this verb",
     }
@@ -1477,6 +1514,22 @@ fn shows_progress(cmd: &Cmd) -> bool {
                 | Cmd::Image { .. }
                 | Cmd::Grow { .. }
         )
+}
+
+/// A setup key the run withheld from every output (redact.rs, #1586) is shown
+/// once here, at the end, when the person asked with `standup
+/// --show-setup-key`, to a terminal only: it is in no log, and a pipe or a file
+/// never gets it.
+fn show_setup_keys_once() {
+    let keys = redact::setup_keys();
+    if !redact::showing_setup_keys() || keys.is_empty() || !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    let (what, it) = if keys.len() == 1 { ("key", "it") } else { ("keys", "them") };
+    eprintln!("\nThe single-use setup {what} this run made, shown once and kept in no log. Copy {it} now:");
+    for k in &keys {
+        eprintln!("  {k}");
+    }
 }
 
 /// The verb's name in its run log's id.
@@ -1585,6 +1638,20 @@ fn main() {
         }
     };
     progress::set_level(level);
+    // standup --show-setup-key: shown once at the end, to a terminal only (#1586).
+    if let Cmd::Standup { show_setup_key: true, .. } = &cli.cmd {
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            let text = "--show-setup-key shows the key to a terminal only, and stderr is not one: run it at a terminal, or leave the flag out and make another key in the NetBird dashboard under Setup Keys";
+            eprintln!("goatbuilder: GB-434: {text}");
+            if goat_errors::explain_on_stderr() {
+                eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-434", text), "goatbuilder"));
+            } else {
+                eprintln!("  (GB-434 \u{2014} goatbuilder explain GB-434)");
+            }
+            std::process::exit(EXIT_USAGE);
+        }
+        redact::show_setup_keys(true);
+    }
     trace::init(level == progress::Level::Debug);
     // completion scripts, the reference and the candidate lists are machine-
     // consumed stdout: no human notice, no translation warning.
@@ -1916,7 +1983,7 @@ fn main() {
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::adopt_mock(&f, env, cli.yes)),
             None => inspect::adopt(&repo, env, cli.yes),
         },
-        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, mode, parallel, graph, check } => match &cli.mock {
+        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, mode, parallel, graph, check, .. } => match &cli.mock {
             // The site is derived when --site is left out (one box, ADR 1213), and a
             // rehearsal still honours --dry-run, --from and --to.
             Some(dir) => verbs::Fixture::open(dir).and_then(|mut f| {
@@ -1945,7 +2012,7 @@ fn main() {
             }
             None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, check: false }, *services),
         },
-        Cmd::JoinNode { env, site, node, class, address, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
+        Cmd::JoinNode { env, site, node, class, address, and, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
             let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
             let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph };
             if !peer.is_empty() && !*slots && !*reseed {
@@ -1962,10 +2029,22 @@ fn main() {
                 } else {
                     reseed::rebuild(&repo, &o, peer, accept.as_deref())
                 }
+            } else if !and.is_empty() {
+                let mut machines = vec![(node.clone(), address.clone().unwrap_or_default())];
+                let parsed: std::result::Result<Vec<(String, String)>, String> = and.iter().map(|a| joinmany::parse_and(a)).collect();
+                if let Err(e) = &parsed {
+                    Err(goat_errors::coded("GB-247", e.clone()).into())
+                } else if machines[0].1.is_empty() || *via == "usb" {
+                    Err(goat_errors::coded("GB-247", "--and joins machines reached at an address: give --address for --node, and no --via usb").into())
+                } else {
+                    machines.extend(parsed.unwrap_or_default());
+                    joinmany::join_many(&repo, &o, &machines)
+                }
             } else {
                 joinnode::join_node(&repo, &o)
             }
         }
+        Cmd::Bundle { env, site, arch, out, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
@@ -2134,6 +2213,7 @@ fn main() {
             if let Some(done) = &tutor_done {
                 eprintln!("{done}");
             }
+            show_setup_keys_once();
             std::process::exit(report.exit);
         }
         Err(e) => {
@@ -2182,6 +2262,7 @@ fn main() {
                 }
             }
             let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            show_setup_keys_once();
             std::process::exit(exit);
         }
     }
