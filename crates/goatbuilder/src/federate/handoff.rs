@@ -1943,6 +1943,7 @@ mod tests {
         let conflict = [t("goat_peering_local_link_ip: \"169.254.10.0\"\ngoat_peering_remote_link_ip: \"169.254.10.1\"\n"), t("goat_peering_remote_link_ip: \"169.254.99.1\"\n")];
         assert!(rendered_link(&conflict).unwrap_err().contains("169.254.99.1"));
         assert!(rendered_link(&[t("goat_peering_local_link_ip: 5\ngoat_peering_remote_link_ip: \"169.254.10.1\"\n")]).is_err(), "a value that is not an address");
+        assert!(rendered_link(&[t("- goat_peering_local_link_ip: \"169.254.10.0\"\n"), ok[0].clone()]).unwrap_err().contains("mapping"), "a file that is not a mapping");
     }
 
     #[test]

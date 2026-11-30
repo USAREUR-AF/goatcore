@@ -2225,6 +2225,7 @@ fn a_phase_11_edge_result_that_does_not_hold_is_not_imported() {
         ("an address that is not ours", with(&|v| v["addresses"] = serde_json::json!(["169.254.99.0/31"]))),
         ("another transport", with(&|v| v["transport"] = "ipsec".into())),
         ("an interface that is not a name", with(&|v| v["interface"] = "wg fed1; true".into())),
+        ("another interface than the edge group declares", with(&|v| v["interface"] = "wg-fed9".into())),
         ("another peering", phase_11_result("hello-other", "edge", &[PARTNER_TRANSPORT_KEY])),
         ("the core side", phase_11_result("hello-ally", "core", &[PARTNER_TRANSPORT_KEY])),
         ("two peers", phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY, &other])),
@@ -2395,6 +2396,8 @@ fn phase_11_under_a_deploy_whose_plan_is_gone_says_the_hold_was_not_checked() {
     let (out, v) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
     assert!(out.status.success(), "{}", says(&out));
     assert!(rows(&v, "plan").iter().any(|d| d.starts_with("not checked")), "{}", says(&out));
+    let plan_rows: Vec<&serde_json::Value> = v["checks"].as_array().unwrap().iter().filter(|c| c["name"] == "plan").collect();
+    assert!(!plan_rows.is_empty() && plan_rows.iter().all(|c| c["skipped"] == true), "a program reads it as skipped: {plan_rows:?}");
 }
 
 /// With nothing rendered for the edge group, the controller has nothing to
