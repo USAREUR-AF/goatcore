@@ -200,7 +200,7 @@ fn steps(o: &Options) -> Vec<Step> {
             name: "tang",
             place: Place::Person,
             script: Some("04-bind-tang.sh"),
-            directions: "on the Pi: sudo TANG_URL=<the site's Tang server> TANG_THP=<its key thumbprint, read on the server> bash /boot/firmware/04-bind-tang.sh, and type the passphrase when it asks (its values are this site's, so goatbuilder prints the command and does not run it)",
+            directions: "on the Pi: sudo TANG_URL=http://<the site's Tang server> TANG_THP=<its key thumbprint, read on the server> bash /boot/firmware/04-bind-tang.sh, and type the passphrase when it asks (its values are this site's, so goatbuilder prints the command and does not run it)",
             reboot: Some("reboot the Pi on the network that reaches the Tang server: it unlocks without the passphrase"),
             proof: Proof::Tang,
         });
@@ -347,6 +347,12 @@ fn of_rows(model: &str, d: &small_computer::Delivers, f: &Value, want: &[&str]) 
     }
 }
 
+/// Whether the unlock row names the Clevis Tang binding among its ways in: its
+/// detail is the ways in, joined by ", ", before any "; " note.
+fn tang_is_a_way_in(rows: &[small_computer::Row]) -> bool {
+    rows.iter().find(|r| r.name == "unlock").is_some_and(|r| r.detail.split("; ").next().unwrap_or_default().split(", ").any(|w| w == "tang"))
+}
+
 /// The golden image, held to its pin: its path, or the verdict that it is not.
 fn pinned(repo: &Path, o: &Options, g: &Golden) -> std::result::Result<PathBuf, Verdict> {
     let Some(p) = image_path(repo, o, g) else {
@@ -449,7 +455,9 @@ fn prove(repo: &Path, o: &Options, g: &Golden, model: &str, d: &small_computer::
                     v => v,
                 },
                 Proof::Tang => match of_rows(model, d, &f, &["unlock", "primitives"]) {
-                    Verdict::Holds(h) if h.split(['(', ',', ';', ' ']).any(|w| w == "tang") => Verdict::Holds(h),
+                    // The unlock row's ways in, each one whole: "tang" is the Clevis Tang
+                    // binding (small_computer::unlock_paths), not a word inside another way.
+                    Verdict::Holds(h) if tang_is_a_way_in(&rows(model, d, &f)) => Verdict::Holds(h),
                     Verdict::Holds(h) => Verdict::Fails(format!("Tang is not one of the ways in: {h}")),
                     v => v,
                 },
@@ -757,6 +765,16 @@ mod tests {
 
     fn opts(step: Option<&'static str>) -> Options<'static> {
         Options { model: "rpi5", step, check: false, host: None, device: None, image: None, unlock: Unlock::Yubikey, headless: false, dry_run: false }
+    }
+
+    #[test]
+    fn the_tang_proof_reads_the_way_in_whole() {
+        let row = |detail: &str| vec![small_computer::Row { name: "unlock", ok: true, detail: detail.into() }];
+        assert!(tang_is_a_way_in(&row("console-passphrase, tang")));
+        assert!(tang_is_a_way_in(&row("tang; 2 keyslots")));
+        assert!(!tang_is_a_way_in(&row("keyscript tang, console-passphrase")));
+        assert!(!tang_is_a_way_in(&row("key file tang")));
+        assert!(!tang_is_a_way_in(&row("console-passphrase; tang")));
     }
 
     #[test]

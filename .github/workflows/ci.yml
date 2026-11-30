@@ -278,6 +278,8 @@ jobs:
         timeout-minutes: 5
         run: |
           timeout 180 sudo apt-get install -y -q clevis clevis-luks tang jose socat
+          # The package starts its own tangd on port 80; the test runs its own.
+          sudo systemctl disable --now tangd.socket 2>/dev/null || true
           bash ops/ci/test-rpi-tang-linux.sh
 
   # The federation standup tests, apart from python-and-ansible: they were 78%

@@ -144,13 +144,19 @@ def token(t):
     its JWE's protected header, base64url): never its server's address or keys."""
     out = {"type": t.get("type")}
     if t.get("type") == "clevis":
+        # The keyslots it opens (numbers only): a token that opens none is no way in.
+        slots = t.get("keyslots")
+        if isinstance(slots, list):
+            out["keyslots"] = [str(s) for s in slots if re.fullmatch(r"[0-9]{1,2}", str(s))]
         try:
             prot = t["jwe"]["protected"]
+            if not isinstance(prot, str) or len(prot) > 65536:
+                return out
             head = json.loads(base64.urlsafe_b64decode(prot + "=" * (-len(prot) % 4)))
             pin = head["clevis"]["pin"]
             if isinstance(pin, str) and re.fullmatch(r"[a-z0-9]{1,16}", pin):
                 out["pin"] = pin
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, RecursionError):
             pass
     return out
 

@@ -24,7 +24,7 @@ STEP_SCRIPT="$REPO_ROOT/ops/rpi-base-image/04-bind-tang.sh"
 [ "$(uname -s)" = Linux ] || { echo "SKIP-NOT-POSSIBLE: Linux only" >&2; exit 2; }
 SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO=sudo
-for t in cryptsetup clevis jose socat losetup python3; do
+for t in cryptsetup clevis jose socat losetup python3 curl setsid; do
     command -v "$t" >/dev/null 2>&1 || { echo "FAIL: missing $t" >&2; exit 2; }
 done
 TANGD=""
@@ -34,11 +34,12 @@ for p in /usr/libexec/tangd-keygen /usr/lib/x86_64-linux-gnu/tangd-keygen /usr/l
 [ -n "$TANGD" ] && [ -n "$KEYGEN" ] || { echo "FAIL: tangd or tangd-keygen not found" >&2; exit 2; }
 
 WORK="$(mktemp -d)"
+MAP="tangtest-$$"
 LOOP=""
 SERVER=""
 cleanup() {
-    [ -n "$SERVER" ] && { kill "$SERVER" 2>/dev/null || true; }
-    $SUDO cryptsetup close tangtest 2>/dev/null || true
+    [ -n "$SERVER" ] && { kill -- "-$SERVER" 2>/dev/null || true; }
+    $SUDO cryptsetup close "$MAP" 2>/dev/null || true
     [ -n "$LOOP" ] && { $SUDO losetup -d "$LOOP" 2>/dev/null || true; }
     $SUDO rm -rf "$WORK"
 }
@@ -68,7 +69,8 @@ OTHER_THP="$(thp_of "$WORK/other")"
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 URL="http://127.0.0.1:$PORT"
 start_server() {
-    socat "TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$TANGD $WORK/db" 2>/dev/null &
+    # Its own process group, so the per-connection tangd children go with it.
+    setsid socat "TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$TANGD $WORK/db" 2>/dev/null &
     SERVER=$!
     local _i
     for _i in $(seq 1 50); do curl -fsS "$URL/adv" >/dev/null 2>&1 && return 0; sleep 0.1; done
@@ -84,27 +86,43 @@ $SUDO cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-for
 run_step() { $SUDO env ROOT_PART="$LOOP" LUKS_KEY_FILE="$WORK/pass" "$@" bash "$STEP_SCRIPT" --device-only; }
 slots() { $SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["keyslots"]))'; }
 
-# 1. Refusals.
-rc=0; run_step TANG_URL=ftp://127.0.0.1 TANG_THP="$THP" > "$WORK/out" 2>&1 || rc=$?
-if [ "$rc" = 2 ] && grep -q "TANG_URL is the Tang server's URL" "$WORK/out"; then pass "a URL that is not http(s) is refused"; else fail "a URL that is not http(s): exit $rc"; fi
-rc=0; run_step TANG_URL="$URL" TANG_THP=short > "$WORK/out" 2>&1 || rc=$?
-if [ "$rc" = 2 ] && grep -q "never trusts a key on first sight" "$WORK/out"; then pass "a thumbprint that is not one is refused"; else fail "a bad thumbprint: exit $rc"; fi
-rc=0; run_step TANG_URL="$URL" TANG_THP="$OTHER_THP" > "$WORK/out" 2>&1 || rc=$?
-if [ "$rc" != 0 ] && [ "$(slots)" = 1 ]; then pass "another key's thumbprint binds nothing"; else fail "another key's thumbprint: exit $rc, $(slots) keyslots"; fi
+# 1. Refusals, before the device changes.
+refused() { # refused <what> <text it must print> <env assignments...>
+    local what="$1" says="$2" rc=0; shift 2
+    run_step "$@" > "$WORK/out" 2>&1 || rc=$?
+    if [ "$rc" != 0 ] && grep -q "$says" "$WORK/out" && [ "$(slots)" = "$want_slots" ]; then pass "$what"; else fail "$what: exit $rc, $(slots) keyslots"; sed 's/^/    /' "$WORK/out"; fi
+}
+want_slots=1
+refused "a URL that is not http is refused" "TANG_URL is the Tang server's URL" TANG_URL=ftp://127.0.0.1 TANG_THP="$THP"
+refused "an https URL is refused (the initramfs's client has no CA bundle)" "TANG_URL is the Tang server's URL" TANG_URL="https://127.0.0.1:$PORT" TANG_THP="$THP"
+refused "a URL with a path is refused" "TANG_URL is the Tang server's URL" TANG_URL="$URL/x" TANG_THP="$THP"
+refused "a thumbprint that is not one is refused" "never trusts a key on first sight" TANG_URL="$URL" TANG_THP=short
+# A value whose middle line alone looks like a thumbprint, and whose lines would
+# make the JSON's thp empty if pasted into it: the whole value is checked.
+refused "a multi-line thumbprint is refused" "never trusts a key on first sight" TANG_URL="$URL" TANG_THP="$(printf '","n":\n0e0000000000000000000000000\n,"m":"')"
+# Clevis does not trust an advertisement no key of that thumbprint signed.
+refused "another key's thumbprint binds nothing" "[Tt]rust\|advertisement" TANG_URL="$URL" TANG_THP="$OTHER_THP"
 
 # 2. A binding.
 rc=0; run_step TANG_URL="$URL" TANG_THP="$THP" > "$WORK/out" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && [ "$(slots)" = 2 ] && grep -q "the Tang binding opens" "$WORK/out"; then pass "bound in a second keyslot, and the binding opens the device"; else fail "binding: exit $rc, $(slots) keyslots"; sed 's/^/    /' "$WORK/out"; fi
 kdfs="$($SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; print(" ".join(sorted({k["kdf"]["type"] for k in json.load(sys.stdin)["keyslots"].values()})))')"
 if [ "$kdfs" = pbkdf2 ]; then pass "every keyslot is pbkdf2"; else fail "keyslot KDFs: $kdfs"; fi
-if $SUDO clevis luks unlock -d "$LOOP" -n tangtest && [ -b /dev/mapper/tangtest ]; then pass "clevis luks unlock maps the device through the server"; else fail "clevis luks unlock"; fi
-$SUDO cryptsetup close tangtest 2>/dev/null || true
+tang_kdf="$($SUDO cryptsetup luksDump --dump-json-metadata "$LOOP" | python3 -c 'import json,sys; k=json.load(sys.stdin)["keyslots"]; t=[v["kdf"] for s, v in k.items() if s != "0"]; print(len(t), t[0]["hash"], t[0]["iterations"])')"
+if [ "$tang_kdf" = "1 sha256 600000" ]; then pass "the Tang keyslot is pbkdf2-sha256 with 600000 iterations"; else fail "the Tang keyslot: $tang_kdf"; fi
+if $SUDO clevis luks unlock -d "$LOOP" -n "$MAP" && [ -b "/dev/mapper/$MAP" ]; then pass "clevis luks unlock maps the device through the server"; else fail "clevis luks unlock"; fi
+$SUDO cryptsetup close "$MAP" 2>/dev/null || true
 rc=0; run_step TANG_URL="$URL" TANG_THP="$THP" > "$WORK/out" 2>&1 || rc=$?
 if [ "$rc" = 0 ] && [ "$(slots)" = 2 ] && grep -q "already bound to $URL" "$WORK/out"; then pass "a second run binds nothing more"; else fail "second run: exit $rc, $(slots) keyslots"; fi
 
+# A run with another key's thumbprint finds the binding to this URL and refuses
+# it by its keyslot, rather than reporting it bound.
+want_slots=2
+refused "a binding to this URL with another key is refused, named by its keyslot" "is bound to $URL with a key that is not $OTHER_THP" TANG_URL="$URL" TANG_THP="$OTHER_THP"
+
 # 3. With the server stopped, the binding opens nothing.
-kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; SERVER=""
-if $SUDO clevis luks unlock -d "$LOOP" -n tangtest 2>/dev/null; then fail "the device opened with the server stopped"; $SUDO cryptsetup close tangtest || true; else pass "with the server stopped, the binding opens nothing"; fi
+kill -- "-$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; SERVER=""
+if $SUDO clevis luks unlock -d "$LOOP" -n "$MAP" 2>/dev/null; then fail "the device opened with the server stopped"; $SUDO cryptsetup close "$MAP" || true; else pass "with the server stopped, the binding opens nothing"; fi
 if $SUDO cryptsetup --test-passphrase open --type luks2 "$LOOP" --key-file "$WORK/pass"; then pass "the recovery passphrase still opens it"; else fail "the recovery passphrase no longer opens it"; fi
 
 echo "test-rpi-tang-linux: $FAILS failed"

@@ -227,10 +227,22 @@ fn unlock_paths(f: &Value, found: &mut Found) -> Vec<String> {
     // A Clevis token's pin (its JWE header names it): a Tang or TPM2
     // binding is that unlock method of the model's vocabulary, which needs Clevis
     // in the initramfs to open the root at boot.
+    // A token opens its keyslots: one that names none, or a keyslot the header
+    // does not hold, is no way in. Clevis's initramfs hook answers cryptroot's own
+    // prompt, so a keyscript on the root's crypttab line leaves it silent.
+    let slots = f["luks"]["metadata"]["keyslots"].as_object().cloned().unwrap_or_default();
     let mut clevis_pins = Vec::new();
     for (_, t) in f["luks"]["metadata"]["tokens"].as_object().cloned().unwrap_or_default() {
         match (s(&t["type"]), clevis_pin(&t).as_deref()) {
             ("clevis", Some(pin @ ("tang" | "tpm2"))) => {
+                let opens: Vec<String> = t["keyslots"].as_array().cloned().unwrap_or_default().iter().map(|k| s(k).to_string()).collect();
+                if opens.is_empty() || !opens.iter().all(|k| slots.contains_key(k)) {
+                    found.bad.push(format!("a Clevis {pin} token opens no keyslot the header holds ({})", if opens.is_empty() { "none named".into() } else { opens.join(", ") }));
+                    continue;
+                }
+                if keyscript {
+                    found.bad.push(format!("the root is bound by Clevis to {pin}, and its crypttab line unlocks by a keyscript, so Clevis is never asked at boot"));
+                }
                 clevis_pins.push(pin.to_string());
                 paths.push(pin.to_string());
             }
@@ -782,23 +794,42 @@ mod tests {
     /// delivers, and needs Clevis in the initramfs.
     #[test]
     fn a_clevis_token_is_read_by_its_pin_and_needs_clevis_in_the_initramfs() {
-        let tang = json!({"0": {"type": "clevis", "pin": "tang"}});
+        let tang = json!({"0": {"type": "clevis", "keyslots": ["1"], "pin": "tang"}});
         let d = rpi5();
         assert!(d.unlock.iter().any(|u| u == "tang"), "the rpi5 entry delivers tang (04-bind-tang.sh)");
+        // As 04-bind-tang.sh leaves it: cryptroot prompts (no keyscript), Clevis answers.
         let mut f = good();
+        set(&mut f, "/crypttab", json!([{"name": "rootfs", "device": "/dev/nvme0n1p2", "key": "none", "options": ["luks", "initramfs"]}]));
         set(&mut f, "/luks/metadata/tokens", tang.clone());
         set(&mut f, "/initramfs/clevis", json!(true));
         let unlock = judge("rpi5", &d, &f).into_iter().find(|r| r.name == "unlock").unwrap();
-        assert!(unlock.ok && unlock.detail.starts_with("tang, yubikey-hmac"), "{unlock:?}");
+        assert!(unlock.ok && unlock.detail == "console-passphrase, tang", "{unlock:?}");
         // Not delivered by the model: refused by name.
         let mut without = rpi5();
         without.unlock.retain(|u| u != "tang");
         let bad: Vec<Row> = judge("rpi5", &without, &f).into_iter().filter(|r| !r.ok).collect();
         assert!(bad.len() == 1 && bad[0].detail.contains("the root unlocks by tang, which the rpi5 does not deliver"), "{bad:#?}");
+        let only = |f: &Value| -> String {
+            let bad: Vec<Row> = judge("rpi5", &d, f).into_iter().filter(|r| !r.ok).collect();
+            assert_eq!(bad.len(), 1, "{bad:#?}");
+            bad[0].detail.clone()
+        };
         // No clevis in the initramfs: the binding cannot open the root at boot.
-        set(&mut f, "/initramfs/clevis", json!(false));
-        let bad: Vec<Row> = judge("rpi5", &d, &f).into_iter().filter(|r| !r.ok).collect();
-        assert!(bad.len() == 1 && bad[0].detail.contains("bound by Clevis to tang, and /boot/firmware/initrd.img has no clevis"), "{bad:#?}");
+        let mut g = f.clone();
+        set(&mut g, "/initramfs/clevis", json!(false));
+        assert!(only(&g).contains("bound by Clevis to tang, and /boot/firmware/initrd.img has no clevis"));
+        // A keyscript on the root's line: Clevis is never asked.
+        let mut g = good();
+        set(&mut g, "/luks/metadata/tokens", tang.clone());
+        set(&mut g, "/initramfs/clevis", json!(true));
+        assert!(only(&g).contains("its crypttab line unlocks by a keyscript, so Clevis is never asked at boot"));
+        // A token that opens no keyslot the header holds is no way in.
+        for (slots, says) in [(json!([]), "none named"), (json!(["7"]), "(7)")] {
+            let mut g = f.clone();
+            set(&mut g, "/luks/metadata/tokens/0/keyslots", slots);
+            let e = only(&g);
+            assert!(e.contains("a Clevis tang token opens no keyslot the header holds") && e.contains(says), "{e}");
+        }
         // Another pin, or an unreadable header, is named as it is.
         set(&mut f, "/luks/metadata/tokens", json!({"0": {"type": "clevis", "pin": "sss"}}));
         let unlock = judge("rpi5", &d, &f).into_iter().find(|r| r.name == "unlock").unwrap();
@@ -807,6 +838,7 @@ mod tests {
         let unlock = judge("rpi5", &d, &f).into_iter().find(|r| r.name == "unlock").unwrap();
         assert!(!unlock.ok && unlock.detail.contains("token clevis"), "{unlock:?}");
     }
+
 
     #[test]
     fn a_model_entry_this_check_cannot_hold_a_machine_to_is_refused_with_its_code() {

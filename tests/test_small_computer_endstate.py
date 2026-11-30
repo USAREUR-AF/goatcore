@@ -91,7 +91,7 @@ def test_no_salt_digest_or_token_content_is_printed(tmp_path):
     tok.write_text(json.dumps({"type": "clevis", "keyslots": ["1"], "jwe": {"ciphertext": "x"}, "url": "http://192.0.2.5"}))
     subprocess.run([CRYPTSETUP, "token", "import", "--json-file", str(tok), str(d / "luks.img")], check=True, capture_output=True)
     f = facts(d)
-    assert f["luks"]["metadata"]["tokens"] == {"0": {"type": "clevis"}}
+    assert f["luks"]["metadata"]["tokens"] == {"0": {"type": "clevis", "keyslots": ["1"]}}
     # Nothing of the command line but the words judged: no address.
     assert "192.0.2" not in json.dumps(f)
     # A Clevis token whose JWE header names its pin, as clevis luks bind writes it:
@@ -100,7 +100,7 @@ def test_no_salt_digest_or_token_content_is_printed(tmp_path):
     tok.write_text(json.dumps({"type": "clevis", "keyslots": [], "jwe": {"protected": prot, "ciphertext": "", "iv": "", "tag": "", "encrypted_key": ""}}))
     subprocess.run([CRYPTSETUP, "token", "import", "--json-file", str(tok), str(d / "luks.img")], check=True, capture_output=True)
     f = facts(d)
-    assert f["luks"]["metadata"]["tokens"]["1"] == {"type": "clevis", "pin": "tang"}
+    assert f["luks"]["metadata"]["tokens"]["1"] == {"type": "clevis", "keyslots": [], "pin": "tang"}
     assert "192.0.2" not in json.dumps(f)
 
 
