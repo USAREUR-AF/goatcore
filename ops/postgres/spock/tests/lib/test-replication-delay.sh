@@ -28,7 +28,9 @@ fails=0
 ok()   { echo "  ok    $1"; }
 fail() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 
-PFX="${RD_TEST_PFX:-replication-delay-test-$$}"; NET="$PFX-net"; PW="delay-test"
+PFX="${RD_TEST_PFX:-replication-delay-test-$$}"
+# shellcheck disable=SC2034  # NET and PW are read by the sourced two-site.sh
+NET="$PFX-net" PW="delay-test"
 # shellcheck source=two-site.sh
 source "$HERE/two-site.sh"
 # shellcheck source=replication-delay.sh
