@@ -59,6 +59,7 @@ class ThenNetworkJump(unittest.TestCase):
             v = yaml.safe_load((Path(d) / "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml").read_text())
             self.assertEqual(v["herd_connector_image"], image)
             self.assertEqual(v["netbird_version"], "0.75.1")
+            self.assertEqual(v["site_id"], "zagros", "mesh-enroll-host.yml finds the goatnet's root by it")
             self.assertTrue(v["herd_connector_enabled"])
             self.assertEqual((Path(d) / "ops/ansible/group_vars/zagros_hosts/zz-vm-founder.yml").read_text(), "has_network_jump_node: true\n")
         self.assertIn(ref, subprocess.run(["bash", "-c", f"sed -n 's/^GOATSTUFF_REF=//p' {TYPE}"], capture_output=True, text=True).stdout)
