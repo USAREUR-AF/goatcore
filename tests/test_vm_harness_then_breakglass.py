@@ -83,6 +83,9 @@ class ThenBreakglass(unittest.TestCase):
         # The host baseline installs the NetBird client only where the machine's group
         # declares it; without it phase 9 found no client (measured).
         self.assertIn('netbird_version: \\"$NB_VERSION\\"', body)
+        # mesh-enroll-host.yml finds the goatnet's root by the machine's site; without it
+        # the client was given no root and netbird up timed out at phase 10 (measured).
+        self.assertIn("site_id: $NET\\n", body)
         self.assertIn("inventory/$NET-breakglass-nodes.ini", body)
         self.assertIn("the breakglass class at $NET in goatbuilder.yaml", body)
         self.assertIn("the break-glass machine's out-of-band bearer", body)
