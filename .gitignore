@@ -83,6 +83,10 @@ ops/restore-tmp/
 ops/ansible/inventory.ini
 ops/ansible/inventory/hosts.ini
 ops/ansible/inventory/hosts-*.ini
+# A goatnet's SSH host keys (ops/scripts/goatnet-known-hosts.py): deployment
+# data, written by its runs in the tree that holds its inventory. Never here.
+ops/ansible/inventory/known_hosts
+ops/ansible/inventory/*.known_hosts
 # Operator-laptop ansible cache (binaries staged for delegate_to copy).
 # Audit 2026-05-09 §A.3.
 ops/ansible/.cache/

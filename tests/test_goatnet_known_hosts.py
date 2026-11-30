@@ -70,6 +70,15 @@ class KnownHosts(unittest.TestCase):
         self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin=ED_A).returncode, 0)
         self.assertTrue(self.f.read_text().startswith("# kept\n|1|abc=|def= ssh-ed25519 AAAAhashed\n"))
 
+    def test_a_goatcore_checkout_never_commits_a_known_hosts_file(self):
+        # Deployment data: ignored, so `git add` of the whole tree never takes it.
+        repo = SCRIPT.parents[2]
+        for rel in ("ops/ansible/inventory/known_hosts", "ops/ansible/inventory/zagros.known_hosts"):
+            r = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", rel], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{rel} is not ignored")
+        tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "ops/ansible/inventory/"], capture_output=True, text=True).stdout.split()
+        self.assertFalse([f for f in tracked if f.endswith("known_hosts")], tracked)
+
 
 if __name__ == "__main__":
     unittest.main()
