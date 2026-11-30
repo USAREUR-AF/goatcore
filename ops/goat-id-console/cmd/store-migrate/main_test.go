@@ -20,7 +20,6 @@ import (
 // which version the database is at and which this binary reads, writes
 // nothing to the database and leaves no SQLite file behind.
 func TestCommandsRefuseANewerSchema(t *testing.T) {
-	ctx := context.Background()
 	for _, st := range []struct {
 		name, flag string
 		open       func(dsn string) error
@@ -63,7 +62,7 @@ func TestCommandsRefuseANewerSchema(t *testing.T) {
 			}
 			for name, args := range commands {
 				var out, errOut bytes.Buffer
-				code := run(ctx, args, &out, &errOut)
+				code := run(context.Background(), args, &out, &errOut)
 				if code == 0 {
 					t.Fatalf("%s exited 0 on a newer schema; stdout %q", name, out.String())
 				}

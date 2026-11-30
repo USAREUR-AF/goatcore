@@ -27,6 +27,7 @@ func Snapshot(t testing.TB, dsn string) string {
 	if err != nil {
 		t.Fatalf("snapshot: columns: %v", err)
 	}
+	defer func() { _ = rows.Close() }() //nolint:errcheck // test read
 	var tables []string
 	seen := map[string]bool{}
 	for rows.Next() {
@@ -43,7 +44,6 @@ func Snapshot(t testing.TB, dsn string) string {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("snapshot: columns: %v", err)
 	}
-	_ = rows.Close() //nolint:errcheck // fully read
 	for _, table := range tables {
 		// table comes from information_schema, never from input.
 		var n int
@@ -57,6 +57,7 @@ func Snapshot(t testing.TB, dsn string) string {
 		if err != nil {
 			t.Fatalf("snapshot: versions: %v", err)
 		}
+		defer func() { _ = vrows.Close() }() //nolint:errcheck // test read
 		for vrows.Next() {
 			var v int
 			if err := vrows.Scan(&v); err != nil {
@@ -64,7 +65,9 @@ func Snapshot(t testing.TB, dsn string) string {
 			}
 			out.WriteString("version " + strconv.Itoa(v) + "\n")
 		}
-		_ = vrows.Close() //nolint:errcheck // fully read
+		if err := vrows.Err(); err != nil {
+			t.Fatalf("snapshot: versions: %v", err)
+		}
 	}
 	return out.String()
 }
