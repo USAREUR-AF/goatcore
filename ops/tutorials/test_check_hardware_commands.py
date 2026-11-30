@@ -13,6 +13,7 @@ import os
 import stat
 import tempfile
 import unittest
+import unittest.mock as mock
 from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -136,6 +137,19 @@ class CheckHardwareCommands(unittest.TestCase):
         _, bad, out, _ = self.run_check(text)
         self.assertEqual(bad, 1, out)
         self.assertIn("ops/scripts/no-such-script.sh is named and does not exist", out)
+
+    def test_a_known_command_is_reported_not_counted_until_it_parses(self):
+        page = "# T\n\n## Before the real run\n\n```text\ngoatbuilder secrets init --env <env> --no-such-flag\n```\n"
+        known = mock.patch.dict(chc.KNOWN, {"goatbuilder secrets init": "#1609, a stand-in entry"})
+        known.start()
+        self.addCleanup(known.stop)
+        _, bad, out, _ = self.run_check(page)
+        self.assertEqual(bad, 0, out)
+        self.assertIn("known ", out)
+        self.assertIn("#1609", out)
+        _, bad, out, _ = self.run_check(page.replace(" --no-such-flag", ""))
+        self.assertEqual(bad, 1, out)
+        self.assertIn("now parses", out)
 
     def test_a_page_with_no_hardware_section_reads_nothing(self):
         n, bad, _, calls = self.run_check("# T\n\n## Undo\n\n```text\ngoatbuilder x\n```\n")
