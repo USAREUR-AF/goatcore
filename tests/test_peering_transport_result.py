@@ -63,9 +63,9 @@ class TransportResult(unittest.TestCase):
                      f"echo \"{name}: nothing answers $*\" >&2; exit 1\n")
         p.chmod(0o755)
 
-    def play(self, result=None):
+    def play(self, result=None, hosts=("edge-1",)):
         inv = self.tmp / "inventory.ini"
-        inv.write_text("[peering_edges]\nedge-1 ansible_connection=local\n")
+        inv.write_text("[peering_edges]\n" + "".join(f"{h} ansible_connection=local\n" for h in hosts))
         extra = {
             "peering_wg_interface": "wg-fed9",
             "ansible_become": False,
@@ -118,6 +118,14 @@ class TransportResult(unittest.TestCase):
                            cwd=self.play_path.parent, env=env, capture_output=True, text=True, timeout=180)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("peering_transport_peering", r.stdout + r.stderr)
+        self.assertFalse(result.exists())
+
+    def test_a_result_for_more_than_one_host_is_refused(self):
+        # One driver-side file per run: two hosts would each write it, and the last would win.
+        result = self.tmp / "edge" / "handoff/11/edge.json"
+        r = self.play(result, hosts=("edge-1", "edge-2"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("exactly one host", r.stdout + r.stderr)
         self.assertFalse(result.exists())
 
 

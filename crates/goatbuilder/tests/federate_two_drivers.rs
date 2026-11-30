@@ -2002,6 +2002,28 @@ fn phase_11_result(peering: &str, side: &str, keys: &[&str]) -> String {
     .to_string()
 }
 
+/// The digest of a hand-off's carried set: the sha256 of its sorted
+/// `<file>=<sha256>` lines, as the edge driver's goatbuilder stamps it.
+fn carried_digest(h: &serde_json::Value) -> String {
+    let mut lines: Vec<String> = h["carry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| format!("{}={}\n", c["file"].as_str().unwrap(), c["sha256"].as_str().unwrap()))
+        .collect();
+    lines.sort();
+    sha256_hex(lines.concat().as_bytes()).trim_start_matches("sha256:").to_string()
+}
+
+/// `body` with what the edge driver's goatbuilder adds to the play's result:
+/// the commit it ran at and the digest of what it was carried.
+fn stamped(h: &serde_json::Value, body: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(body).unwrap();
+    v["commit"] = h["commit"].clone();
+    v["carried"] = serde_json::Value::String(carried_digest(h));
+    v.to_string()
+}
+
 /// Stand-in plays that log their arguments; the one given
 /// `peering_transport_result=<file>` writes `body` there, as phase 11's play does.
 fn plays_writing_phase_11(w: &World, body: &str) {
@@ -2010,7 +2032,7 @@ fn plays_writing_phase_11(w: &World, body: &str) {
     federate_world::exe(
         &w.repo.join("ops/scripts/ansible-preflight.sh"),
         &format!(
-            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_transport_result=*) f=${{a#peering_transport_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; esac; done\nexit 0\n",
+            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in *peering_transport_result*) f=$(printf '%s' \"$a\" | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"peering_transport_result\"])'); mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; esac; done\nexit 0\n",
             log = w.log.display(),
             body = r.join("phase11.json").display(),
         ),
@@ -2092,6 +2114,7 @@ fn phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads() {
         assert!(command.windows(2).any(|p| p[0] == "--expect" && p[1] == format!("{file}={sha}")), "{command:?}");
     }
     assert!(command.windows(2).any(|p| p == ["--from", "11"]) && command.windows(2).any(|p| p == ["--to", "11"]), "{command:?}");
+    assert!(command.windows(2).any(|p| p == ["--edge-group", "hello-ally_edge"]), "the edge runs on the same group: {command:?}");
     assert!(!w.log().contains("play peering-wg.yml"), "the controller ran the transport: {}", w.log());
     let st = w.state();
     assert_eq!(st["phases"]["11"]["outcome"], "stopped", "{st}");
@@ -2117,9 +2140,9 @@ fn the_edge_driver_runs_phase_11_and_the_controller_imports_it() {
     assert_eq!(plays.len(), 1, "the edge driver ran one play: {log}");
     assert!(
         plays[0].starts_with("play peering-wg.yml")
-            && plays[0].contains(&format!("peering_transport_result={}", written.display()))
-            && plays[0].contains("peering_transport_peering=hello-ally")
-            && plays[0].contains(&format!("fed_counterparty={}", edge_work.join("theirs.canonical.json").display())),
+            && plays[0].contains(&format!("\"peering_transport_result\":\"{}\"", written.display()))
+            && plays[0].contains("\"peering_transport_peering\":\"hello-ally\"")
+            && plays[0].contains(&format!("\"fed_counterparty\":\"{}\"", edge_work.join("theirs.canonical.json").display())),
         "{log}"
     );
     let back = &v["handoff"];
@@ -2127,6 +2150,9 @@ fn the_edge_driver_runs_phase_11_and_the_controller_imports_it() {
     assert_eq!(back["phase"], 11);
     assert_eq!(back["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12"]));
     let bytes = std::fs::read(&written).expect("the edge driver wrote its result");
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["commit"], h["commit"], "the result names the commit the edge ran at: {doc}");
+    assert_eq!(doc["carried"], carried_digest(&h).as_str(), "the result names what it was carried: {doc}");
     let code = confirm_code(&bytes);
     assert_eq!(back["confirm_code"], code.as_str());
 
@@ -2151,10 +2177,19 @@ fn the_edge_driver_runs_phase_11_and_the_controller_imports_it() {
 #[test]
 fn a_phase_11_edge_result_that_does_not_hold_is_not_imported() {
     let w = world();
-    at_phase_11(&w);
+    let h = at_phase_11(&w);
     let journal = w.state();
     let other = public_b64("xaa");
+    let good = phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]);
+    let with = |f: &dyn Fn(&mut serde_json::Value)| { let mut v: serde_json::Value = serde_json::from_str(&stamped(&h, &good)).unwrap(); f(&mut v); v.to_string() };
     for (why, body) in [
+        ("no commit or carried digest", good.clone()),
+        ("another commit", with(&|v| v["commit"] = "0".repeat(40).into())),
+        ("another carried set", with(&|v| v["carried"] = "0".repeat(64).into())),
+        ("allowed ips that are not the partner's link address", with(&|v| v["peers"][0]["allowed_ips"] = serde_json::json!(["169.254.99.1/32"]))),
+        ("an address that is not ours", with(&|v| v["addresses"] = serde_json::json!(["169.254.99.0/31"]))),
+        ("another transport", with(&|v| v["transport"] = "ipsec".into())),
+        ("an interface that is not a name", with(&|v| v["interface"] = "wg fed1; true".into())),
         ("another peering", phase_11_result("hello-other", "edge", &[PARTNER_TRANSPORT_KEY])),
         ("the core side", phase_11_result("hello-ally", "core", &[PARTNER_TRANSPORT_KEY])),
         ("two peers", phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY, &other])),
@@ -2194,6 +2229,33 @@ fn the_edge_driver_refuses_a_phase_11_carried_file_that_changed() {
     assert!(!w.log().contains("play "), "{}", w.log());
 }
 
+/// The edge driver refuses a file in the folder phase 11's play reads that the
+/// hand-off did not carry (the play loads the whole folder), and runs nothing.
+#[test]
+fn the_edge_driver_refuses_a_file_phase_11_did_not_carry() {
+    let w = world();
+    let h = at_phase_11(&w);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    let dir = edge_work.join("applied/ops/ansible/group_vars/hello-ally_edge");
+    for name in ["zz.yml", "sub"] {
+        let p = dir.join(name);
+        if name == "sub" {
+            std::fs::create_dir_all(p.join("x")).unwrap();
+            std::fs::write(p.join("x/y.yml"), "a: 1\n").unwrap();
+        } else {
+            std::fs::write(&p, "peering_wg_listen_port: 1\n").unwrap();
+        }
+        w.clear_log();
+        let (out, _) = run_edge_command(&w, &h, &edge_work);
+        let all = says(&out);
+        assert!(!out.status.success(), "{name}: {all}");
+        assert!(all.contains("GB-278") && all.contains(name), "{name}: {all}");
+        assert!(!w.log().contains("play "), "{name}: {}", w.log());
+        if name == "sub" { std::fs::remove_dir_all(&p).unwrap(); } else { std::fs::remove_file(&p).unwrap(); }
+    }
+}
+
 /// With nothing rendered for the edge group, the controller has nothing to
 /// carry for phase 11's play: no object, and it says what is missing.
 #[test]
@@ -2229,39 +2291,50 @@ fn an_ipsec_phase_11_is_refused_as_not_built() {
 }
 
 /// Phase 11's import, when the run waiting at 11 was a deploy of an approved
-/// plan, records the plan's baseline as deploy does after a phase it ran
-/// passes (`<work>/plan/deployed.json`, bound to the plan's hash), so a later
-/// run of that plan compares its inputs with what phase 11 left, not with
-/// what phase 10 left or with the plan itself.
+/// plan, checks that nothing the plan was made from changed since phase 10's
+/// baseline: phase 11 ran on the edge and changes nothing here, so a change
+/// made while the run waited is refused (GB-188), nothing placed or recorded,
+/// and the baseline phase 10 left is kept as it was.
 #[test]
-fn an_imported_phase_11_records_the_deploy_baseline() {
+fn an_imported_phase_11_holds_the_deploy_to_phase_10s_baseline() {
     let w = world();
     plays_writing_phase_11(&w, &phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]));
     rendered_for_the_edge(&w);
     let plan = planned_with_two_drivers(&w);
     let (out, v) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &admission_digest(&w, &plan)]);
     assert!(out.status.success(), "{}", says(&out));
-    assert_eq!(v["handoff"]["phase"], 11, "{}", says(&out));
+    let h = v["handoff"].clone();
+    assert_eq!(h["phase"], 11, "{}", says(&out));
     let baseline = w.work.join("plan/deployed.json");
-    // What phase 10 left; removed, so the import is what writes it again.
-    assert!(baseline.is_file(), "deploy's phase 10 recorded no baseline");
-    std::fs::remove_file(&baseline).unwrap();
-    let body = std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap();
+    let before = std::fs::read(&baseline).expect("deploy's phase 10 recorded a baseline");
+    let body = stamped(&h, &std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap());
     let f = w.root.path().join("result-11.json");
     std::fs::write(&f, &body).unwrap();
+    // A plan input changed while the run waited at the hand-off.
+    let cfg = w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace("    drivers: two\n", "    drivers: two\n    edge_key_record: /var/lib/elsewhere/r.json\n")).unwrap();
+    let journal = w.state();
+    let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("GB-188"), "{all}");
+    assert!(!w.work.join("handoff/11/edge.json").exists(), "placed: {all}");
+    assert_eq!(w.state(), journal, "the journal changed");
+    assert_eq!(std::fs::read(&baseline).unwrap(), before, "phase 10's baseline was rewritten");
+    // Put back, the same result imports, and the baseline is still phase 10's.
+    std::fs::write(&cfg, text).unwrap();
     let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
     assert!(out.status.success(), "{}", says(&out));
-    let b: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&baseline).expect("the import recorded no baseline")).unwrap();
-    assert_eq!(b["plan_hash"], plan.as_str(), "{b}");
-    assert!(b["sections"].is_object(), "{b}");
+    assert_eq!(std::fs::read(&baseline).unwrap(), before, "phase 10's baseline was rewritten");
 }
 
 /// A plain run waiting at 11 executed no plan: its import writes no baseline.
 #[test]
 fn an_imported_phase_11_of_a_plain_run_writes_no_baseline() {
     let w = world();
-    at_phase_11(&w);
-    let body = std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap();
+    let h = at_phase_11(&w);
+    let body = stamped(&h, &std::fs::read_to_string(w.root.path().join("phase11.json")).unwrap());
     let f = w.root.path().join("result-11.json");
     std::fs::write(&f, &body).unwrap();
     let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
