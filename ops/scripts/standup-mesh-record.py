@@ -269,7 +269,10 @@ def main(argv):
             else:
                 print(f"  {host}: mgmt-hosts-mesh.ini ansible_host={ips[host]}{' — unchanged' if st == 'same' else ''}")
             changed |= st == "set"
-        if a.peer_ids:
+        # The peer ids mesh-enroll-host.yml writes beside the IP file, unless named.
+        peer_ids = a.peer_ids or (str(Path(a.ips).with_suffix("")) + "-peer-ids.json")
+        if a.peer_ids or Path(peer_ids).is_file():
+            a.peer_ids = peer_ids
             ids = json.loads(Path(a.peer_ids).read_text())
             for host in hosts:
                 pid = str(ids.get(host) or "")

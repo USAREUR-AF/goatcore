@@ -34,8 +34,9 @@
 #                                 by name; the key carries exactly those, and a node
 #                                 already enrolled is refused unless its peer holds
 #                                 exactly those (All left out).
-#   mesh_peer_ids_out             where to write {host: NetBird peer id} beside
-#                                 mesh_ips_out (standup-mesh-record.py --peer-ids)
+#   mesh_peer_ids_out             where to write {host: NetBird peer id}; default
+#                                 <mesh_ips_out without .json>-peer-ids.json, where
+#                                 standup-mesh-record.py finds it
 #   mesh_known_hosts_file         the goatnet's known_hosts every play checks
 #                                 against (default inventory/known_hosts); the
 #                                 node's SSH host keys are recorded there under
@@ -582,9 +583,9 @@
       run_once: true
 
     - name: "mesh-enroll | write each host and its NetBird peer id for standup-mesh-record.py"
-      when: mesh_peer_ids_out | default('') | length > 0
       ansible.builtin.copy:
-        dest: "{{ mesh_peer_ids_out }}"
+        # Beside the IP file unless named: standup-mesh-record.py reads it from there.
+        dest: "{{ mesh_peer_ids_out | default((mesh_ips_out | mandatory | regex_replace('\\.json$', '')) ~ '-peer-ids.json') }}"
         content: >-
           {{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, 'mesh_enrolled_peer_id'))) | to_nice_json }}
         mode: "0600"

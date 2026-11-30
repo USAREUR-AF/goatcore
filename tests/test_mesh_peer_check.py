@@ -64,6 +64,24 @@ class Record(unittest.TestCase):
         text, st = m.set_line_var(text, "g", "h1", "netbird_peer_id", "pz")
         self.assertIn("netbird_peer_id=pz", text)
 
+    def test_the_peer_ids_beside_the_ip_file_are_recorded_on_the_mesh_line(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t)
+            (repo / "ops/scripts").mkdir(parents=True)
+            shutil.copy(ROOT / "ops/scripts/inventory-hosts.py", repo / "ops/scripts/")
+            inv = repo / "ops/ansible/inventory"
+            inv.mkdir(parents=True)
+            (inv / "mgmt-hosts.ini").write_text("[zagros_b_obs_hosts]\nobs-1 ansible_host=192.0.2.5\n")
+            (inv / "mgmt-hosts-mesh.ini").write_text("[zagros_b_obs_hosts]\nobs-1 ansible_host=100.127.0.40\n")
+            ips = repo / "state-mesh-ips.json"
+            ips.write_text(json.dumps({"obs-1": "100.127.0.41"}))
+            (repo / "state-mesh-ips-peer-ids.json").write_text(json.dumps({"obs-1": "pobs"}))
+            r = subprocess.run([sys.executable, str(ROOT / "ops/scripts/standup-mesh-record.py"), "zagros-b", "--ips", str(ips),
+                                "--group", "zagros_b_obs_hosts", "--no-mint", "--repo", str(repo)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("obs-1 ansible_host=100.127.0.41 netbird_peer_id=pobs", (inv / "mgmt-hosts-mesh.ini").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
