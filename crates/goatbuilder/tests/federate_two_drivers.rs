@@ -2300,6 +2300,8 @@ fn phase_11_on_a_non_default_edge_group_carries_it_through_every_printed_command
     let w = world();
     plays_writing_phase_11(&w, &phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]));
     rendered_for(&w, "custom_edge");
+    // The custom group's own values on its hosts, as the default group's are.
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/custom_edge/peering.yml"), "peering_wg_interface: wg-fed1\n");
     two_drivers(&w);
     let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--edge-group", "custom_edge", "--from", "11", "--to", "11"]);
     assert!(out.status.success(), "{}", says(&out));

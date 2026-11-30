@@ -379,8 +379,10 @@ import is the controller's whole part of it.
   peer, that peer's key the one the partner's package here offers (`transport_offer.public_key`),
   its one allowed address the partner's link address and the interface holding ours (both as
   phase 9 rendered them, `goat_peering_remote_link_ip` and `goat_peering_local_link_ip`; a key two
-  rendered files set differently is refused), and that it is this hand-off's result: its `commit`
-  and `carried` are the ones the stop journaled, and what this hand-off carries here still has
+  rendered files set differently, or a rendered file that is not a mapping, is refused), the
+  interface the edge group declares (`peering_wg_interface` in its group_vars at the stop's
+  commit, else the role's default), and that it is this hand-off's result (checked under the peering's lock, on
+  the journal read there): its `commit` and `carried` are the ones the stop journaled, and what this hand-off carries here still has
   that digest. A result of an earlier hand-off made at the same commit from the same carried set
   is the same interface state, and is taken as this one's. Anything else is GB-277, and nothing is placed or
   recorded. The import places the file, journals its sha256, and records phase 11 passed, bound

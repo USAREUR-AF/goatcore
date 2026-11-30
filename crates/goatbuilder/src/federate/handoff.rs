@@ -503,12 +503,46 @@ pub struct Phase11Expect {
     pub carried: String,
     pub local: String,
     pub remote: String,
+    pub interface: String,
 }
 
-fn phase_11_expect(work: &Path, edge_group: &str) -> Result<Phase11Expect, String> {
-    let state = super::state::State::read(work)
-        .map_err(|e| format!("the run journal cannot be read ({e:#})"))?
-        .ok_or_else(|| format!("{} has no run journal", work.display()))?;
+/// The WireGuard interface the edge group declares: `peering_wg_interface` in
+/// its group_vars in the checkout (the edge ran at the stop's commit), else
+/// the goat-peering-wg role's default. A value set twice differently, a
+/// templated value, or none at all is refused.
+fn declared_interface(repo: &Path, edge_group: &str) -> Result<String, String> {
+    let ansible = repo.join("ops/ansible");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(ansible.join("group_vars").join(edge_group))
+        .map(|it| it.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
+    files.push(ansible.join(format!("group_vars/{edge_group}.yml")));
+    files.sort();
+    let read = |p: &Path| -> Result<Option<String>, String> {
+        let Ok(text) = std::fs::read_to_string(p) else { return Ok(None) };
+        let v: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| format!("{} is not YAML ({e})", p.display()))?;
+        Ok(v.get("peering_wg_interface").and_then(|x| x.as_str()).map(str::to_string))
+    };
+    let mut found: Option<(PathBuf, String)> = None;
+    for f in &files {
+        if let Some(i) = read(f)? {
+            match &found {
+                Some((at, before)) if before != &i => return Err(format!("peering_wg_interface is {before} in {} and {i} in {}", at.display(), f.display())),
+                _ => found = Some((f.clone(), i)),
+            }
+        }
+    }
+    let value = match found {
+        Some((_, i)) => i,
+        None => read(&ansible.join("roles/goat-peering-wg/defaults/main.yml"))?
+            .ok_or("the edge group declares no peering_wg_interface and the role has no default")?,
+    };
+    if value.contains("{{") {
+        return Err(format!("the edge group's peering_wg_interface is the template {value}, which the import cannot resolve"));
+    }
+    Ok(value)
+}
+
+fn phase_11_expect(state: &super::state::State, work: &Path, repo: &Path, edge_group: &str) -> Result<Phase11Expect, String> {
     let rec = state.phases.get(&11).ok_or("no phase 11 is journaled here")?;
     if rec.handoff_commit.is_empty() || rec.handoff_carried.is_empty() {
         return Err("phase 11's stop journaled no commit and carried set to hold the result to: run goatbuilder federate <peering> --from 11 again for a new hand-off".into());
@@ -525,7 +559,8 @@ fn phase_11_expect(work: &Path, edge_group: &str) -> Result<Phase11Expect, Strin
         .map(|c| (c.file.clone(), std::fs::read_to_string(work.join(&c.file)).unwrap_or_default()))
         .collect();
     let (local, remote) = rendered_link(&files)?;
-    Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), local, remote })
+    let interface = declared_interface(repo, edge_group)?;
+    Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), local, remote, interface })
 }
 
 /// The two link addresses phase 9 rendered (`goat_peering_local_link_ip`,
@@ -539,6 +574,9 @@ pub fn rendered_link(files: &[(String, String)]) -> Result<(String, String), Str
         let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
             return Err(format!("{path} is not YAML"));
         };
+        if !v.is_mapping() && !v.is_null() {
+            return Err(format!("{path} is not a mapping of values, as phase 9 renders"));
+        }
         for (i, key) in keys.iter().enumerate() {
             let Some(val) = v.get(*key) else { continue };
             let Some(addr) = val.as_str().filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) else {
@@ -662,6 +700,9 @@ fn phase_11_edge_result(doc: &serde_json::Value, with: &str, partner_key: &str, 
     let iface = doc["interface"].as_str().unwrap_or_default();
     if iface.is_empty() || iface.len() > 15 || !iface.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         return Err(format!("its interface {} is not an interface name", doc["interface"]));
+    }
+    if iface != want.interface {
+        return Err(format!("it holds interface {iface}, and the edge group declares {} (peering_wg_interface)", want.interface));
     }
     let peers = doc["peers"].as_array().cloned().unwrap_or_default();
     if peers.len() != 1 {
@@ -1176,12 +1217,9 @@ pub fn import(a: &ImportArgs, work: &Path, repo: &Path) -> anyhow::Result<crate:
         .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
     let holds = match a.phase {
         2 => phase_2_edge_result(&doc, &a.with),
-        11 => {
-            let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
-            phase_11_expect(work, &edge_group).and_then(|want| {
-                partner_transport_key(&counterparty(work)).and_then(|k| phase_11_edge_result(&doc, &a.with, &k, &want))
-            })
-        }
+        // Phase 11's checks read the journal the stop bound, so they run in
+        // place(), under the peering's lock, on the journal it reads there.
+        11 => Ok(()),
         _ => phase_1_edge_result(&doc, &a.with),
     };
     holds.map_err(|why| {
@@ -1347,6 +1385,12 @@ fn place(
     // deploy holds that plan to phase 10's baseline (GB-188 refuses).
     let mut checked = checked;
     if a.phase == 11 {
+        let doc: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
+        let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
+        phase_11_expect(&state, work, repo, &edge_group)
+            .and_then(|want| partner_transport_key(&counterparty(work)).and_then(|k| phase_11_edge_result(&doc, &a.with, &k, &want)))
+            .map_err(|why| unimportable(format!("import: {} is not phase 11's edge result for {}: {why}", a.result.display(), a.with)))?;
         if let Some(row) = phase_11_plan_holds(&state, work, repo, &a.with)? {
             checked.push(row);
         }
