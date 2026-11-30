@@ -31,6 +31,8 @@
 # Requires: sshpass on operator laptop (`brew install sshpass` on macOS).
 
 set -euo pipefail
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/goat-known-hosts.sh"
 
 if [[ $# -ne 2 ]]; then
   echo "usage: $0 <user>@<host> <PASSWORD_ENV_VAR>" >&2
@@ -69,15 +71,18 @@ fi
 # Step 1: pubkey. Probe first — skip if key auth already works.
 # ---------------------------------------------------------------------------
 
-if ssh -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+# The node's host key was recorded at first contact (join-node phase 1, or
+# standup's host preflight) in the goatnet's known_hosts; it is checked here
+# against that file, so the password is never sent to another machine.
+if ssh -o ConnectTimeout=5 -o BatchMode=yes "${GOAT_HOSTKEY_OPTS[@]}" \
        "$target" "true" 2>/dev/null; then
   echo "[seed-ssh-key] key auth already works for $target — skipping pubkey push."
 else
   echo "[seed-ssh-key] pushing pubkey to $target via password auth..."
   SSHPASS="$pass" sshpass -e \
-    ssh-copy-id -o StrictHostKeyChecking=accept-new "$target"
+    ssh-copy-id "${GOAT_HOSTKEY_OPTS[@]}" "$target"
 
-  if ssh -o ConnectTimeout=5 -o BatchMode=yes "$target" "echo seeded" >/dev/null; then
+  if ssh -o ConnectTimeout=5 -o BatchMode=yes "${GOAT_HOSTKEY_OPTS[@]}" "$target" "echo seeded" >/dev/null; then
     echo "[seed-ssh-key] verified — key auth works for $target."
   else
     echo "error: post-seed key-auth probe failed for $target." >&2
@@ -93,7 +98,7 @@ fi
 remote_user="${target%@*}"
 
 # Probe: does NOPASSWD sudo already work?
-if ssh -o BatchMode=yes "$target" "sudo -n true" 2>/dev/null; then
+if ssh -o BatchMode=yes "${GOAT_HOSTKEY_OPTS[@]}" "$target" "sudo -n true" 2>/dev/null; then
   echo "[seed-ssh-key] NOPASSWD sudo already configured for $remote_user — skipping."
 else
   echo "[seed-ssh-key] seeding NOPASSWD sudoers entry for $remote_user via password auth..."
@@ -101,7 +106,7 @@ else
   # us NOPASSWD yet. Write to a temp file then move atomically with
   # `visudo -c -f` validation to avoid leaving a malformed sudoers file.
   # The password reaches sudo on stdin, never in ssh's argument list.
-  printf '%s\n' "$pass" | SSHPASS="$pass" sshpass -e ssh -o BatchMode=no "$target" \
+  printf '%s\n' "$pass" | SSHPASS="$pass" sshpass -e ssh -o BatchMode=no "${GOAT_HOSTKEY_OPTS[@]}" "$target" \
     "sudo -S -p '' bash -c '
       tmpf=\$(mktemp)
       echo \"$remote_user ALL=(ALL) NOPASSWD:ALL\" > \"\$tmpf\"
@@ -111,7 +116,7 @@ else
       chown root:root /etc/sudoers.d/$remote_user
     '" 2>&1 | grep -v '^\[sudo\]' || true
 
-  if ssh -o BatchMode=yes "$target" "sudo -n true" 2>/dev/null; then
+  if ssh -o BatchMode=yes "${GOAT_HOSTKEY_OPTS[@]}" "$target" "sudo -n true" 2>/dev/null; then
     echo "[seed-ssh-key] verified — NOPASSWD sudo works for $remote_user."
   else
     echo "error: NOPASSWD sudo seed failed for $remote_user." >&2
