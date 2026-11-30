@@ -210,6 +210,9 @@ pub fn run_measured_to(
             let repo = repo.ok_or_else(|| {
                 goat_errors::coded("GB-325", "init --over-ssh reads the plays' inventory: pass -C <repository>")
             })?;
+            // The hosts are reached over ssh: only against the goatnet's
+            // known_hosts (GB-457 when the run may not use the file it names).
+            crate::hostkeys::file(repo, None)?;
             super::measure::run_init(repo, &resolve_site(site)?, &a, measure, out)
         }
         (Some(_), _) => Err(goat_errors::coded(

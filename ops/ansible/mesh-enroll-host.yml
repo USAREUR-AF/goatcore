@@ -38,7 +38,7 @@
 #                                 <mesh_ips_out without .json>-peer-ids.json, where
 #                                 standup-mesh-record.py finds it
 #   mesh_known_hosts_file         the goatnet's known_hosts every play checks
-#                                 against (default inventory/known_hosts); the
+#                                 against (default GOAT_KNOWN_HOSTS); the
 #                                 node's SSH host keys are recorded there under
 #                                 its mesh address and inventory name, and a
 #                                 different key already there is refused (GB-457).
@@ -517,7 +517,7 @@
           - record
           # Read on the node over this play's own checked session: every type it holds.
           - --add-types
-          - "{{ mesh_known_hosts_file | default(playbook_dir ~ '/inventory/known_hosts') }}"
+          - "{{ mesh_known_hosts_file | default(lookup('ansible.builtin.env', 'GOAT_KNOWN_HOSTS'), true) }}"
           - "{{ mesh_enrolled_ip }}"
           - "{{ inventory_hostname }}"
         stdin: "{{ _me_hostkeys.stdout }}"

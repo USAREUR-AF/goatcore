@@ -32,6 +32,8 @@ LINE = re.compile(r"^[0-9]+(\.[0-9]+)?\t[a-z-]+$")
 def run_step(trace_dir, cmd, extra_env=None):
     env = dict(os.environ)
     env.update({
+        # The goatnet's known_hosts every play checks against (GB-457 without it).
+        "GOAT_KNOWN_HOSTS": str(Path(trace_dir) / "inventory" / "zagros" / "known_hosts"),
         "GOAT_STARTUP_TRACE_DIR": str(trace_dir),
         "GOAT_SECRET_STORE": "1password",
         "GOAT_FAKE_PASSWORD": FAKE,

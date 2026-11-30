@@ -271,7 +271,7 @@ impl World {
         args.extend(extra.iter().map(|s| s.to_string()));
         let mut c = Command::new(bin());
         c.args(&args)
-            .env_clear()
+            .env_clear().env("GOAT_LAB_SSH", "1")
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", r)
             .env("GOAT_BIN", r.join("bin/goat"))

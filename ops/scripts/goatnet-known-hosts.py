@@ -65,6 +65,21 @@ def entry(line):
 
 
 def write(path, lines):
+    _write(path, lines)
+    # The source-of-record check accepts the change as this run's own write
+    # (ops/scripts/lib/standup_written.py), so the next play is not refused for it.
+    tree = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    if not os.path.realpath(path).startswith(tree + os.sep):
+        return  # outside the tree the deploy runs from: not a file the check judges
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+        import standup_written
+        standup_written.record(tree, [path])
+    except (ImportError, OSError):
+        pass  # the record is an aid to a later check, never a reason to fail the write
+
+
+def _write(path, lines):
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".known-hosts-")
@@ -89,6 +104,15 @@ def main(argv):
     add_types = "--add-types" in argv
     argv = [a for a in argv if a != "--add-types"]
     verb, path, names = argv[0], argv[1], argv[2:]
+    # Only a goatnet's own known_hosts is written (GB-457); a lab of throwaway
+    # machines (GOAT_LAB_SSH=1) may name another file.
+    if verb != "check" and os.environ.get("GOAT_LAB_SSH") != "1":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+        import goat_known_hosts
+        try:
+            goat_known_hosts.check(path)
+        except goat_known_hosts.Refused as e:
+            die(2, str(e).replace("GOAT_KNOWN_HOSTS is", "the file is", 1))
     bad = [n for n in names if not valid_name(n)]
     if bad:
         die(2, f"not a host name or address: {', '.join(bad)}")

@@ -481,6 +481,12 @@ if [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "${GOAT_LAB_SSH:-}" != 1 ]; then
     *) echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set and drops the goatnet's host-key check (UserKnownHostsFile and StrictHostKeyChecking=yes). Unset it, or keep both options in it. (GB-457)" >&2; exit 1 ;;
   esac
 fi
+# The goatnet's known_hosts every play checks host keys against (ansible.cfg's
+# ssh_args read GOAT_KNOWN_HOSTS): its absolute path, this goatnet's own, else a
+# refusal (GB-457). A lab of throwaway machines (GOAT_LAB_SSH=1) may leave it
+# unset and gets the tree's ops/ansible/inventory/known_hosts.
+GOAT_KNOWN_HOSTS="$(python3 "$SCRIPT_DIR/lib/goat_known_hosts.py" check)" || exit 1
+export GOAT_KNOWN_HOSTS
 goat_mesh_peer_check "$@" || exit $?
 goat_unresolved_reference_guard
 goat_ladder_gate "$@"

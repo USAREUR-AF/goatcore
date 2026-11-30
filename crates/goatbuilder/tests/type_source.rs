@@ -103,7 +103,7 @@ impl World {
     }
 
     fn run(&self, mut c: Command, cwd: &Path) -> Output {
-        c.env_clear();
+        c.env_clear().env("GOAT_LAB_SSH", "1");
         self.run_keeping(c, cwd)
     }
 
@@ -245,7 +245,7 @@ fn standup_takes_a_phase_14_types_plays_from_its_source() {
         let r = w.root.path();
         let mut c = Command::new(env!("CARGO_BIN_EXE_goatbuilder"));
         c.args(["-o", "json", "--yes", "standup", "-C"]).arg(&w.repo).args(["zagros", "--site", "zagros", "--profile", "lan"]).args(extra);
-        c.env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", r.join("home")).env("TMPDIR", r.join("tmp")).env("GB_STUB_DIR", r.join("stub")).env("PYTHONDONTWRITEBYTECODE", "1").env("GOAT_MESH_PROBE", "0").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        c.env_clear().env("GOAT_LAB_SSH", "1").env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", r.join("home")).env("TMPDIR", r.join("tmp")).env("GB_STUB_DIR", r.join("stub")).env("PYTHONDONTWRITEBYTECODE", "1").env("GOAT_MESH_PROBE", "0").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
         c.output().unwrap()
     };
     let o = standup(&["--dry-run"]);
@@ -389,7 +389,7 @@ fn a_source_that_would_change_goatcores_meaning_is_refused_gb420() {
     let template = w.root.path().join("template");
     let marker = w.root.path().join("monitor-ran");
     put(&template, "config", &format!("[core]\n\tfsmonitor = touch {}\n", marker.display()));
-    c.env_clear().env("GIT_DIR", decoy.join(".git")).env("GIT_WORK_TREE", &decoy).env("GIT_TEMPLATE_DIR", &template);
+    c.env_clear().env("GOAT_LAB_SSH", "1").env("GIT_DIR", decoy.join(".git")).env("GIT_WORK_TREE", &decoy).env("GIT_TEMPLATE_DIR", &template);
     let o = w.run_keeping(c, &w.repo);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(git(&decoy, &["rev-parse", "HEAD"]), head, "the exported repository is left as it was");

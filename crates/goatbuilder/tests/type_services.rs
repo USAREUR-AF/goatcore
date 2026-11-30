@@ -186,7 +186,7 @@ esac
         let mut path = std::ffi::OsString::from(r.join("bin"));
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_default());
-        c.env_clear()
+        c.env_clear().env("GOAT_LAB_SSH", "1")
             .env("PATH", path)
             .env("HOME", r.join("home"))
             .env("TMPDIR", r.join("tmp"))

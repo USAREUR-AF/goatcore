@@ -58,6 +58,14 @@ def ask(row, **tools):
 
 
 class Rescue(unittest.TestCase):
+    def setUp(self):
+        # The goatnet's known_hosts every probe's ssh checks host keys against.
+        from unittest import mock
+        kh = os.path.join(tempfile.gettempdir(), "goat-rescue-rows", "inventory", "zagros", "known_hosts")
+        p = mock.patch.dict(os.environ, {"GOAT_KNOWN_HOSTS": kh})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_a_row_whose_command_begins_with_an_assignment_cannot_pass(self):
         # What the runner does to such a command: sudo takes the assignment's
         # output for the program to run. A row must start with a plain command.

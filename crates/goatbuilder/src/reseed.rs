@@ -181,7 +181,7 @@ fn reach(repo: &Path, o: &Options, peers: &[String], flag: &str) -> Result<Reach
     let psql = |who: &str, container: &str| {
         format!(
             "\"ssh {} ${who} sudo docker exec -i {} psql -U postgres\"",
-            crate::hostkeys::shell(repo),
+            crate::hostkeys::shell(),
             sh_word(container)
         )
     };
@@ -266,9 +266,12 @@ pub fn slots(repo: &Path, o: &Options, peers: &[String]) -> Result<Report> {
     ];
     let mut rep_exit = EXIT_OK;
     if !o.dry_run {
+        // The goatnet's known_hosts the node and the sites are reached with (GB-457).
+        let hk_env = crate::hostkeys::run_env(repo, o.env)?;
         let out = Cmd::new("bash")
             .args(["-euo", "pipefail", "-c", &c])
             .current_dir(repo)
+            .envs(hk_env)
             .output()
             .map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
         let doc: serde_json::Value =
@@ -358,6 +361,7 @@ pub fn execute(repo: &Path, o: &Options) -> Result<Report> {
 /// operator accepted (`--accept`).
 pub fn rebuild(repo: &Path, o: &Options, peers: &[String], accept: Option<&str>) -> Result<Report> {
     member(repo, o, "--reseed", "has no slot to lose")?;
+
     let rc = reach(repo, o, peers, "--reseed")?;
     let founder_site = rc.founder_site.clone();
     let journal = journal_path(repo, o.site, o.node);
@@ -433,6 +437,7 @@ pub fn rebuild(repo: &Path, o: &Options, peers: &[String], accept: Option<&str>)
         let status = Cmd::new("bash")
             .args(["-euo", "pipefail", "-c", &c])
             .current_dir(repo)
+            .envs(crate::hostkeys::run_env(repo, o.env)?)
             .status()
             .map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
         if !status.success() {

@@ -5,12 +5,42 @@
 #   . ops/scripts/lib/goat-known-hosts.sh
 #   ssh "${GOAT_HOSTKEY_OPTS[@]}" user@host ...
 #
-# GOAT_KNOWN_HOSTS (default ops/ansible/inventory/known_hosts in this tree) names
-# the file; ops/scripts/goatnet-known-hosts.py records keys in it. A machine
-# whose key is not recorded, or differs, is refused by ssh. A tunnel hop that
-# only carries the TCP connection (a door's ProxyCommand) is not a machine of the
-# goatnet and keeps its own options; the machine at its far end is checked here.
-GOAT_KNOWN_HOSTS="${GOAT_KNOWN_HOSTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/ansible/inventory/known_hosts}"
+# Each goatnet has one known_hosts, tracked in its overlay at
+# <overlay>/inventory/<goatnet>/known_hosts; GOAT_KNOWN_HOSTS names it by its
+# absolute path. Sourcing this file ends the script (GB-457) when it is unset,
+# relative, not a goatnet's known_hosts, or another goatnet's than GOAT_GOATNET
+# names (ops/scripts/lib/goat_known_hosts.py holds the same rule). A lab of
+# throwaway machines (GOAT_LAB_SSH=1) may name any absolute file, or leave it
+# unset and use ops/ansible/inventory/known_hosts in this tree. ops/scripts/goatnet-known-hosts.py
+# records keys in it. A machine whose key is not recorded, or differs, is refused
+# by ssh. A tunnel hop that only carries the TCP connection (a door's
+# ProxyCommand) is not a machine of the goatnet and keeps its own options; the
+# machine at its far end is checked here.
+goat_known_hosts_check() {
+  local v="${GOAT_KNOWN_HOSTS:-}" name
+  if [ -z "$v" ]; then
+    if [ "${GOAT_LAB_SSH:-}" = 1 ]; then
+      GOAT_KNOWN_HOSTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/ansible/inventory/known_hosts"
+      return 0
+    fi
+    echo "GB-457: GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this)." >&2
+    return 1
+  fi
+  case "$v" in
+    /*) [ "${GOAT_LAB_SSH:-}" = 1 ] && return 0 ;;  # a lab's throwaway machines: any absolute file
+  esac
+  case "$v" in
+    /*/inventory/*/known_hosts) ;;
+    /*) echo "GB-457: GOAT_KNOWN_HOSTS is $v, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts)." >&2; return 1 ;;
+    *) echo "GB-457: GOAT_KNOWN_HOSTS is '$v', a relative path. Export it as an absolute path, <overlay>/inventory/<goatnet>/known_hosts." >&2; return 1 ;;
+  esac
+  name="${v%/known_hosts}"; name="${name##*/}"
+  if [ -n "${GOAT_GOATNET:-}" ] && [ "$name" != "$GOAT_GOATNET" ]; then
+    echo "GB-457: GOAT_KNOWN_HOSTS is goatnet $name's known_hosts, and this run is for $GOAT_GOATNET. Export $GOAT_GOATNET's: <overlay>/inventory/$GOAT_GOATNET/known_hosts." >&2
+    return 1
+  fi
+}
+goat_known_hosts_check || exit 1
 # shellcheck disable=SC2034  # read by the scripts that source this file
 GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null)
 # The same options as one shell-quoted string, for a script that builds its ssh

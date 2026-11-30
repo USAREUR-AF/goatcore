@@ -107,6 +107,7 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         // The goatnet known_hosts the two scripts above record into and check.
         "ops/scripts/goatnet-known-hosts.py",
         "ops/scripts/lib/goat-known-hosts.sh",
+        "ops/scripts/lib/goat_known_hosts.py",
         "ops/secrets/posture.py",
         "ops/scripts/require-secret.sh",
         // Every health publisher's play: a play in the checkout is not a
@@ -274,7 +275,7 @@ fn join_node_with(s: &Site, from: Option<&str>, extra: &[&str]) -> (Output, serd
     );
     let out = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(&args)
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", path)
         .env("HOME", &s.root)
         .env("GOAT_SECRET_STORE", "env")
@@ -1241,4 +1242,34 @@ fn phase_3_takes_gammas_shared_secrets_from_alpha_before_the_node_changes() {
     assert_eq!(secrets.len(), 1, "{log}");
     let baseline = lines.iter().position(|l| l.starts_with("play ") && l.contains("mgmt-host-baseline.yml")).expect("phase 5 ran");
     assert!(secrets[0] < baseline, "{log}");
+}
+
+/// Outside a lab, a run reaches no machine unless GOAT_KNOWN_HOSTS names this
+/// goatnet's known_hosts by its absolute path (GB-457); a dry run needs none.
+#[test]
+fn a_run_without_the_goatnets_own_known_hosts_is_refused_before_any_phase() {
+    let s = site();
+    let run = |kh: Option<&str>, dry: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_goatbuilder"));
+        c.args(["-C", &s.checkout.display().to_string(), "--yes", "join-node", "zagros", "--site", "gamma", "--node", "gamma-core-1", "--class", "core", "--address", "192.0.2.30"])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", &s.root)
+            .env("GOAT_NO_FUN", "1");
+        if dry {
+            c.arg("--dry-run");
+        }
+        if let Some(v) = kh {
+            c.env("GOAT_KNOWN_HOSTS", v);
+        }
+        c.output().unwrap()
+    };
+    let o = run(None, false);
+    let said = says(&o);
+    assert!(!o.status.success() && said.contains("GB-457") && said.contains("GOAT_KNOWN_HOSTS is not set"), "{said}");
+    let o = run(Some("/o/inventory/beta/known_hosts"), false);
+    assert!(says(&o).contains("goatnet beta's known_hosts, and this run is for zagros"), "{}", says(&o));
+    let o = run(Some("inventory/zagros/known_hosts"), false);
+    assert!(says(&o).contains("a relative path"), "{}", says(&o));
+    assert!(!says(&run(None, true)).contains("GB-457"), "a dry run reaches no machine");
 }

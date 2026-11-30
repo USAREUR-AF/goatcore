@@ -892,7 +892,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // names it, loaded after the goatnet's inventories. From phase 12 the
     // node is reached at its mesh address, as every other node.
     let base = usb_base(repo, site, node);
-    let node_ssh = if usb { format!("ssh -F {} {user_w}@{node}", sh_quote(&format!("{base}.ssh"))) } else { format!("ssh {} {user_w}@{addr}", crate::hostkeys::shell(repo)) };
+    let node_ssh = if usb { format!("ssh -F {} {user_w}@{node}", sh_quote(&format!("{base}.ssh"))) } else { format!("ssh {} {user_w}@{addr}", crate::hostkeys::shell()) };
     // The clock check (phase 3) connects as the other steps before phase 12 do.
     let clock_to = if usb { format!("-F {} {} {user_w}@{node}", sh_quote(&format!("{base}.ssh")), sh_word(node)) } else { format!("{} {user_w}@{addr}", sh_word(node)) };
     let inv_before = if usb { format!("{inv} -i {}", sh_quote(&format!("{base}.ini"))) } else { inv.to_string() };
@@ -1112,17 +1112,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     if let Some(Ok(at)) = &declared_at {
         // Nothing may reach the node over the mesh (ADR 1131): it is finished
         // at the address its site declares, the one --address names too.
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {} {user_w}@{} {unmask}", crate::hostkeys::shell(repo), sh_word(at))));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {} {user_w}@{} {unmask}", crate::hostkeys::shell(), sh_word(at))));
     } else if o.via == "door" {
         // Through the env door, this machine is not on the goatnet's mesh, so
         // the node's mesh address is not one it can reach directly.
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {} {user_w}@{addr} {unmask}", crate::hostkeys::shell(repo))));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {} {user_w}@{addr} {unmask}", crate::hostkeys::shell())));
     } else {
         // From phase 12 the node is reached at its mesh address, as the plays
         // of phase 13 reach it: the one phase 10 recorded in the mesh
         // inventory. The LAN address (--address) is for phases 1 to 11.
         let missing = sh_quote(&format!("inventory/mgmt-hosts-mesh.ini gives {node} no mesh address under [{group}]; phase 10 records it"));
-        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh {} \"$t\" {unmask}", crate::hostkeys::shell(repo))));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh {} \"$t\" {unmask}", crate::hostkeys::shell())));
     }
     // Standup's acceptance line: the site's end-state model first, so a row
     // whose services the site declares absent reads N/A, not FAIL (ADR 1206).
@@ -1505,6 +1505,9 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
     if !o.dry_run && o.address.is_none() && o.via != "usb" && declared_at().is_none() {
         return Err(goat_errors::coded("GB-242", "--address <the node's LAN address> is required to run (phase 1 says how to find it); --dry-run plans without it").into());
     }
+    // The goatnet's known_hosts every step checks host keys against (GB-457),
+    // checked once and handed to every step the run starts.
+    let hk_env = if o.dry_run { Vec::new() } else { crate::hostkeys::run_env(repo, o.env)? };
     if !o.dry_run && crate::settings::ssh_user(repo).is_none() {
         return Err(goat_errors::coded("GB-251", "this checkout declares no SSH user for a new machine: set deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml; --dry-run plans without it").into());
     }
@@ -1525,7 +1528,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
     // Before any host: a phase whose command reads a variable that is not set
     // would stop on bash's own `unbound variable`, partway through the node.
     if !o.dry_run {
-        if let Some(e) = unset_variable_refusal(&phases, o.from, o.to, &|k: &str| std::env::var(k).ok()) {
+        if let Some(e) = unset_variable_refusal(&phases, o.from, o.to, &|k: &str| hk_env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var(k).ok())) {
             return Err(e);
         }
     }
@@ -1564,7 +1567,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         checks.push(row("cmd", open.clone()));
         if !o.dry_run {
             crate::runner::phase("door", &format!("open the env door to {}", o.env), "");
-            let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", &open]).current_dir(repo).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+            let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", &open]).current_dir(repo).envs(hk_env.iter().cloned()).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
             if !status.success() {
                 checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! the env door to {} did not open — no phase has run", o.env), fix: Some(format!("{open} --status says why; then re-run: {resume} --from {}", o.from.max(1))) });
                 let mut r = Report::new("join-node", checks, EXIT_REFUSED);
@@ -1582,7 +1585,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         checks.push(row("cmd", setup.clone()));
         if !o.dry_run {
             crate::runner::phase("usb", &format!("write the SSH configuration for {} over USB", o.node), "");
-            let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", &setup]).current_dir(repo).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+            let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", &setup]).current_dir(repo).envs(hk_env.iter().cloned()).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
             if !status.success() {
                 checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! the SSH configuration for {} could not be written — no phase has run", o.node), fix: Some(format!("check the state directory ({}) is writable; then re-run: {resume} --from {}", crate::settings::state_dir_abs(repo), o.from.max(1))) });
                 let mut r = Report::new("join-node", checks, EXIT_REFUSED);
@@ -1609,7 +1612,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         let before: Vec<Option<Vec<u8>>> = ph.writes.iter().map(|f| std::fs::read(repo.join(f)).ok()).collect();
         let t0 = std::time::Instant::now();
         let mut bash = Cmd::new("bash");
-        bash.args(["-euo", "pipefail", "-c", &ph.cmd]).current_dir(repo);
+        bash.args(["-euo", "pipefail", "-c", &ph.cmd]).current_dir(repo).envs(hk_env.iter().cloned());
         // A phase that calls goatbuilder calls this one, on PATH or not.
         if let (None, Ok(exe)) = (std::env::var_os("GOATBUILDER_BIN"), std::env::current_exe()) {
             bash.env("GOATBUILDER_BIN", exe);
@@ -1713,7 +1716,9 @@ mod tests {
         let t = joiner_checkout();
         for class in ["core", "obs"] {
             let plan = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
-            let reads: Vec<String> = plan.iter().flat_map(|p| crate::envrefs::unset(&p.cmd, &none)).collect();
+            // GOAT_KNOWN_HOSTS is the run's own: join-node exports it before any phase.
+            let run_sets = |n: &str| (n == "GOAT_KNOWN_HOSTS").then(|| "/o/inventory/zagros/known_hosts".to_string());
+            let reads: Vec<String> = plan.iter().flat_map(|p| crate::envrefs::unset(&p.cmd, &run_sets)).collect();
             assert!(reads.is_empty(), "{class}: {reads:?}");
         }
     }

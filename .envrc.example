@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1111 variables, 149 of them secret-bearing by name.
+# 1117 variables, 150 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -26,7 +26,7 @@
 #
 # Every line here is credential material. Blast radius and rotation cost p
 # er class: docs/design/credential-inventory.md.
-# 149 variables.
+# 150 variables.
 # ==========================================================================
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
@@ -284,6 +284,9 @@ export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 # ops/ci/check-membership-reconcile.py
 export MEMBERSHIP_UNUSED_KEY_DAYS=""  # SECRET
 
+# ops/scripts/mesh-peer-check.py
+export MESH_PEER_CHECK_TOKEN=""  # SECRET
+
 # ops/observability/wide-events/spike/run-spike.sh
 export MINIO_PASS=""  # SECRET
 
@@ -481,7 +484,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 962 variables.
+# 967 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -546,6 +549,12 @@ export ANSIBLE_COLLECTIONS_PATH=""
 
 # ops/ci/check-playbooks-parse.sh
 export ANSIBLE_DIR=""
+
+# ops/scripts/ansible-preflight.sh
+export ANSIBLE_INVENTORY=""
+
+# ops/e2e/feeds-release.sh, ops/e2e/hermetic.sh …
+export ANSIBLE_SSH_ARGS=""
 
 # ops/e2e/vm/founder.sh
 export ANSWER11=""
@@ -1540,6 +1549,9 @@ export GOAT_ENV=""
 # ops/goatbuilder/parity-deploy.sh, ops/scripts/ansible-preflight.sh …
 export GOAT_FRESH_SOURCE_TRUNK=""
 
+# ops/scripts/lib/goat-known-hosts.sh, ops/scripts/lib/goat_known_hosts.py
+export GOAT_GOATNET=""
+
 # ops/goat-id-console/internal/onboardlint/onboardlint.go, ops/operators/test_validate_grammar.py …
 export GOAT_GRAMMAR_CUTOVER=""
 
@@ -1554,6 +1566,12 @@ export GOAT_KEEP_AWAKE=""
 
 # ops/scripts/lib/keep-awake.sh
 export GOAT_KEEP_AWAKE_ANY_OS=""
+
+# ops/scripts/lib/goat-known-hosts.sh, ops/scripts/lib/goat_known_hosts.py
+export GOAT_KNOWN_HOSTS=""
+
+# ops/scripts/ansible-preflight.sh, ops/scripts/goatnet-known-hosts.py …
+export GOAT_LAB_SSH=""
 
 # ops/scripts/ansible-preflight.sh
 export GOAT_LADDER_CHECKED=""

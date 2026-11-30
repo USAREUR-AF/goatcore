@@ -163,6 +163,7 @@ fn site(prepared: bool) -> Site {
         // The goatnet known_hosts the two scripts above record into and check.
         "ops/scripts/goatnet-known-hosts.py",
         "ops/scripts/lib/goat-known-hosts.sh",
+        "ops/scripts/lib/goat_known_hosts.py",
         "ops/scripts/phone-node-provision.sh",
         "ops/scripts/phone-node-guest-prepare.sh",
         "ops/scripts/phone-node-integrity.sh",
@@ -476,7 +477,7 @@ fn goatbuilder(s: &Site, args: &[&str]) -> (Output, serde_json::Value) {
     );
     let out = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(&all)
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", path)
         .env("HOME", &s.root)
         .env("GOAT_SECRET_STORE", "env")

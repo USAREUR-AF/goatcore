@@ -393,7 +393,7 @@ fn at_a_terminal(cmd: &Command) -> Result<String, String> {
             .join(" ");
         t.args(["-qec", &line, "/dev/null"]);
     }
-    t.env_clear();
+    t.env_clear().env("GOAT_LAB_SSH", "1");
     for (k, v) in cmd.get_envs() {
         if let Some(v) = v {
             t.env(k, v);
@@ -510,7 +510,7 @@ impl Hollow {
     fn command(&self, args: &[&str]) -> Command {
         let r = self.root.path();
         let mut c = Command::new(bin());
-        c.args(args).env_clear();
+        c.args(args).env_clear().env("GOAT_LAB_SSH", "1");
         // A run outside run_recorded (the dry runs) records in `elsewhere`, unread.
         behind_recorder(&mut c, &self.shims, "stub", &elsewhere(r));
         c.env("HOME", r.join("home"))

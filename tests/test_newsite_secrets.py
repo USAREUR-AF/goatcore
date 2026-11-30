@@ -320,6 +320,9 @@ class WorktreeCredentials(unittest.TestCase):
         scripts.mkdir(parents=True)
         for name in ("newsite-secrets.sh", "newsite-secret-store.py", "ansible-preflight.sh", "fresh-source.sh", "with-secrets"):
             shutil.copy(ROOT / "ops/scripts" / name, scripts / name)
+        # The known_hosts check ansible-preflight.sh runs.
+        (scripts / "lib").mkdir()
+        shutil.copy(ROOT / "ops/scripts/lib/goat_known_hosts.py", scripts / "lib/goat_known_hosts.py")
         self.worktree = self.directory / "worktree"
         subprocess.run(["git", "-C", str(self.main), "worktree", "add", "-q", "--no-checkout",
                         "--detach", str(self.worktree), "HEAD"], check=True)
@@ -358,6 +361,8 @@ prefix = os.environ.get("GOAT_SECRET_REF_PREFIX", "op://")
 json.dump({name: prefix + "fixture/item/" + name for name in payload["secrets"]}, sys.stdout)
 """)
         self.env = {"PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "HOME": str(self.directory),
+                    # The goatnet's known_hosts every play checks against (GB-457 without it).
+                    "GOAT_KNOWN_HOSTS": str(self.directory / "inventory" / "zagros" / "known_hosts"),
                     "GOAT_SECRET_STORE": "custom", "GOAT_SECRET_INIT": str(self.adapter),
                     "GOAT_SECRET_RUN": str(self.bin / "op") + " run --",
                     "GOAT_REFERENCES_ONLY": "1", "FIXTURE_CALLS": str(self.calls),

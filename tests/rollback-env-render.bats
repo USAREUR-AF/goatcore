@@ -24,6 +24,8 @@ HOST_IP="198.18.0.50"
 setup() {
   command -v yq >/dev/null || skip "yq not installed"
   command -v jq >/dev/null || skip "jq not installed"
+  # The goatnet's known_hosts every ssh checks host keys against.
+  export GOAT_KNOWN_HOSTS="$BATS_TEST_TMPDIR/overlay/inventory/zagros/known_hosts"
 
   FIXTURE="$BATS_TEST_TMPDIR/repo"
   BIN="$BATS_TEST_TMPDIR/bin"
@@ -247,7 +249,7 @@ SH
   [[ "$output" == *"jumping through the zagros-dev door (doorkeeper@127.0.0.1:12203)"* ]]
   # The machine at the far end of the door is checked against the goatnet's
   # known_hosts; only the tunnel hop keeps its own options.
-  grep -F -- "-p 12203 -W %h:%p doorkeeper@127.0.0.1 testuser@${HOST_IP}" "$SSH_LOG" | grep -qF "StrictHostKeyChecking=yes -o UserKnownHostsFile=$FIXTURE/ops/ansible/inventory/known_hosts"
+  grep -F -- "-p 12203 -W %h:%p doorkeeper@127.0.0.1 testuser@${HOST_IP}" "$SSH_LOG" | grep -qF "StrictHostKeyChecking=yes -o UserKnownHostsFile=$GOAT_KNOWN_HOSTS"
   ! grep -qF "testuser@127.0.0.1" "$SSH_LOG"
   [[ "$(cat "$COMPOSE_DIR/docker-compose.yml")" == *"$TARGET_IMAGE"* ]]
 }

@@ -6569,3 +6569,18 @@ entries:
     exit: 2
     matches:
       - "GB-454: "
+  - code: GB-457
+    tool: goatbuilder
+    title: the goatnet's known_hosts is not set, not this goatnet's, or holds another key for a machine
+    what: "Every SSH connection to a goatnet machine checks the machine's host key against the goatnet's own known_hosts: one file per goatnet, tracked in its overlay at <overlay>/inventory/<goatnet>/known_hosts and named by its absolute path in GOAT_KNOWN_HOSTS. The run is refused before any machine is reached when GOAT_KNOWN_HOSTS is unset, relative, not a goatnet's known_hosts, or the file of another goatnet than the run's. A key is never replaced: recording a machine whose name already holds a different key is refused, because the machine at that name is not the one recorded. Nothing was changed."
+    causes:
+      - "the overlay's .envrc or wrapper was not loaded, so GOAT_KNOWN_HOSTS is not exported"
+      - "GOAT_KNOWN_HOSTS names another goatnet's file, or a relative path"
+      - "a machine was rebuilt, or a name or address now belongs to another machine"
+    fixes:
+      - "export GOAT_KNOWN_HOSTS as the absolute path of this goatnet's file, <overlay>/inventory/<goatnet>/known_hosts, then run again"
+      - "for a machine rebuilt on purpose, forget its old keys first (ops/scripts/goatnet-known-hosts.py forget <file> <names>), then record it again; otherwise treat the different key as a different machine"
+    read: docs/operations/goatnet-standup.md
+    exit: 2
+    matches:
+      - "GB-457: "

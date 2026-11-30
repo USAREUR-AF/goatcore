@@ -171,7 +171,7 @@ fn reseed(s: &Site, extra: &[&str], refuse: Option<&str>) -> (Output, serde_json
     args.extend(extra.iter().map(|a| a.to_string()));
     let mut c = Command::new(env!("CARGO_BIN_EXE_goatbuilder"));
     c.args(&args)
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", &s.root)
         .env("GOAT_NO_FUN", "1");
@@ -325,7 +325,7 @@ fn reseed_is_for_a_node_that_replicates() {
             "--reseed",
             "--dry-run",
         ])
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", &s.root)
         .env("GOAT_NO_FUN", "1")
@@ -360,7 +360,7 @@ fn slots(s: &Site, extra: &[&str], lost: bool) -> (Output, serde_json::Value) {
     args.extend(extra.iter().map(|a| a.to_string()));
     let out = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(&args)
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", &s.root)
         .env("GOAT_NO_FUN", "1")
@@ -508,7 +508,7 @@ fn peer_and_accept_go_with_the_verbs_that_read_them() {
         args.extend_from_slice(extra);
         Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
             .args(&args)
-            .env_clear()
+            .env_clear().env("GOAT_LAB_SSH", "1")
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", &s.root)
             .env("GOAT_NO_FUN", "1")

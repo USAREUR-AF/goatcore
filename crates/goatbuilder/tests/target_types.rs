@@ -50,7 +50,7 @@ fn run(root: &Path, args: &[&str]) -> (i32, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(["-o", "json", "--yes", args[0], "-C", root.to_str().unwrap()])
         .args(&args[1..])
-        .env_clear()
+        .env_clear().env("GOAT_LAB_SSH", "1")
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", &home)
         .env("PYTHONDONTWRITEBYTECODE", "1")

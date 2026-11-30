@@ -38,7 +38,7 @@ fn repo() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    test_home::isolate(&mut Command::new(bin()))
+    test_home::isolate(&mut { let mut c = Command::new(bin()); c.env("GOAT_LAB_SSH", "1"); c })
         .args(args)
         .env("GOAT_MESH_PROBE", "0")
         .output()
@@ -510,7 +510,7 @@ fn deploy_dry_run_names_secret_variables_never_their_values() {
     let rs = r.to_str().unwrap();
     let before = repo_porcelain();
     let secret = "s3cr3t-value-that-must-not-print";
-    let o = test_home::isolate(&mut Command::new(bin()))
+    let o = test_home::isolate(&mut { let mut c = Command::new(bin()); c.env("GOAT_LAB_SSH", "1"); c })
         .args(["deploy", "-C", rs, "--env", "zagros_dev", "--component", "netvis", "--dry-run"])
         .env("GOAT_MESH_PROBE", "0")
         .env("ZAGROS_DEV_NETVIS_OAUTH2_PROXY_CLIENT_SECRET", secret)
@@ -719,7 +719,7 @@ fn preflight_mock_grades_the_four_rollout_cases() {
     let (_tmp, fx) = fixture_copy("preflight");
     let r = repo();
     let preflight = |component: &str| -> Output {
-        test_home::isolate(&mut Command::new(bin()))
+        test_home::isolate(&mut { let mut c = Command::new(bin()); c.env("GOAT_LAB_SSH", "1"); c })
             .args(["-o", "json", "preflight", "-C", r.to_str().unwrap(), "--mock", fx.to_str().unwrap(), component, "--env", "zagros-dev"])
             .env("GOAT_MESH_PROBE", "0")
             .env("GOAT_PREFLIGHT_PULL", "0")
@@ -916,7 +916,7 @@ fn rollback_list_and_status_leave_no_run_record() {
     test_support::executable(&ssh, "#!/bin/sh\nexit 255\n");
     let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
     for mode in ["--list", "--status"] {
-        let o = test_home::isolate(&mut Command::new(bin()))
+        let o = test_home::isolate(&mut { let mut c = Command::new(bin()); c.env("GOAT_LAB_SSH", "1"); c })
             .args(["-C", repo.to_str().unwrap(), "rollback", "demo", mode])
             .env("PATH", &path)
             .env("GOAT_MESH_PROBE", "0")
@@ -971,7 +971,7 @@ fn fastlane_dry(r: &FastlaneRepo, reference: &str) -> serde_json::Value {
 /// The same dry run with a PATH of the caller's choosing, so a test can take a
 /// tool away (a PATH of the fixture's bin alone has no `gh` once it is removed).
 fn fastlane_dry_on(r: &FastlaneRepo, reference: &str, path: &str) -> serde_json::Value {
-    let o = test_home::isolate(&mut Command::new(env!("CARGO_BIN_EXE_goatbuilder")))
+    let o = test_home::isolate(Command::new(env!("CARGO_BIN_EXE_goatbuilder")).env("GOAT_LAB_SSH", "1"))
         .args(["-o", "json", "-C", r.dir.to_str().unwrap(), "fastlane", "app", "--ref", reference, "--reason", "test", "--ack", "Flow Test", "--dry-run"])
         .env("PATH", path)
         .env("GOAT_MESH_PROBE", "0")
@@ -1066,7 +1066,7 @@ fn fastlane_refuses_a_component_in_an_open_set() {
 #[test]
 fn completion_survives_a_closed_pipe() {
     use std::process::Stdio;
-    let mut child = test_home::isolate(&mut Command::new(bin()))
+    let mut child = test_home::isolate(&mut { let mut c = Command::new(bin()); c.env("GOAT_LAB_SSH", "1"); c })
         .args(["completion", "zsh"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

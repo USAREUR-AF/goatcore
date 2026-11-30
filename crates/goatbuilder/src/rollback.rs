@@ -121,7 +121,7 @@ fn load_ledger_at(repo: &Path, component: &str, site: Option<&str>) -> Result<(V
                     container_shown: shown(h.get("container_name")),
                     site: s(h.get("site")),
                     door: None,
-                    known_hosts: crate::hostkeys::file(repo),
+                    known_hosts: String::new(),
                 })
                 .collect()
         })
@@ -172,6 +172,12 @@ fn ledger_path(component: &str) -> String {
 /// map never goes through a door; with no `site` the hosts are reached directly.
 fn load_reached(repo: &Path, component: &str, site: Option<&str>) -> Result<(Vec<HostMap>, Vec<History>)> {
     let (mut hosts, history) = load_ledger_at(repo, component, site)?;
+    // Each host's key is checked against the goatnet's known_hosts; a run that
+    // may not use the file it names reaches no host (GB-457, at status and roll).
+    let kh = crate::hostkeys::file(repo, site).unwrap_or_default();
+    for h in hosts.iter_mut() {
+        h.known_hosts = kh.clone();
+    }
     if let (Some(site), 1) = (site, hosts.len()) {
         // The member groups only feed the mesh probe; a component the pins do
         // not declare on this goatnet is decided on the profile and the door alone.
@@ -382,6 +388,8 @@ pub fn status(repo: &Path, component: &str, site: Option<&str>) -> Result<Report
         return crate::release_deploy::rollback(repo, &c, site, crate::release_deploy::Mode::Status);
     }
     let (hosts, _) = load_reached(repo, component, site)?;
+    // Status reads each host over ssh: only against the goatnet's known_hosts.
+    crate::hostkeys::file(repo, site)?;
     let m = artifact_meta(&hosts, component);
     let mut checks = vec![line(format!("{component} — artifact_type={} reversible={} (from {})", m.kind, m.reversible, m.source))];
     for h in &hosts {
@@ -583,6 +591,10 @@ pub fn roll(repo: &Path, component: &str, n: u32, dry_run: bool, site: Option<&s
     }
     let (hosts, history) = load_reached(repo, component, site)?;
     require_site_when_multi_goatnet(component, site, &hosts)?;
+    if !dry_run {
+        // The rollback reaches each host over ssh: only against the goatnet's known_hosts.
+        crate::hostkeys::file(repo, site)?;
+    }
     refuse_pull_agent_goatnets(repo, site, &hosts)?;
     let m = artifact_meta(&hosts, component);
     let mut checks: Vec<Check> = fresh.map(|f| f.check).into_iter().collect();
@@ -874,7 +886,7 @@ mod more_tests {
         // tunnel hop skips the check.
         let a = jump_args(&hosts[0], "doorkeeper", 12203);
         assert_eq!(a.last().unwrap(), "ops@100.127.0.9", "{a:?}");
-        assert!(a.iter().any(|x| x == JUMP) && a.iter().any(|x| x == "StrictHostKeyChecking=yes") && a.iter().any(|x| x.starts_with("UserKnownHostsFile=") && x.ends_with("ops/ansible/inventory/known_hosts")), "{a:?}");
+        assert!(a.iter().any(|x| x == JUMP) && a.iter().any(|x| x == "StrictHostKeyChecking=yes") && a.iter().any(|x| x.starts_with("UserKnownHostsFile=")), "{a:?}");
         assert!(!a.iter().any(|x| x == "UserKnownHostsFile=/dev/null" || x == "StrictHostKeyChecking=no"), "{a:?}");
         // The dry run names the door only once it is in use.
         assert_eq!(ssh_dest(&hosts[0]), "ops@100.127.0.9");

@@ -64,6 +64,9 @@ case "${1:-}" in
         echo "  Find the box's real LAN address (on the box: ip -4 addr, the interface on the site LAN, not l4tbr0) and pass it as --address." >&2
         exit 1 ;;
     esac
+    # The goatnet's known_hosts the key is recorded in, checked before the node
+    # is contacted (ops/scripts/lib/goat_known_hosts.py, GB-457).
+    gkh="$(python3 "$(dirname "${BASH_SOURCE[0]}")/lib/goat_known_hosts.py" check)" || exit 1
     # The run's own known_hosts, in a folder of its own under /tmp: ssh splits
     # UserKnownHostsFile on whitespace and expands % in it, so a TMPDIR with a
     # space or a % would name another file, and a good node would fail.
@@ -115,7 +118,6 @@ case "${1:-}" in
     # (GB-457): the machine at that address is not the one recorded.
     node="${3:-}"
     record_key() {
-      local gkh="${GOAT_KNOWN_HOSTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ansible/inventory/known_hosts}"
       # Under the name ssh itself wrote (the address, or [address]:port for a
       # non-default port), which is the name every later ssh looks up.
       # An older ssh also writes the address it checked (name,address).

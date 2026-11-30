@@ -57,8 +57,15 @@ import sys
 from pathlib import Path
 
 OK, BAD, WARN, UNK, PEND = "[✓]", "[✗]", "[!]", "[?]", "[~]"
-# The goatnet's known_hosts, beside its inventories (ops/ansible/ansible.cfg).
-KNOWN_HOSTS = os.environ.get("GOAT_KNOWN_HOSTS") or str(Path(__file__).resolve().parents[1] / "ansible" / "inventory" / "known_hosts")
+# The goatnet's known_hosts (ops/scripts/lib/goat_known_hosts.py): read at the
+# start of main, so a run that may not use it stops before any machine is reached.
+KNOWN_HOSTS = ""
+
+
+def _known_hosts():
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import goat_known_hosts
+    return goat_known_hosts.path()
 
 
 MESH = __import__("ipaddress").ip_network("100.64.0.0/10")
@@ -448,6 +455,8 @@ def main():
                          "(luks_volumes_mgmt_host: []); an unencrypted root is the "
                          "declared exclusion, not a refusal")
     a = ap.parse_args()
+    global KNOWN_HOSTS
+    KNOWN_HOSTS = _known_hosts()
 
     print("standup-host-preflight — measuring, changing nothing")
     # A mesh inventory whose lines name their NetBird peer is checked first, as

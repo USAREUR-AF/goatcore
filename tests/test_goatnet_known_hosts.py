@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ops/scripts/goatnet-known-hosts.py"
-ED_A = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA root@a"
-ED_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB root@b"
+ED_A = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA root@a"  # opsec-allow: synthetic fixture key, not a machine's
+ED_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB root@b"  # opsec-allow: synthetic fixture key, not a machine's
 EC_A = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureA root@a"
 
 
@@ -23,7 +23,8 @@ def run(*args, stdin=""):
 class KnownHosts(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
-        self.f = Path(self._t.name) / "inventory" / "known_hosts"
+        # A goatnet's own file: <overlay>/inventory/<goatnet>/known_hosts.
+        self.f = Path(self._t.name) / "inventory" / "zagros" / "known_hosts"
 
     def tearDown(self):
         self._t.cleanup()
@@ -105,6 +106,7 @@ class KnownHosts(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("shp", SCRIPT.parents[0] / "standup-host-preflight.py")
             m = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(m)
+            m.KNOWN_HOSTS = m._known_hosts()
             self.assertEqual(m.first_contact_policy("100.127.0.31"), "yes", "a mesh address")
             self.assertEqual(m.first_contact_policy("192.0.2.5"), "yes", "a name already recorded")
             self.assertEqual(m.first_contact_policy("192.0.2.6"), "accept-new", "the site's first contact")
@@ -114,10 +116,11 @@ class KnownHosts(unittest.TestCase):
     def test_a_goatcore_checkout_never_commits_a_known_hosts_file(self):
         # Deployment data: ignored, so `git add` of the whole tree never takes it.
         repo = SCRIPT.parents[2]
-        for rel in ("ops/ansible/inventory/known_hosts", "ops/ansible/inventory/zagros.known_hosts"):
+        for rel in ("ops/ansible/inventory/known_hosts", "ops/ansible/inventory/zagros.known_hosts",
+                    "ops/ansible/inventory/zagros/known_hosts", "inventory/zagros/known_hosts"):
             r = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", rel], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{rel} is not ignored")
-        tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "ops/ansible/inventory/"], capture_output=True, text=True).stdout.split()
+        tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "ops/ansible/inventory/", "inventory/"], capture_output=True, text=True).stdout.split()
         self.assertFalse([f for f in tracked if f.endswith("known_hosts")], tracked)
 
     def test_a_probe_through_a_door_checks_the_machine_by_its_name(self):
@@ -125,6 +128,8 @@ class KnownHosts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("rung_health", SCRIPT.parents[2] / "ops/release/rung-health.py")
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
+        os.environ["GOAT_KNOWN_HOSTS"] = str(self.f)
+        self.addCleanup(os.environ.pop, "GOAT_KNOWN_HOSTS", None)
         cmd = m.ssh_base(12203, "mgmt-zagros-01-a")
         joined = " ".join(cmd)
         self.assertIn("StrictHostKeyChecking=yes", joined)
@@ -136,7 +141,7 @@ class KnownHosts(unittest.TestCase):
 
     def test_the_string_form_splits_back_into_the_same_options(self):
         lib = SCRIPT.parent / "lib/goat-known-hosts.sh"
-        spaced = Path(self._t.name) / "a dir" / "known_hosts"
+        spaced = Path(self._t.name) / "a dir" / "inventory" / "zagros" / "known_hosts"
         out = subprocess.run(["bash", "-c", '. "$1"; eval "set -- $GOAT_HOSTKEY_STR"; printf "%s\\n" "$@"; echo --; printf "%s\\n" "${GOAT_HOSTKEY_OPTS[@]}"', "_", str(lib)],
                              env={**os.environ, "GOAT_KNOWN_HOSTS": str(spaced)}, capture_output=True, text=True, timeout=30).stdout
         evald, arr = out.split("--\n")
@@ -152,6 +157,69 @@ class KnownHosts(unittest.TestCase):
             for line in text.splitlines():
                 if ("ssh " in line or "scp " in line) and "-o ConnectTimeout" in line and not line.lstrip().startswith("#"):
                     self.assertIn("GOAT_HOSTKEY_", line, f"{f}: {line}")
+
+
+LIB = SCRIPT.parent / "lib"
+BAD = {"": "is not set", "inventory/zagros/known_hosts": "a relative path", "/o/zagros/known_hosts": "not a goatnet's known_hosts"}
+
+
+class OneFilePerGoatnet(unittest.TestCase):
+    """GOAT_KNOWN_HOSTS names one goatnet's file by its absolute path; a run
+    refuses an unset, relative or misshapen one, or another goatnet's (GB-457).
+    The Python and shell helpers hold the same rule."""
+
+    def py(self, env):
+        e = {k: v for k, v in os.environ.items() if k not in ("GOAT_KNOWN_HOSTS", "GOAT_GOATNET", "GOAT_LAB_SSH")}
+        e.update(env)
+        return subprocess.run([sys.executable, str(LIB / "goat_known_hosts.py"), "check"], env=e, capture_output=True, text=True, timeout=30)
+
+    def sh(self, env):
+        e = {k: v for k, v in os.environ.items() if k not in ("GOAT_KNOWN_HOSTS", "GOAT_GOATNET", "GOAT_LAB_SSH")}
+        e.update(env)
+        return subprocess.run(["bash", "-c", '. "$1"; echo "$GOAT_KNOWN_HOSTS"', "_", str(LIB / "goat-known-hosts.sh")], env=e, capture_output=True, text=True, timeout=30)
+
+    def test_a_goatnets_absolute_file_is_used(self):
+        good = "/o/inventory/zagros/known_hosts"
+        for run_ in (self.py, self.sh):
+            for env in ({"GOAT_KNOWN_HOSTS": good}, {"GOAT_KNOWN_HOSTS": good, "GOAT_GOATNET": "zagros"}):
+                r = run_(env)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, good), r.stderr)
+
+    def test_an_unset_relative_or_misshapen_file_is_refused(self):
+        for value, why in BAD.items():
+            for run_ in (self.py, self.sh):
+                with self.subTest(value=value, helper=run_.__name__):
+                    r = run_({"GOAT_KNOWN_HOSTS": value})
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn("GB-457", r.stderr)
+                    self.assertIn(why, r.stderr)
+
+    def test_another_goatnets_file_is_refused(self):
+        for run_ in (self.py, self.sh):
+            r = run_({"GOAT_KNOWN_HOSTS": "/o/inventory/zagros/known_hosts", "GOAT_GOATNET": "beta"})
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("goatnet zagros's known_hosts, and this run is for beta", r.stderr)
+
+    def test_a_lab_may_leave_it_unset(self):
+        for run_ in (self.py, self.sh):
+            r = run_({"GOAT_LAB_SSH": "1"})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(r.stdout.strip().endswith("ops/ansible/inventory/known_hosts"))
+
+    def test_the_plays_read_the_same_absolute_file(self):
+        cfg = (SCRIPT.parents[1] / "ansible/ansible.cfg").read_text()
+        self.assertIn("-o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} ", cfg)
+        self.assertNotIn("UserKnownHostsFile=inventory/", cfg)
+
+    def test_only_a_goatnets_own_file_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = {k: v for k, v in os.environ.items() if k != "GOAT_LAB_SSH"}
+            other = Path(d) / "known_hosts"
+            r = subprocess.run([sys.executable, str(SCRIPT), "record", str(other), "192.0.2.5"], input=ED_A, env=e,
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("not a goatnet's known_hosts", r.stderr)
+            self.assertFalse(other.exists())
 
 
 if __name__ == "__main__":

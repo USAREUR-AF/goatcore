@@ -132,9 +132,11 @@ pub fn read_inventory(repo: &Path, inventories: &[&str]) -> Result<Value> {
             format!("ansible-inventory printed something that is not JSON; ran: {shown}"),
         )
     })?;
-    // The file every host of this inventory is checked against (target_in).
-    if let Some(o) = inv.as_object_mut() {
-        o.insert(KNOWN_HOSTS_KEY.into(), serde_json::json!(crate::hostkeys::file(repo)));
+    // The file every host of this inventory is checked against (target_in);
+    // the verb refuses a run without one (federate/verbs.rs), and a probe
+    // without one still checks strictly.
+    if let (Some(o), Ok(f)) = (inv.as_object_mut(), crate::hostkeys::file(repo, None)) {
+        o.insert(KNOWN_HOSTS_KEY.into(), serde_json::json!(f));
     }
     Ok(inv)
 }

@@ -8,7 +8,7 @@ address a later peer may be given.
 Removes, in the tree that holds the inventories:
   - each line of ops/ansible/inventory/mgmt-hosts-mesh.ini that names the peer
     (netbird_peer_id=<id>), or that points at its address when no id is on it;
-  - every line of ops/ansible/inventory/known_hosts (or GOAT_KNOWN_HOSTS) that
+  - every line of the goatnet's known_hosts (GOAT_KNOWN_HOSTS) that
     names the peer's mesh address (the line enrolment wrote); the machine's other
     addresses keep their keys.
 Prints what it removed. Exit 0 done (nothing to remove is done); 2 usage.
@@ -55,6 +55,14 @@ def main(argv):
         text, hosts, addrs = drop_mesh_lines(inv.read_text(), a.peer_id, a.ip)
         if hosts:
             inv.write_text(text)
+            # The source-of-record check accepts the edit as this run's own
+            # (ops/scripts/lib/standup_written.py).
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+                import standup_written
+                standup_written.record(repo, [inv])
+            except (ImportError, OSError):
+                pass  # the record is an aid to a later check, never a reason to fail
     for h in hosts:
         print(f"  removed {h} from {inv.relative_to(repo)}")
     # The address goes too, unless a line kept above still points at it: that
@@ -64,7 +72,9 @@ def main(argv):
     # address and the name): the machine's other addresses keep their pins.
     names = sorted({n for n in [None if still else a.ip, *addrs] if n})
     if names:
-        kh = os.environ.get("GOAT_KNOWN_HOSTS") or str(repo / "ops/ansible/inventory/known_hosts")
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+        import goat_known_hosts
+        kh = goat_known_hosts.path()
         r = subprocess.run([sys.executable, str(Path(__file__).with_name("goatnet-known-hosts.py")), "forget", kh, *names],
                            capture_output=True, text=True)
         print(f"  {r.stdout.strip()} in {kh}" if r.returncode == 0 else f"  known_hosts: {r.stderr.strip()}")
