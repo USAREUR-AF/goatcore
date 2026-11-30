@@ -1536,8 +1536,12 @@ mod tests {
         assert!(refused_before_running(range(3, 10)).is_none());
         // 4 to 10 needs no edge (8 and 10 are core): nothing to refuse.
         assert!(refused_before_running(range(4, 10)).is_none());
-        // Deploy (10 to 13) and its --from 11 reach 11 on the edge.
-        for (from, to, n) in [(10, 13, 11), (11, 13, 11), (4, 11, 11), (14, 14, 14)] {
+        // Deploy (10 to 13), its --from 11, and a run from 4 stop at 11's hand-off.
+        assert!(refused_before_running(range(10, 13)).is_none());
+        assert!(refused_before_running(range(11, 13)).is_none());
+        assert!(refused_before_running(range(4, 14)).is_none());
+        // From 12 on, the hand-off is not built.
+        for (from, to, n) in [(12, 13, 12), (13, 13, 13), (12, 14, 12), (14, 14, 14)] {
             let e = refused_before_running(range(from, to))
                 .expect("refused")
                 .to_string();
