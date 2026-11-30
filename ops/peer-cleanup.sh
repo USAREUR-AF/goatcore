@@ -37,6 +37,13 @@ delete_peer() {
     "$API_URL/peers/$peer_id" 2>/dev/null
 }
 
+# A deleted peer's records go with it: its mesh inventory line and its host
+# keys (ops/scripts/forget-peer-records.py), so no record keeps its address for
+# a later peer that may be given it.
+forget_records() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/scripts/forget-peer-records.py" --peer-id "$1" ${2:+--ip "${2%%/*}"}
+}
+
 cmd_audit() {
   local peers
   peers=$(fetch_peers)
@@ -236,6 +243,7 @@ if not to_delete:
 
     echo "$(date): Deleting stale duplicate: $name ($ip, $age stale) id=$peer_id"
     delete_peer "$peer_id"
+    forget_records "$peer_id" "$ip"
   done
 }
 
@@ -243,6 +251,7 @@ cmd_delete() {
   local peer_id="${1:?Usage: peer-cleanup.sh --delete <peer-id>}"
   echo "Deleting peer $peer_id..."
   delete_peer "$peer_id"
+  forget_records "$peer_id" ""
   echo "Done."
 }
 
