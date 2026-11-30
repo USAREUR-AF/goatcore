@@ -21,4 +21,4 @@ fresh working folder, so a lost record is never silently started again.
 
 The edge refuses to make keys while `goat_zenoh_edge_install_certs` is off.
 Rotating a two-driver peering's leaves is refused as not built (GB-267). A
-peering with one driver is unchanged.
+peering with one driver is unchanged. (#1629)
