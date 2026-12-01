@@ -393,12 +393,22 @@ fn json_on_a_terminal_is_the_document() {
 fn progress_json_puts_only_events_on_stderr_and_leaves_stdout_alone() {
     let held = scratch("goatbuilder-standard-progress-");
     let dir = held.path().to_path_buf();
+    // Besides the corpus, a run that prints goatbuilder's own note for a person
+    // (--parallel's deprecation), which goes to the run's log under the flag.
+    let r = repo().display().to_string();
+    let noted = Case {
+        verb: "standup",
+        args: ["-C", &r, "standup", "zagros_dev", "--site", "zagros-dev", "--dry-run", "--parallel"].iter().map(|s| s.to_string()).collect(),
+        dry_run: true,
+    };
     let fresh = |i: usize| -> Case {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        corpus(&dir).swap_remove(i)
+        let mut all = corpus(&dir);
+        all.push(Case { verb: noted.verb, args: noted.args.clone(), dry_run: noted.dry_run });
+        all.swap_remove(i)
     };
-    let n = corpus(&dir).len();
+    let n = corpus(&dir).len() + 1;
     for i in 0..n {
         for doc in [false, true] {
             let c = fresh(i);
