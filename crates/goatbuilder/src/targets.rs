@@ -1096,7 +1096,7 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
 fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
     Ok(declared(repo, t, site, node, key, templated, false)?.and_then(|(v, at)| match v {
         Found::Text(v) => Some((v, at)),
-        Found::Entries(_) => None,
+        Found::Entries(_) | Found::Keys(_) => None,
     }))
 }
 
