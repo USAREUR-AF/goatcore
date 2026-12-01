@@ -807,9 +807,30 @@ fn group_maps(repo: &Path, group: &str, key: &str) -> Vec<serde_yaml::Mapping> {
     }).unwrap_or_default()
 }
 
-/// The host port a site publishes its bundle endpoint on: its group's
-/// `spire_federation_bundle_host_port`, else the spire role's default.
-fn bundle_host_port(repo: &Path, group: &str) -> Option<String> {
+/// The port of an `https://<host>:<port>` URL with nothing after the port but
+/// an optional `/`: no path, query or fragment. None for anything else.
+fn url_port(u: &str) -> Option<String> {
+    let rest = u.strip_prefix("https://")?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '?', '#']) {
+        return None;
+    }
+    let (_, port) = authority.rsplit_once(':')?;
+    (!port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).then(|| port.to_string())
+}
+
+/// The host port a site publishes its bundle endpoint on: its server host's
+/// `spire_federation_bundle_host_port` in host_vars when that host is known,
+/// else its group's, else the spire role's default.
+fn bundle_host_port(repo: &Path, group: &str, host: Option<&str>) -> Option<String> {
+    let host_var = host.and_then(|h| {
+        let t = std::fs::read_to_string(repo.join("ops/ansible/host_vars").join(format!("{h}.yml"))).ok()?;
+        let d: serde_yaml::Value = serde_yaml::from_str(&t).ok()?;
+        d.get("spire_federation_bundle_host_port").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+    });
+    if host_var.is_some() {
+        return host_var;
+    }
     let role_default = || {
         let t = std::fs::read_to_string(repo.join("ops/ansible/roles/spire/defaults/main.yml")).ok()?;
         let d: serde_yaml::Value = serde_yaml::from_str(&t).ok()?;
@@ -850,7 +871,7 @@ fn federation_undeclared(repo: &Path, group: &str, sibling_td: &str, sibling_por
         return (missing, None);
     }
     let host = entries.first().and_then(|m| {
-        let url_ok = s(m, "bundle_endpoint_url").is_some_and(|u| u.starts_with("https://") && sibling_port.is_none_or(|p| u.trim_end_matches('/').ends_with(&format!(":{p}"))));
+        let url_ok = s(m, "bundle_endpoint_url").and_then(|u| url_port(&u)).is_some_and(|port| sibling_port.is_none_or(|p| port == p));
         let host = s(m, "bootstrap_from").filter(|h| plain_host(h) && (hosts.is_empty() || hosts.contains(h)));
         (s(m, "endpoint_spiffe_id").as_deref() == Some(id.as_str()) && url_ok).then_some(host).flatten()
     });
@@ -907,7 +928,12 @@ fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_grou
     };
     let founder_hosts = crate::standup::inventory_hosts(repo, &[founder_group], false);
     let founder_host = format!("<the inventory host of {founder}'s SPIRE server>");
-    let (founder_port, site_port) = (bundle_host_port(repo, founder_group), bundle_host_port(repo, site_group));
+    // The founder's server host as this site's entry names it, for its host_vars.
+    let named = group_maps(repo, site_group, "spire_federates_with").into_iter().find_map(|m| {
+        let t = m.get("trust_domain").and_then(|v| v.as_str())?.trim_start_matches("spiffe://").to_string();
+        (t == theirs).then(|| m.get("bootstrap_from").and_then(|v| v.as_str()).map(str::to_string)).flatten()
+    });
+    let (founder_port, site_port) = (bundle_host_port(repo, founder_group, named.as_deref().filter(|h| plain_host(h))), bundle_host_port(repo, site_group, Some(node)));
     let (ours_missing, declared_server) = federation_undeclared(repo, site_group, &theirs, founder_port.as_deref(), &founder_hosts, &founder_host);
     // Each entry's host is held to the other site's inventory when it can be
     // read; at run time the bootstrap refuses a bundle whose certificates do
@@ -934,7 +960,7 @@ fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_grou
     let check = format!("python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match {} --require GB-355 >/dev/null", sh_word(&server));
     // The deploy below passes spire_enabled=true, as standup's does: it runs
     // only after this gate proves the host already runs the founder's server.
-    ev.push(p13("GATE", &format!("[spire] {server} runs {founder}'s SPIRE server ({theirs}), before that server is deployed again"), format!("cd '{r}/ops/ansible' && {check} && {ctx} spire-server-check.yml -e target={founder_group} -l {} -e spire_expected_trust_domain={}", sh_word(&server), sh_word(&theirs))));
+    ev.push(p13("GATE", &format!("[spire] {server} runs {founder}'s SPIRE server ({theirs}), before that server is deployed again"), format!("cd '{r}/ops/ansible' && {check} && {ctx} spire-server-check.yml -e target={founder_group} -l {} -e spire_expected_trust_domain={} -e spire_ca_as_held_by={}", sh_word(&server), sh_word(&theirs), sh_word(node))));
     let fdb = format!("{fu}_SPIRE_DB_PASS");
     ev.push(p13("GATE", &format!("[spire] {founder}'s SPIRE datastore password ({fdb}) resolves, before its SPIRE server is deployed again"), format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-466 {} {}", sh_word(&fdb), sh_quote(SITE_SPIRE_DB_FOR))));
     ev.push(p13("A", &format!("[spire] {founder}'s SPIRE server ({server}) federates with {site}'s ({ours}) and takes its bundle from {node} over the control path (ADR 1164 D2): recognition only. Deploys {founder}'s server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published"), format!("cd '{r}/ops/ansible' && {check} && {ctx} spire-deploy.yml -e target={founder_group} -l {} -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{fu}_PG_PASS\") }}}}' -e 'spire_db_password={{{{ lookup(\"env\", \"{fdb}\") }}}}'", sh_word(&server))));
@@ -4277,6 +4303,12 @@ mod tests {
         std::fs::write(gv.join("zagros_b_hosts/spire.yml"), format!("{one}{entry}")).unwrap();
         let (code, m) = refused();
         assert!(code == "GB-467" && m.contains("one spire_federates_with entry for zagros.zagros.example.org, not 2"), "{m}");
+        // A URL whose port is not the endpoint's, behind a fragment or a path.
+        for url in ["https://100.127.0.9:8443/#:8444", "https://100.127.0.9:8443/x:8444"] {
+            std::fs::write(gv.join("zagros_b_hosts/spire.yml"), one.replace("https://100.127.0.9:8444", url)).unwrap();
+            std::fs::write(gv.join("zagros_hosts/port.yml"), "spire_federation_bundle_host_port: \"8444\"\n").unwrap();
+            assert_eq!(refused().0, "GB-467", "{url}");
+        }
         // The founder publishes on another port than the entry names.
         std::fs::write(gv.join("zagros_b_hosts/spire.yml"), one.clone()).unwrap();
         std::fs::write(gv.join("zagros_hosts/port.yml"), "spire_federation_bundle_host_port: \"9443\"\n").unwrap();

@@ -794,7 +794,11 @@ fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
     let checks: Vec<usize> = (0..plays.len()).filter(|&i| plays[i].contains("spire-server-check.yml")).collect();
     assert_eq!(checks.len(), 3, "{plays:#?}");
     assert!(checks[0] < founder && founder < checks[1] && checks[2] < router, "{plays:#?}");
-    assert!(plays[checks[0]].contains("-e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org"), "{}", plays[checks[0]]);
+    assert!(plays[checks[0]].contains("-e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_ca_as_held_by=gamma-core-1"), "{}", plays[checks[0]]);
+    // alpha's deploy carries alpha's own datastore password, by name only.
+    assert!(plays[founder].contains("lookup(\"env\", \"ALPHA_SPIRE_DB_PASS\")"), "{}", plays[founder]);
+    // Each server reaches the bundle endpoint the other site declares.
+    assert!(plays[checks[1]].contains("-e spire_check_bundle_endpoint_url=https://100.127.0.1:8444"), "{}", plays[checks[1]]);
     assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml")).count(), 2, "{plays:#?}");
 
     // gamma's spire.yml names another router: refused before any phase.
