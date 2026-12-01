@@ -741,6 +741,13 @@ func runRevokePeer(ctx context.Context, span trace.Span, dsn, peerID, idempotenc
 	var rowsAffected int64
 	result, err := runIdempotent(ctx, db, "revoke-peer", key,
 		func(tx *sqlx.Tx) (string, error) {
+			// Its mesh address, read before the row goes: the checkout's records
+			// of the peer are found by id, or by this address on a line with no id.
+			var ip sql.NullString
+			if err := tx.QueryRowContext(ctx,
+				`SELECT ip FROM peers WHERE id=$1`, peerID).Scan(&ip); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", fmt.Errorf("read peer: %w", err)
+			}
 			gp, err := tx.ExecContext(ctx,
 				`DELETE FROM group_peers WHERE peer_id=$1`, peerID)
 			if err != nil {
@@ -763,7 +770,7 @@ func runRevokePeer(ctx context.Context, span trace.Span, dsn, peerID, idempotenc
 				return "", fmt.Errorf("no peer with id %s", peerID)
 			}
 			rowsAffected = gpN + n
-			return fmt.Sprintf("revoked peer %s\n", peerID), nil
+			return fmt.Sprintf("revoked peer %s\n", peerID) + forgetRecordsHint(peerID, ip.String), nil
 		})
 	if errors.Is(err, errAlreadyApplied) {
 		emitAlreadyApplied(key, result)
@@ -776,6 +783,19 @@ func runRevokePeer(ctx context.Context, span trace.Span, dsn, peerID, idempotenc
 	fmt.Print(result)
 	span.SetAttributes(attribute.Int64(attrRecordsAffected, rowsAffected))
 	return nil
+}
+
+// forgetRecordsHint is what revoke-peer prints after the row is gone. This tool
+// runs on the management host, away from the goatnet's checkout, where a
+// machine's records of the peer (its mesh inventory line, the host keys under
+// its mesh address) outlive it: the line names the command that removes them.
+func forgetRecordsHint(peerID, ip string) string {
+	ip = strings.Trim(ip, `"`)
+	cmd := "ops/scripts/forget-peer-records.py --peer-id " + peerID
+	if net.ParseIP(ip) != nil {
+		cmd += " --ip " + ip
+	}
+	return "its records in the goatnet's checkout outlive it; on the operator machine, in that checkout, run: " + cmd + "\n"
 }
 
 // =============================================================================

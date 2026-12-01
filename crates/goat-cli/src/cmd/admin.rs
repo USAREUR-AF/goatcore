@@ -831,6 +831,13 @@ pub enum PeerCmd {
     /// exact peer id, an exact mesh IP, or a case-insensitive substring of
     /// the peer name/hostname (as shown by `ls`). Refuses if the selector
     /// matches more than one peer (re-run with a more specific selector).
+    ///
+    /// A machine's peer (any name outside the person grammar `peer-…`) has
+    /// records in the goatnet's checkout: its mesh inventory line and the host
+    /// keys under its mesh address. Once the peer is deleted they are removed
+    /// with `ops/scripts/forget-peer-records.py`, found in the checkout this is
+    /// run from (or `$GOAT_REPO`); with no checkout found, a machine's peer is
+    /// not cut.
     Cut {
         /// Peer id | mesh IP | name/hostname substring.
         selector: String,
@@ -3119,11 +3126,36 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                         p.connected,
                         p.group_names().join(",")
                     );
+                    // A machine's records go with its peer; find where before deleting it.
+                    let forget = if panoscope_core::peername::rest(&p.name).is_some() {
+                        None
+                    } else {
+                        let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
+                        let script = forget_records_script(repo, std::env::current_dir().ok());
+                        Some(script.ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "`{}` is a machine's peer: its mesh inventory line and host keys \
+                                 must go with it, and no checkout holding \
+                                 ops/scripts/forget-peer-records.py was found here or in \
+                                 $GOAT_REPO. Run this from the goatnet's checkout. Nothing was \
+                                 deleted.",
+                                p.name
+                            )
+                        })?)
+                    };
                     if dry_run {
                         println!(
                             "dry-run: DELETE <netbird>/api/peers/{} (not executed)",
                             p.id
                         );
+                        if let Some(script) = &forget {
+                            println!(
+                                "dry-run: then {} --peer-id {} --ip {} (not executed)",
+                                script.display(),
+                                p.id,
+                                p.ip
+                            );
+                        }
                         return Ok(());
                     }
                     if !yes {
@@ -3141,10 +3173,87 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                     }
                     nb.delete_peer(&p.id).await.map_err(map_nb_err)?;
                     println!("cut peer `{}` ({}) — mesh tunnel severed", p.name, p.id);
+                    if let Some(script) = forget {
+                        forget_peer_records(&script, &p.id, &p.ip)?;
+                    }
                     Ok(())
                 }
             }
         }
+    }
+}
+
+/// The checkout's `ops/scripts/forget-peer-records.py`: under `$GOAT_REPO`
+/// when it is set, else in the current directory or the nearest one above it
+/// that holds it.
+fn forget_records_script(
+    repo: Option<std::path::PathBuf>,
+    cwd: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    const REL: &str = "ops/scripts/forget-peer-records.py";
+    if let Some(r) = repo {
+        let f = r.join(REL);
+        return f.is_file().then_some(f);
+    }
+    let cwd = cwd?;
+    cwd.ancestors().map(|d| d.join(REL)).find(|f| f.is_file())
+}
+
+/// Remove what the checkout recorded about a deleted machine peer.
+fn forget_peer_records(script: &std::path::Path, id: &str, ip: &str) -> anyhow::Result<()> {
+    let repo = script
+        .ancestors()
+        .nth(3)
+        .unwrap_or(std::path::Path::new("."));
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg(script).args(["--peer-id", id, "--repo"]).arg(repo);
+    if !ip.is_empty() {
+        cmd.args(["--ip", ip.split('/').next().unwrap_or(ip)]);
+    }
+    let st = cmd
+        .status()
+        .map_err(|e| anyhow::anyhow!("could not run {}: {e}", script.display()))?;
+    if !st.success() {
+        anyhow::bail!(
+            "the peer is deleted, but {} exited {}: remove its records by hand (its mesh \
+             inventory line and the host keys under its mesh address)",
+            script.display(),
+            st.code().map_or("on a signal".into(), |c| c.to_string())
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod forget_records_tests {
+    use super::forget_records_script;
+
+    #[test]
+    fn the_script_is_found_in_goat_repo_or_above_the_current_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ops/scripts/forget-peer-records.py");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "").unwrap();
+        let deep = t.path().join("ops/ansible/inventory");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            forget_records_script(None, Some(deep.clone())),
+            Some(f.clone())
+        );
+        assert_eq!(
+            forget_records_script(Some(t.path().to_path_buf()), None),
+            Some(f.clone())
+        );
+        // $GOAT_REPO names the checkout: one without the script is not searched past.
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            forget_records_script(Some(other.path().to_path_buf()), Some(deep)),
+            None
+        );
+        assert_eq!(
+            forget_records_script(None, Some(other.path().to_path_buf())),
+            None
+        );
     }
 }
 
