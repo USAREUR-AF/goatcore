@@ -122,6 +122,42 @@ pub fn set_json_in_test(on: Option<bool>) {
     JSON_IN_TEST.with(|c| c.set(on));
 }
 
+/// Whether the command line asks for `--progress json`, read before clap
+/// parses it, so a line clap refuses still ends as an event.
+pub fn preparse_json<I: IntoIterator<Item = String>>(args: I) -> bool {
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            return false;
+        }
+        if a == "--progress=json" || (a == "--progress" && it.next().as_deref() == Some("json")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A line for a person, printed outside the runner: on stderr, or under
+/// `--progress json` in the run's log only, so every stderr line is an event.
+pub fn human(line: &str) {
+    if json() {
+        log(line);
+    } else {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+}
+
+/// A refusal before or outside a verb's report: under `--progress json` it ends
+/// the run as a `run-finish` event with its text and code, and exits; otherwise
+/// it returns, and the caller prints its human lines.
+pub fn refuse_if_json(exit: i32, text: &str, code: Option<&str>) {
+    if json() {
+        log(&format!("goatbuilder: {text}"));
+        run_finish_error(exit, text, code);
+        std::process::exit(exit);
+    }
+}
+
 /// An event as one line: `schema`, `event`, `at`, then the event's own fields.
 pub fn event_line(event: &str, fields: serde_json::Value) -> String {
     let mut m = serde_json::Map::new();
@@ -635,6 +671,18 @@ pub fn catalogued_lines(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--progress json` is read before clap parses the line, in both spellings,
+    /// and not from a value after `--`.
+    #[test]
+    fn preparse_json_reads_both_spellings() {
+        let v = |a: &[&str]| preparse_json(a.iter().map(|s| s.to_string()));
+        assert!(v(&["goatbuilder", "--progress", "json", "standup"]));
+        assert!(v(&["goatbuilder", "standup", "--progress=json"]));
+        assert!(!v(&["goatbuilder", "--progress", "text", "standup"]));
+        assert!(!v(&["goatbuilder", "secrets", "exec", "--", "x", "--progress", "json"]));
+        assert!(!v(&["goatbuilder", "--progress"]));
+    }
 
     #[test]
     fn the_flags_choose_the_level() {

@@ -381,3 +381,63 @@ fn json_on_a_terminal_is_the_document() {
     assert!(v["schema"].as_str().unwrap_or("").contains("release-readiness"), "{}", v["schema"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--progress json` (goatbuilder-output-levels.md, "Progress for a program"):
+/// for every verb in the corpus, every stderr line is one event that parses and
+/// carries the schema; a run-start comes first when there is one, every
+/// step-finish follows its own step-start, and one run-finish comes last; stdout
+/// and the exit are byte for byte (digits aside: a document's own timings) what
+/// the same run prints without the flag, in the table and in `-o json`. Each run starts from fresh fixture copies, since
+/// a mock stand-up moves its fixture on.
+#[test]
+fn progress_json_puts_only_events_on_stderr_and_leaves_stdout_alone() {
+    let held = scratch("goatbuilder-standard-progress-");
+    let dir = held.path().to_path_buf();
+    let fresh = |i: usize| -> Case {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        corpus(&dir).swap_remove(i)
+    };
+    let n = corpus(&dir).len();
+    for i in 0..n {
+        for doc in [false, true] {
+            let c = fresh(i);
+            let plain = run(&c.args, doc, &dir);
+            let c = fresh(i);
+            let mut args: Vec<String> = vec!["--progress".into(), "json".into()];
+            args.extend(c.args.iter().cloned());
+            let o = run(&args, doc, &dir);
+            assert_eq!(o.status.code(), plain.status.code(), "{args:?}: the exit changed");
+            // Byte for byte, but for digits: a document's own timings
+            // (`elapsed_secs`) differ between any two runs.
+            let digits_aside = |o: &Output| stdout(o).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
+            assert_eq!(digits_aside(&o), digits_aside(&plain), "{args:?} (-o json {doc}): stdout changed");
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            let events: Vec<serde_json::Value> = err
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{args:?}: a stderr line is not an event ({e}): {l}\n{err}")))
+                .collect();
+            assert!(events.iter().all(|e| e["schema"] == "goatbuilder.progress/v1" && e["at"].is_string()), "{args:?}: {err}");
+            let names: Vec<&str> = events.iter().map(|e| e["event"].as_str().unwrap_or_default()).collect();
+            assert_eq!(names.last(), Some(&"run-finish"), "{args:?}: {err}");
+            assert_eq!(names.iter().filter(|n| **n == "run-finish").count(), 1, "{args:?}: {err}");
+            assert_eq!(events.last().unwrap()["exit"], o.status.code().unwrap(), "{args:?}: {err}");
+            if let Some(p) = names.iter().position(|n| *n == "run-start") {
+                assert_eq!(p, 0, "{args:?}: {err}");
+            }
+            let mut open: Vec<(String, String)> = Vec::new();
+            for e in &events {
+                let key = (e["step"].to_string(), e["node"].to_string());
+                match e["event"].as_str() {
+                    Some("step-start") => open.push(key),
+                    Some("step-finish") => {
+                        let at = open.iter().position(|k| *k == key).unwrap_or_else(|| panic!("{args:?}: a step-finish with no step-start: {e}\n{err}"));
+                        open.remove(at);
+                    }
+                    _ => {}
+                }
+            }
+            assert!(open.is_empty(), "{args:?}: steps that never finished: {open:?}\n{err}");
+        }
+    }
+}
