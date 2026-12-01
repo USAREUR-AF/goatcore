@@ -1757,13 +1757,14 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 9] = [
+const BUILDERS: [(&str, &[&str]); 10] = [
     ("ory-deploy.yml", &["ory", "kratos-selfservice-ui"]),
     ("signal-federation-transport.yml", &["federation-proxy"]),
     ("traefik-acme.yml", &["traefik"]),
     ("lan-traefik-routes.yml", &["traefik"]),
     ("zenoh-deploy.yml", &["zenoh-router"]),
     ("spire-deploy.yml", &["spire", "spire-agent"]),
+    ("grant-keyd-deploy.yml", &["grant-keyd"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node, run with grafana_enabled=false.
@@ -3232,6 +3233,24 @@ mod tests {
         // Declared for the site's own router: planned.
         std::fs::write(gv.join("zagros_b_hosts/spire.yml"), founders.replace("zagros-zenoh", "zagros-b-zenoh")).unwrap();
         assert!(core().unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+    }
+
+    /// Gate row I3, ADR 1164 (the lead's ruling on the second writer): a
+    /// joining site's core node runs the site's key service in standby, after
+    /// its data router (which admits it) and its own SPIRE server (which issues
+    /// its SVID): grant-keyd-deploy.yml, limited to the node, with
+    /// grant_keyd_standby=true. Other classes run none.
+    #[test]
+    fn a_joiners_core_node_runs_its_key_service_in_standby() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
+        let (spire, router, keyd) = (at("spire-deploy.yml -e target=zagros_b_hosts"), at("zenoh-deploy.yml"), at("grant-keyd-deploy.yml"));
+        assert!(spire < router && router < keyd, "{spire} {router} {keyd}");
+        assert_eq!((ph[keyd].n, ph[keyd].kind), (13, "A"));
+        assert!(ph[keyd].cmd.contains("grant-keyd-deploy.yml -e target=zagros_b_hosts -e grant_keyd_standby=true -l node-x"), "{}", ph[keyd].cmd);
+        assert!(ph[keyd].label.contains("standby"), "{}", ph[keyd].label);
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
     }
 
     /// ADR 1164 D2: a joining site's SPIRE server and its founder's recognise

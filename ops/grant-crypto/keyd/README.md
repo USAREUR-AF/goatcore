@@ -76,7 +76,12 @@ grant-keyd <config.json> [--once]
 Config schema: [`example-config.json`](example-config.json) — `signer_id`, the
 key-service `signing_key_pem` (PKCS#8 P-256), the `cert_dir` of per-member recipient
 PEMs, `release_sets` (the operator-declared audience: release-set → member ids),
-`poll_interval_secs`, and optional `zenoh_connect` endpoints. For a `tls/` router
+`poll_interval_secs`, and optional `zenoh_connect` endpoints. `standby: true` runs the
+daemon (its SVID, its router connection, its health and metrics) and publishes nothing:
+it sweeps, re-signs and adopts nothing, needs no audience source, and logs `STANDBY` at
+start. A joining site's key service runs so while another site's answers for the
+goatnet's release-sets (one writer of `keys/**` at a time); turning it off is how an
+operator has it take over. For a `tls/` router
 that requires mTLS (the ZAGROS case), set `zenoh_tls_root_ca` (the router's CA) +
 `zenoh_tls_cert` + `zenoh_tls_key` (this daemon's SVID cert + key, presented to the
 router — its CN admits it through the router ACL); all three together. Setting `trust_bundle`
