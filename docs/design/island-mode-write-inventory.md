@@ -510,7 +510,7 @@ The **Verdict** column is the verdict the path's class (§1) gives, or its §8 r
 It is designed until the path's scenario passes both across the cut and inside the delay in one
 run of the partition harness job and, for a one-site-only path, its refusal scenario passes; it is
 then measured, with that run named. Every path safe at every site whose scenario is built is
-measured, in partition harness run 46643683985, at 8722066e (its cut step and its delay step).
+measured, in partition harness run 46648688458, at fb8465fb, the head that merged as #1674 (its cut step and its delay step).
 
 The class 5 rule (design §3) is "while cut off, regenerate only by updating existing ids; creates
 and deletes run at the hub after heal". An update of an existing id is therefore safe at every site,
@@ -521,36 +521,36 @@ K15 create or delete, and stay one site only: the hub.
 
 | # | Class | Verdict | Across a cut | Inside the delay | Refused at the second site |
 |---|---|---|---|---|---|
-| N1 | 1 | every site (measured) | `netbird-c1-setup-key-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c1-setup-key-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N1 | 1 | every site (measured) | `netbird-c1-setup-key-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c1-setup-key-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N2 | 1 | every site (designed) | `cross-c3-offboard-at-a-reissue-at-b`: designed (pending) | not measured | n/a |
-| N3 | 3 | every site (measured) | `netbird-c3-key-revoke-at-a-use-at-b`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c3-key-revoke-at-a-use-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
-| N4 | 3 | every site (measured) | `netbird-c3-peer-delete-at-a-connect-at-b`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c3-peer-delete-at-a-connect-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N3 | 3 | every site (measured) | `netbird-c3-key-revoke-at-a-use-at-b`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c3-key-revoke-at-a-use-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N4 | 3 | every site (measured) | `netbird-c3-peer-delete-at-a-connect-at-b`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c3-peer-delete-at-a-connect-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N5 | X5 | every site, by the X5 rule (designed) | `cross-x5-revoke-at-a-mint-at-b`: designed (pending) | not measured | n/a |
 | N6 | X6 | every site, by the X6 rule (designed) | `netbird-x6-role-demote-at-a-login-at-b`: designed (pending) | not measured | n/a |
 | N7 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
-| N8 | 5 | every site (measured) | `netbird-c5-declared-state-hub-only`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
-| N9 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N8 | 5 | every site (measured) | `netbird-c5-declared-state-hub-only`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N9 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N10 | X6 | every site, by the X6 rule (designed) | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
 | N11 | X6 | every site, by the X6 rule (designed) | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
 | N12 | X6 | every site, by the X6 rule (designed) | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
 | N13 | 3 | every site (designed) | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
-| N14 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N14 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N15 | 5 | one site only: the hub (designed) | `netbird-c5-policy-regenerate-no-duplicates`: built | `netbird-c5-policy-regenerate-no-duplicates` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | N16 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | N17 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
-| N18 | 1 | every site (measured) | `netbird-c1-service-user-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c1-service-user-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N18 | 1 | every site (measured) | `netbird-c1-service-user-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `netbird-c1-service-user-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N19 | X15 | every site, by the X15 rule (designed) | `netbird-x15-enrol-both-sides-serial`: designed (pending) | not measured | n/a |
-| K1 | 4 | every site, a collision to the resolution queue (measured) | `kratos-c4-same-email-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| K1 | 4 | every site, a collision to the resolution queue (measured) | `kratos-c4-same-email-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | K2 | 2 | one site only: the record's owner (designed) | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
 | K3 | X13 | one site only: the issuing site (X13) (designed) | `kratos-x13-recovery-link-other-site`: designed (pending) | not measured | not built |
-| K4 | 3 | every site (measured) | `kratos-c3-deactivate-at-a-edit-at-b`: passed (partition harness run 46643683985, at 8722066e) | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
-| K5 | 3 | every site (measured) | `kratos-c3-delete-at-a-edit-at-b`: passed (partition harness run 46643683985, at 8722066e) | `kratos-c3-delete-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| K4 | 3 | every site (measured) | `kratos-c3-deactivate-at-a-edit-at-b`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| K5 | 3 | every site (measured) | `kratos-c3-delete-at-a-edit-at-b`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `kratos-c3-delete-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | K6 | X6 | every site, by the X6 rule (designed) | `kratos-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
 | K7 | 5 | one site only: the hub (designed) | `kratos-c5-bulk-backfill-hub-only`: built | `kratos-c5-bulk-backfill-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | K8 | 5 | one site only: the hub (designed) | `kratos-c5-bulk-backfill-hub-only`: built | `kratos-c5-bulk-backfill-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
-| K9 | 4 | every site, a collision to the resolution queue (measured) | `kratos-c4-same-email-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| K9 | 4 | every site, a collision to the resolution queue (measured) | `kratos-c4-same-email-both-sides`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | K10 | X13 | one site only: the issuing site (X13) (designed) | `kratos-x13-recovery-link-other-site`: designed (pending) | not measured | not built |
-| K11 | 3 | every site (measured) | `kratos-c3-deactivate-at-a-edit-at-b`: passed (partition harness run 46643683985, at 8722066e) | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| K11 | 3 | every site (measured) | `kratos-c3-deactivate-at-a-edit-at-b`: passed (partition harness run 46648688458, at fb8465fb, the head that merged as #1674) | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | K12 | 2 | one site only: the record's owner (designed) | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
 | K13 | 5 | one site only: the hub (designed) | `kratos-c5-bulk-backfill-hub-only`: built | `kratos-c5-bulk-backfill-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | K14 | X11 | every site, by the X11 rule (designed) | `hydra-x11-consent-revoke-reaches-b`: designed (pending) | not measured | n/a |
