@@ -494,7 +494,12 @@ goat_mesh_peer_check() {
     named="$( { grep -rhoiE 'ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]]*' ${files[@]+"${files[@]}"} ${extras[@]+"${extras[@]}"} ${near[@]+"${near[@]}"} /dev/null
                 printf '%s\n' ${inline[@]+"${inline[@]}"} | grep -oiE 'ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]]*'; } 2>/dev/null \
               | sed -E 's/^ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?//I')"
-    for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"} $named; do
+    # One value per line (IFS is a comma here, from the inventory loop above).
+    local seen=() v
+    while IFS= read -r v; do [ -z "$v" ] || seen+=("$v"); done <<EOF_NAMED
+$named
+EOF_NAMED
+    for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"} ${seen[@]+"${seen[@]}"}; do
       # SSM reaches a relay through AWS, not ssh, so no host key is involved.
       case "$a" in ssh|smart|local|ansible.builtin.ssh|ansible.builtin.local|community.aws.aws_ssm|amazon.aws.aws_ssm) ;; *)
         echo "ansible-preflight: REFUSE — the connection $a does not use ansible.cfg's ssh_args, which check every host key against the goatnet's known_hosts. (GB-457)" >&2

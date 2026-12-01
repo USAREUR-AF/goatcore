@@ -217,6 +217,11 @@ client() {
   printf 'ansible_connection: ssh\n' > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
   run g -i inventory/zagros/hosts.ini site.yml
   [ "$status" -eq 0 ]
+  # Several lines that each name ssh (a goatnet's mgmt-hosts.ini does): each judged alone.
+  printf '[g]\nx ansible_host=192.0.2.13 ansible_connection=ssh\n[h]\ny ansible_host=192.0.2.14 ansible_connection=ssh\n' > "$R/ops/ansible/inventory/zagros/hosts.ini"
+  run g -i inventory/zagros/hosts.ini site.yml
+  [ "$status" -eq 0 ]
+  printf '[g]\nx ansible_host=192.0.2.13\n' > "$R/ops/ansible/inventory/zagros/hosts.ini"
   : > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
   # A relay inventory reached over SSM (generate-relays.sh) is not ssh at all.
   run g -i inventory/zagros/hosts.ini -e ansible_connection=community.aws.aws_ssm site.yml
