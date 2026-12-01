@@ -280,9 +280,14 @@ fi
 if [ "$ANSWER11" = 1 ]; then
   step founder-status "goatbuilder -v --offline status --env $NET" || true
   on_laptop "cat ~/.goat/state/standup-$NET-timings.tsv 2>/dev/null" > "$RECORD/timings.tsv" || true
-  if [ -z "$STOPPED" ] && [ "$ASSAY" = 1 ]; then
+  # The operator machine trusts the goatnet's root, as 00-goatlite section 6 has the person
+  # do: the assay reads the site over TLS, and so does phase 15 of a leg that joins the
+  # founder's own site, whose relay row judges the certificate by the system's trust.
+  if [ -z "$STOPPED" ] && { [ "$ASSAY" = 1 ] || [ "$THEN" = breakglass ]; }; then
     step founder-trusts-root "sudo cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/$NET-root.crt && sudo update-ca-certificates" || STOPPED="the laptop trusting the root"
-    [ -n "$STOPPED" ] || step founder-assay-values "python3 ops/validation/generate-values.py $NET && ops/scripts/create-assay-probe-identity.sh $NET" || STOPPED="the assay values and probe identity"
+  fi
+  if [ -z "$STOPPED" ] && [ "$ASSAY" = 1 ]; then
+    step founder-assay-values "python3 ops/validation/generate-values.py $NET && ops/scripts/create-assay-probe-identity.sh $NET" || STOPPED="the assay values and probe identity"
     [ -n "$STOPPED" ] || step founder-assay "goatbuilder -v --offline assay $NET" || STOPPED="goatbuilder assay"
   fi
 fi
@@ -536,7 +541,11 @@ EOF
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
     done
-    [ -n "$STOPPED" ] || step bg-doctor-target "goatbuilder -v --offline doctor --target breakglass --site $NET --node $BG --all" || STOPPED="doctor --target breakglass"
+    # breakglass requires an encrypted root and doctor --target reads the checkout, so on
+    # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh
+    # expects); the step passes when that is the only check it refuses.
+    [ -n "$STOPPED" ] || step bg-doctor-target "goatbuilder -v --offline doctor --target breakglass --site $NET --node $BG --all > /tmp/bg-doctor.txt 2>&1; cat /tmp/bg-doctor.txt; [ \"\$(grep -c ^FAIL /tmp/bg-doctor.txt)\" = 1 ] && grep -q \"^FAIL  *encryption  *UNKNOWN\" /tmp/bg-doctor.txt" || STOPPED="doctor --target breakglass"
+    [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: the lab VM has no encrypted root, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then

@@ -101,6 +101,33 @@ class ThenBreakglass(unittest.TestCase):
         self.assertIn("the breakglass class at $NET in goatbuilder.yaml", body)
         self.assertIn("the break-glass machine's out-of-band bearer", body)
 
+    def test_the_operator_machine_trusts_the_root_before_the_leg_without_assay(self):
+        # Phase 15 of the leg runs the founder's own rows, and the relay row judges the
+        # certificate by the system's trust: without 00-goatlite section 6's step the
+        # row failed "self-signed certificate in certificate chain" (measured).
+        cond = re.search(r'if \[ -z "\$STOPPED" \] && (.*?); then\n\s*step founder-trusts-root', self.src).group(1)
+        for assay, then, want in (("0", "breakglass", 0), ("1", "", 0), ("0", "", 1), ("0", "obs", 1)):
+            p = subprocess.run(["bash", "-c", f"ASSAY={assay}; THEN={then}; {cond}"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, want, (assay, then))
+        self.assertLess(self.src.index("step founder-trusts-root"), self.src.index('step "bg-join-$n"'))
+
+    def test_doctor_target_passes_only_when_the_encryption_unknown_is_its_one_refusal(self):
+        line = next(l for l in self.leg().splitlines() if "step bg-doctor-target" in l)
+        cmd = re.search(r'step bg-doctor-target "(.*)" \|\| STOPPED=', line).group(1)
+        cmd = cmd.replace('\\"', '"').replace("\\$", "$").replace("$NET", "zagros").replace("$BG", "zagros-breakglass-1")
+        enc = "FAIL  encryption                  UNKNOWN \u2014 breakglass requires an encrypted root\n"
+        ok = "ok    target                      breakglass at zagros\n"
+        for out, want in ((ok + enc, 0), (ok + enc + "FAIL  plays                       1 missing\n", 1),
+                          (ok + "FAIL  plays                       1 missing\n", 1), (ok, 1)):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "out").write_text(out)
+                stub = Path(d) / "goatbuilder"
+                stub.write_text(f'#!/usr/bin/env bash\ncat "{d}/out"; exit 1\n')
+                stub.chmod(0o755)
+                script = cmd.replace("/tmp/bg-doctor.txt", f"{d}/doctor.txt")
+                p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                                   env={"PATH": f"{d}:/usr/bin:/bin"})
+                self.assertEqual(p.returncode, want, out)
 
 if __name__ == "__main__":
     unittest.main()
