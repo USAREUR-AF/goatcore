@@ -76,6 +76,7 @@ class ThenNetworkJump(unittest.TestCase):
         body = self.leg()
         self.assertLess(body.index("network-jump: {}}}"), body.index('step "nj-join-$n"'))
         self.assertIn("--class network-jump --address $NJ_ADDR --from $n --to $n", body)
+        self.assertIn("join-node $NET$MODEARG --site $NET --node $NJ --class network-jump", body, "--mode reaches this leg too")
         self.assertLess(body.index('if [ "$n" = 13 ]; then'), body.index('step "nj-join-$n"'))
         self.assertIn("for n in $(seq 1 15)", body, "through phase 15's rows, the mesh row among them")
         self.assertIn("the pause image", body)
