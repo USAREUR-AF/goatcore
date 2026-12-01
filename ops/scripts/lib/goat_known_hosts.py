@@ -72,7 +72,8 @@ def path(goatnet=None):
 
 
 def ssh_opts(goatnet=None):
-    return ["-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={path(goatnet)}", "-o", "GlobalKnownHostsFile=/dev/null"]
+    return ["-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={path(goatnet)}", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "KnownHostsCommand=none"]
 
 
 def ssh_opts_str(goatnet=None):

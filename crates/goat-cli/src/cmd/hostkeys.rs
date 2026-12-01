@@ -83,6 +83,10 @@ fn opts_for(
             format!("UserKnownHostsFile={f}"),
             "-o".into(),
             "GlobalKnownHostsFile=/dev/null".into(),
+            // Overrides a KnownHostsCommand in the operator's ssh config, which
+            // would vouch for keys beside the file (OpenSSH 8.5 or later).
+            "-o".into(),
+            "KnownHostsCommand=none".into(),
         ]),
     }
 }
@@ -139,7 +143,10 @@ mod tests {
             o.contains("UserKnownHostsFile=/o/inventory/zagros/known_hosts"),
             "{o}"
         );
-        assert!(!o.contains("accept-new"), "{o}");
+        assert!(
+            o.contains("KnownHostsCommand=none") && !o.contains("accept-new"),
+            "{o}"
+        );
         for (file, real, goatnet, says) in [
             (None, None, Some("zagros"), "is not set"),
             (Some(""), None, Some("zagros"), "is not set"),

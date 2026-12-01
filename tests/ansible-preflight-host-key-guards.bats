@@ -27,12 +27,14 @@ ssh_args() {
 
 @test "an ANSIBLE_SSH_ARGS that keeps the pin passes" {
   ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
-  [ "$status" -eq 0 ] && [[ "$output" == *passed* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *passed* ]]
 }
 
 @test "the first value of an option is what ssh uses, and a later yes does not save a no" {
   ssh_args "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
-  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *GB-457* ]]
 }
 
 @test "the global known_hosts, a KnownHostsCommand or a HostKeyAlias is refused" {
@@ -56,13 +58,16 @@ inventory() {
 
 @test "an inventory with no ssh override passes" {
   inventory
-  [ "$status" -eq 0 ] && [[ "$output" == *passed* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *passed* ]]
 }
 
 @test "ansible_ssh_args or KnownHostsCommand in an inventory, its vars or the environment is refused" {
   printf 'mgmt-b ansible_host=192.0.2.11 ansible_ssh_args="-o StrictHostKeyChecking=no"\n' >> "$R/ops/ansible/inventory/hosts.ini"
   inventory
-  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]] && [[ "$output" == *hosts.ini* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *GB-457* ]]
+  [[ "$output" == *hosts.ini* ]]
   inventory 1
   [ "$status" -eq 0 ]
   sed -i '$d' "$R/ops/ansible/inventory/hosts.ini"
@@ -71,31 +76,51 @@ inventory() {
   [ "$status" -ne 0 ]
   rm "$R/ops/ansible/group_vars/zagros_hosts/ssh.yaml"
   inventory 0 "-o HostKeyAlias=other"
-  [ "$status" -ne 0 ] && [[ "$output" == *ANSIBLE_SSH_COMMON_ARGS* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *ANSIBLE_SSH_COMMON_ARGS* ]]
 }
 
 @test "an -e @file of vars that sets ansible_ssh_args is refused" {
   printf 'ansible_ssh_args: "-o StrictHostKeyChecking=no"\n' > "$BATS_TEST_TMPDIR/extra.yml"
   run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" \
     bash -c 'cd "$2/ops/ansible"; . "$1"; goat_mesh_peer_check -i inventory/hosts.ini -e "@$3" site.yml && echo passed' _ "$GUARDS" "$R" "$BATS_TEST_TMPDIR/extra.yml"
-  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]] && [[ "$output" == *extra.yml* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *GB-457* ]]
+  [[ "$output" == *extra.yml* ]]
 }
 
 @test "with no -i, the inventory ansible.cfg names is the one scanned" {
   printf '[defaults]\ninventory = inventory/cfg.ini\n' > "$R/ops/ansible/ansible.cfg"
   printf '[g]\nx ansible_host=192.0.2.12 ansible_ssh_args="-o StrictHostKeyChecking=no"\n' > "$R/ops/ansible/inventory/cfg.ini"
   run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" bash -c 'cd "$2/ops/ansible"; . "$1"; goat_mesh_peer_check site.yml && echo passed' _ "$GUARDS" "$R"
-  [ "$status" -ne 0 ] && [[ "$output" == *cfg.ini* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *cfg.ini* ]]
 }
 
 @test "a lab's run on an inventory that records NetBird peers is refused" {
   printf 'mgmt-b ansible_host=100.127.0.11 netbird_peer_id=pb\n' >> "$R/ops/ansible/inventory/hosts.ini"
   inventory 1
-  [ "$status" -ne 0 ] && [[ "$output" == *"records NetBird peers"* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"records NetBird peers"* ]]
+}
+
+# A stand-in ssh: its version from SSH_STUB_V, and for -G the lines in SSH_STUB_G.
+stub_ssh() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat > "$BATS_TEST_TMPDIR/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  -V) echo "${SSH_STUB_V:-OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13 30 Jan 2024}" >&2 ;;
+  -G) printf 'hostname x\n%b' "${SSH_STUB_G:-}" ;;
+esac
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/ssh"
 }
 
 client() {
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR/home" REPO_ROOT="$R" GOAT_LAB_RUN="${2:-0}" ${1:+ANSIBLE_CONFIG="$1"} \
+  stub_ssh
+  run env -i PATH="$BATS_TEST_TMPDIR/bin:$PATH" HOME="$BATS_TEST_TMPDIR/home" REPO_ROOT="$R" GOAT_LAB_RUN="${2:-0}" \
+    SSH_STUB_V="${SSH_STUB_V:-}" SSH_STUB_G="${SSH_STUB_G:-}" ${1:+ANSIBLE_CONFIG="$1"} \
     bash -c '. "$1"; goat_ssh_client_guard && echo "passed $ANSIBLE_CONFIG"' _ "$GUARDS"
 }
 
@@ -103,17 +128,27 @@ client() {
   printf '[defaults]\n' > "$R/ops/ansible/ansible.cfg"
   mkdir -p "$BATS_TEST_TMPDIR/home/.ssh"
   client
-  [ "$status" -eq 0 ] && [[ "$output" == *"passed $R/ops/ansible/ansible.cfg"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"passed $R/ops/ansible/ansible.cfg"* ]]
   client "$BATS_TEST_TMPDIR/other.cfg"
-  [ "$status" -ne 0 ] && [[ "$output" == *"ANSIBLE_CONFIG names"* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ANSIBLE_CONFIG names"* ]]
 }
 
-@test "an operator ssh config that answers for every host's keys is refused" {
+@test "an ssh older than OpenSSH 8.5 is refused" {
   printf '[defaults]\n' > "$R/ops/ansible/ansible.cfg"
-  mkdir -p "$BATS_TEST_TMPDIR/home/.ssh"
-  printf 'Host *\n  HostKeyAlias anything\n' > "$BATS_TEST_TMPDIR/home/.ssh/config"
-  client
-  [ "$status" -ne 0 ] && [[ "$output" == *"HostKeyAlias"* ]]
+  SSH_STUB_V="OpenSSH_8.4p1 Debian-5, OpenSSL 1.1.1" client
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"OpenSSH 8.5"* ]]
+  SSH_STUB_V="OpenSSH_8.5p1, OpenSSL 1.1.1" client
+  [ "$status" -eq 0 ]
+}
+
+@test "an operator ssh config that checks every host's key under another name is refused" {
+  printf '[defaults]\n' > "$R/ops/ansible/ansible.cfg"
+  SSH_STUB_G='hostkeyalias anything\n' client
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"HostKeyAlias"* ]]
   client "" 1
   [ "$status" -eq 0 ]
 }
@@ -126,12 +161,23 @@ client() {
   [ "$status" -eq 0 ]
   printf '"ansible_ssh_args": "-o StrictHostKeyChecking=no"\n' > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
   run g -i inventory/zagros/hosts.ini site.yml
-  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *GB-457* ]]
   : > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
   run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_args=-oStrictHostKeyChecking=no' site.yml
-  [ "$status" -ne 0 ] && [[ "$output" == *"-e: "* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"-e: "* ]]
   run g -i inventory/zagros/hosts.ini -c paramiko site.yml
-  [ "$status" -ne 0 ] && [[ "$output" == *paramiko* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *paramiko* ]]
+  run g -i inventory/zagros/hosts.ini -c ansible.netcommon.libssh site.yml
+  [ "$status" -ne 0 ]
+  run g -i inventory/zagros/hosts.ini -e ansible_connection=ansible.builtin.paramiko_ssh site.yml
+  [ "$status" -ne 0 ]
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-F /tmp/other.conf' site.yml
+  [ "$status" -ne 0 ]
   run g -i inventory/zagros/hosts.ini -c local -e ansible_connection=local site.yml
+  [ "$status" -eq 0 ]
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o ProxyJump=192.0.2.1' site.yml
   [ "$status" -eq 0 ]
 }

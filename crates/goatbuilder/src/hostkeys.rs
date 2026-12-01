@@ -77,13 +77,13 @@ pub(crate) fn run_env(repo: &Path, goatnet: &str) -> anyhow::Result<Vec<(String,
 
 /// ssh's words, one per element, checking against `file`.
 pub(crate) fn opts(file: &str) -> Vec<String> {
-    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into()]
+    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into(), "-o".into(), "KnownHostsCommand=none".into()]
 }
 
 /// The same, as words for a plan line: the file is the run's GOAT_KNOWN_HOSTS
 /// ([`run_env`]), read when the line runs, and ssh refuses when it is unset.
 pub(crate) fn shell() -> &'static str {
-    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null"
+    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none"
 }
 
 #[cfg(test)]

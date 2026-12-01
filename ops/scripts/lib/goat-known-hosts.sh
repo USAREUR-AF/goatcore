@@ -61,7 +61,7 @@ goat_known_hosts_check() {
 }
 goat_known_hosts_check || exit 1
 # shellcheck disable=SC2034  # read by the scripts that source this file
-GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null)
+GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none)
 # The same options as one shell-quoted string, for a script that builds its ssh
 # command as a string and runs it through eval.
 # shellcheck disable=SC2034
