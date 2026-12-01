@@ -1710,6 +1710,11 @@ phases:
     the image substrate client (oci-substrate-deploy.yml) and the host network health publisher
     (host-net-publish-deploy.yml);
     each says in one line that its switch is off and ends where it is.
+    Then,
+    on a joiner's core node,
+    the site's key service in standby (grant-keyd-deploy.yml with grant_keyd_standby=true,
+    limited to the node),
+    running and admitted by the site's router and publishing nothing while the founder's answers (ADR 1164).
     Then the node's own node_exporter (node-exporter-deploy.yml),
     bound to its mesh address only,
     which an observability machine of the site scrapes.
@@ -1794,6 +1799,7 @@ phases:
     ops/ansible/names-collector-deploy.yml,
     ops/ansible/oci-substrate-deploy.yml,
     ops/ansible/host-net-publish-deploy.yml,
+    ops/ansible/grant-keyd-deploy.yml,
     ops/ansible/node-exporter-deploy.yml,
     ops/scripts/with-secrets,
     ops/scripts/require-secret.sh,

@@ -65,13 +65,13 @@
   changed_when: false
   no_log: true
   become: true
-  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0
+  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0 and not (grant_keyd_standby | default(false) | bool)
 
 - name: grant-keyd | use the host-resolved portal token
   ansible.builtin.set_fact:
     grant_keyd_portal_token: "{{ grant_keyd_token_resolved.stdout | trim }}"
   no_log: true
-  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0
+  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0 and not (grant_keyd_standby | default(false) | bool)
 
 - name: grant-keyd | refuse an empty portal token
   ansible.builtin.assert:
@@ -80,7 +80,7 @@
       grant-keyd: could not resolve a portal token on the host. Refusing rather
       than rendering a config the daemon rejects.
     quiet: true
-  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0
+  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0 and not (grant_keyd_standby | default(false) | bool)
 
 - name: grant-keyd | register the token in the portal's service-key directory
   diff: false
@@ -95,7 +95,7 @@
     mode: "0640"
   no_log: true
   become: true
-  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0
+  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0 and not (grant_keyd_standby | default(false) | bool)
 
 - name: grant-keyd | ensure compose + members dirs
   ansible.builtin.file:
@@ -230,7 +230,7 @@
   changed_when: false
   failed_when: false
   no_log: true
-  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0
+  when: (grant_keyd_portal_url | default('', true) | trim) | length > 0 and not (grant_keyd_standby | default(false) | bool)
 
 - name: grant-keyd | fail the deploy if the portal refuses the token
   ansible.builtin.fail:
