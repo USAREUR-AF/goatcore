@@ -24,6 +24,7 @@ import (
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/hydra"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/opkeys"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/orgstore"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/permissions"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/spiffemtls"
@@ -285,6 +286,61 @@ func run() error {
 		}()
 	} else {
 		slog.Info("stale-claim requeue sweep disabled (ONBOARD_CLAIM_REQUEUE_AFTER=off); a claim a runner never reports back on stays stuck")
+	}
+
+	// Operator-key reconciler (opkeys.Tick): at every site, writes each
+	// active key's verifier from the replicated record and removes the files
+	// of rejected and revoked keys; at schema version 4 it also writes again
+	// each key whose replicated change was refused at apply, and deletes the
+	// site-local secrets of terminal keys. Off when no key directory is set.
+	if cfg.OperatorKeyDir != "" && cfg.OperatorKeyReconcileInterval > 0 {
+		slog.Info("operator-key reconciler armed",
+			slog.String("dir", cfg.OperatorKeyDir),
+			slog.Duration("interval", cfg.OperatorKeyReconcileInterval),
+			slog.Bool("site_local_secrets", onboard.LocalOperatorKeySecrets()))
+		go func() {
+			dir := opkeys.Dir{Path: cfg.OperatorKeyDir}
+			pass := func() {
+				out, err := opkeys.Tick(ctx, dir, onboard, "")
+				if err != nil {
+					slog.Warn("operator-key reconcile pass failed", slog.Any("error", err))
+				}
+				if !out.Ran {
+					return
+				}
+				r := out.Result
+				if out.Reasserted+out.Purged+len(r.Written)+len(r.Stale)+len(r.Untombstoned) == 0 {
+					return
+				}
+				slog.Info("operator-key reconcile pass",
+					slog.Int("written_again_after_refusal", out.Reasserted),
+					slog.Int("secrets_deleted", out.Purged),
+					slog.Any("files_written", r.Written),
+					slog.Any("files_removed", r.Stale),
+					slog.Any("tombstones_written", r.Untombstoned),
+					slog.Any("recorded_but_not_granted", r.Missing))
+				auditEmitter.Emit(ctx, audit.Event{
+					Actor:  audit.Actor{Email: "operator-key-reconciler"},
+					Action: "operator_key_reconcile",
+					After: map[string]interface{}{"written": r.Written, "removed": r.Stale,
+						"tombstoned": r.Untombstoned, "reasserted": out.Reasserted, "secrets_deleted": out.Purged},
+					Result: "ok",
+				})
+			}
+			pass()
+			t := time.NewTicker(cfg.OperatorKeyReconcileInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					pass()
+				}
+			}
+		}()
+	} else if cfg.OperatorKeyDir != "" {
+		slog.Info("operator-key reconciler disabled (OPERATOR_KEY_RECONCILE_INTERVAL=off): key files change only where a key is approved or revoked")
 	}
 
 	errCh := make(chan error, 1)

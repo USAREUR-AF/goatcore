@@ -21,7 +21,8 @@ func (f fakeActive) KnownHandles(context.Context, string) ([]string, error) {
 // The file IS the grant. Its contents must be exactly what the portal parses,
 // because a file the portal cannot read is a key that silently does not work —
 // which presents to the person as "it was approved and the Portal still refuses
-// me", the least debuggable failure in the whole flow.
+// me", the least debuggable failure in the whole flow. The line holds the key's
+// verifier, never the key.
 func TestWrite_producesALineThePortalParses(t *testing.T) {
 	d := Dir{Path: t.TempDir()}
 	if err := d.Write("ada", "op_deadbeef"); err != nil {
@@ -37,8 +38,9 @@ func TestWrite_producesALineThePortalParses(t *testing.T) {
 			pair = line
 		}
 	}
-	if pair != "ada:op_deadbeef" {
-		t.Errorf("payload line = %q, want %q", pair, "ada:op_deadbeef")
+	want := "ada:sha256=" + Verifier("op_deadbeef")
+	if pair != want || strings.Contains(string(body), "op_deadbeef") {
+		t.Errorf("payload line = %q, want %q and no key in the file", pair, want)
 	}
 	if !strings.Contains(string(body), "managed by goat-id-console") {
 		t.Error("the file must say what manages it, or somebody will hand-edit it")

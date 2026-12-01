@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/opkeys"
 )
 
 // siteRunnerHandle is a per-site runner key, a service key under
@@ -240,5 +241,6 @@ func secretOnDisk(t *testing.T, dir, handle, secret string) bool {
 	if err != nil {
 		t.Fatalf("read key file for %s: %v", handle, err)
 	}
-	return strings.Contains(string(b), secret)
+	// The file holds the key's verifier, never the key (opkeys.Verifier).
+	return strings.Contains(string(b), handle+":sha256="+opkeys.Verifier(secret))
 }

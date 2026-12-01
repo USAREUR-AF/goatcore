@@ -108,7 +108,13 @@ type OperatorKey struct {
 	Status      string `db:"status"       json:"status"`
 	Fingerprint string `db:"fingerprint"  json:"fingerprint,omitempty"`
 	// Secret is the `op_…` value. Present only between approval and delivery.
-	Secret      string `db:"secret"       json:"-"`
+	// At schema version 4 it is read from the site-local operator_key_secrets
+	// table, and only the approving site has it (operatorkeys_sitelocal.go).
+	Secret string `db:"secret"       json:"-"`
+	// Verifier is the sha256 of the key in hex, written at approval from
+	// schema version 4 on; the key directory at every site holds it. Empty on
+	// a row approved before version 4 and collected.
+	Verifier    string `db:"verifier"     json:"-"`
 	DecidedBy   string `db:"decided_by"   json:"decided_by,omitempty"`
 	DecidedAt   int64  `db:"decided_at"   json:"decided_at,omitempty"`
 	DeliveredAt int64  `db:"delivered_at" json:"delivered_at,omitempty"`
@@ -431,6 +437,9 @@ func (s *Store) ApproveOperatorKey(ctx context.Context, id, decidedBy string, de
 		return nil, err
 	}
 	now := time.Now().Unix()
+	if s.keysLocal {
+		return s.approveOperatorKeyLocal(ctx, id, decidedBy, secret, now)
+	}
 	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyActive, secret, OperatorKeyFingerprint(secret), decidedBy, now, id})
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE operator_keys
@@ -500,6 +509,9 @@ func (s *Store) RevokeOperatorKey(ctx context.Context, id, revokedBy, note strin
 	if row.Status == OperatorKeyRevoked {
 		return row, nil // idempotent: revoking twice is not an error worth raising
 	}
+	if s.keysLocal {
+		return s.revokeOperatorKeyLocal(ctx, id, revokedBy, note)
+	}
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE operator_keys
 		   SET status = $1, secret = '', revoked_by = $2, revoked_at = $3, note = $4
@@ -559,8 +571,9 @@ func (s *Store) ActiveOperatorKeys(ctx context.Context, env string) ([]*Operator
 
 func (s *Store) queryOperatorKeys(ctx context.Context, where string, args ...any) ([]*OperatorKey, error) {
 	q := `SELECT id, created_at, handle, email, env, reason, status, fingerprint,
-	             secret, decided_by, decided_at, delivered_at, revoked_by, revoked_at, note,
-	             COALESCE((SELECT r.requested_by FROM operator_key_requesters r WHERE r.id = operator_keys.id), '')
+	             ` + s.operatorKeySecretExpr() + `, decided_by, decided_at, delivered_at, revoked_by, revoked_at, note,
+	             COALESCE((SELECT r.requested_by FROM operator_key_requesters r WHERE r.id = operator_keys.id), ''),
+	             ` + s.operatorKeyVerifierExpr() + `
 	        FROM operator_keys ` + where
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -572,7 +585,7 @@ func (s *Store) queryOperatorKeys(ctx context.Context, where string, args ...any
 		k := &OperatorKey{}
 		if err := rows.Scan(&k.ID, &k.CreatedAt, &k.Handle, &k.Email, &k.Env, &k.Reason,
 			&k.Status, &k.Fingerprint, &k.Secret, &k.DecidedBy, &k.DecidedAt,
-			&k.DeliveredAt, &k.RevokedBy, &k.RevokedAt, &k.Note, &k.RequestedBy); err != nil {
+			&k.DeliveredAt, &k.RevokedBy, &k.RevokedAt, &k.Note, &k.RequestedBy, &k.Verifier); err != nil {
 			return nil, fmt.Errorf("scan operator key: %w", err)
 		}
 		out = append(out, k)
@@ -632,11 +645,13 @@ func (s *Store) RevokedHandles(ctx context.Context, env string) ([]string, error
 // ignore the minutes between an approval and the person collecting.
 func (s *Store) UncollectedOperatorKeys(ctx context.Context, olderThan int64) ([]*OperatorKey, error) {
 	var out []*OperatorKey
+	secret := s.operatorKeySecretExpr()
 	err := s.db.SelectContext(ctx, &out,
 		`SELECT id, created_at, handle, email, env, reason, status, fingerprint,
-		        secret, decided_by, decided_at, delivered_at, revoked_by, revoked_at, note
+		        `+secret+` AS secret, decided_by, decided_at, delivered_at, revoked_by, revoked_at, note,
+		        `+s.operatorKeyVerifierExpr()+` AS verifier
 		   FROM operator_keys
-		   WHERE status = $1 AND delivered_at = 0 AND secret <> '' AND decided_at < $2
+		   WHERE status = $1 AND delivered_at = 0 AND `+secret+` <> '' AND decided_at < $2
 		   ORDER BY decided_at ASC`,
 		OperatorKeyActive, olderThan)
 	if err != nil {

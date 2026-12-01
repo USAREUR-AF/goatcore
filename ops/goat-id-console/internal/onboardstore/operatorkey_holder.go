@@ -136,7 +136,13 @@ func (s *Store) CollectOperatorKeyAs(ctx context.Context, id, handle, holderIden
 		DeliveredAt int64  `db:"delivered_at"`
 		Holder      string `db:"holder_identity_id"`
 	}
-	err = tx.GetContext(ctx, &row, `SELECT handle, status, secret, delivered_at, holder_identity_id
+	// At schema version 4 the secret is not on the row; it is read below
+	// from the site-local table.
+	secretCol := "secret"
+	if s.keysLocal {
+		secretCol = "'' AS secret"
+	}
+	err = tx.GetContext(ctx, &row, `SELECT handle, status, `+secretCol+`, delivered_at, holder_identity_id
 	        FROM operator_keys WHERE id = $1 FOR UPDATE`, id)
 	if errors.Is(err, sqlErrNoRows()) {
 		return "", ErrNotFound
@@ -164,6 +170,12 @@ func (s *Store) CollectOperatorKeyAs(ctx context.Context, id, handle, holderIden
 	if row.Status != OperatorKeyActive {
 		return "", fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
 	}
+	if s.keysLocal {
+		err := tx.GetContext(ctx, &row.Secret, `SELECT secret FROM operator_key_secrets WHERE id = $1 FOR UPDATE`, id)
+		if err != nil && !errors.Is(err, sqlErrNoRows()) {
+			return "", fmt.Errorf("collect operator key: read the key held at this site: %w", err)
+		}
+	}
 	if row.Secret == "" || row.DeliveredAt != 0 {
 		return "", ErrOperatorKeyAlreadyDelivered
 	}
@@ -178,6 +190,11 @@ func (s *Store) CollectOperatorKeyAs(ctx context.Context, id, handle, holderIden
 		UPDATE operator_keys SET secret = '', delivered_at = $1, holder_identity_id = $2 WHERE id = $3`,
 		time.Now().Unix(), bound, id); err != nil {
 		return "", fmt.Errorf("mark operator key delivered: %w", err)
+	}
+	if s.keysLocal {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM operator_key_secrets WHERE id = $1`, id); err != nil {
+			return "", fmt.Errorf("delete the delivered key held at this site: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return "", fmt.Errorf("mark operator key delivered: commit: %w", err)

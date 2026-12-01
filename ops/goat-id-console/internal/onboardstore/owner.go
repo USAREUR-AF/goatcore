@@ -82,22 +82,20 @@ ALTER TABLE operator_keys                   ADD COLUMN IF NOT EXISTS owner_site 
 ALTER TABLE probation_reactivation_requests ADD COLUMN IF NOT EXISTS owner_site TEXT COLLATE "C" NOT NULL DEFAULT '';
 `
 
-// logOwnerSiteMigration states, once per Open, what happened to the owner_site
-// schema versions (2 and 3): before is the database's version before this
-// Open ran its migrations.
+// logOwnerSiteMigration states, once per Open, what happened to the schema
+// versions a site brings (2 and 3, owner_site; 4, operator keys held at their
+// site): before is the database's version before this Open ran its
+// migrations.
 func logOwnerSiteMigration(before int, site siteid.Identity) {
-	const last = 3
+	const last = 4
 	switch {
 	case site.SingleSite() && before < 2:
-		slog.Info("onboarding store: schema versions 2 and 3 (owner_site) not applied: no site is set (GOAT_SITE), so the store stays at version 1, the version store-migrate export copies back to SQLite")
+		slog.Info("onboarding store: schema versions 2 to 4 (owner_site, operator keys held at their site) not applied: no site is set (GOAT_SITE), so the store stays at version 1, the version store-migrate export copies back to SQLite")
 	case site.SingleSite():
 		slog.Info(fmt.Sprintf("onboarding store: the schema is at version %d (owner_site) and no site is set (GOAT_SITE): the owner_site columns stay in place and are not read", before))
 	case before < last:
-		applied := "versions 2 and 3"
-		if before == 2 {
-			applied = "version 3"
-		}
-		slog.Info("onboarding store: applied schema "+applied+" (owner_site): this console has a site, so rows carry the site that owns them",
+		applied := map[int]string{0: "versions 2 to 4", 1: "versions 2 to 4", 2: "versions 3 and 4", 3: "version 4"}[before]
+		slog.Info("onboarding store: applied schema "+applied+" (owner_site, operator keys held at their site): this console has a site, so rows carry the site that owns them and an operator key's secret stays at the site that approved it",
 			slog.String("site", site.Site), slog.String("hub", site.Hub))
 	}
 }

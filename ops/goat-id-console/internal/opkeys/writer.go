@@ -13,6 +13,7 @@ package opkeys
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -55,23 +56,43 @@ func safeHandle(h string) string {
 	return h
 }
 
-// Write places a key. It writes a temp file and renames, so a portal reload
-// that lands mid-write sees either the old file or the new one, never half of
-// one — the portal skips `.tmp` names for the same reason.
+// Verifier is the form of a key the directory holds: the sha256 of the key in
+// hex. The portal accepts a presented key whose sha256 it is (a line
+// "handle:sha256=<verifier>"), so the directory, and every site it is written
+// at, never holds the key itself.
+func Verifier(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// managedHeader opens every file this console writes; Reconcile acts only on
+// files that carry it.
+const managedHeader = "# managed by goat-id-console"
+
+// Write places a key's verifier (Verifier(secret)), never the key.
 func (d Dir) Write(handle, secret string) error {
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("operator key file needs both a handle and a key")
+	}
+	return d.WriteVerifier(handle, Verifier(secret))
+}
+
+// WriteVerifier places a key's verifier. It writes a temp file and renames, so
+// a portal reload that lands mid-write sees either the old file or the new
+// one, never half of one — the portal skips `.tmp` names for the same reason.
+func (d Dir) WriteVerifier(handle, verifier string) error {
 	if !d.Managed() {
 		return nil
 	}
-	if strings.TrimSpace(handle) == "" || strings.TrimSpace(secret) == "" {
-		return fmt.Errorf("operator key file needs both a handle and a key")
+	if strings.TrimSpace(handle) == "" || !isVerifier(verifier) {
+		return fmt.Errorf("operator key file needs a handle and a verifier of 64 lowercase hex characters")
 	}
 	if err := os.MkdirAll(d.Path, 0o750); err != nil {
 		return fmt.Errorf("create operator-key dir: %w", err)
 	}
 	final := d.fileFor(handle)
 	tmp := final + ".tmp"
-	body := fmt.Sprintf("# managed by goat-id-console — edit through the console, not here\n%s:%s\n",
-		safeHandle(handle), secret)
+	body := verifierFileBody(handle, verifier)
 	if err := os.WriteFile(tmp, []byte(body), 0o640); err != nil {
 		return fmt.Errorf("write operator-key temp file: %w", err)
 	}
@@ -85,6 +106,37 @@ func (d Dir) Write(handle, secret string) error {
 		return fmt.Errorf("place operator-key file: %w", err)
 	}
 	return nil
+}
+
+// verifierFileBody is the whole content of a key file for a verifier.
+func verifierFileBody(handle, verifier string) string {
+	return fmt.Sprintf("%s — edit through the console, not here\n%s:sha256=%s\n", managedHeader, safeHandle(handle), verifier)
+}
+
+// isVerifier reports whether v is 64 lowercase hex characters, the only
+// verifier shape the portal accepts.
+func isVerifier(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// readKeyFile returns a handle's key file content, or "" when there is none.
+func (d Dir) readKeyFile(handle string) (string, error) {
+	body, err := os.ReadFile(d.fileFor(handle))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read operator-key file: %w", err)
+	}
+	return string(body), nil
 }
 
 // Remove revokes by deletion. A missing file is success: the desired end state
@@ -290,6 +342,23 @@ type RevokedLister interface {
 	RevokedHandles(ctx context.Context, env string) ([]string, error)
 }
 
+// VerifierLister is optional. A lister that reports each active key's
+// verifier (schema version 4) lets Reconcile write the key file at a site that
+// did not approve the key: the record replicates, the key does not.
+type VerifierLister interface {
+	ActiveVerifiers(ctx context.Context, env string) (map[string]string, error)
+}
+
+// TerminalLister is optional. It reports every handle with a rejected or
+// revoked row. Reconcile removes a managed file for such a handle when the
+// handle has no active row, even where this site's row does not say the key
+// was issued: an approval at this site can lose, across a cut, to a reject
+// or revoke made at another site, which leaves this site's row without the
+// approval (operator_keys.status is an absorbing rank).
+type TerminalLister interface {
+	TerminalHandles(ctx context.Context, env string) ([]string, error)
+}
+
 // Result is what a reconcile found, split three ways because the three cases
 // call for different actions and lumping them together produced a live footgun.
 type Result struct {
@@ -301,10 +370,16 @@ type Result struct {
 	// service keys written by their own ansible role, or keys that predate the
 	// registry. Reported so nobody is surprised by them, never touched.
 	Unmanaged []string
-	// Missing: an active row with no file. That person holds a key the portal
-	// refuses. Not repairable here: the secret is deliberately not retained,
-	// and inventing one would hand somebody a credential nobody approved.
+	// Missing: an active row with no file that cannot be written from the
+	// record: the row carries no verifier (approved before verifiers existed).
+	// That person holds a key the portal refuses. Not repairable here: the
+	// secret is deliberately not retained, and inventing one would hand
+	// somebody a credential nobody approved.
 	Missing []string
+	// Written: an active row with a verifier whose file was absent, or a
+	// managed file that held something else for it. --apply writes the
+	// verifier.
+	Written []string
 	// Untombstoned: a handle this console revoked with no revocation
 	// tombstone on disk, so an env-pinned key for it would still be accepted
 	// by the portal. --apply writes the tombstone (GHSA-2w7v).
@@ -356,6 +431,28 @@ func (d Dir) Reconcile(ctx context.Context, s ActiveLister, env string, apply bo
 	for _, h := range revoked {
 		wasIssued[safeHandle(h)] = true
 	}
+	verifiers := map[string]string{}
+	if vl, ok := s.(VerifierLister); ok {
+		vs, verr := vl.ActiveVerifiers(ctx, env)
+		if verr != nil {
+			return res, verr
+		}
+		for h, v := range vs {
+			if isActive[safeHandle(h)] && isVerifier(v) {
+				verifiers[safeHandle(h)] = v
+			}
+		}
+	}
+	isTerminal := map[string]bool{}
+	if tl, ok := s.(TerminalLister); ok {
+		ts, terr := tl.TerminalHandles(ctx, env)
+		if terr != nil {
+			return res, terr
+		}
+		for _, h := range ts {
+			isTerminal[safeHandle(h)] = true
+		}
+	}
 	have, err := d.Handles()
 	if err != nil {
 		return res, err
@@ -365,15 +462,38 @@ func (d Dir) Reconcile(ctx context.Context, s ActiveLister, env string, apply bo
 		hasFile[h] = true
 		switch {
 		case isActive[h]:
-			// agrees
+			if v, ok := verifiers[h]; ok {
+				body, rerr := d.readKeyFile(h)
+				if rerr != nil {
+					return res, rerr
+				}
+				if body != verifierFileBody(h, v) && strings.HasPrefix(body, managedHeader) {
+					res.Written = append(res.Written, h)
+				}
+			}
 		case isKnown[h] && wasIssued[h]:
 			res.Stale = append(res.Stale, h)
+		case isTerminal[h]:
+			body, rerr := d.readKeyFile(h)
+			if rerr != nil {
+				return res, rerr
+			}
+			if strings.HasPrefix(body, managedHeader) {
+				res.Stale = append(res.Stale, h)
+			} else {
+				res.Unmanaged = append(res.Unmanaged, h)
+			}
 		default:
 			res.Unmanaged = append(res.Unmanaged, h)
 		}
 	}
 	for h := range isActive {
-		if !hasFile[h] {
+		if hasFile[h] {
+			continue
+		}
+		if _, ok := verifiers[h]; ok {
+			res.Written = append(res.Written, h)
+		} else {
 			res.Missing = append(res.Missing, h)
 		}
 	}
@@ -397,9 +517,24 @@ func (d Dir) Reconcile(ctx context.Context, s ActiveLister, env string, apply bo
 	sort.Strings(res.Unmanaged)
 	sort.Strings(res.Missing)
 	sort.Strings(res.Untombstoned)
+	sort.Strings(res.Written)
 	if apply {
+		for _, h := range res.Written {
+			if werr := d.WriteVerifier(h, verifiers[h]); werr != nil {
+				return res, werr
+			}
+		}
 		for _, h := range res.Stale {
-			if rerr := d.Remove(h); rerr != nil {
+			if wasIssued[h] {
+				if rerr := d.Remove(h); rerr != nil {
+					return res, rerr
+				}
+				continue
+			}
+			// Not issued in this site's row: the key file goes, and no
+			// tombstone is written (GHSA-2w7v: a tombstone also refuses the
+			// handle's env-tier key).
+			if rerr := d.removeKeyFile(h); rerr != nil {
 				return res, rerr
 			}
 		}

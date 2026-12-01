@@ -85,7 +85,7 @@ file:line, is [`island-mode-write-inventory.md`](island-mode-write-inventory.md)
 |---|---|---|---|---|---|---|
 | 1 | **New rows, site-unique or derived ids** | ids are xid/UUID, or derived from the inputs so two sites creating the same thing write the same row | topics (id derived from org + key pattern), schemas, code examples, grants, access requests, govern nominations | invites, proposals, actions, ssh keys, operator keys, probation requests | setup keys, peers, users (xid) | identities, credentials (UUID) |
 | 2 | **Changes to an owned record** | `owner_site` on the row; only the owner writes; a logged takeover moves ownership. The owner may be a site, or the org or person the record belongs to | slot claim (owner = the site whose range holds the slot), vendor and budget edits, machine enrolment; org-owned topics, envelopes and examples | proposal state, runner claims and leases (leases replicate; the `owner_site` filter on every claim stops a second site's runner minting), key reissue, dormancy release, invite and org edits | peer group membership for peers the site admitted | identity traits |
-| 3 | **Revocations** | any site; append-only ledger rows; effective state = revoked if any site revoked, until a reinstatement that names the revoke events it cancels | grant revoke, org offboard, `network_admin` removal | offboard, invite revoke, operator-key revoke, mesh hold | disable/delete peer; group-membership removal and `users.role` downgrade (new ledger kinds) | identity deactivate; Kratos session and Hydra consent revoke, re-run when the ledger row arrives at each site |
+| 3 | **Revocations** | any site; append-only ledger rows; effective state = revoked if any site revoked, until a reinstatement that names the revoke events it cancels | grant revoke, org offboard, `network_admin` removal | offboard, invite revoke, operator-key revoke (a status rank in place of a ledger, §3.3), mesh hold | disable/delete peer; group-membership removal and `users.role` downgrade (new ledger kinds) | identity deactivate; Kratos session and Hydra consent revoke, re-run when the ledger row arrives at each site |
 | 4 | **Unique by value** | any site; a collision goes to the resolution queue | `vendors.prefix`, alias, probation hold | email, invite token, ssh key, one live operator key per person, org slug | — | email identifier (`identity_credential_identifiers`) |
 | 5 | **Global derived state** | while cut off, regenerate only by updating existing ids; creates and deletes run at the hub after heal | slot pool initialisation (deterministic), router ACL render | operator-key directory | warrant ACL policies (`PUT` existing ids only while cut off; `POST`/`DELETE` at the hub after heal); `accounts.network_serial` reset by the hub above both sites after heal | `hydra_client` |
 
@@ -153,6 +153,32 @@ per-site database (`portal_local`, `console_local`) outside every repset.
 `vendor_topic_activity` has had no writer since `progress.go:233` and is dropped.
 `govern_meta` replicates, because its marker gates a one-time migration.
 
+Built for operator keys, as console onboarding store schema version 4
+(`internal/onboardstore/operatorkeys_sitelocal.go`), applied with versions 2 and 3 when the
+console has a site:
+
+- A key is held only at the site that approved it, in `operator_key_secrets`, until its one
+  collection, which deletes it. `operator_keys.secret` stays empty, and a CHECK refuses a
+  value there. The table is not one of `onboardstore.Tables`, so no replication set and no
+  store-migrate copy names it. The migration moves an uncollected key into it and empties
+  the column on every row.
+- The replicated row carries `verifier`, the sha256 of the key in hex. Each site's console
+  writes `<handle>:sha256=<verifier>` into its portal's key directory on a timer
+  (`OPERATOR_KEY_RECONCILE_INTERVAL`, 30 seconds by default) and removes the files of
+  rejected and revoked keys. The portal accepts a key whose sha256 a line holds
+  (`docs/design/portal-service-keystore.md`). No key file at any site holds a key.
+- The reconciler acts on an active, rejected or revoked row, never on a requested one, so a
+  site whose copy of a row is stale cannot remove a key another site has just approved. It
+  takes a lock in the site's database, so two console processes at one site do not
+  reconcile at once. The site that approves or revokes a key also writes or removes the
+  file at once, as before.
+- A key approved and collected before version 4 has no verifier. Its file at the approving
+  site stays as it is, and no other site can write one; the reconciler reports it as
+  recorded but not granted.
+
+Which form a store uses follows its schema version, not the site setting: a console with no
+site opened on a version 4 store keeps the key at the site as well.
+
 ### 3.3 The hub's authority over the other sites
 
 **Plain:** every site writes, so one site broken into could otherwise reach every other.
@@ -166,6 +192,26 @@ each mechanism below makes another site refuse what did not come from it.
 | A platform-admin grant is made only at the hub (D10, and the amendment proposed in [ADR 1240](../adr/1240-a-platform-admin-grant-not-made-at-the-hub-arrives-without-the-group-and-is-recorded.md)) | grant paths refuse at a non-hub site; a trigger on Kratos `identities` (`ops/postgres/spock/hub-authority/kratos.sql`, installed by `ory-narrow-repset`) refuses a local grant of `PLATFORM-ADMIN` at a non-hub site, applies a replicated one whose sending node is not the hub without the group, and logs it in `goat_ceiling_refused`, which alerts; an alert on `netbird_admin_reconcile_stray_admins`; the sponsor ceiling at a non-hub site stops at `iam-admin` | In 1.0 (gate row I4) | the trigger and `goat_ceiling_refused`: built, run in the partition harness (`kratos-c2-platform-admin-grant-hub-only`); the alerts, the grant-path refusals and the sponsor ceiling: designed, not built |
 | A join or rejoin needs an applied `admit_site` (or a later `restore_site`) for the joining node (D9) | a new directive kind; `spock-mesh-peering` checks the local applied-directives table before `spock.sub_create` from a node; `standup` and `join-node` for a joining site stop before their Spock step and print the hub's command; the role refuses a non-empty `spock_mesh_forward_origins` | After 1.0 | designed, not built |
 | After a sever, the hub lists the rows whose current version the severed node committed since a stated time, by commit origin, and revokes them (D11) | a function installed with the hub-authority SQL, run at the hub | After 1.0 | designed, not built |
+
+**Operator keys: the status only moves up.** An operator key is never reinstated; a new key
+is a new row. So `operator_keys.status` is an absorbing rank, requested < active < rejected
+< revoked, and a change may only move it up. The trigger `operator_keys_status_rank`
+(console schema version 4, `ENABLE ALWAYS`) refuses a downward change with an error when it
+is a local write. At apply, a change from another site, it drops the change and records it
+in the site-local `operator_key_refused` with the outcome `refused`: honest concurrency
+across a cut produces such a change, so it is not a forgery. Whole-row last-write-wins
+(§2) can leave the lower status at the site that wrote it later, so the refusing site's
+reconciler writes its own row again as a local change, which is later still, and the other
+site applies it. A concurrent approve and revoke across a cut therefore end revoked at both
+sites, and a concurrent approve and reject end rejected. The losing site's key stays at
+that site until its reconciler, once the row is terminal there, removes the key file and
+deletes the key. This takes the place of a revocation ledger for operator keys (§3.1,
+class 3). The change that adds the console's tables to a replication set (§9) refuses
+`operator_keys`, `ssh_keys` and the reactivation requests until their decisions converge
+this way and their secrets stay local; this rank is the convergence part for operator
+keys. The rank, the refusal at apply and the rewrite: built, run in the partition harness
+(`console-c3-operator-key-revoke-both-sides`, `console-c2-operator-key-approve-vs-reject`);
+the replication-set refusal: designed, not built.
 
 How the D10 trigger decides. It reads only `metadata_public->'groups'`, the
 admin-managed groups (ADR 1182). A grant is a row whose groups hold `PLATFORM-ADMIN`

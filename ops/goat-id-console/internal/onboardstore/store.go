@@ -33,12 +33,15 @@ var schemaSQL string
 
 // Migrations is the store's versioned schema. Version 1 is the SQLite schema,
 // tables and columns unchanged. Versions 2 and 3 add owner_site (owner.go) and
-// are applied only by a store opened with a site (WithSite): a single-site
-// console stays at version 1, which is the schema cmd/store-migrate copies.
+// version 4 keeps operator-key secrets at their site and makes an operator
+// key's status an absorbing rank (operatorkeys_sitelocal.go). They are applied
+// only by a store opened with a site (WithSite): a single-site console stays
+// at version 1, which is the schema cmd/store-migrate copies.
 var Migrations = []pgstore.Migration{
 	{Version: 1, SQL: schemaSQL},
 	{Version: 2, SQL: ownerSiteSQL},
 	{Version: 3, SQL: ownerSiteKeysSQL},
+	{Version: 4, SQL: operatorKeysSiteLocalSQL},
 }
 
 // Tables are the store's tables in version 1, in foreign-key order (a table
@@ -52,6 +55,10 @@ type Store struct {
 	// site is this console's site and the goatnet's hub; the zero value is
 	// single-site (owner.go).
 	site siteid.Identity
+	// keysLocal is true at schema version 4 and above: operator-key secrets
+	// are held in operator_key_secrets and rows carry a verifier
+	// (operatorkeys_sitelocal.go).
+	keysLocal bool
 }
 
 // Option configures Open.
@@ -108,6 +115,12 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		}
 	}
 	logOwnerSiteMigration(before, st.site)
+	after, err := pgstore.SchemaVersion(ctx, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("read schema version: %w", err)
+	}
+	st.keysLocal = after >= 4
 	if err := pgstore.RequireTables(ctx, db, Tables...); err != nil {
 		_ = db.Close()
 		return nil, err

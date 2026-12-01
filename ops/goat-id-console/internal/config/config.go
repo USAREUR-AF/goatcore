@@ -238,9 +238,14 @@ type Config struct {
 	// issuing an attributable key needs no envrc edit and no restart. Empty =
 	// the console records requests but grants nothing, and says so rather than
 	// letting an approval look successful.
-	OperatorKeyDir      string
-	EnrollWatchToken    string
-	EnrollWatchInterval time.Duration
+	OperatorKeyDir string
+	// OperatorKeyReconcileInterval paces the reconciler that runs at every
+	// site while OperatorKeyDir is set (opkeys.Tick): it writes each active
+	// key's verifier from the replicated record and removes the files of
+	// rejected and revoked keys. 30s by default; `off` stops it.
+	OperatorKeyReconcileInterval time.Duration
+	EnrollWatchToken             string
+	EnrollWatchInterval          time.Duration
 	// InviteArchiveAfter is how long an invite stays on the working list after
 	// it dies (revoked, or past its TTL) before the sweep files it into the
 	// folded archive. 0 disables the sweep entirely — dead invites then pile up
@@ -502,6 +507,12 @@ func Load() (*Config, error) {
 	c.NotifyMgmtURL = envOr("NOTIFY_MGMT_URL", "")
 	c.SSHKeyTTLDays = envIntOr("SSH_KEY_TTL_DAYS", 90)
 	c.OperatorKeyDir = os.Getenv("OPERATOR_KEY_DIR")
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("OPERATOR_KEY_RECONCILE_INTERVAL"))) {
+	case "off", "never", "disabled":
+		c.OperatorKeyReconcileInterval = 0
+	default:
+		c.OperatorKeyReconcileInterval = envDurationOr("OPERATOR_KEY_RECONCILE_INTERVAL", 30*time.Second)
+	}
 	c.EnrollWatchToken = envOr("ENROLL_WATCH_NB_TOKEN", "")
 	c.EnrollWatchInterval = envDurationOr("ENROLL_WATCH_INTERVAL", 5*time.Minute)
 	// Default ON at seven days. This only moves a DEAD link between two lists
