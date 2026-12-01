@@ -17,7 +17,9 @@ reads the rendered overlay.
 Checked:
   - not published: the overlay names spire-server with no port;
   - published on the mesh address: one port, <mesh address>:8444 to the endpoint;
-  - published on 0.0.0.0, on loopback, or with federation off: refused, nothing rendered.
+  - published on 0.0.0.0, on loopback, or with federation off: refused, nothing rendered;
+  - published on a host that does not allow binding an address it does not hold yet
+    (net.ipv4.ip_nonlocal_bind, which the mesh address needs at boot): refused.
 
 Run: python3 -m pytest tests/test_spire_bundle_endpoint.py
 """
@@ -66,7 +68,9 @@ class BundleEndpoint(unittest.TestCase):
             "spire_federation_bundle_host_bind": defaults["spire_federation_bundle_host_bind"],
             "spire_federation_publish_bundle_endpoint": defaults["spire_federation_publish_bundle_endpoint"],
             "spire_federation_enabled": defaults["spire_federation_enabled"],
+            "spire_nonlocal_bind_proc": str(self.tmp / "ip_nonlocal_bind"),
         }
+        (self.tmp / "ip_nonlocal_bind").write_text(v.pop("_nonlocal", "1") + "\n")
         base.update(v)
         play.write_text(textwrap.dedent(f"""\
             - hosts: localhost
@@ -98,6 +102,13 @@ class BundleEndpoint(unittest.TestCase):
                                spire_federation_bundle_host_bind=MESH)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(doc, {"services": {"spire-server": {"ports": [f"{MESH}:8444:8443"]}}})
+
+    def test_a_host_that_cannot_bind_its_mesh_address_at_boot_is_refused(self):
+        r, doc = self.run_with(spire_federation_publish_bundle_endpoint=True, spire_federation_enabled=True,
+                               spire_federation_bundle_host_bind=MESH, _nonlocal="0")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("ip_nonlocal_bind", r.stdout)
+        self.assertIsNone(doc)
 
     def test_any_other_address_or_federation_off_is_refused(self):
         for bind, enabled in (("0.0.0.0", True), ("127.0.0.1", True), ("192.0.2.7", True), (MESH, False)):

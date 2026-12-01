@@ -73,10 +73,13 @@
 
 - name: spire | the trust domain the sibling's own server is configured for
   # The host's copy of the file the server container mounts (the image has no
-  # shell or cat).
+  # shell).
+  # The trust_domain line alone: the file may carry a datastore connection string.
   ansible.builtin.command:
     argv:
-      - cat
+      - grep
+      - -E
+      - '^[[:space:]]*trust_domain[[:space:]]*='
       - "{{ hostvars[item.item.bootstrap_from].spire_config_dir | default(spire_config_dir) }}/server.conf"
   delegate_to: "{{ item.item.bootstrap_from }}"
   register: spire_sibling_server_conf
@@ -141,7 +144,7 @@
             def ext(name):
                 return subprocess.run(["openssl", "x509", "-noout", "-ext", name], input=b,
                                       capture_output=True, text=True, check=True).stdout.splitlines()[1:]
-            sans = [v.strip() for line in ext("subjectAltName") for v in line.split(",")]
+            sans = [v for line in ext("subjectAltName") for v in line.strip().split(", ")]
             uris = [v[len("URI:"):] for v in sans if v.startswith("URI:")]
             if uris != [want] or any(not v.startswith("URI:") for v in sans):
                 sys.exit("a certificate whose subject alternative names are " + ", ".join(sans or ["none"]) + ", not " + want)
