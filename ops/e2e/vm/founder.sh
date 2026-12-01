@@ -686,6 +686,29 @@ goat_processors_runner_config:
   api: {audit_max_mb: 64, audit_keep: 9}
 EOF
     DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: a Zenoh peer of its own, connected to no router, with the correlate and quality packs")
+    # Phase 13 installs a release component only on a member group of the goatnet that
+    # pins it, so the machine's group joins the goatnet's members in the goatlite's pin
+    # sidecar, as the joining site's core group does. `goatbuilder pins` then renders the
+    # group's pins.yml (the runner's pin with it) and the goatnet's intent, and the
+    # goatnet's CA signs that intent again, as the goatlite render signs it: phase 3 and
+    # phase 13 run deploy, which verifies it (GB-383).
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '      - $GPG' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $GPG/}}' ops/pins/lite-pins.yaml; } && grep -qx '      - $GPG' ops/pins/lite-pins.yaml" || STOPPED="making $GPG a member of $NET"
+    [ -n "$STOPPED" ] || on_laptop "cat > ~/gp-sign-intent.py" <<'PY' || STOPPED="the intent signer for $NET"
+# The goatnet's intent, signed again with the goatnet's CA, by the goatlite render's own step.
+import importlib.util, json, sys
+net = sys.argv[1]
+spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+f = m.facts(m.load_config(m.REPO / "goatlite.yaml", net))
+f["ca_id"] = json.loads((m.REPO / "ops/consistency/intent" / f["name_us"] / "intent.json").read_text())["ca_id"]
+rep = m.Report()
+m.sign_intent(f, rep)
+for row in rep.rows:
+    print(*row)
+PY
+    [ -n "$STOPPED" ] || step gp-pins "goatbuilder -v --offline pins --yes && python3 ~/gp-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^goat_processors_runner_release: ops/ansible/group_vars/$GPG/pins.yml" || STOPPED="the pins and the signed intent with $GPG"
+    DECLS+=("the goat-processors machine's group $GPG a member of the goatnet $NET in lite-pins.yaml, its pins.yml (goat_processors_runner_release) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA by the goatlite render's own signing step")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "gp-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $GP --class goat-processors --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class goat-processors phase $n"; break; }
     done

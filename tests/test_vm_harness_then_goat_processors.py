@@ -100,6 +100,46 @@ class ThenGoatProcessors(unittest.TestCase):
             self.assertEqual(yaml.safe_load(f.read_text())["goatnets"]["zagros"]["opt_in"], ["goat-processors-runner"])
             self.assertEqual(f.read_text().count("opt_in"), 1)
 
+    def test_the_machines_group_becomes_a_member_of_the_goatnet_once(self):
+        # Phase 13 installs a release component only on a member group that pins it:
+        # without this, it skipped the runner ("not a member group of the goatnet").
+        m = render()
+        line = next(l for l in self.block().splitlines() if "lite-pins.yaml" in l and "      - $GPG" in l and "sed -i" in l)
+        cmd = re.search(r'on_laptop "(cd ~/goatcore && .*?lite-pins\.yaml)"', line).group(1)
+        cmd = (cmd.replace("$GPG", "beta_goat_processors_hosts").replace("${NET}", "zagros").replace("$NET", "zagros")
+               .replace("\\$", "$").replace("cd ~/goatcore && ", ""))
+        f_ = {"name": "zagros", "name_us": "zagros", "group": "zagros_hosts"}
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "ops/pins/lite-pins.yaml"
+            f.parent.mkdir(parents=True)
+            # The goatlite's block as the render writes it, with the core group the
+            # leg added before, between the render's markers.
+            block = m.pins_block(f_).replace("      - zagros_hosts", "      - zagros_hosts\n      - beta_hosts")
+            f.write_text(f"goatnets:\n# BEGIN goatlite zagros\n{block}\n# END goatlite zagros\ncomponents: {{}}\n")
+            for _ in range(2):
+                p = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+            members = yaml.safe_load(f.read_text())["goatnets"]["zagros"]["members"]
+            self.assertEqual(sorted(members), ["beta_goat_processors_hosts", "beta_hosts", "zagros_hosts"])
+            self.assertEqual(f.read_text().count("beta_goat_processors_hosts"), 1)
+
+    def test_the_pins_and_the_intent_are_rendered_and_signed_before_the_first_join(self):
+        b = self.block()
+        self.assertLess(b.index("step gp-pins"), b.index('step "gp-join-$n"'))
+        gp_pins = next(l for l in b.splitlines() if "step gp-pins" in l)
+        for want in ("goatbuilder -v --offline pins --yes", "python3 ~/gp-sign-intent.py $NET",
+                     "pins --check", "goat_processors_runner_release:"):
+            self.assertIn(want, gp_pins)
+        self.assertNotIn("'", gp_pins[gp_pins.index('"'):], "step runs its command inside bash -lc '...'")
+        start = b.index('on_laptop "cat > ~/gp-sign-intent.py"')
+        script = b[b.index("\n", start) + 1:b.index("\nPY\n", start)]
+        compile(script, "gp-sign-intent.py", "exec")
+        # The signer calls the goatlite render's own functions, by these names.
+        m = render()
+        for name in ("load_config", "facts", "sign_intent", "Report", "REPO"):
+            self.assertTrue(hasattr(m, name), name)
+            self.assertIn(f"m.{name}", script)
+
     def test_the_machine_declares_its_family_and_the_site_facts_its_plays_read(self):
         b = self.block()
         vars_block = b[b.index("platform_family: host-class"):b.index("\nEOF", b.index("platform_family: host-class"))]
