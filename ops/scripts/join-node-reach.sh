@@ -86,9 +86,11 @@ case "${1:-}" in
     limit="${JOIN_NODE_REACH_LIMIT:-30}"
     case "$limit" in ''|*[!0-9]*) echo "join-node-reach: JOIN_NODE_REACH_LIMIT is '$limit', not a number of seconds" >&2; exit 2 ;; esac
     opts=(-o BatchMode=yes -o ConnectTimeout=10 -o NumberOfPasswordPrompts=0
-      -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no)
-    # A KnownHostsCommand in the operator's ssh_config (OpenSSH 8.5 and later)
-    # would vouch for the node and keep its key out of the run's file.
+      -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no
+      -o VerifyHostKeyDNS=no -o UpdateHostKeys=no)
+    # A KnownHostsCommand in the operator's ssh_config (OpenSSH 8.5 and later),
+    # or an SSHFP record (VerifyHostKeyDNS), would vouch for the node and keep its
+    # key out of the run's file.
     if ssh -G -o KnownHostsCommand=none "$target" >/dev/null 2>&1; then
       opts+=(-o KnownHostsCommand=none)
     fi
