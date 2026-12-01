@@ -101,12 +101,12 @@ class ThenBreakglass(unittest.TestCase):
         self.assertIn("the breakglass class at $NET in goatbuilder.yaml", body)
         self.assertIn("the break-glass machine's out-of-band bearer", body)
 
-    def test_the_operator_machine_trusts_the_root_before_the_leg_without_assay(self):
+    def test_the_operator_machine_trusts_the_root_before_any_leg_without_assay(self):
         # Phase 15 of the leg runs the founder's own rows, and the relay row judges the
         # certificate by the system's trust: without 00-goatlite section 6's step the
         # row failed "self-signed certificate in certificate chain" (measured).
         cond = re.search(r'if \[ -z "\$STOPPED" \] && (.*?); then\n\s*step founder-trusts-root', self.src).group(1)
-        for assay, then, want in (("0", "breakglass", 0), ("1", "", 0), ("0", "", 1), ("0", "obs", 1)):
+        for assay, then, want in (("0", "breakglass", 0), ("0", "obs", 0), ("1", "", 0), ("0", "", 1)):
             p = subprocess.run(["bash", "-c", f"ASSAY={assay}; THEN={then}; {cond}"], capture_output=True, text=True, timeout=30)
             self.assertEqual(p.returncode, want, (assay, then))
         self.assertLess(self.src.index("step founder-trusts-root"), self.src.index('step "bg-join-$n"'))

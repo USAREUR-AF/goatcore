@@ -281,9 +281,10 @@ if [ "$ANSWER11" = 1 ]; then
   step founder-status "goatbuilder -v --offline status --env $NET" || true
   on_laptop "cat ~/.goat/state/standup-$NET-timings.tsv 2>/dev/null" > "$RECORD/timings.tsv" || true
   # The operator machine trusts the goatnet's root, as 00-goatlite section 6 has the person
-  # do: the assay reads the site over TLS, and so does phase 15 of a leg that joins the
-  # founder's own site, whose relay row judges the certificate by the system's trust.
-  if [ -z "$STOPPED" ] && { [ "$ASSAY" = 1 ] || [ "$THEN" = breakglass ]; }; then
+  # do: the assay reads the site over TLS, and so does phase 15 of a joining leg (the
+  # break-glass leg runs the founder's own rows, whose relay row judges the certificate
+  # by the system's trust).
+  if [ -z "$STOPPED" ] && { [ "$ASSAY" = 1 ] || [ -n "$THEN" ]; }; then
     step founder-trusts-root "sudo cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/$NET-root.crt && sudo update-ca-certificates" || STOPPED="the laptop trusting the root"
   fi
   if [ -z "$STOPPED" ] && [ "$ASSAY" = 1 ]; then
