@@ -495,7 +495,8 @@ goat_mesh_peer_check() {
                 printf '%s\n' ${inline[@]+"${inline[@]}"} | grep -oiE 'ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]]*'; } 2>/dev/null \
               | sed -E 's/^ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?//I')"
     for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"} $named; do
-      case "$a" in ssh|smart|local|ansible.builtin.ssh|ansible.builtin.local) ;; *)
+      # SSM reaches a relay through AWS, not ssh, so no host key is involved.
+      case "$a" in ssh|smart|local|ansible.builtin.ssh|ansible.builtin.local|community.aws.aws_ssm|amazon.aws.aws_ssm) ;; *)
         echo "ansible-preflight: REFUSE — the connection $a does not use ansible.cfg's ssh_args, which check every host key against the goatnet's known_hosts. (GB-457)" >&2
         return 1 ;;
       esac

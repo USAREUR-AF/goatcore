@@ -218,6 +218,9 @@ client() {
   run g -i inventory/zagros/hosts.ini site.yml
   [ "$status" -eq 0 ]
   : > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
+  # A relay inventory reached over SSM (generate-relays.sh) is not ssh at all.
+  run g -i inventory/zagros/hosts.ini -e ansible_connection=community.aws.aws_ssm site.yml
+  [ "$status" -eq 0 ]
   run g -i inventory/zagros/hosts.ini -c local -e ansible_connection=local site.yml
   [ "$status" -eq 0 ]
   run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o ProxyJump=192.0.2.1' site.yml
