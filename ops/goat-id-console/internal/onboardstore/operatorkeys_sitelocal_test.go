@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgtest"
 )
@@ -317,4 +318,38 @@ func TestOperatorKeyDecisionLockKeepsTheReconcilerOut(t *testing.T) {
 		t.Fatalf("reconcile lock after the decision = %v, %v", ok, err)
 	}
 	release()
+}
+
+// Many decisions waiting for the reconcile lock at once do not take every
+// pooled connection: the holder still gets one for its own queries, and each
+// waiter gets the lock in turn.
+func TestOperatorKeyDecisionLockDoesNotExhaustThePool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a := openAt(t, pgtest.DSN(t), siteHub)
+	k := requestedOperatorKey(t, a)
+	release, err := a.LockOperatorKeyReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const waiters = 12
+	done := make(chan error, waiters)
+	for i := 0; i < waiters; i++ {
+		go func() {
+			done <- a.WithOperatorKeyReconcileLock(ctx, func() error {
+				_, err := a.OperatorKey(ctx, k.ID)
+				return err
+			})
+		}()
+	}
+	time.Sleep(500 * time.Millisecond) // let the waiters queue
+	if _, err := a.OperatorKey(ctx, k.ID); err != nil {
+		t.Fatalf("the lock holder's own query while %d decisions wait: %v", waiters, err)
+	}
+	release()
+	for i := 0; i < waiters; i++ {
+		if err := <-done; err != nil {
+			t.Fatalf("waiter %d: %v", i, err)
+		}
+	}
 }

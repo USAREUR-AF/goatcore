@@ -59,6 +59,10 @@ type Store struct {
 	// are held in operator_key_secrets and rows carry a verifier
 	// (operatorkeys_sitelocal.go).
 	keysLocal bool
+	// keyDirTurn admits one decision at a time in this process to wait for
+	// the reconcile lock, so waiters never hold every pooled connection
+	// (LockOperatorKeyReconcile).
+	keyDirTurn chan struct{}
 }
 
 // Option configures Open.
@@ -74,7 +78,7 @@ func WithSite(site siteid.Identity) Option {
 // Open connects to the Postgres database at dsn and applies any migration not
 // yet recorded. Safe to call repeatedly and from more than one process.
 func Open(dsn string, opts ...Option) (*Store, error) {
-	st := &Store{}
+	st := &Store{keyDirTurn: make(chan struct{}, 1)}
 	for _, o := range opts {
 		o(st)
 	}

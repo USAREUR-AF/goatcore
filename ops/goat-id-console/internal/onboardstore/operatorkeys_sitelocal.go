@@ -423,19 +423,39 @@ func (s *Store) TryOperatorKeyReconcileLock(ctx context.Context) (func(), bool, 
 // record before the decision and act on the directory after it (writing back
 // a key just revoked, or removing a key just approved).
 func (s *Store) LockOperatorKeyReconcile(ctx context.Context) (func(), error) {
+	// One waiter per process: a waiter blocked in pg_advisory_lock holds a
+	// pooled connection, and the holder needs connections of its own.
+	select {
+	case s.keyDirTurn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("operator key reconcile lock: %w", ctx.Err())
+	}
+	leaveTurn := func() { <-s.keyDirTurn }
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
+		leaveTurn()
 		return nil, err
+	}
+	// A pass holds the lock for one reconcile; a wait past this is a fault.
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '30s'`); err != nil {
+		closeLockConn(conn)
+		leaveTurn()
+		return nil, fmt.Errorf("operator key reconcile lock: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, operatorKeyReconcileLockKey); err != nil {
 		closeLockConn(conn)
+		leaveTurn()
 		return nil, fmt.Errorf("operator key reconcile lock: %w", err)
 	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			unlockReconcile(ctx, conn)
+			if _, err := conn.ExecContext(context.WithoutCancel(ctx), `RESET lock_timeout`); err != nil {
+				slog.Warn("operator key reconcile lock: reset lock_timeout", slog.Any("error", err))
+			}
 			closeLockConn(conn)
+			leaveTurn()
 		})
 	}, nil
 }
