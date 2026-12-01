@@ -15,6 +15,9 @@ Checked:
   - one held: nothing is set, and the held bundle stays; when it differs from
     bundle_b64, the run says so and names the command that replaces it; when it is
     the same, it says nothing;
+  - several partners, a trust domain written with spiffe://, and entries with no or an
+    empty bundle_b64: each partner held is left, each one not held is set, the rest
+    are not read;
   - the held check answers neither a bundle nor NotFound: refused, nothing set;
   - federation off: nothing is read or set.
 
@@ -52,6 +55,8 @@ STAND_IN = textwrap.dedent("""\
             sys.exit("rpc error: code = NotFound desc = no such bundle")
         sys.stdout.write(pem)
     elif "set" in args:
+        if "-i" not in args:
+            sys.exit("stand-in docker: bundle set without -i reads no stdin")
         held[args[args.index("-id") + 1]] = sys.stdin.read()
         json.dump(held, open(state, "w"))
     """)
@@ -75,13 +80,13 @@ class PartnerBundleBootstrap(unittest.TestCase):
         docker.write_text(STAND_IN)
         docker.chmod(0o755)
 
-    def run_with(self, held, enabled=True, list_error=False):
+    def run_with(self, held, enabled=True, list_error=False, entries=None):
         state, log = self.tmp / "state.json", self.tmp / "calls.log"
         state.write_text(json.dumps(held))
         log.write_text("")
-        entries = [{"trust_domain": TD, "bundle_endpoint_url": "https://192.0.2.9:8443",
-                    "endpoint_spiffe_id": f"spiffe://{TD}/spire/server",
-                    "bundle_b64": base64.b64encode(NEW.encode()).decode()}]
+        entries = entries or [{"trust_domain": TD, "bundle_endpoint_url": "https://192.0.2.9:8443",
+                               "endpoint_spiffe_id": f"spiffe://{TD}/spire/server",
+                               "bundle_b64": base64.b64encode(NEW.encode()).decode()}]
         play = self.tmp / "play.yml"
         play.write_text(textwrap.dedent(f"""\
             - hosts: localhost
@@ -121,6 +126,19 @@ class PartnerBundleBootstrap(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("WARNING the bundle", r.stdout)
         self.assertEqual(calls, ["list"])
+
+    def test_several_partners_each_take_their_own_bundle_once(self):
+        b = "-----BEGIN CERTIFICATE-----\nQkJC\n-----END CERTIFICATE-----\n"
+        entries = [
+            {"trust_domain": TD, "bundle_b64": base64.b64encode(NEW.encode()).decode()},
+            {"trust_domain": "spiffe://partner-b.example.org", "bundle_b64": base64.b64encode(b.encode()).decode()},
+            {"trust_domain": "partner-c.example.org", "bundle_b64": ""},
+            {"trust_domain": "partner-d.example.org"},
+        ]
+        r, held, calls = self.run_with({f"spiffe://{TD}": REFRESHED}, entries=entries)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(held, {f"spiffe://{TD}": REFRESHED, "spiffe://partner-b.example.org": b})
+        self.assertEqual(calls, ["list", "list", "set"])
 
     def test_a_held_check_that_answers_neither_is_refused(self):
         r, held, calls = self.run_with({}, list_error=True)

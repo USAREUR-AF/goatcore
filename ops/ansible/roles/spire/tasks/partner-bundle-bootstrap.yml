@@ -30,7 +30,7 @@
   changed_when: false
   failed_when: >-
     not (spire_partner_bundle_held.rc == 0 and 'BEGIN CERTIFICATE' in spire_partner_bundle_held.stdout)
-    and not (spire_partner_bundle_held.rc != 0 and 'NotFound' in (spire_partner_bundle_held.stderr ~ spire_partner_bundle_held.stdout))
+    and not (spire_partner_bundle_held.rc != 0 and 'code = NotFound' in (spire_partner_bundle_held.stderr ~ spire_partner_bundle_held.stdout))
   loop: "{{ (spire_federates_with | default([])) | selectattr('bundle_b64', 'defined') | selectattr('bundle_b64') | list }}"
   loop_control:
     label: "{{ item.trust_domain }}"
@@ -53,7 +53,7 @@
     stdin: "{{ item.item.bundle_b64 | b64decode }}"
     stdin_add_newline: false
   changed_when: true
-  loop: "{{ spire_partner_bundle_held.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'ne', 0) | list }}"
+  loop: "{{ spire_partner_bundle_held.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'ne', 0) | selectattr('stderr', 'search', 'code = NotFound') | list }}"
   loop_control:
     label: "{{ item.item.trust_domain }}"
 
@@ -68,8 +68,11 @@
     msg: >-
       spire: WARNING the bundle this server holds for {{ item.item.trust_domain }}
       differs from its bundle_b64 in group_vars, and is left as it is. If the
-      partner rotated its CA, the bundle endpoint's refresh replaced it and nothing
-      is needed. If the held bundle is wrong, replace it:
+      partner rotated its CA, the bundle endpoint's refresh replaced it: set
+      bundle_b64 to the held bundle (spire-server bundle list -id
+      spiffe://{{ item.item.trust_domain | regex_replace('^spiffe://', '') }} -format pem,
+      base64-encoded) and this warning stops. If the held bundle is wrong, first
+      confirm bundle_b64 is the partner's current bundle, then replace it:
       docker exec spire-server {{ spire_bin_dir }}/spire-server bundle delete
       -id spiffe://{{ item.item.trust_domain | regex_replace('^spiffe://', '') }}
       (add -mode dissociate if registration entries federate with it), then
