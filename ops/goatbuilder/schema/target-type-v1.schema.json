@@ -62,12 +62,13 @@
       }
     },
     "checks": {
-      "description": "What doctor --target --live reads on each machine of the type and holds to its rule. automatic-updates: the machine installs security updates by itself (unattended-upgrades enabled, its apt timers on, APT::Periodic asking for both).",
+      "description": "What doctor --target --live reads on each machine of the type and holds to its rule. automatic-updates: the machine installs security updates by itself (unattended-upgrades enabled, its apt timers on, APT::Periodic asking for both). first-bite: its service is active and systemd has not restarted it, its settings file captures on the interface the machine declares (first_bite_interface), the interface exists, its dictionary is on the machine, and its current release is the one the pins name.",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "enum": [
-          "automatic-updates"
+          "automatic-updates",
+          "first-bite"
         ]
       }
     },

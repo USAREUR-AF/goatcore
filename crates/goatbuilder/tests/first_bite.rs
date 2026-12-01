@@ -85,3 +85,14 @@ fn with_an_attested_pin_phase_13_runs_first_bites_play() {
     let c = rows(&out).into_iter().find(|x| x["name"] == "component first-bite").unwrap_or_else(|| panic!("{out}"));
     assert!(c["detail"].as_str().unwrap().starts_with(&format!("pinned at {pin}")), "{c}");
 }
+
+#[test]
+fn doctor_target_holds_first_bite_to_its_machine_only_with_live() {
+    // The type lists `checks: [first-bite]`: without --live doctor reads the
+    // checkout only, and its row says what --live reads.
+    let t = checkout("host-class");
+    let (_, out) = run(t.path(), &["doctor", "--target", "first-bite", "--site", "zagros"]);
+    let c = rows(&out).into_iter().find(|x| x["name"] == "first-bite").unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(c["ok"], true, "{c}");
+    assert!(c["detail"].as_str().unwrap().contains("--live reads them"), "{c}");
+}

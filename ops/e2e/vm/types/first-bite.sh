@@ -65,6 +65,7 @@ type_cases() {
   # shellcheck disable=SC2016 # expanded on the VM
   step installed 0 "$FB_PIN" "\"artifact_type\": \"release\"" "FIRST_BITE_INTERFACE=tap0" "BITE_DICT_PATH=/etc/first-bite/dictionary" -- vm_ssh 'set -e; cat "$(dirname "$(readlink -e /opt/goat/releases/first-bite/current)")/.ref"; echo; cat /var/lib/goat/first-bite/deploy-history.jsonl; systemctl is-active first-bite; sudo grep -E "^(FIRST_BITE_INTERFACE|BITE_DICT_PATH)=" /etc/first-bite/first-bite.env'
   step decodes 0 '"message_type":"Heartbeat"' -- fb_feed
+  step doctor-live 0 "first-bite row: ok" -- fb_doctor ok "decoding:" "captures on tap0, as the machine declares" "the pinned one"
   step phase-13-again 0 "failed=0" "!fatal:" -- join_13
   # A dictionary the release does not have: refused before the installer; the running
   # first-bite stays, and no file is current, so verify says not converged.
@@ -72,6 +73,7 @@ type_cases() {
   step no-current-kept-running 0 "active" -- vm_ssh 'set -e; test ! -e /opt/goat/releases/first-bite/current; systemctl is-active first-bite'
   # A settings file that captures on another interface: GB-416, until it is put right.
   step phase-13-other-interface 1 "GB-416 /etc/first-bite/first-bite.env captures on eth9" -- fb_env_then_13 "s/^FIRST_BITE_INTERFACE=.*/FIRST_BITE_INTERFACE=eth9/"
+  step doctor-live-other-interface 0 "first-bite row: FAIL" -- fb_doctor FAIL "it captures on eth9, and the machine declares first_bite_interface: tap0" "the capture interface eth9 is not on the machine"
   step phase-13-put-right 0 "failed=0" "!fatal:" -- fb_env_then_13 "s/^FIRST_BITE_INTERFACE=.*/FIRST_BITE_INTERFACE=tap0/"
   # The rollback: a second release installed, then the one before put back.
   step repin 0 "pinned $FB_PIN2" -- fb_repin
@@ -81,6 +83,29 @@ type_cases() {
   step rollback 0 "rolling first-bite (artifact_type=release) to the previous file" "!NOT rolled back" -- "$GB" rollback first-bite 1 --site "$SITE" --yes
   step installed-after-rollback 0 "$FB_PIN" "!$FB_PIN2" "active" -- fb_running
   step decodes-after-rollback 0 '"message_type":"Heartbeat"' -- fb_feed
+  step doctor-live-after-rollback 0 "first-bite row: FAIL" -- fb_doctor FAIL "it runs $FB_PIN, and the pins name $FB_PIN2"
+}
+
+# doctor --target --live, its first-bite row alone, read from doctor's JSON: $1 ok
+# or FAIL, then each text that row must carry. The type's other rows do not decide it.
+fb_doctor() {
+  local out
+  out="$("$GB" -o json doctor --target "$TYPE" --site "$SITE" --node "$NODE" --all --live 2>/dev/null)"
+  printf '%s\n' "$out" | python3 -c '
+import json, sys
+want, node, says = sys.argv[1], sys.argv[2], sys.argv[3:]
+rows = [c for c in json.load(sys.stdin)["checks"] if c["name"] == "first-bite " + node]
+if len(rows) != 1:
+    sys.exit("no first-bite row for %s" % node)
+r = rows[0]
+print(("ok" if r["ok"] else "FAIL") + "  " + r["name"] + "  " + r["detail"])
+if ("ok" if r["ok"] else "FAIL") != want:
+    sys.exit("the first-bite row is not %s" % want)
+for w in says:
+    if w not in r["detail"]:
+        sys.exit("the first-bite row does not say: %s" % w)
+print("first-bite row: " + want)
+' "$1" "$NODE" "${@:2}"
 }
 
 # The ref the current archive was installed from, and the service's state.

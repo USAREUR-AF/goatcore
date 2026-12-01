@@ -16,6 +16,8 @@
 schema: goatbuilder-target/v1
 type: first-bite
 families: [small-computer, host-class]
+# doctor --target --live reads the service, its settings and its release on each machine.
+checks: [first-bite]
 phases:
   - label: "first-bite (its archive at the pinned, attested release, installed by its own install.sh)"
     component: first-bite

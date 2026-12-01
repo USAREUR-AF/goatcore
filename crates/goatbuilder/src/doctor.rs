@@ -2412,7 +2412,23 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             checks.extend(rows);
         }
     }
-    if live && !is_tap && !updates && small.is_empty() {
+    let first_bite = t.checks.iter().any(|c| c == crate::first_bite_machine::KEY);
+    if live && first_bite {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        // The release the pins name for the group, when they name one.
+        let pin = match crate::release_deploy::pinned_anywhere(repo, crate::first_bite_machine::KEY, &group) {
+            Ok(crate::release_deploy::Pinned::Yes { pin, .. }) => Some(pin),
+            _ => None,
+        };
+        for m in &machines {
+            let want = crate::first_bite_machine::Want { interface: crate::targets::declared_text(repo, t, site, m, "first_bite_interface")?, pin: pin.clone() };
+            checks.push(crate::first_bite_machine::row(repo, &inv, m, &want));
+        }
+    } else if first_bite {
+        checks.push(ok("first-bite", format!("not checked: {type_name} is held to its service, settings and release on each machine; --live reads them")));
+    }
+    if live && !is_tap && !updates && !first_bite && small.is_empty() {
         checks.push(ok("live", format!("not checked: {type_name} declares nothing this reads on a machine, and no machine of it declares the {} family", crate::small_computer::FAMILY)));
     }
     let unread = machines.is_empty() || machines.iter().any(|m| !read_roots.contains(m));

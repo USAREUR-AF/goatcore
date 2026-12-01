@@ -229,7 +229,7 @@ pub(crate) struct TargetType {
     #[serde(default)]
     pub services: Vec<String>,
     /// What `doctor --target --live` reads on each machine of the type, beyond
-    /// a tap's end state (`automatic-updates`).
+    /// a tap's end state (`automatic-updates`, `first-bite`).
     #[serde(default)]
     pub checks: Vec<String>,
     /// Where its plays `from: source` are: a repository at a full commit.
@@ -1040,6 +1040,16 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
         Some((Found::Text(v), at)) if i.refuse.contains(&v) || v.trim().is_empty() => Err(refused(format!("{at} sets it to '{v}', which is a placeholder, not a value"))),
         Some((Found::Text(v), at)) => Ok((format!("{}: {v}", i.var), at)),
     }
+}
+
+/// The string a machine declares for `key`, in Ansible's order (host_vars, its
+/// inventory line, its group's vars, then all), or None when it declares none
+/// or only a templated one.
+pub(crate) fn declared_text(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<String>> {
+    Ok(match declared(repo, t, site, node, key, false, false)? {
+        Some((Found::Text(v), _)) if !v.trim().is_empty() => Some(v),
+        _ => None,
+    })
 }
 
 /// A variable as it is declared: one string, or the number of entries of a

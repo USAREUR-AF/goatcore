@@ -5,6 +5,7 @@ After the first release's cases, the type moves first-bite's pin to a second att
 release, installs it with phase 13, rolls back with `goatbuilder rollback first-bite`
 and reads the first release running again. The re-pin is run here against the pins
 ops/e2e/vm/run.sh writes from this type file, in a checkout with an origin to push to."""
+import json
 import subprocess
 import tempfile
 import unittest
@@ -81,6 +82,30 @@ class FirstBiteRollback(unittest.TestCase):
                                     capture_output=True, text=True, check=True).stdout
             self.assertIn(pin2, pushed)
             self.assertNotIn(pin, pushed)
+
+    def run_doctor_step(self, rows, *args):
+        fn = self.src[self.src.index("fb_doctor() {"):self.src.index("\n}\n", self.src.index("fb_doctor() {")) + 3]
+        with tempfile.TemporaryDirectory() as d:
+            gb = Path(d) / "goatbuilder"
+            (Path(d) / "out.json").write_text(json.dumps({"checks": rows}))
+            gb.write_text(f'#!/bin/sh\ncat "{d}/out.json"; exit 1\n')
+            gb.chmod(0o755)
+            src = f'GB={gb}; TYPE=first-bite; SITE=zagros; NODE=vm-node-1\n' + fn + "\nfb_doctor " + " ".join(f"'{a}'" for a in args) + "\n"
+            return subprocess.run(["bash", "-c", src], capture_output=True, text=True, timeout=60)
+
+    def test_the_doctor_step_judges_the_first_bite_row_alone(self):
+        ok_row = {"name": "first-bite vm-node-1", "ok": True, "detail": "decoding: it captures on tap0, as the machine declares; the pinned one"}
+        other_fail = {"name": "encryption", "ok": False, "detail": "UNKNOWN"}
+        bad_row = {"name": "first-bite vm-node-1", "ok": False, "detail": "not as declared: it captures on eth9, and the machine declares first_bite_interface: tap0"}
+        for rows, args, rc in (
+            ([ok_row, other_fail], ("ok", "decoding:", "as the machine declares"), 0),
+            ([ok_row], ("ok", "something it does not say"), 1),
+            ([bad_row], ("ok",), 1),
+            ([bad_row, other_fail], ("FAIL", "captures on eth9"), 0),
+            ([other_fail], ("ok",), 1),
+        ):
+            p = self.run_doctor_step(rows, *args)
+            self.assertEqual(p.returncode, rc, (args, p.stdout, p.stderr))
 
 
 if __name__ == "__main__":

@@ -72,6 +72,7 @@ mod trace;
 mod tutor;
 mod update;
 mod updates_machine;
+mod first_bite_machine;
 mod verbs;
 mod zenoh_stack;
 
