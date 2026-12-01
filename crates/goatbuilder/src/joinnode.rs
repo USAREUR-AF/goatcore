@@ -951,7 +951,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
             p(2, "GATE", "the VM's integrity checks: Debian's kernel booted, namespaces, the same bytes on every read, a write read back, installed packages verified, no I/O error in the kernel log, WireGuard, a container run — nothing is built on a VM that fails one (GB-300)", format!("{prepare} --check")),
         ]
     } else {
-        vec![p(2, "T", "seed the SSH key (key auth + NOPASSWD sudo; password from the env var, never the command line) — skipped when key auth and NOPASSWD sudo already work", format!("if ssh -o BatchMode=yes -o ConnectTimeout=10 {user_w}@{addr} sudo -n true; then echo {}; else '{r}/ops/scripts/with-secrets' '{r}/ops/scripts/seed-ssh-key.sh' {user_w}@{addr} {pass_var}; fi", sh_quote(&format!(">> {user}@{addr}: key auth and NOPASSWD sudo already work — seed skipped"))))]
+        vec![p(2, "T", "seed the SSH key (key auth + NOPASSWD sudo; password from the env var, never the command line) — skipped when key auth and NOPASSWD sudo already work", format!("if ssh {} -o BatchMode=yes -o ConnectTimeout=10 {user_w}@{addr} sudo -n true; then echo {}; else '{r}/ops/scripts/with-secrets' '{r}/ops/scripts/seed-ssh-key.sh' {user_w}@{addr} {pass_var}; fi", crate::hostkeys::shell(), sh_quote(&format!(">> {user}@{addr}: key auth and NOPASSWD sudo already work — seed skipped"))))]
     };
     let mut ev = vec![reach];
     ev.extend(key);
@@ -3399,7 +3399,8 @@ mod tests {
         let t = joiner_checkout();
         let o = Options { address: Some("192.0.2.9"), ..opts("zagros-b", "core", "zagros") };
         let p2 = plan(t.path(), &o).unwrap().into_iter().find(|p| p.n == 2).unwrap();
-        assert!(p2.cmd.starts_with("if ssh -o BatchMode=yes -o ConnectTimeout=10 <deploy.ssh_user>@192.0.2.9 sudo -n true; then echo"), "{}", p2.cmd);
+        // The probe checks the box's host key against the goatnet's known_hosts.
+        assert!(p2.cmd.starts_with("if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 <deploy.ssh_user>@192.0.2.9 sudo -n true; then echo"), "{}", p2.cmd);
         assert!(p2.cmd.contains("seed skipped") && p2.cmd.contains("else '") && p2.cmd.contains("seed-ssh-key.sh' <deploy.ssh_user>@192.0.2.9 ZAGROS_B_NODE_PASS; fi"), "{}", p2.cmd);
         let r = execute(t.path(), &o).unwrap();
         assert!(r.checks.iter().any(|c| c.name == "cmd" && c.detail.contains("sudo -n true")));

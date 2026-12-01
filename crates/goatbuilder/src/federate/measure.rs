@@ -465,9 +465,11 @@ impl HostProbe {
         .map(|s| s.to_string())
         .collect();
         // The host's key is checked, never taken on first use.
+        // With no file, ssh is pointed at none: nothing it would accept is
+        // recorded, so it refuses rather than read the operator's own known_hosts.
         match &t.known_hosts {
             Some(f) => v.extend(crate::hostkeys::opts(f)),
-            None => v.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]),
+            None => v.extend(crate::hostkeys::opts("/dev/null")),
         }
         if let Some(p) = t.port {
             v.extend(["-p".into(), p.to_string()]);
@@ -1425,6 +1427,12 @@ mod tests {
                 "ConnectTimeout=10",
                 "-o",
                 "StrictHostKeyChecking=yes",
+                // No goatnet file here: ssh is pointed at none, so it accepts no
+                // key, and the inventory's own file (below) comes after it.
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                "-o",
+                "GlobalKnownHostsFile=/dev/null",
                 "-p",
                 "2222",
                 "-i",

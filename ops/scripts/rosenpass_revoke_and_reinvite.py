@@ -83,22 +83,6 @@ def container_env(name, key):
     return ""
 
 
-
-def forget_peer_records(peer_id, ip):
-    """After a peer is deleted, drop what the checkout recorded about it (its mesh
-    inventory line and its mesh address's host keys), so no record outlives the
-    peer and points at an address a later peer may be given. Never fatal: the
-    peer is already gone, and what it prints says what was removed."""
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forget-peer-records.py")
-    args = [sys.executable, script, "--peer-id", str(peer_id)]
-    if ip:
-        args += ["--ip", str(ip).split("/")[0]]
-    r = subprocess.run(args, capture_output=True, text=True)
-    out = (r.stdout + r.stderr).strip()
-    if out:
-        print(out)
-
-
 def api(path, method="GET", body=None, token=""):
     req = urllib.request.Request(API + path, method=method)
     req.add_header("Authorization", "Token " + token)
@@ -289,7 +273,6 @@ def main():
             # 2. delete the peers
             for p in o["peers"]:
                 api("/api/peers/" + p["id"], "DELETE", token=nb_token)
-                forget_peer_records(p["id"], p.get("ip"))
             # 3. hand over the corrected command
             notify({"event": "onboarded", "email": email, "name": h,
                     "env": ENV_NAME, "handle": h,

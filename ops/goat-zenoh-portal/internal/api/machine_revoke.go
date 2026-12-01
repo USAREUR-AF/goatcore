@@ -49,8 +49,11 @@ type machineRevokeResponse struct {
 	// cut. False is a real answer, not an error: a portal with no mgmt
 	// credential never minted the key either, so the peer (if any) was made by
 	// hand and has to be cut by hand. MeshNote says which case this was.
-	MeshCut          bool     `json:"mesh_cut"`
-	PeersDeleted     []string `json:"peers_deleted,omitempty"`
+	MeshCut      bool     `json:"mesh_cut"`
+	PeersDeleted []string `json:"peers_deleted,omitempty"`
+	// PeerAddresses are the deleted peers' mesh addresses, in the same order:
+	// the operator's checkout removes its records of each (goat machine revoke).
+	PeerAddresses    []string `json:"peer_addresses,omitempty"`
 	KeysDeleted      []string `json:"keys_deleted,omitempty"`
 	KeysAlreadySpent []string `json:"keys_already_spent,omitempty"`
 	MeshNote         string   `json:"mesh_note"`
@@ -131,6 +134,7 @@ func (s *Server) machineRevoke(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.MeshCut = true
 		resp.PeersDeleted = cut.PeersDeleted
+		resp.PeerAddresses = cut.PeerAddresses
 		resp.KeysDeleted = cut.KeysDeleted
 		resp.KeysAlreadySpent = cut.KeysAlreadySpent
 		resp.MeshNote = fmt.Sprintf("mesh cut: %d peer(s) deleted, %d unconsumed setup key(s) deleted, %d already-spent key(s) left as the record of how the peer joined.",

@@ -101,12 +101,12 @@ def main(argv):
         die(2, "usage: goatnet-known-hosts.py record|forget|check <file> <name> [<name> ...] | keys <file> <name>")
     verb, path, names = argv[0], argv[1], argv[2:]
     # Only a goatnet's own known_hosts is written (GB-457); a lab of throwaway
-    # machines (GOAT_LAB_SSH=1) may name another file.
-    if verb not in ("check", "keys") and os.environ.get("GOAT_LAB_SSH") != "1":
+    # machines (GOAT_LAB_SSH=1) may name another file, but a goatnet's is checked.
+    if verb not in ("check", "keys"):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
         import goat_known_hosts
         try:
-            goat_known_hosts.check(path)
+            goat_known_hosts.check(path, lab=os.environ.get("GOAT_LAB_SSH") == "1")
         except goat_known_hosts.Refused as e:
             die(2, str(e).replace("GOAT_KNOWN_HOSTS is", "the file is", 1))
     bad = [n for n in names if not valid_name(n)]

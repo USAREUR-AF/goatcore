@@ -25,7 +25,7 @@ setup() {
   command -v yq >/dev/null || skip "yq not installed"
   command -v jq >/dev/null || skip "jq not installed"
   # The goatnet's known_hosts every ssh checks host keys against.
-  export GOAT_KNOWN_HOSTS="$BATS_TEST_TMPDIR/overlay/inventory/zagros/known_hosts"
+  export GOAT_KNOWN_HOSTS="$BATS_TEST_TMPDIR/overlay/inventory/zagros/known_hosts" GOAT_GOATNET=zagros
 
   FIXTURE="$BATS_TEST_TMPDIR/repo"
   BIN="$BATS_TEST_TMPDIR/bin"

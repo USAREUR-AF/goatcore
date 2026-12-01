@@ -1689,6 +1689,10 @@ pub struct MachineRevokeResult {
     pub mesh_cut: bool,
     #[serde(default)]
     pub peers_deleted: Vec<String>,
+    /// The deleted peers' mesh addresses, in `peers_deleted`'s order (empty
+    /// from a portal that does not send them).
+    #[serde(default)]
+    pub peer_addresses: Vec<String>,
     #[serde(default)]
     pub keys_deleted: Vec<String>,
     #[serde(default)]

@@ -462,6 +462,20 @@ goat_mesh_peer_check() {
       fi
     done
   done
+  # ansible_ssh_args replaces ansible.cfg's ssh_args, the goatnet's host-key check
+  # with them, and KnownHostsCommand answers for the file: in an inventory line,
+  # group_vars or host_vars only a lab of throwaway machines may set either (GB-457).
+  if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
+    local hit
+    local pat='(^|[[:space:]])ansible_ssh_args[[:space:]]*[=:]|KnownHostsCommand'
+    hit="$( { grep -nE "$pat" ${files[@]+"${files[@]}"} /dev/null
+              grep -rnE --include='*.yml' "$pat" "$REPO_ROOT/ops/ansible/group_vars" "$REPO_ROOT/ops/ansible/host_vars"; } 2>/dev/null | head -3)"
+    if [ -n "$hit" ]; then
+      echo "ansible-preflight: REFUSE — an inventory or its vars set ansible_ssh_args or KnownHostsCommand, which drop the goatnet's host-key check (GB-457):" >&2
+      printf '  %s\n' "$hit" >&2
+      return 1
+    fi
+  fi
   for f in ${files[@]+"${files[@]}"}; do
     grep -q 'netbird_peer_id=' "$f" 2>/dev/null || continue
     # Only the machines the play's --limit names; an islanded run
@@ -475,18 +489,30 @@ goat_arg_guards "$@"
 # ANSIBLE_SSH_ARGS replaces ansible.cfg's ssh_args, and with them the check of
 # each machine's host key against the goatnet's known_hosts. Only a lab of
 # throwaway machines may do that, and says so (GOAT_LAB_SSH=1).
-if [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "${GOAT_LAB_SSH:-}" != 1 ]; then
-  case "$ANSIBLE_SSH_ARGS" in
-    *UserKnownHostsFile=*StrictHostKeyChecking=yes*|*StrictHostKeyChecking=yes*UserKnownHostsFile=*) ;;
-    *) echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set and drops the goatnet's host-key check (UserKnownHostsFile and StrictHostKeyChecking=yes). Unset it, or keep both options in it. (GB-457)" >&2; exit 1 ;;
-  esac
-fi
 # The goatnet's known_hosts every play checks host keys against (ansible.cfg's
 # ssh_args read GOAT_KNOWN_HOSTS): its absolute path, this goatnet's own, else a
 # refusal (GB-457). A lab of throwaway machines (GOAT_LAB_SSH=1) may leave it
 # unset and gets the tree's ops/ansible/inventory/known_hosts.
 GOAT_KNOWN_HOSTS="$(python3 "$SCRIPT_DIR/lib/goat_known_hosts.py" check)" || exit 1
 export GOAT_KNOWN_HOSTS
+# A lab's run (GOAT_LAB_SSH=1) is a lab's only when its file is not a goatnet's own.
+GOAT_LAB_RUN=0
+if [ "${GOAT_LAB_SSH:-}" = 1 ]; then
+  case "$GOAT_KNOWN_HOSTS" in */inventory/*/known_hosts) ;; *) GOAT_LAB_RUN=1 ;; esac
+fi
+# ANSIBLE_SSH_ARGS replaces ansible.cfg's ssh_args. What ssh makes of it is read
+# with ssh -G (ssh's first value of an option wins, so a string search would be
+# fooled): it must check host keys strictly against this goatnet's file alone.
+# Only a lab of throwaway machines may do otherwise, and says so (GOAT_LAB_SSH=1).
+if [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "$GOAT_LAB_RUN" != 1 ]; then
+  # shellcheck disable=SC2086 # split into words as ansible splits it
+  _eff="$(ssh -G $ANSIBLE_SSH_ARGS goat-preflight.invalid 2>/dev/null)" || _eff=""
+  if ! printf '%s\n' "$_eff" | grep -qx 'stricthostkeychecking true' \
+     || [ "$(printf '%s\n' "$_eff" | sed -n 's/^userknownhostsfile //p')" != "$GOAT_KNOWN_HOSTS" ]; then
+    echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set, and with it ssh does not check host keys strictly against $GOAT_KNOWN_HOSTS alone (StrictHostKeyChecking=yes, UserKnownHostsFile). Unset it, or make both so. (GB-457)" >&2
+    exit 1
+  fi
+fi
 goat_mesh_peer_check "$@" || exit $?
 goat_unresolved_reference_guard
 goat_ladder_gate "$@"

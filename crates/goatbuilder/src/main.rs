@@ -1542,6 +1542,16 @@ pub enum AcceptanceResultCmd {
     Verify(federate::acceptance::VerifyArgs),
 }
 
+/// The environment the invoked verb names (its `env` argument, at whatever
+/// depth of subcommand), which is the goatnet the run is for.
+fn run_goatnet(m: &clap::ArgMatches) -> Option<String> {
+    let (_, sub) = m.subcommand()?;
+    if let Ok(Some(env)) = sub.try_get_one::<String>("env") {
+        return Some(env.clone());
+    }
+    run_goatnet(sub)
+}
+
 fn main() {
     // The language is chosen before clap builds the command, so the help clap
     // prints is already localized (goat's order, docs/design/goat-cli-i18n.md).
@@ -1560,6 +1570,13 @@ fn main() {
         // A step that would wait on the operator's terminal (the token step, for a secret
         // store that stopped answering) fails at once instead. Set here for the same reason.
         std::env::set_var("GOAT_ASSUME_YES", "1");
+    }
+    if let Some(g) = run_goatnet(&matches) {
+        // The goatnet this run is for, from its verb's environment: every step it
+        // starts checks host keys against that goatnet's known_hosts only
+        // (GOAT_KNOWN_HOSTS; GB-457 for another goatnet's). The run's own goatnet wins
+        // over the shell's. Set here, before any thread, for the same reason as above.
+        std::env::set_var("GOAT_GOATNET", g);
     }
     // The output level every verb shares (goatbuilder-output-levels.md). At
     // debug (-vv) goatbuilder's own events go to stderr; RUST_LOG otherwise.

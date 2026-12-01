@@ -48,7 +48,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -505,7 +505,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -977,7 +977,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -1454,7 +1454,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -1911,7 +1911,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -2694,7 +2694,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -3191,7 +3191,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -3693,7 +3693,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -4175,7 +4175,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -4908,7 +4908,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -5405,7 +5405,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -5907,7 +5907,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -6394,7 +6394,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -6861,7 +6861,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -7343,7 +7343,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -7830,7 +7830,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -9084,7 +9084,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -9536,7 +9536,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -10008,7 +10008,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 GAMMA_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 GAMMA_NODE_PASS; fi"
     },
     {
       "name": "phase",

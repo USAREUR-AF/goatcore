@@ -171,12 +171,20 @@ fn reach(repo: &Path, o: &Options, peers: &[String], flag: &str) -> Result<Reach
     let no_site = |s: &str, g: &str| {
         sh_quote(&format!("inventory/mgmt-hosts-mesh.ini gives [{g}] no host with a mesh address: {s} is reached over the mesh at its first host"))
     };
-    // Each address checked on its own: an empty or placeholder one stops the
-    // step before the helper starts.
+    // The peer check first, for the machines this re-seed reaches only (the node,
+    // the founder's group, each peer's), with its own failure; then each address
+    // checked on its own: an empty or placeholder one stops the step before the
+    // helper starts.
+    let reach = std::iter::once(o.node.to_string())
+        .chain(std::iter::once(founder_group.clone()))
+        .chain(peers.iter().map(|p| format!("{}_hosts", p.replace('-', "_"))))
+        .collect::<Vec<_>>()
+        .join(":");
     let mut prefix = format!(
-        "cd '{r}/ops/ansible' && python3 ../scripts/mesh-peer-check.py inventory/mgmt-hosts-mesh.ini --sites --repo '{r}' && node=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} --host {n}) && site=$(python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} | head -n 1) || {{ echo {no_node}; exit 1; }}; case \"$node\" in ''|*@|*TBD_*) echo {no_node}; exit 1 ;; esac; case \"$site\" in ''|*@|*TBD_*) echo {ns}; exit 1 ;; esac; ",
+        "cd '{r}/ops/ansible' && {{ python3 ../scripts/mesh-peer-check.py inventory/mgmt-hosts-mesh.ini --sites --repo '{r}' --limit {lim} || exit 1; }} && node=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} --host {n}) && site=$(python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {u} | head -n 1) || {{ echo {no_node}; exit 1; }}; case \"$node\" in ''|*@|*TBD_*) echo {no_node}; exit 1 ;; esac; case \"$site\" in ''|*@|*TBD_*) echo {ns}; exit 1 ;; esac; ",
         n = sh_word(o.node),
         ns = no_site(&format!("the founder {founder_site}"), &founder_group),
+        lim = sh_word(&reach),
     );
     let psql = |who: &str, container: &str| {
         format!(

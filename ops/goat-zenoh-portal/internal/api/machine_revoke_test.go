@@ -105,8 +105,9 @@ func newMgmtFleet(t *testing.T, groupNames ...string) (*httptest.Server, *mgmtFl
 func (f *mgmtFleet) join(peerName, keyID string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := fmt.Sprintf("peer-%d", f.n.Add(1))
-	f.peers[id] = map[string]any{"id": id, "name": peerName}
+	n := f.n.Add(1)
+	id := fmt.Sprintf("peer-%d", n)
+	f.peers[id] = map[string]any{"id": id, "name": peerName, "ip": fmt.Sprintf("100.127.9.%d", n)}
 	if k, ok := f.keys[keyID]; ok {
 		k["used_times"] = 1
 	}
@@ -201,7 +202,10 @@ func TestMachineRevoke_CutsPeerFirstShutsKeyBeforeEvicting(t *testing.T) {
 	_ = reg.SetMachineGrant(ctx, "alice", 2, "usareur-af", "", "op")
 
 	joined := enrollForRevoke(t, ts, "alice-kid-1", "alice")
-	fleet.join("alice-kid-1", "key-1") // the box comes up; the one-off is spent
+	peer := fleet.join("alice-kid-1", "key-1") // the box comes up; the one-off is spent
+	fleet.mu.Lock()
+	peerIP := fleet.peers[peer]["ip"]
+	fleet.mu.Unlock()
 
 	// A second, still-unconsumed key for the same machine (the D1 re-mint
 	// case: the first window lapsed, a fresh key was cut).
@@ -217,6 +221,10 @@ func TestMachineRevoke_CutsPeerFirstShutsKeyBeforeEvicting(t *testing.T) {
 	b := mustReadJSON(t, resp)
 	if pd, _ := b["peers_deleted"].([]any); len(pd) != 1 {
 		t.Fatalf("peers_deleted = %v, want the one joined peer", b["peers_deleted"])
+	}
+	// Its mesh address, so the operator's checkout can remove its records of it.
+	if pa, _ := b["peer_addresses"].([]any); len(pa) != 1 || pa[0] != peerIP {
+		t.Fatalf("peer_addresses = %v, want the deleted peer's mesh address", b["peer_addresses"])
 	}
 	if kd, _ := b["keys_deleted"].([]any); len(kd) != 1 {
 		t.Fatalf("keys_deleted = %v, want the one UNCONSUMED key", b["keys_deleted"])

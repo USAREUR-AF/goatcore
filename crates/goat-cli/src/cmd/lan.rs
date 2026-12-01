@@ -1241,19 +1241,21 @@ echo "GOAT:DOCKER_BAD:$(printf '%s\n' "$DPS" | grep -Ei 'restarting|unhealthy' |
 
 async fn layer_l4(ip: Ipv4Addr, ssh_user: &str) -> LayerOutcome {
     let dest = format!("{ssh_user}@{ip}");
+    // The machine's host key is checked against the goatnet's known_hosts,
+    // never taken because the address answers.
+    let pin = match super::hostkeys::ssh_opts() {
+        Ok(p) => p,
+        Err(why) => {
+            return LayerOutcome::new("L4", "on-host", CheckStatus::Fail, why)
+                .with_next("export GOAT_KNOWN_HOSTS (the overlay's .envrc does this), then re-run".into());
+        }
+    };
     let result = timeout(
         SSH_TOTAL_TIMEOUT,
         tokio::process::Command::new("ssh")
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=15",
-                "-o",
-                "StrictHostKeyChecking=accept-new",
-                &dest,
-                REMOTE_SCRIPT,
-            ])
+            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
+            .args(&pin)
+            .args([dest.as_str(), REMOTE_SCRIPT])
             .kill_on_drop(true)
             .output(),
     )
@@ -1287,8 +1289,10 @@ async fn layer_l4(ip: Ipv4Addr, ssh_user: &str) -> LayerOutcome {
             || stderr.contains("Host key verification failed")
         {
             format!(
-                "stale known_hosts for a moved IP — `ssh-keygen -R {ip}` then re-run \
-                 (DHCP reuse after relocation makes this common)"
+                "the machine at {ip} is not the one the goatnet's known_hosts records: an \
+                 address can belong to another machine now. If this machine was rebuilt on \
+                 purpose, forget its old keys (ops/scripts/goatnet-known-hosts.py forget), \
+                 then re-run"
             )
         } else if stderr.contains("Permission denied") {
             format!("key auth refused for {dest} — pass --ssh-user or check the laptop's key")

@@ -362,7 +362,7 @@ json.dump({name: prefix + "fixture/item/" + name for name in payload["secrets"]}
 """)
         self.env = {"PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "HOME": str(self.directory),
                     # The goatnet's known_hosts every play checks against (GB-457 without it).
-                    "GOAT_KNOWN_HOSTS": str(self.directory / "inventory" / "zagros" / "known_hosts"),
+                    "GOAT_KNOWN_HOSTS": str(self.directory / "inventory" / "zagros" / "known_hosts"), "GOAT_GOATNET": "zagros",
                     "GOAT_SECRET_STORE": "custom", "GOAT_SECRET_INIT": str(self.adapter),
                     "GOAT_SECRET_RUN": str(self.bin / "op") + " run --",
                     "GOAT_REFERENCES_ONLY": "1", "FIXTURE_CALLS": str(self.calls),

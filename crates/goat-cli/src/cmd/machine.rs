@@ -679,6 +679,19 @@ async fn revoke(
             .map_err(map_enroll_err)?;
         resolve_handle_to_anchor(&list.machines, &machine)?
     };
+    // The machine's peer has records in the goatnet's checkout (its mesh
+    // inventory line, the host keys under its mesh address): they go with it,
+    // so find where before anything is cut.
+    let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
+    let forget = super::admin::forget_records_script(repo, std::env::current_dir().ok())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "`{machine}`'s peer has records in the goatnet's checkout (its mesh inventory \
+                 line and host keys), which go with it, and no checkout holding \
+                 ops/scripts/forget-peer-records.py was found here or in $GOAT_REPO. Run \
+                 this from the goatnet's checkout. Nothing was retired."
+            )
+        })?;
     if !yes {
         eprint!(
             "Retire machine `{machine}` (anchor {anchor})? Its peer and any unconsumed \
@@ -695,6 +708,11 @@ async fn revoke(
     let res = with_spinner(out, "revoking machine", portal.revoke_machine(&anchor))
         .await
         .map_err(map_revoke_err)?;
+    // Each deleted peer's records, by id and (when the portal sends it) address.
+    for (i, id) in res.peers_deleted.iter().enumerate() {
+        let ip = res.peer_addresses.get(i).map(String::as_str).unwrap_or("");
+        super::admin::forget_peer_records(&forget, id, ip)?;
+    }
 
     if json {
         println!("{}", serde_json::to_string(&res).unwrap_or_default());

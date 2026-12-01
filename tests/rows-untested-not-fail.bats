@@ -17,7 +17,7 @@ setup() {
   TMP="$(mktemp -d)"
   mkdir -p "$TMP/bin"
   # The goatnet's known_hosts every ssh checks host keys against.
-  export GOAT_KNOWN_HOSTS="$TMP/overlay/inventory/zagros/known_hosts"
+  export GOAT_KNOWN_HOSTS="$TMP/overlay/inventory/zagros/known_hosts" GOAT_GOATNET=zagros
 }
 
 teardown() {

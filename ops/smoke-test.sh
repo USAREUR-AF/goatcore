@@ -50,6 +50,10 @@ if [ -f "$REPO_DIR/.envrc" ]; then
 fi
 # shellcheck source=scripts/lib/env-aliases.sh
 . "$SCRIPT_DIR/scripts/lib/env-aliases.sh"
+# Every ssh to the mesh host checks its host key against the goatnet's known_hosts
+# (a mesh address can belong to a later peer), named by the .envrc above.
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$SCRIPT_DIR/scripts/lib/goat-known-hosts.sh"
 
 # --- Config ---
 source "$SCRIPT_DIR/relay-env.sh"
@@ -282,7 +286,7 @@ check_nethost() {
 
   # SSH connectivity via mesh IP
   local result
-  result=$(measure "ssh -o ConnectTimeout=5 -o BatchMode=yes ${NETHOST_SSH_USER}@$NETHOST_MESH_IP 'echo ok'")
+  result=$(measure "ssh $GOAT_HOSTKEY_STR -o ConnectTimeout=5 -o BatchMode=yes ${NETHOST_SSH_USER}@$NETHOST_MESH_IP 'echo ok'")
   IFS=":" read -r rc ms <<< "$result"
   if [ "$rc" = "0" ]; then
     record "$category" "ssh-mesh" "PASS" "SSH via $NETHOST_MESH_IP" "$ms"
@@ -293,7 +297,7 @@ check_nethost() {
 
   # Docker containers
   local containers
-  containers=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
+  containers=$(ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
     'docker ps --format "{{.Names}}:{{.Status}}" 2>/dev/null' 2>/dev/null || echo "")
 
   for expected in netbird-server netbird-dashboard netbird-traefik netbird-postgres; do
@@ -310,7 +314,7 @@ check_nethost() {
 
   # Rathole clients
   local client_status
-  client_status=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
+  client_status=$(ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
     'systemctl list-units "rathole-client@*" --no-pager --no-legend 2>/dev/null' 2>/dev/null || echo "")
 
   for relay_name in fra isr mum; do
@@ -323,7 +327,7 @@ check_nethost() {
 
   # Disk usage
   local disk_pct
-  disk_pct=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
+  disk_pct=$(ssh "${GOAT_HOSTKEY_OPTS[@]}" -o ConnectTimeout=5 -o BatchMode=yes "${NETHOST_SSH_USER}@$NETHOST_MESH_IP" \
     "df / --output=pcent | tail -1 | tr -d ' %'" 2>/dev/null || echo "")
   if [ -n "$disk_pct" ] && [ "$disk_pct" -lt 80 ] 2>/dev/null; then
     record "$category" "disk-usage" "PASS" "${disk_pct}%"

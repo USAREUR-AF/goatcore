@@ -25,18 +25,27 @@ fn check(value: Option<&str>, goatnet: Option<&str>, lab: bool, repo: &Path) -> 
         }
         return refuse("GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this).".into());
     };
-    if lab && v.starts_with('/') {
-        return Ok(v.to_string()); // a lab's throwaway machines: any absolute file
+    // A lab's throwaway machines: any absolute file but a goatnet's own, which is
+    // checked as on any run.
+    let shaped = matches!(v.rsplitn(4, '/').collect::<Vec<_>>().as_slice(), ["known_hosts", _, "inventory", _]);
+    if lab && v.starts_with('/') && !shaped {
+        return Ok(v.to_string());
     }
     if !v.starts_with('/') {
         return refuse(format!("GOAT_KNOWN_HOSTS is '{v}', a relative path. Export it as an absolute path, <overlay>/inventory/<goatnet>/known_hosts."));
     }
+    if v.chars().any(char::is_whitespace) {
+        return refuse(format!("GOAT_KNOWN_HOSTS is '{v}', which holds a space; name a path without one, <overlay>/inventory/<goatnet>/known_hosts."));
+    }
     let parts: Vec<&str> = v.rsplitn(4, '/').collect();
     let name = match parts.as_slice() {
-        ["known_hosts", name, "inventory", _] if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && !name.starts_with(['.', '_', '-']) => *name,
+        ["known_hosts", name, "inventory", root] if !root.is_empty() && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && !name.starts_with(['.', '_', '-']) => *name,
         _ => return refuse(format!("GOAT_KNOWN_HOSTS is {v}, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts).")),
     };
-    if let Some(want) = goatnet.filter(|w| *w != name) {
+    let Some(want) = goatnet else {
+        return refuse(format!("this run's goatnet is not known, so GOAT_KNOWN_HOSTS ({v}) cannot be checked against it. Name the goatnet: GOAT_GOATNET=<goatnet> (the overlay's .envrc does this; a goatbuilder verb sets it from its environment)."));
+    };
+    if want != name {
         return refuse(format!("GOAT_KNOWN_HOSTS is goatnet {name}'s known_hosts, and this run is for {want}. Export {want}'s: <overlay>/inventory/{want}/known_hosts."));
     }
     Ok(v.to_string())
@@ -77,10 +86,19 @@ mod tests {
     fn a_goatnets_absolute_file_is_used_and_nothing_else() {
         let r = Path::new("/t");
         let good = "/o/inventory/zagros/known_hosts";
-        assert_eq!(check(Some(good), None, false, r).unwrap(), good);
         assert_eq!(check(Some(good), Some("zagros"), false, r).unwrap(), good);
-        for (v, why) in [(None, "is not set"), (Some("inventory/zagros/known_hosts"), "a relative path"), (Some("/o/zagros/known_hosts"), "not a goatnet's known_hosts"), (Some("/o/inventory/.x/known_hosts"), "not a goatnet's known_hosts")] {
-            let m = code(check(v, None, false, r));
+        let m = code(check(Some(good), None, false, r));
+        assert!(m.starts_with("GB-457") && m.contains("this run's goatnet is not known"), "{m}");
+        for (v, why) in [
+            (None, "is not set"),
+            (Some("inventory/zagros/known_hosts"), "a relative path"),
+            (Some("/o/zagros/known_hosts"), "not a goatnet's known_hosts"),
+            (Some("/o/inventory/.x/known_hosts"), "not a goatnet's known_hosts"),
+            (Some("/o/inventory/../known_hosts"), "not a goatnet's known_hosts"),
+            (Some("/inventory/zagros/known_hosts"), "not a goatnet's known_hosts"),
+            (Some("/o d/inventory/zagros/known_hosts"), "holds a space"),
+        ] {
+            let m = code(check(v, Some("zagros"), false, r));
             assert!(m.starts_with("GB-457") && m.contains(why), "{v:?}: {m}");
         }
         let m = code(check(Some(good), Some("beta"), false, r));
@@ -88,6 +106,9 @@ mod tests {
         // A lab of throwaway machines may leave it unset, or name any absolute file.
         assert_eq!(check(None, None, true, r).unwrap(), "/t/ops/ansible/inventory/known_hosts");
         assert_eq!(check(Some("/lab/kh"), Some("beta"), true, r).unwrap(), "/lab/kh");
+        // ...but a goatnet's own file is checked as on any run.
+        let m = code(check(Some(good), Some("beta"), true, r));
+        assert!(m.contains("goatnet zagros's known_hosts, and this run is for beta"), "{m}");
         assert!(check(Some("kh"), None, true, r).is_err(), "a lab's file is still absolute");
     }
 

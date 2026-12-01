@@ -148,6 +148,11 @@ const MAIN_ONLY: &[(&str, &str, &str)] = &[
         "--yes: a step that would wait at the terminal (the token step's secret-store wait) fails at once instead",
     ),
     (
+        "src/main.rs",
+        "set_var(\"GOAT_GOATNET\"",
+        "the verb's environment: every play and script the run starts checks host keys against that goatnet's known_hosts only",
+    ),
+    (
         "src/awake.rs",
         "set_var(MARKER",
         "the keep-awake marker a nested goatbuilder reads, so it holds no second assertion",

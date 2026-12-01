@@ -15,8 +15,11 @@ ED_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyBBBBBBBBBBBBBBBBBBBBBBBBB
 EC_A = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureA root@a"
 
 
-def run(*args, stdin=""):
-    return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, timeout=30)
+def run(*args, stdin="", goatnet="zagros"):
+    env = {k: v for k, v in os.environ.items() if k not in ("GOAT_GOATNET", "GOAT_LAB_SSH")}
+    if goatnet:
+        env["GOAT_GOATNET"] = goatnet
+    return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, timeout=30, env=env)
 
 
 
@@ -111,6 +114,7 @@ class KnownHosts(unittest.TestCase):
         import importlib.util, os as _os
         run("record", str(self.f), "192.0.2.5", stdin=ED_A)
         _os.environ["GOAT_KNOWN_HOSTS"] = str(self.f)
+        _os.environ["GOAT_GOATNET"] = "zagros"
         try:
             spec = importlib.util.spec_from_file_location("shp", SCRIPT.parents[0] / "standup-host-preflight.py")
             m = importlib.util.module_from_spec(spec)
@@ -121,6 +125,7 @@ class KnownHosts(unittest.TestCase):
             self.assertEqual(m.first_contact_policy("192.0.2.6"), "accept-new", "the site's first contact")
         finally:
             del _os.environ["GOAT_KNOWN_HOSTS"]
+            del _os.environ["GOAT_GOATNET"]
 
     def test_a_goatcore_checkout_never_commits_a_known_hosts_file(self):
         # Deployment data: ignored, so `git add` of the whole tree never takes it.
@@ -138,7 +143,9 @@ class KnownHosts(unittest.TestCase):
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
         os.environ["GOAT_KNOWN_HOSTS"] = str(self.f)
+        os.environ["GOAT_GOATNET"] = "zagros"
         self.addCleanup(os.environ.pop, "GOAT_KNOWN_HOSTS", None)
+        self.addCleanup(os.environ.pop, "GOAT_GOATNET", None)
         cmd = m.ssh_base(12203, "mgmt-zagros-01-a")
         joined = " ".join(cmd)
         self.assertIn("StrictHostKeyChecking=yes", joined)
@@ -150,9 +157,9 @@ class KnownHosts(unittest.TestCase):
 
     def test_the_string_form_splits_back_into_the_same_options(self):
         lib = SCRIPT.parent / "lib/goat-known-hosts.sh"
-        spaced = Path(self._t.name) / "a dir" / "inventory" / "zagros" / "known_hosts"
+        spaced = Path(self._t.name) / "a-dir" / "inventory" / "zagros" / "known_hosts"
         out = subprocess.run(["bash", "-c", '. "$1"; eval "set -- $GOAT_HOSTKEY_STR"; printf "%s\\n" "$@"; echo --; printf "%s\\n" "${GOAT_HOSTKEY_OPTS[@]}"', "_", str(lib)],
-                             env={**os.environ, "GOAT_KNOWN_HOSTS": str(spaced)}, capture_output=True, text=True, timeout=30).stdout
+                             env={**os.environ, "GOAT_KNOWN_HOSTS": str(spaced), "GOAT_GOATNET": "zagros"}, capture_output=True, text=True, timeout=30).stdout
         evald, arr = out.split("--\n")
         self.assertEqual(evald, arr)
         self.assertIn(f"UserKnownHostsFile={spaced}\n", arr)
@@ -169,7 +176,9 @@ class KnownHosts(unittest.TestCase):
 
 
 LIB = SCRIPT.parent / "lib"
-BAD = {"": "is not set", "inventory/zagros/known_hosts": "a relative path", "/o/zagros/known_hosts": "not a goatnet's known_hosts"}
+BAD = {"": "is not set", "inventory/zagros/known_hosts": "a relative path", "/o/zagros/known_hosts": "not a goatnet's known_hosts",
+       "/o/inventory/../known_hosts": "not a goatnet's known_hosts", "/inventory/zagros/known_hosts": "not a goatnet's known_hosts",
+       "/o d/inventory/zagros/known_hosts": "holds a space"}
 
 
 class OneFilePerGoatnet(unittest.TestCase):
@@ -190,9 +199,14 @@ class OneFilePerGoatnet(unittest.TestCase):
     def test_a_goatnets_absolute_file_is_used(self):
         good = "/o/inventory/zagros/known_hosts"
         for run_ in (self.py, self.sh):
-            for env in ({"GOAT_KNOWN_HOSTS": good}, {"GOAT_KNOWN_HOSTS": good, "GOAT_GOATNET": "zagros"}):
-                r = run_(env)
-                self.assertEqual((r.returncode, r.stdout.strip()), (0, good), r.stderr)
+            r = run_({"GOAT_KNOWN_HOSTS": good, "GOAT_GOATNET": "zagros"})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, good), r.stderr)
+
+    def test_a_run_whose_goatnet_is_not_known_is_refused(self):
+        for run_ in (self.py, self.sh):
+            r = run_({"GOAT_KNOWN_HOSTS": "/o/inventory/zagros/known_hosts"})
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("this run's goatnet is not known", r.stderr)
 
     def test_an_unset_relative_or_misshapen_file_is_refused(self):
         for value, why in BAD.items():
@@ -208,6 +222,14 @@ class OneFilePerGoatnet(unittest.TestCase):
             r = run_({"GOAT_KNOWN_HOSTS": "/o/inventory/zagros/known_hosts", "GOAT_GOATNET": "beta"})
             self.assertEqual(r.returncode, 1)
             self.assertIn("goatnet zagros's known_hosts, and this run is for beta", r.stderr)
+
+    def test_a_lab_never_skips_the_checks_of_a_goatnets_own_file(self):
+        for run_ in (self.py, self.sh):
+            r = run_({"GOAT_LAB_SSH": "1", "GOAT_KNOWN_HOSTS": "/o/inventory/zagros/known_hosts", "GOAT_GOATNET": "beta"})
+            self.assertEqual(r.returncode, 1, run_.__name__)
+            self.assertIn("goatnet zagros's known_hosts, and this run is for beta", r.stderr)
+            r = run_({"GOAT_LAB_SSH": "1", "GOAT_KNOWN_HOSTS": "/lab/kh"})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "/lab/kh"), r.stderr)
 
     def test_a_lab_may_leave_it_unset(self):
         for run_ in (self.py, self.sh):

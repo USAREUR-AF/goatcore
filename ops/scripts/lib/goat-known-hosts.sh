@@ -26,16 +26,29 @@ goat_known_hosts_check() {
     echo "GB-457: GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this)." >&2
     return 1
   fi
-  case "$v" in
-    /*) [ "${GOAT_LAB_SSH:-}" = 1 ] && return 0 ;;  # a lab's throwaway machines: any absolute file
-  esac
+  # A lab's throwaway machines: any absolute file but a goatnet's own, which is
+  # checked as on any run.
   case "$v" in
     /*/inventory/*/known_hosts) ;;
+    /*) [ "${GOAT_LAB_SSH:-}" = 1 ] && return 0 ;;
+  esac
+  name="${v%/known_hosts}"; name="${name##*/}"
+  case "$v" in
+    *[[:space:]]*) echo "GB-457: GOAT_KNOWN_HOSTS is '$v', which holds a space; name a path without one, <overlay>/inventory/<goatnet>/known_hosts." >&2; return 1 ;;
+  esac
+  case "$name" in
+    ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) name="" ;;
+  esac
+  case "$v" in
+    /?*/inventory/*/known_hosts) [ -n "$name" ] || { echo "GB-457: GOAT_KNOWN_HOSTS is $v, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts)." >&2; return 1; } ;;
     /*) echo "GB-457: GOAT_KNOWN_HOSTS is $v, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts)." >&2; return 1 ;;
     *) echo "GB-457: GOAT_KNOWN_HOSTS is '$v', a relative path. Export it as an absolute path, <overlay>/inventory/<goatnet>/known_hosts." >&2; return 1 ;;
   esac
-  name="${v%/known_hosts}"; name="${name##*/}"
-  if [ -n "${GOAT_GOATNET:-}" ] && [ "$name" != "$GOAT_GOATNET" ]; then
+  if [ -z "${GOAT_GOATNET:-}" ]; then
+    echo "GB-457: this run's goatnet is not known, so GOAT_KNOWN_HOSTS ($v) cannot be checked against it. Name the goatnet: GOAT_GOATNET=<goatnet> (the overlay's .envrc does this; a goatbuilder verb sets it from its environment)." >&2
+    return 1
+  fi
+  if [ "$name" != "$GOAT_GOATNET" ]; then
     echo "GB-457: GOAT_KNOWN_HOSTS is goatnet $name's known_hosts, and this run is for $GOAT_GOATNET. Export $GOAT_GOATNET's: <overlay>/inventory/$GOAT_GOATNET/known_hosts." >&2
     return 1
   fi

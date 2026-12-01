@@ -34,6 +34,7 @@ def run_step(trace_dir, cmd, extra_env=None):
     env.update({
         # The goatnet's known_hosts every play checks against (GB-457 without it).
         "GOAT_KNOWN_HOSTS": str(Path(trace_dir) / "inventory" / "zagros" / "known_hosts"),
+        "GOAT_GOATNET": "zagros",
         "GOAT_STARTUP_TRACE_DIR": str(trace_dir),
         "GOAT_SECRET_STORE": "1password",
         "GOAT_FAKE_PASSWORD": FAKE,

@@ -21,9 +21,6 @@ set -euo pipefail
 # Usage: bash ops/backup.sh
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Every ssh here checks the machine's host key against the goatnet's known_hosts.
-# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
-. "$SCRIPT_DIR/scripts/lib/goat-known-hosts.sh"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 SNAPSHOT_DIR="$SCRIPT_DIR/snapshots"
 
@@ -36,6 +33,10 @@ if [ -f "$REPO_DIR/.envrc" ]; then
 fi
 # shellcheck source=scripts/lib/env-aliases.sh
 . "$REPO_DIR/ops/scripts/lib/env-aliases.sh"
+# Every ssh here checks the machine's host key against the goatnet's known_hosts,
+# which the .envrc above may be what names (GOAT_KNOWN_HOSTS, GOAT_GOATNET).
+# shellcheck source=ops/scripts/lib/goat-known-hosts.sh
+. "$SCRIPT_DIR/scripts/lib/goat-known-hosts.sh"
 
 : "${NETHOST_HOST:?Set NETHOST_HOST}"
 : "${NETHOST_USER:?Set NETHOST_USER}"

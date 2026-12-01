@@ -3186,7 +3186,7 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
 /// The checkout's `ops/scripts/forget-peer-records.py`: under `$GOAT_REPO`
 /// when it is set, else in the current directory or the nearest one above it
 /// that holds it.
-fn forget_records_script(
+pub(crate) fn forget_records_script(
     repo: Option<std::path::PathBuf>,
     cwd: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
@@ -3200,13 +3200,21 @@ fn forget_records_script(
 }
 
 /// Remove what the checkout recorded about a deleted machine peer.
-fn forget_peer_records(script: &std::path::Path, id: &str, ip: &str) -> anyhow::Result<()> {
+pub(crate) fn forget_peer_records(
+    script: &std::path::Path,
+    id: &str,
+    ip: &str,
+) -> anyhow::Result<()> {
     let repo = script
         .ancestors()
         .nth(3)
         .unwrap_or(std::path::Path::new("."));
     let mut cmd = std::process::Command::new("python3");
-    cmd.arg(script).args(["--peer-id", id, "--repo"]).arg(repo);
+    // What it removed goes to stderr: stdout may be a --json document.
+    cmd.arg(script)
+        .args(["--peer-id", id, "--repo"])
+        .arg(repo)
+        .stdout(std::process::Stdio::from(std::io::stderr()));
     if !ip.is_empty() {
         cmd.args(["--ip", ip.split('/').next().unwrap_or(ip)]);
     }
@@ -3612,22 +3620,18 @@ async fn pqc_remote(ctx: &super::Ctx, args: &PqcArgs<'_>, selector: &str) -> any
         }
     }
 
+    // The peer's host key is checked against the goatnet's known_hosts: a mesh
+    // address can belong to a later peer, and this runs sudo there.
+    let pin = super::hostkeys::ssh_opts().map_err(anyhow::Error::msg)?;
     if !json {
         eprintln!("ssh {dest}: launching detached netbird down && up{flags} ...");
     }
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::process::Command::new("ssh")
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=15",
-                "-o",
-                "StrictHostKeyChecking=accept-new",
-                &dest,
-                &remote,
-            ])
+            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
+            .args(&pin)
+            .args([&dest, &remote])
             .kill_on_drop(true)
             .output(),
     )

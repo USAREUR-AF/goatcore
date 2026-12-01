@@ -96,10 +96,18 @@ class Preflight(unittest.TestCase):
         r = self.run_sites({}, "--offline")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("judged against its last peer map, from 2026-11-30T00:00:00Z", r.stderr)
-        self.assertIn("GB-461: mgmt-b: its peer pb is not in the account any more", r.stderr)
+        self.assertIn("GB-461: mgmt-b: its peer pb is not in the last peer map (from 2026-11-30T00:00:00Z), and 100.127.0.12 is peer pc's there", r.stderr)
+
+    def test_an_islanded_run_warns_for_a_peer_recorded_after_the_last_map(self):
+        # pb is not in the map, and nothing there holds its address: it may have
+        # enrolled since the map was kept, so the run goes on the pin alone.
+        self.last_map([{"id": "pa", "ip": "100.127.0.11"}])
+        r = self.run_sites({}, "--offline")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("mgmt-b [zagros_hosts] 100.127.0.12: peer pb is not in the last peer map", r.stderr)
 
     def test_a_limit_judges_only_the_lines_it_names(self):
-        self.last_map([{"id": "pa", "ip": "100.127.0.11"}])
+        self.last_map([{"id": "pa", "ip": "100.127.0.11"}, {"id": "pc", "ip": "100.127.0.12"}])
         self.assertEqual(self.run_sites({}, "--offline", "--limit", "mgmt-a").returncode, 0)
         self.assertEqual(self.run_sites({}, "--offline", "--limit", "all:!mgmt-b").returncode, 0)
         # mgmt-b is named, or the pattern names a group this file does not show

@@ -489,19 +489,20 @@ func cmdCreateSetupKey(dsn *string) *cobra.Command {
 	return cmd
 }
 
-// setupKeyType is the NetBird key type for a usage limit and lifetime: a
-// single-use key ("one-off") by default, and a reusable one only with a
-// finite usage limit and a lifetime. An unlimited or open-ended key is refused.
-// rotateRefusal says why a key may not be rotated. A single-use key that has
-// enrolled a machine is spent: rotating it would reset its use count and hand
-// out a key that enrols one more machine. Mint a new key instead.
+// rotateRefusal says why a key may not be rotated. A key that has enrolled a
+// machine is (partly) spent: rotating resets its use count, so a single-use key
+// would enrol one more machine and a reusable one its whole limit again. Only a
+// key never used is rotated; mint a new key otherwise.
 func rotateRefusal(keyType string, usedTimes int) error {
-	if keyType == "one-off" && usedTimes > 0 {
-		return fmt.Errorf("setup key is single use and already used %d time(s): rotating would re-arm it; mint a new key with create-setup-key", usedTimes)
+	if usedTimes > 0 {
+		return fmt.Errorf("setup key (%s) is already used %d time(s): rotating would reset its use count and re-arm it; mint a new key with create-setup-key", keyType, usedTimes)
 	}
 	return nil
 }
 
+// setupKeyType is the NetBird key type for a usage limit and lifetime: a
+// single-use key ("one-off") by default, and a reusable one only with a
+// finite usage limit and a lifetime. An unlimited or open-ended key is refused.
 func setupKeyType(usage int, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", fmt.Errorf("--ttl must be a positive duration: a setup key always expires")

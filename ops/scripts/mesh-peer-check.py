@@ -101,7 +101,11 @@ def fetch(api, token):
         return json.loads(r.read())
 
 
-def judge(rows, peers):
+def judge(rows, peers, last_map_at=None):
+    """The lines whose peer is gone or moved. Against a last peer map (an
+    islanded run, last_map_at its time), a peer the map does not hold may have
+    been recorded after it: that is a warning, and only an address the map gives
+    another peer is refused."""
     by_id = {str(p["id"]): str(p.get("ip", "")).split("/")[0] for p in peers}
     holder = {ip: pid for pid, ip in by_id.items()}
     bad = []
@@ -110,7 +114,14 @@ def judge(rows, peers):
             bad.append(f"{host}: netbird_peer_id {pid!r} is not a peer id")
             continue
         live = by_id.get(pid)
-        if live is None:
+        if live is None and last_map_at is not None:
+            other = holder.get(addr)
+            if other:
+                bad.append(f"{host}: its peer {pid} is not in the last peer map (from {last_map_at}), and {addr} is peer {other}'s there")
+            else:
+                print(f"mesh-peer-check: WARN — {host} [{group}] {addr}: peer {pid} is not in the last peer map (from {last_map_at}); "
+                      f"it may have been recorded since, so it is run on the host-key pin alone", file=sys.stderr)
+        elif live is None:
             bad.append(f"{host}: its peer {pid} is not in the account any more, and {addr} may belong to another; "
                        f"forget it: python3 ops/scripts/forget-peer-records.py --peer-id {pid} --ip {addr}")
         elif live != addr:
@@ -194,7 +205,7 @@ def sites_mode(inventory, repo, limit=None, offline=False):
                 print(f"mesh-peer-check: WARN — islanded run: {site} has no last peer map, so its {len(rows)} line(s) are run on the host-key pin alone", file=sys.stderr)
                 continue
             print(f"mesh-peer-check: WARN — islanded run: {site} is judged against its last peer map, from {at}", file=sys.stderr)
-            bad += judge(rows, peers)
+            bad += judge(rows, peers, last_map_at=at)
             continue
         var = site.upper().replace("-", "_") + "_NB_API_TOKEN"
         token = os.environ.get(var, "")

@@ -77,6 +77,12 @@ if [ -z "$SITE" ]; then
   echo "usage: $(basename "$0") <goatnet> [--apply] [--unfired-only] [--only <key-name>] [--limit N]" >&2
   exit 2
 fi
+# A reusable key always has a usage bound and an expiry: a limit of 0 is
+# unlimited to NetBird and an expiry of 0 never expires.
+case "$USAGE_LIMIT" in ''|*[!0-9]*|0*) echo "--limit / GOAT_REPLACEMENT_USAGE_LIMIT must be a whole number from 2 (a reusable key's bound), not '$USAGE_LIMIT'" >&2; exit 2 ;; esac
+[ "$USAGE_LIMIT" -ge 2 ] && [ "$USAGE_LIMIT" -le 100 ] || { echo "--limit / GOAT_REPLACEMENT_USAGE_LIMIT must be 2 to 100, not $USAGE_LIMIT" >&2; exit 2; }
+case "$TTL_DAYS" in ''|*[!0-9]*|0*) echo "GOAT_REPLACEMENT_TTL_DAYS must be a whole number of days from 1, not '$TTL_DAYS'" >&2; exit 2 ;; esac
+[ "$TTL_DAYS" -le 365 ] || { echo "GOAT_REPLACEMENT_TTL_DAYS must be 1 to 365, not $TTL_DAYS" >&2; exit 2; }
 
 # Site → management URL: https://<public_mgmt_fqdn>, the name the goatnet's own
 # group_vars declare (ops/ansible/group_vars/<site>_hosts/vars.yml), the rule

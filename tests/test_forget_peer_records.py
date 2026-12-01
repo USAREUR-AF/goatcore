@@ -2,6 +2,7 @@
 (by peer id, or by address when the line has no id) and its host keys."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,8 @@ class Forget(unittest.TestCase):
             "[zagros_hosts]\nmgmt-a ansible_host=100.127.0.11 netbird_peer_id=pa\nmgmt-b ansible_host=100.127.0.12 netbird_peer_id=pb\n"
             "[zagros_obs_hosts]\nobs-1 ansible_host=100.127.0.13\n")
         for names in (["100.127.0.11", "mgmt-a"], ["100.127.0.12", "mgmt-b"], ["100.127.0.13", "obs-1"]):
-            subprocess.run([sys.executable, str(KEYS), "record", str(self.kh), *names], input=ED, text=True, check=True, capture_output=True)
+            subprocess.run([sys.executable, str(KEYS), "record", str(self.kh), *names], input=ED, text=True, check=True, capture_output=True,
+                           env={**os.environ, "GOAT_GOATNET": "zagros"})
 
     def tearDown(self):
         self._t.cleanup()
@@ -34,6 +36,7 @@ class Forget(unittest.TestCase):
     def forget(self, *args):
         env = {k: v for k, v in os.environ.items() if k not in ("GOAT_LAB_SSH", "GOAT_GOATNET")}
         env["GOAT_KNOWN_HOSTS"] = str(self.kh)
+        env["GOAT_GOATNET"] = "zagros"
         # What the forget records for the source-of-record check stays in the test.
         env["GOAT_STANDUP_STATE_DIR"] = str(self.repo / "state")
         return subprocess.run([sys.executable, str(FORGET), "--repo", str(self.repo), *args], capture_output=True, text=True, env=env, timeout=30)
@@ -49,7 +52,7 @@ class Forget(unittest.TestCase):
         self.assertIn("100.127.0.11,mgmt-a", kh)
 
     def test_the_machines_other_addresses_keep_their_keys(self):
-        subprocess.run([sys.executable, str(KEYS), "record", str(self.kh), "192.0.2.12"], input=ED, text=True, check=True, capture_output=True)
+        subprocess.run([sys.executable, str(KEYS), "record", str(self.kh), "192.0.2.12"], input=ED, text=True, check=True, capture_output=True, env={**os.environ, "GOAT_GOATNET": "zagros"})
         r = self.forget("--peer-id", "pb")
         self.assertEqual(r.returncode, 0, r.stderr)
         kh = (self.kh).read_text()
@@ -77,16 +80,73 @@ class Forget(unittest.TestCase):
         self.assertEqual(self.forget("--peer-id", "x;y").returncode, 2)
         self.assertEqual(self.forget("--peer-id", "pa", "--ip", "1.2.3.4;rm").returncode, 2)
 
-    def test_every_checkout_side_peer_delete_forgets_the_peer(self):
-        # Each NetBird peer delete run from a checkout is followed by the forget,
-        # so no inventory line or host key outlives its peer.
-        for rel in ("ops/scripts/lifecycle-sweep.py", "ops/scripts/rosenpass_revoke_and_reinvite.py"):
-            lines = (ROOT / rel).read_text().splitlines()
-            deletes = [i for i, ln in enumerate(lines) if '"/api/peers/"' in ln and '"DELETE"' in ln]
-            self.assertTrue(deletes, rel)
-            for i in deletes:
-                self.assertIn("forget_peer_records(", lines[i + 1], f"{rel}:{i + 1}")
+    def test_every_peer_delete_in_the_tree_forgets_or_says_why_it_has_nothing_to(self):
+        # A new way to delete a NetBird peer must be classified here: it removes
+        # the machine's records, or the peers it deletes have none.
+        why = {
+            "crates/goat-cli/src/cmd/admin.rs": "peer cut forgets a machine's records; offboard revoke cuts person peers only",
+            "ops/ansible/operator-onboard.yml": "person devices",
+            "ops/goat-zenoh-portal/internal/netbirdkeys/netbirdkeys.go": "returns each deleted peer's address to goat machine revoke",
+            "ops/mgmt-host-bootstrap/main.go": "runs on the management host: prints the forget command",
+            "ops/peer-cleanup.sh": "forgets",
+            "ops/scripts/lifecycle-sweep.py": "person peers in probation",
+            "ops/scripts/peer-attribution.py": "deletes nothing: prints the call for a person to make",
+            "ops/scripts/rosenpass_revoke_and_reinvite.py": "person peers, re-invited",
+            "ops/validation/probes.py": "the probe's own ephemeral peer",
+        }
+        # A DELETE (or delete call) with a peers/ path on its line or within three
+        # lines of it (a request built over several lines), or delete_peer, or SQL.
+        verb = re.compile(r'\bDELETE\b|\.delete\(|\.delete_peer\(')
+        path = re.compile(r'peers/|DELETE FROM peers|\.delete_peer\(')
+        found = set()
+        for top in ("ops", "crates"):
+            for f in (ROOT / top).rglob("*"):
+                rel = str(f.relative_to(ROOT))
+                if not f.is_file() or f.suffix not in (".py", ".sh", ".go", ".rs", ".yml") or f.name.endswith("_test.go") \
+                        or "/tests/" in rel or f.name.startswith("test_") or "netbird.rs" in rel:
+                    continue
+                try:
+                    text = f.read_text()
+                except UnicodeDecodeError:
+                    continue
+                lines = [ln for ln in text.splitlines()]
+                for i, ln in enumerate(lines):
+                    if ln.lstrip().startswith(("//", "#", "///")) or not verb.search(ln):
+                        continue
+                    near = lines[max(0, i - 3):i + 4]
+                    if any(path.search(x) and not x.lstrip().startswith(("//", "#")) for x in near):
+                        found.add(rel)
+                        break
+        self.assertEqual(found, set(why), "classify each peer delete above")
+        # goat machine revoke forgets each peer the portal deleted.
+        for rel in ("crates/goat-cli/src/cmd/admin.rs", "crates/goat-cli/src/cmd/machine.rs"):
+            self.assertIn("forget_peer_records(", (ROOT / rel).read_text(), rel)
+        self.assertIn("forget_records", (ROOT / "ops/peer-cleanup.sh").read_text())
+        self.assertIn("forgetRecordsHint(", (ROOT / "ops/mgmt-host-bootstrap/main.go").read_text())
+        self.assertIn("PeerAddresses", (ROOT / "ops/goat-zenoh-portal/internal/netbirdkeys/netbirdkeys.go").read_text())
 
+    def test_the_freed_address_goes_from_group_vars_and_what_still_names_it_is_listed(self):
+        gv = self.repo / "ops/ansible/group_vars/zagros_hosts"
+        gv.mkdir(parents=True)
+        (gv / "vars.yml").write_text('site_id: zagros\nmesh_ip_a: 100.127.0.11\nmesh_ip_b: "100.127.0.12"  # the pair\nother: 100.127.0.12\n')
+        obs = self.repo / "ops/ansible/group_vars/zagros_obs_hosts"
+        obs.mkdir(parents=True)
+        (obs / "vars.yml").write_text("core_mesh_ip_b: 100.127.0.12\ncore_mesh_ip_a: 100.127.0.11\n")
+        man = self.repo / "ops/enrollment/manifests"
+        man.mkdir(parents=True)
+        (man / "zagros-certs.yaml").write_text("sans:\n  - 100.127.0.12\n  - 100.127.0.121\n")
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual((gv / "vars.yml").read_text(), 'site_id: zagros\nmesh_ip_a: 100.127.0.11\nmesh_ip_b: TBD_MESH_IP_B  # the pair\nother: 100.127.0.12\n')
+        self.assertEqual((obs / "vars.yml").read_text(), "core_mesh_ip_b: TBD_CORE_MESH_IP_B\ncore_mesh_ip_a: 100.127.0.11\n")
+        self.assertIn("still names the freed address: ops/enrollment/manifests/zagros-certs.yaml:2", r.stdout)
+        self.assertNotIn("zagros-certs.yaml:3", r.stdout, "another address is not this one")
+
+    def test_a_tree_with_no_mesh_inventory_is_refused(self):
+        (self.inv / "mgmt-hosts-mesh.ini").unlink()
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("does not exist", r.stderr)
 
 if __name__ == "__main__":
     unittest.main()

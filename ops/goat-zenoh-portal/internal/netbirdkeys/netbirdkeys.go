@@ -299,6 +299,10 @@ func (c *Client) MintScoped(ctx context.Context, name, prefix string, groupSuffi
 type MeshCut struct {
 	// PeersDeleted are the peer ids removed (peer name == machine handle).
 	PeersDeleted []string
+	// PeerAddresses are their mesh addresses, in the same order: the operator's
+	// checkout keeps records of a machine's peer by id and by address, and
+	// removes them once it is gone (ops/scripts/forget-peer-records.py).
+	PeerAddresses []string
 	// KeysDeleted are the ids of UNCONSUMED setup keys removed.
 	KeysDeleted []string
 	// KeysAlreadySpent are the ids of keys found with used_times > 0. Left
@@ -310,6 +314,7 @@ type MeshCut struct {
 type peerRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	IP   string `json:"ip"`
 }
 
 type setupKeyRef struct {
@@ -382,6 +387,7 @@ func (c *Client) CutMachine(ctx context.Context, keyName, peerName string) (*Mes
 			return nil, err
 		}
 		cut.PeersDeleted = append(cut.PeersDeleted, p.ID)
+		cut.PeerAddresses = append(cut.PeerAddresses, p.IP)
 	}
 	return cut, nil
 }

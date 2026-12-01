@@ -62,7 +62,7 @@ class Rescue(unittest.TestCase):
         # The goatnet's known_hosts every probe's ssh checks host keys against.
         from unittest import mock
         kh = os.path.join(tempfile.gettempdir(), "goat-rescue-rows", "inventory", "zagros", "known_hosts")
-        p = mock.patch.dict(os.environ, {"GOAT_KNOWN_HOSTS": kh})
+        p = mock.patch.dict(os.environ, {"GOAT_KNOWN_HOSTS": kh, "GOAT_GOATNET": "zagros"})
         p.start()
         self.addCleanup(p.stop)
 

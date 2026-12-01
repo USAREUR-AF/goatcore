@@ -5,8 +5,10 @@ Each goatnet has one known_hosts, tracked in its overlay at
 <overlay>/inventory/<goatnet>/known_hosts. GOAT_KNOWN_HOSTS names it by its
 absolute path (the overlay's .envrc or wrapper exports it). A run refuses
 (GB-457) when it is unset, relative, not a goatnet's known_hosts, or the file of
-another goatnet than GOAT_GOATNET names. A lab of throwaway machines
-(GOAT_LAB_SSH=1) may name any absolute file, or leave it unset and use
+another goatnet than GOAT_GOATNET names, or when the run's goatnet is not
+known (GOAT_GOATNET unset and none given). A lab of throwaway machines
+(GOAT_LAB_SSH=1) may name any absolute file that is not a goatnet's own (a
+goatnet's file is checked as on any run), or leave it unset and use
 ops/ansible/inventory/known_hosts in this tree. ops/scripts/goatnet-known-hosts.py records keys in the file.
 
     goat_known_hosts.py check [--goatnet <name>]   prints the path, or the refusal (exit 1)
@@ -37,17 +39,24 @@ def check(value, goatnet=None, lab=False):
             return str(LAB_FILE)
         raise Refused("GB-457: GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's "
                       "known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this).")
-    if lab and os.path.isabs(value):
-        return value  # a lab's throwaway machines: any absolute file
+    if lab and os.path.isabs(value) and not SHAPE.match(value):
+        return value  # a lab's throwaway machines: any absolute file but a goatnet's
     if not os.path.isabs(value):
         raise Refused(f"GB-457: GOAT_KNOWN_HOSTS is {value!r}, a relative path. Export it as an absolute path, "
+                      "<overlay>/inventory/<goatnet>/known_hosts.")
+    if any(c.isspace() for c in value):
+        raise Refused(f"GB-457: GOAT_KNOWN_HOSTS is {value!r}, which holds a space; name a path without one, "
                       "<overlay>/inventory/<goatnet>/known_hosts.")
     m = SHAPE.match(value)
     if not m:
         raise Refused(f"GB-457: GOAT_KNOWN_HOSTS is {value}, which is not a goatnet's known_hosts "
                       "(<overlay>/inventory/<goatnet>/known_hosts).")
     want = goatnet or os.environ.get("GOAT_GOATNET") or ""
-    if want and m.group(1) != want:
+    if not want:
+        raise Refused(f"GB-457: this run's goatnet is not known, so GOAT_KNOWN_HOSTS ({value}) cannot be checked against it. "
+                      "Name the goatnet: GOAT_GOATNET=<goatnet> (the overlay's .envrc does this; a goatbuilder verb sets it "
+                      "from its environment).")
+    if m.group(1) != want:
         raise Refused(f"GB-457: GOAT_KNOWN_HOSTS is goatnet {m.group(1)}'s known_hosts, and this run is for {want}. "
                       f"Export {want}'s: <overlay>/inventory/{want}/known_hosts.")
     return value

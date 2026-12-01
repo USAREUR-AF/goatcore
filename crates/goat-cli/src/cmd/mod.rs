@@ -8,6 +8,7 @@ use crate::profile::Profile;
 pub mod access;
 pub mod acl;
 pub mod admin;
+pub mod hostkeys;
 pub mod audit;
 pub mod blob;
 pub mod ca;
