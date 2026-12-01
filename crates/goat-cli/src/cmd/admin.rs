@@ -3132,7 +3132,7 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                     } else {
                         let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
                         let script = forget_records_script(repo, std::env::current_dir().ok());
-                        Some(script.ok_or_else(|| {
+                        let script = script.ok_or_else(|| {
                             anyhow::anyhow!(
                                 "`{}` is a machine's peer: its mesh inventory line and host keys \
                                  must go with it, and no checkout holding \
@@ -3141,7 +3141,9 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                                  deleted.",
                                 p.name
                             )
-                        })?)
+                        })?;
+                        forget_records_ready(&script)?;
+                        Some(script)
                     };
                     if dry_run {
                         println!(
@@ -3197,6 +3199,30 @@ pub(crate) fn forget_records_script(
     }
     let cwd = cwd?;
     cwd.ancestors().map(|d| d.join(REL)).find(|f| f.is_file())
+}
+
+/// Whether the checkout's records of a peer could be removed here (the mesh
+/// inventory is there, the goatnet's known_hosts may be used): asked before a
+/// peer is deleted, so a delete never leaves records that cannot then go.
+pub(crate) fn forget_records_ready(script: &std::path::Path) -> anyhow::Result<()> {
+    let repo = script
+        .ancestors()
+        .nth(3)
+        .unwrap_or(std::path::Path::new("."));
+    let out = std::process::Command::new("python3")
+        .arg(script)
+        .arg("--check")
+        .arg("--repo")
+        .arg(repo)
+        .output()
+        .map_err(|e| anyhow::anyhow!("could not run {}: {e}", script.display()))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "the peer's records could not be removed afterwards, so nothing was deleted: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 /// Remove what the checkout recorded about a deleted machine peer.
@@ -3622,7 +3648,7 @@ async fn pqc_remote(ctx: &super::Ctx, args: &PqcArgs<'_>, selector: &str) -> any
 
     // The peer's host key is checked against the goatnet's known_hosts: a mesh
     // address can belong to a later peer, and this runs sudo there.
-    let pin = super::hostkeys::ssh_opts().map_err(anyhow::Error::msg)?;
+    let pin = super::hostkeys::ssh_opts(Some(&ctx.profile.context)).map_err(anyhow::Error::msg)?;
     if !json {
         eprintln!("ssh {dest}: launching detached netbird down && up{flags} ...");
     }

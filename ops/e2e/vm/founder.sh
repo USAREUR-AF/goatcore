@@ -183,9 +183,14 @@ for h in $HOSTS; do wait_for on_laptop "ssh -o StrictHostKeyChecking=accept-new 
 
 STEPS="$RECORD/steps.jsonl"; : > "$STEPS"; FAILS=0; STOPPED=""; NOT_RUN=(); STAND_INS=(); DECLS=()
 # step <name> <command on the laptop>
+# Every step runs as an operator's does: host keys checked against the goatnet's own
+# known_hosts, a file per goatnet at <overlay>/inventory/<goatnet>/known_hosts named by
+# GOAT_KNOWN_HOSTS and GOAT_GOATNET (on the laptop: ~/goatnet-overlay, which the site's
+# first contact fills).
+KH_ENV="export GOAT_KNOWN_HOSTS=\$HOME/goatnet-overlay/inventory/$NET/known_hosts GOAT_GOATNET=$NET && mkdir -p \$HOME/goatnet-overlay/inventory/$NET"
 step() {
   local rc=0 t0; t0=$(date +%s)
-  on_laptop "bash -lc 'cd ~/goatcore && timeout ${FOUNDER_STEP_TIMEOUT:-3600} $2'" > "$RECORD/$1.log" 2>&1 </dev/null || rc=$?
+  on_laptop "bash -lc '$KH_ENV && cd ~/goatcore && timeout ${FOUNDER_STEP_TIMEOUT:-3600} $2'" > "$RECORD/$1.log" 2>&1 </dev/null || rc=$?
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
 }

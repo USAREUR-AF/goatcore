@@ -128,8 +128,22 @@ func (s *Server) machineRevoke(w http.ResponseWriter, r *http.Request) {
 		// silently un-cuttable.
 		cut, cerr := s.nbKeys.CutMachine(r.Context(), "machine-"+handle, handle)
 		if cerr != nil {
+			// Peers already deleted before the failure are gone: name each, with
+			// its address, so their records in the operator's checkout can go too.
+			gone := ""
+			if cut != nil && len(cut.PeersDeleted) > 0 {
+				parts := make([]string, 0, len(cut.PeersDeleted))
+				for i, id := range cut.PeersDeleted {
+					ip := ""
+					if i < len(cut.PeerAddresses) {
+						ip = cut.PeerAddresses[i]
+					}
+					parts = append(parts, fmt.Sprintf("ops/scripts/forget-peer-records.py --peer-id %s --ip %s", id, ip))
+				}
+				gone = fmt.Sprintf(" Before the failure %d peer(s) were already deleted; in the goatnet's checkout run: %s.", len(cut.PeersDeleted), strings.Join(parts, "; "))
+			}
 			writeError(w, http.StatusBadGateway, "mesh_cut",
-				fmt.Sprintf("could not cut %q from the mesh: %v. NOTHING was changed — the registry row, slot and cert are untouched; retry once the mgmt server answers. Revoking the registry while the peer stays live would report a cut that did not happen.", handle, cerr))
+				fmt.Sprintf("could not cut %q from the mesh: %v. The registry row, slot and cert are untouched; retry once the mgmt server answers. Revoking the registry while the peer stays live would report a cut that did not happen.%s", handle, cerr, gone))
 			return
 		}
 		resp.MeshCut = true

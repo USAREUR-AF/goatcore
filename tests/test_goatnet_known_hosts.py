@@ -102,13 +102,25 @@ class KnownHosts(unittest.TestCase):
         self.assertEqual(run("keys", str(self.f), "192.0.2.33").returncode, 1)
         self.assertEqual(run("keys", str(self.f), "192.0.2.31", "node-x").returncode, 2, "one name")
 
-    def test_a_symlinked_file_is_written_through(self):
-        real = Path(self._t.name) / "real_known_hosts"
+    def test_a_symlinked_file_is_judged_by_what_it_resolves_to(self):
+        # A link to the same goatnet's file elsewhere is written through.
+        real = Path(self._t.name) / "elsewhere" / "inventory" / "zagros" / "known_hosts"
+        real.parent.mkdir(parents=True)
+        real.write_text("")
         self.f.parent.mkdir(parents=True)
         self.f.symlink_to(real)
         self.assertEqual(run("record", str(self.f), "100.127.0.31", stdin=ED_A).returncode, 0)
         self.assertTrue(self.f.is_symlink())
         self.assertIn("100.127.0.31", real.read_text())
+        # A link named for zagros that resolves to another goatnet's file, or to a
+        # file that is no goatnet's, is refused.
+        for target in (Path(self._t.name) / "o2" / "inventory" / "beta" / "known_hosts", Path(self._t.name) / "plain_known_hosts"):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("")
+            self.f.unlink()
+            self.f.symlink_to(target)
+            self.assertEqual(run("record", str(self.f), "100.127.0.32", stdin=ED_B).returncode, 2, target)
+            self.assertEqual(target.read_text(), "", target)
 
     def test_the_host_preflight_never_takes_a_mesh_address_or_a_known_name_on_first_use(self):
         import importlib.util, os as _os
@@ -176,7 +188,7 @@ class KnownHosts(unittest.TestCase):
 
 
 LIB = SCRIPT.parent / "lib"
-BAD = {"": "is not set", "inventory/zagros/known_hosts": "a relative path", "/o/zagros/known_hosts": "not a goatnet's known_hosts",
+BAD = {"/o/inventory/zagros/deeper/known_hosts": "not a goatnet's known_hosts", "": "is not set", "inventory/zagros/known_hosts": "a relative path", "/o/zagros/known_hosts": "not a goatnet's known_hosts",
        "/o/inventory/../known_hosts": "not a goatnet's known_hosts", "/inventory/zagros/known_hosts": "not a goatnet's known_hosts",
        "/o d/inventory/zagros/known_hosts": "holds a space"}
 

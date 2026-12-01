@@ -1,0 +1,75 @@
+#!/usr/bin/env bats
+# SPDX-License-Identifier: Apache-2.0
+#
+# ansible-preflight.sh keeps every play on the goatnet's host-key pin: an
+# ANSIBLE_SSH_ARGS that replaces ansible.cfg's ssh_args must, as ssh itself reads
+# it (ssh -G, where an option's first value wins), still check host keys strictly
+# against GOAT_KNOWN_HOSTS alone; an inventory or its vars may not set
+# ansible_ssh_args, KnownHostsCommand or HostKeyAlias. A lab's own run may. The
+# guards are loaded out of the real script so the test cannot drift.
+
+setup() {
+  command -v ssh >/dev/null || skip "no ssh client"
+  SCRIPT="$BATS_TEST_DIRNAME/../ops/scripts/ansible-preflight.sh"
+  GUARDS="$BATS_TEST_TMPDIR/guards.sh"
+  { sed -n '/^goat_ssh_args_guard() {/,/^}/p' "$SCRIPT"; sed -n '/^goat_mesh_peer_check() {/,/^}/p' "$SCRIPT"; } > "$GUARDS"
+  grep -q '^goat_ssh_args_guard()' "$GUARDS" && grep -q '^goat_mesh_peer_check()' "$GUARDS"
+  KH=/o/inventory/zagros/known_hosts
+  R="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$R/ops/ansible/group_vars/zagros_hosts" "$R/ops/ansible/inventory"
+  printf '[zagros_hosts]\nmgmt-a ansible_host=192.0.2.10\n' > "$R/ops/ansible/inventory/hosts.ini"
+}
+
+ssh_args() {
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GOAT_KNOWN_HOSTS="$KH" ANSIBLE_SSH_ARGS="$1" GOAT_LAB_RUN="${2:-0}" \
+    bash -c '. "$1"; goat_ssh_args_guard && echo passed' _ "$GUARDS"
+}
+
+@test "an ANSIBLE_SSH_ARGS that keeps the pin passes" {
+  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
+  [ "$status" -eq 0 ] && [[ "$output" == *passed* ]]
+}
+
+@test "the first value of an option is what ssh uses, and a later yes does not save a no" {
+  ssh_args "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
+  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]]
+}
+
+@test "the global known_hosts, a KnownHostsCommand or a HostKeyAlias is refused" {
+  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH"
+  [ "$status" -ne 0 ]
+  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=/bin/true"
+  [ "$status" -ne 0 ]
+  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=other"
+  [ "$status" -ne 0 ]
+}
+
+@test "a lab's own run may set it" {
+  ssh_args "-o StrictHostKeyChecking=no" 1
+  [ "$status" -eq 0 ]
+}
+
+inventory() {
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" GOAT_LAB_RUN="${1:-0}" ANSIBLE_SSH_COMMON_ARGS="${2:-}" \
+    bash -c 'cd "$2/ops/ansible"; . "$1"; goat_mesh_peer_check -i inventory/hosts.ini site.yml && echo passed' _ "$GUARDS" "$R"
+}
+
+@test "an inventory with no ssh override passes" {
+  inventory
+  [ "$status" -eq 0 ] && [[ "$output" == *passed* ]]
+}
+
+@test "ansible_ssh_args or KnownHostsCommand in an inventory, its vars or the environment is refused" {
+  printf 'mgmt-b ansible_host=192.0.2.11 ansible_ssh_args="-o StrictHostKeyChecking=no"\n' >> "$R/ops/ansible/inventory/hosts.ini"
+  inventory
+  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]] && [[ "$output" == *hosts.ini* ]]
+  inventory 1
+  [ "$status" -eq 0 ]
+  sed -i '$d' "$R/ops/ansible/inventory/hosts.ini"
+  printf 'ansible_ssh_common_args: "-o KnownHostsCommand=/bin/true"\n' > "$R/ops/ansible/group_vars/zagros_hosts/ssh.yaml"
+  inventory
+  [ "$status" -ne 0 ]
+  rm "$R/ops/ansible/group_vars/zagros_hosts/ssh.yaml"
+  inventory 0 "-o HostKeyAlias=other"
+  [ "$status" -ne 0 ] && [[ "$output" == *ANSIBLE_SSH_COMMON_ARGS* ]]
+}

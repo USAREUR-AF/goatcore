@@ -1400,7 +1400,7 @@ mod tests {
         inv[KNOWN_HOSTS_KEY] = json!("/o/inventory/zagros/known_hosts");
         let t = target_in(&inv, "peering_edges", None, "--edge-host").unwrap();
         let argv = HostProbe::new(t).argv("wg", &["show", "interfaces"]).join(" ");
-        assert!(argv.contains("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/o/inventory/zagros/known_hosts -o GlobalKnownHostsFile=/dev/null"), "{argv}");
+        assert!(argv.contains("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/o/inventory/zagros/known_hosts -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none"), "{argv}");
         assert!(!argv.contains("accept-new") && !argv.contains("StrictHostKeyChecking=no"), "{argv}");
     }
 
@@ -1433,6 +1433,8 @@ mod tests {
                 "UserKnownHostsFile=/dev/null",
                 "-o",
                 "GlobalKnownHostsFile=/dev/null",
+                "-o",
+                "KnownHostsCommand=none",
                 "-p",
                 "2222",
                 "-i",

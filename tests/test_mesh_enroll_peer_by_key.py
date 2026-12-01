@@ -101,6 +101,26 @@ class PeerByKey(unittest.TestCase):
         self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=(), recorded="pb"))
         self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=()))
 
+    def test_a_disconnected_node_enrolled_again_keeps_its_recorded_peer(self):
+        # Not connected, so the play enrols it again; netbird up brings back the
+        # same peer, which was in the account before: its own recorded peer passes.
+        self.assertTrue(self.one(peer_line='pa "100.127.0.40"', enrolled=False, before=("pa",), recorded="pa"))
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=False, before=("pa",), recorded="pb"))
+
+    def test_the_keys_come_from_the_name_the_session_reached_the_node_by(self):
+        t = task("mesh-enroll | the keys recorded for the name this session reached the node by")
+        e = env()
+        name = t["ansible.builtin.command"]["argv"][-1]
+        for facts, want in (({"ansible_host": "192.0.2.9"}, "192.0.2.9"),
+                            ({"ansible_host": "192.0.2.9", "ansible_port": 2222}, "[192.0.2.9]:2222"),
+                            ({"ansible_host": "192.0.2.9", "ansible_port": "22"}, "192.0.2.9"),
+                            ({}, "node-x")):
+            ctx = {"inventory_hostname": "node-x", **facts}
+            e.filters["int"] = lambda v: int(v)
+            ctx["_addr"] = native(e, t["vars"]["_addr"].replace("default(inventory_hostname)", "default(inventory_hostname)"), ctx) if "ansible_host" in facts else "node-x"
+            ctx["_port"] = int(facts.get("ansible_port", 22))
+            self.assertEqual(native(e, name, ctx), want, facts)
+
     def test_a_peer_another_machines_line_names_is_refused(self):
         self.assertFalse(self.one(peer_line='pa "100.127.0.40"', others={"node-y": "pa"}))
         self.assertTrue(self.one(peer_line='pa "100.127.0.40"', others={"node-y": "pz"}))

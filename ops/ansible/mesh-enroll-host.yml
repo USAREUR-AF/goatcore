@@ -579,7 +579,9 @@
           - (_me_peer_id.stdout_lines | select | list | length) == 1
           - _pid is match('^[A-Za-z0-9_-]+\\Z')
           - (_me_peer_id.stdout_lines | select | first | trim).split(' ') | last == '"' ~ mesh_enrolled_ip ~ '"'
-          - (_pid not in _before) if not (_me_enrolled | bool) else (_pid == _recorded)
+          # Its own recorded peer (a node enrolled before, or re-enrolled while
+          # disconnected, keeps its peer id), or a peer this enrolment made.
+          - (_recorded != '' and _pid == _recorded) or (not (_me_enrolled | bool) and _pid not in _before)
           - _elsewhere | length == 0
         fail_msg: >-
           {{ inventory_hostname }} ({{ mesh_enrolled_ip }}): the management database answers

@@ -350,7 +350,8 @@ type setupKeyRef struct {
 //
 // A machine with no peer and no key is the normal case for a revoke that
 // follows a never-joined mint — it returns an empty MeshCut and no error, not
-// a not-found.
+// a not-found. A failure part way returns what was already removed with the
+// error, so a caller can name the peers that are gone.
 func (c *Client) CutMachine(ctx context.Context, keyName, peerName string) (*MeshCut, error) {
 	if !c.Enabled() {
 		return nil, ErrDisabled
@@ -370,21 +371,21 @@ func (c *Client) CutMachine(ctx context.Context, keyName, peerName string) (*Mes
 			continue
 		}
 		if err := c.delete(ctx, "/api/setup-keys/"+k.ID); err != nil {
-			return nil, err
+			return cut, err
 		}
 		cut.KeysDeleted = append(cut.KeysDeleted, k.ID)
 	}
 
 	var peers []peerRef
 	if err := c.getJSON(ctx, "/api/peers", &peers); err != nil {
-		return nil, err
+		return cut, err
 	}
 	for _, p := range peers {
 		if !ownedPeerName(p.Name, keyName, peerName) {
 			continue
 		}
 		if err := c.delete(ctx, "/api/peers/"+p.ID); err != nil {
-			return nil, err
+			return cut, err
 		}
 		cut.PeersDeleted = append(cut.PeersDeleted, p.ID)
 		cut.PeerAddresses = append(cut.PeerAddresses, p.IP)

@@ -306,6 +306,21 @@ def container_env(name, key):
     return ""
 
 
+def forget_hint(name, peer_id, ip):
+    """For a machine's peer (any name outside the person grammar peer-...), the
+    line that names the command removing its records from the goatnet's checkout:
+    its mesh inventory line, the host keys under its mesh address, its mesh_ip
+    records. This sweep runs on the management host, away from that checkout, so
+    it says what to run there. A person's device has no such records."""
+    if str(name).startswith("peer-"):
+        return ""
+    cmd = f"ops/scripts/forget-peer-records.py --peer-id {peer_id}"
+    ip = str(ip or "").split("/")[0]
+    if re.fullmatch(r"[0-9.]+", ip):
+        cmd += f" --ip {ip}"
+    return f"  {name} was a machine's peer: its records in the goatnet's checkout outlive it; on the operator machine, in that checkout, run: {cmd}\n"
+
+
 def api(path, method="GET", body=None, token=""):
     if not API:
         raise SystemExit("NB_API is not set: the goatnet's management API base URL "
@@ -1842,6 +1857,7 @@ def main():
                         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         r["name"], r["id"], prior))
                 api("/api/peers/" + r["id"], "DELETE", token=token)
+                print(forget_hint(r["name"], r["id"], peer.get("ip")) or "", end="")
                 # Remove any hold-record line for this peer under the same lock
                 # contract as other writers.
                 deleted = delete_hold_record(r["id"])

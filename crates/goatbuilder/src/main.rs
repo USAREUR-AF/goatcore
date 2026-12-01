@@ -2335,3 +2335,18 @@ mod deprecation_tests {
     }
 }
 
+
+#[cfg(test)]
+mod run_goatnet_tests {
+    use super::{run_goatnet, Cli};
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_goatnet_is_the_verbs_own_environment() {
+        let m = |args: &[&str]| Cli::command().try_get_matches_from(args).unwrap();
+        assert_eq!(run_goatnet(&m(&["goatbuilder", "status", "--env", "zagros"])).as_deref(), Some("zagros"));
+        assert_eq!(run_goatnet(&m(&["goatbuilder", "doctor", "--env", "beta"])).as_deref(), Some("beta"));
+        // A verb that names no environment leaves it to the shell.
+        assert_eq!(run_goatnet(&m(&["goatbuilder", "doctor"])), None);
+    }
+}

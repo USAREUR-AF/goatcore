@@ -692,6 +692,7 @@ async fn revoke(
                  this from the goatnet's checkout. Nothing was retired."
             )
         })?;
+    super::admin::forget_records_ready(&forget)?;
     if !yes {
         eprint!(
             "Retire machine `{machine}` (anchor {anchor})? Its peer and any unconsumed \
@@ -708,15 +709,33 @@ async fn revoke(
     let res = with_spinner(out, "revoking machine", portal.revoke_machine(&anchor))
         .await
         .map_err(map_revoke_err)?;
-    // Each deleted peer's records, by id and (when the portal sends it) address.
-    for (i, id) in res.peers_deleted.iter().enumerate() {
-        let ip = res.peer_addresses.get(i).map(String::as_str).unwrap_or("");
-        super::admin::forget_peer_records(&forget, id, ip)?;
-    }
+    // Each deleted peer's records, by id and (when the portal sends it) address:
+    // every one is tried, and a failure is reported after the result is shown.
+    let failed: Vec<String> = res
+        .peers_deleted
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| {
+            let ip = res.peer_addresses.get(i).map(String::as_str).unwrap_or("");
+            super::admin::forget_peer_records(&forget, id, ip)
+                .err()
+                .map(|e| format!("{id}: {e}"))
+        })
+        .collect();
+    let forgot = move || -> anyhow::Result<()> {
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "the machine is retired, but records of its peers remain: {}",
+                failed.join("; ")
+            )
+        }
+    };
 
     if json {
         println!("{}", serde_json::to_string(&res).unwrap_or_default());
-        return Ok(());
+        return forgot();
     }
     println!("✓ retired {} — {}", res.system_handle, res.node_class);
     println!("  slot     {}", res.slot_id);
@@ -750,7 +769,7 @@ async fn revoke(
     if res.quota_remaining >= 0 {
         println!("  quota    {} remaining for {}", res.quota_remaining, res.custodian);
     }
-    Ok(())
+    forgot()
 }
 
 /// Map the revoke endpoint's refusals (machine_revoke.go).

@@ -43,7 +43,10 @@ delete_peer() {
 # keys (ops/scripts/forget-peer-records.py), so no record keeps its address for
 # a later peer that may be given it.
 forget_records() {
-  python3 "$(dirname "${BASH_SOURCE[0]}")/scripts/forget-peer-records.py" --peer-id "$1" ${2:+--ip "${2%%/*}"}
+  # A record that could not go is said, and the next peer is still handled:
+  # running it again with the same peer id finishes it (forget-peer-records.py).
+  python3 "$(dirname "${BASH_SOURCE[0]}")/scripts/forget-peer-records.py" --peer-id "$1" ${2:+--ip "${2%%/*}"} \
+    || echo "  records of peer $1 remain (above); run ops/scripts/forget-peer-records.py --peer-id $1 again once they can go" >&2
 }
 
 cmd_audit() {

@@ -1243,11 +1243,12 @@ async fn layer_l4(ip: Ipv4Addr, ssh_user: &str) -> LayerOutcome {
     let dest = format!("{ssh_user}@{ip}");
     // The machine's host key is checked against the goatnet's known_hosts,
     // never taken because the address answers.
-    let pin = match super::hostkeys::ssh_opts() {
+    let pin = match super::hostkeys::ssh_opts(None) {
         Ok(p) => p,
         Err(why) => {
-            return LayerOutcome::new("L4", "on-host", CheckStatus::Fail, why)
-                .with_next("export GOAT_KNOWN_HOSTS (the overlay's .envrc does this), then re-run".into());
+            return LayerOutcome::new("L4", "on-host", CheckStatus::Fail, why).with_next(
+                "export GOAT_KNOWN_HOSTS (the overlay's .envrc does this), then re-run".into(),
+            );
         }
     };
     let result = timeout(

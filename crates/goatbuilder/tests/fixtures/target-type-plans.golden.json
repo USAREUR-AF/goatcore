@@ -48,7 +48,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -78,7 +78,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -128,7 +128,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -148,7 +148,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -198,7 +198,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -505,7 +505,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -535,7 +535,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -585,7 +585,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -605,7 +605,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -675,7 +675,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -977,7 +977,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -1007,7 +1007,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -1057,7 +1057,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -1077,7 +1077,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -1127,7 +1127,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -1454,7 +1454,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -1484,7 +1484,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -1534,7 +1534,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -1554,7 +1554,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -1604,7 +1604,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -1911,7 +1911,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -1951,7 +1951,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -2001,7 +2001,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -2021,7 +2021,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -2321,7 +2321,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -2694,7 +2694,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -2724,7 +2724,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -2774,7 +2774,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -2794,7 +2794,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -2864,7 +2864,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -3191,7 +3191,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -3221,7 +3221,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -3271,7 +3271,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -3291,7 +3291,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -3341,7 +3341,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -3693,7 +3693,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -3723,7 +3723,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -3773,7 +3773,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -3793,7 +3793,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -3843,7 +3843,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -4175,7 +4175,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -4215,7 +4215,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -4265,7 +4265,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -4285,7 +4285,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -4535,7 +4535,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -4908,7 +4908,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -4938,7 +4938,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -4988,7 +4988,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -5008,7 +5008,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -5078,7 +5078,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_obs_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_obs_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -5405,7 +5405,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -5435,7 +5435,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -5485,7 +5485,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -5505,7 +5505,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -5555,7 +5555,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_breakglass_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_breakglass_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -5907,7 +5907,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_C_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -5937,7 +5937,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -5987,7 +5987,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -6007,7 +6007,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -6057,7 +6057,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_c_network_jump_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -6394,7 +6394,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -6424,7 +6424,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -6474,7 +6474,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -6494,7 +6494,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -6544,7 +6544,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -6861,7 +6861,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -6891,7 +6891,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -6941,7 +6941,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -6961,7 +6961,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -7031,7 +7031,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -7343,7 +7343,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -7373,7 +7373,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -7423,7 +7423,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -7443,7 +7443,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -7493,7 +7493,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -7830,7 +7830,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -7860,7 +7860,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -7910,7 +7910,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -7930,7 +7930,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -7980,7 +7980,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -8712,7 +8712,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -9084,7 +9084,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -9114,7 +9114,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -9164,7 +9164,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -9184,7 +9184,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -9234,7 +9234,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_simple_boundary_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_simple_boundary_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_simple_boundary_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_simple_boundary_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -9536,7 +9536,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 ZAGROS_B_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -9566,7 +9566,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -9616,7 +9616,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.example.net'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -9636,7 +9636,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -9686,7 +9686,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_simple_boundary_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_simple_boundary_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py zagros_b_simple_boundary_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [zagros_b_simple_boundary_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -10008,7 +10008,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 GAMMA_NODE_PASS; fi"
+      "detail": "if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 operator@192.0.2.9 sudo -n true; then echo '>> operator@192.0.2.9: key auth and NOPASSWD sudo already work — seed skipped'; else '<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/seed-ssh-key.sh' operator@192.0.2.9 GAMMA_NODE_PASS; fi"
     },
     {
       "name": "phase",
@@ -10048,7 +10048,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -10098,7 +10098,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.zagros.example.org'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
+      "detail": "{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' 'https://netbird.zagros.example.org'; cat '<repo>/ops/preflight-enrollment.sh'; } | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'bash -s -- --key-at-enrolment'"
     },
     {
       "name": "phase",
@@ -10118,7 +10118,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
+      "detail": "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@192.0.2.9 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'"
     },
     {
       "name": "phase",
@@ -10388,7 +10388,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py gamma_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [gamma_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py gamma_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [gamma_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",
@@ -11181,7 +11181,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py delta_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [delta_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
+      "detail": "cd '<repo>/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py delta_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$t\" ] || { echo 'inventory/mgmt-hosts-mesh.ini gives node-x no mesh address under [delta_hosts]; phase 10 records it'; exit 1; }; ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none \"$t\" 'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"
     },
     {
       "name": "phase",

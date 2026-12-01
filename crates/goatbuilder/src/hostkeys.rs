@@ -14,7 +14,9 @@ use std::path::Path;
 /// from GOAT_KNOWN_HOSTS; a refusal naming what to supply otherwise.
 pub(crate) fn file(repo: &Path, goatnet: Option<&str>) -> anyhow::Result<String> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    check(var("GOAT_KNOWN_HOSTS").as_deref(), goatnet.map(String::from).or_else(|| var("GOAT_GOATNET")).as_deref(), var("GOAT_LAB_SSH").as_deref() == Some("1"), repo)
+    // The file as it resolves: a link to another goatnet's file is that file.
+    let value = var("GOAT_KNOWN_HOSTS").map(|v| if v.starts_with('/') { std::fs::canonicalize(&v).map(|p| p.display().to_string()).unwrap_or(v) } else { v });
+    check(value.as_deref(), goatnet.map(String::from).or_else(|| var("GOAT_GOATNET")).as_deref(), var("GOAT_LAB_SSH").as_deref() == Some("1"), repo)
 }
 
 fn check(value: Option<&str>, goatnet: Option<&str>, lab: bool, repo: &Path) -> anyhow::Result<String> {
@@ -62,13 +64,13 @@ pub(crate) fn run_env(repo: &Path, goatnet: &str) -> anyhow::Result<Vec<(String,
 
 /// ssh's words, one per element, checking against `file`.
 pub(crate) fn opts(file: &str) -> Vec<String> {
-    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into()]
+    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into(), "-o".into(), "KnownHostsCommand=none".into()]
 }
 
 /// The same, as words for a plan line: the file is the run's GOAT_KNOWN_HOSTS
 /// ([`run_env`]), read when the line runs, and ssh refuses when it is unset.
 pub(crate) fn shell() -> &'static str {
-    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null"
+    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none"
 }
 
 #[cfg(test)]

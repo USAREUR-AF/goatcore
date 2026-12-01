@@ -33,10 +33,11 @@ class Forget(unittest.TestCase):
     def tearDown(self):
         self._t.cleanup()
 
-    def forget(self, *args):
+    def forget(self, *args, goatnet="zagros"):
         env = {k: v for k, v in os.environ.items() if k not in ("GOAT_LAB_SSH", "GOAT_GOATNET")}
         env["GOAT_KNOWN_HOSTS"] = str(self.kh)
-        env["GOAT_GOATNET"] = "zagros"
+        if goatnet:
+            env["GOAT_GOATNET"] = goatnet
         # What the forget records for the source-of-record check stays in the test.
         env["GOAT_STANDUP_STATE_DIR"] = str(self.repo / "state")
         return subprocess.run([sys.executable, str(FORGET), "--repo", str(self.repo), *args], capture_output=True, text=True, env=env, timeout=30)
@@ -89,7 +90,7 @@ class Forget(unittest.TestCase):
             "ops/goat-zenoh-portal/internal/netbirdkeys/netbirdkeys.go": "returns each deleted peer's address to goat machine revoke",
             "ops/mgmt-host-bootstrap/main.go": "runs on the management host: prints the forget command",
             "ops/peer-cleanup.sh": "forgets",
-            "ops/scripts/lifecycle-sweep.py": "person peers in probation",
+            "ops/scripts/lifecycle-sweep.py": "runs on the management host: prints the forget command for a machine's peer",
             "ops/scripts/peer-attribution.py": "deletes nothing: prints the call for a person to make",
             "ops/scripts/rosenpass_revoke_and_reinvite.py": "person peers, re-invited",
             "ops/validation/probes.py": "the probe's own ephemeral peer",
@@ -123,6 +124,7 @@ class Forget(unittest.TestCase):
             self.assertIn("forget_peer_records(", (ROOT / rel).read_text(), rel)
         self.assertIn("forget_records", (ROOT / "ops/peer-cleanup.sh").read_text())
         self.assertIn("forgetRecordsHint(", (ROOT / "ops/mgmt-host-bootstrap/main.go").read_text())
+        self.assertIn("print(forget_hint(", (ROOT / "ops/scripts/lifecycle-sweep.py").read_text())
         self.assertIn("PeerAddresses", (ROOT / "ops/goat-zenoh-portal/internal/netbirdkeys/netbirdkeys.go").read_text())
 
     def test_the_freed_address_goes_from_group_vars_and_what_still_names_it_is_listed(self):
@@ -141,6 +143,49 @@ class Forget(unittest.TestCase):
         self.assertEqual((obs / "vars.yml").read_text(), "core_mesh_ip_b: TBD_CORE_MESH_IP_B\ncore_mesh_ip_a: 100.127.0.11\n")
         self.assertIn("still names the freed address: ops/enrollment/manifests/zagros-certs.yaml:2", r.stdout)
         self.assertNotIn("zagros-certs.yaml:3", r.stdout, "another address is not this one")
+
+    def test_only_the_removed_lines_own_site_records_are_blanked(self):
+        gv = self.repo / "ops/ansible/group_vars"
+        (gv / "zagros_hosts").mkdir(parents=True)
+        (gv / "zagros_hosts/vars.yml").write_text("mesh_ip_b: 100.127.0.12\npeering:\n  mesh_ip_b: 100.127.0.12\n")
+        (gv / "beta_hosts").mkdir(parents=True)
+        (gv / "beta_hosts/vars.yml").write_text("mesh_ip_a: 100.127.0.12\n")
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((gv / "zagros_hosts/vars.yml").read_text(), "mesh_ip_b: TBD_MESH_IP_B\npeering:\n  mesh_ip_b: 100.127.0.12\n",
+                         "a nested record is not the site's own")
+        self.assertEqual((gv / "beta_hosts/vars.yml").read_text(), "mesh_ip_a: 100.127.0.12\n", "another site's account may hold the same address")
+
+    def test_nothing_changes_when_the_known_hosts_may_not_be_used(self):
+        before = (self.inv / "mgmt-hosts-mesh.ini").read_text()
+        r = self.forget("--peer-id", "pb", goatnet="")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Nothing was changed", r.stderr)
+        self.assertEqual((self.inv / "mgmt-hosts-mesh.ini").read_text(), before)
+
+    def test_a_run_that_stopped_part_way_is_finished_by_running_it_again(self):
+        # The known_hosts forget fails (a hashed entry): the mesh line is gone, the
+        # address is kept as pending, and the run says so.
+        kh_before = self.kh.read_text()
+        self.kh.write_text(kh_before + "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAA\n")
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("mgmt-b", (self.inv / "mgmt-hosts-mesh.ini").read_text())
+        self.assertIn("100.127.0.12", self.kh.read_text())
+        # Fixed, and run again with the same peer id and no address: it finishes.
+        self.kh.write_text(kh_before)
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("100.127.0.12", self.kh.read_text())
+        self.assertFalse(json.loads((self.repo / "state/forget-peer-records-pending.json").read_text()))
+
+    def test_the_check_alone_changes_nothing_and_says_whether_a_forget_could_run(self):
+        before = (self.inv / "mgmt-hosts-mesh.ini").read_text()
+        self.assertEqual(self.forget("--check").returncode, 0)
+        self.assertEqual(self.forget("--check", goatnet="").returncode, 2)
+        self.assertEqual((self.inv / "mgmt-hosts-mesh.ini").read_text(), before)
+        (self.inv / "mgmt-hosts-mesh.ini").unlink()
+        self.assertEqual(self.forget("--check").returncode, 3)
 
     def test_a_tree_with_no_mesh_inventory_is_refused(self):
         (self.inv / "mgmt-hosts-mesh.ini").unlink()

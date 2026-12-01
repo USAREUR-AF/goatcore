@@ -453,6 +453,12 @@ class LifecycleSweepTest(unittest.TestCase):
             rec = json.loads(lines[0])
             self.assertEqual(rec["peer_id"], "p2")
 
+    def test_a_revoked_machine_peer_names_the_forget_command_and_a_person_device_does_not(self):
+        hint = sweep.forget_hint
+        self.assertIn("ops/scripts/forget-peer-records.py --peer-id g1 --ip 100.127.0.40", hint("dns-zagros-01", "g1", "100.127.0.40/16"))
+        self.assertEqual(hint("peer-bob-zagros-2026-09-01", "p1", "100.127.0.41"), "")
+        self.assertNotIn("--ip", hint("router-x", "g2", "not an address"))
+
     def test_quarantined_device_is_exempt_through_its_hold_record(self):
         """ADR 1216: a switch quarantined before the rule holds only its hold
         group; its class is in the record's prior_groups, and the revoke lane

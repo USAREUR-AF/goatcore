@@ -26,6 +26,10 @@ goat_known_hosts_check() {
     echo "GB-457: GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this)." >&2
     return 1
   fi
+  # The file as it resolves: a link to another goatnet's file is that file.
+  case "$v" in
+    /*) [ ! -e "$v" ] || v="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$v")" ;;
+  esac
   # A lab's throwaway machines: any absolute file but a goatnet's own, which is
   # checked as on any run.
   case "$v" in
@@ -39,6 +43,8 @@ goat_known_hosts_check() {
   case "$name" in
     ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) name="" ;;
   esac
+  # Exactly <name>/known_hosts after the last inventory/: no deeper path.
+  case "${v##*/inventory/}" in */*/*) name="" ;; esac
   case "$v" in
     /?*/inventory/*/known_hosts) [ -n "$name" ] || { echo "GB-457: GOAT_KNOWN_HOSTS is $v, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts)." >&2; return 1; } ;;
     /*) echo "GB-457: GOAT_KNOWN_HOSTS is $v, which is not a goatnet's known_hosts (<overlay>/inventory/<goatnet>/known_hosts)." >&2; return 1 ;;
@@ -55,7 +61,7 @@ goat_known_hosts_check() {
 }
 goat_known_hosts_check || exit 1
 # shellcheck disable=SC2034  # read by the scripts that source this file
-GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null)
+GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none)
 # The same options as one shell-quoted string, for a script that builds its ssh
 # command as a string and runs it through eval.
 # shellcheck disable=SC2034
