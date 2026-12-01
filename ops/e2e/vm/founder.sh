@@ -714,6 +714,8 @@ RECV
   # carries no group (ADR 1219; ADR 1275 Decision 4). The declaration's converger runs
   # on a timer on a governed goatnet's management host (warrant-membership.yml); a
   # goatlite runs none, so the laptop runs the same `goat warrant apply` every 15 s
+  # (from ~/.local/bin, where the laptop's provisioning installs goat: this shell is
+  # not a login shell, so its PATH does not have it)
   # while phase 10 runs, bounded to one change (any other change refuses the whole run).
   if [ -z "$STOPPED" ] && [ "$THEN" = federation-boundary ]; then
     FBG="$(printf '%s' "$NET" | tr '-' '_')_federation_boundary_hosts"
@@ -727,7 +729,7 @@ RECV
     STAND_INS+=("the membership declaration's converger, which a governed goatnet runs on its management host on a timer (warrant-membership.yml): the laptop runs the same goat warrant apply --mode enforce --max-changes 1 every 15 s while join-node phase 10 runs, in a goat context $NET that names the goatnet's root as its CA (ca-roots.pem), and the stored token under the declared posture; its log is fb-converger.log")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       if [ "$n" = 10 ]; then
-        on_laptop "cd ~/goatcore && mkdir -p ~/.goat/contexts/$NET && cp ops/enrollment/ca/$NET/root-cert.pem ~/.goat/contexts/$NET/ca-roots.pem && rm -f /tmp/fb-converger.stop && : > /tmp/fb-converger.log && (nohup sh -c 'while [ ! -e /tmp/fb-converger.stop ]; do python3 ops/secrets/posture.py exec -- env GOAT_CONTEXT=$NET goat warrant apply --membership --scope $NET --file $MEMB --acl-declaration ops/ansible --mode enforce --max-changes 1 --mgmt-url https://netbird.$zone --state-dir /tmp/fb-warrant-state >> /tmp/fb-converger.log 2>&1; echo \"-- \$(date -u +%H:%M:%SZ) exit \$?\" >> /tmp/fb-converger.log; sleep 15; done' > /dev/null 2>&1 &)" || { STOPPED="starting the membership converger"; break; }
+        on_laptop "cd ~/goatcore && mkdir -p ~/.goat/contexts/$NET && cp ops/enrollment/ca/$NET/root-cert.pem ~/.goat/contexts/$NET/ca-roots.pem && rm -f /tmp/fb-converger.stop && : > /tmp/fb-converger.log && (nohup sh -c 'export PATH=\$HOME/.local/bin:\$PATH; while [ ! -e /tmp/fb-converger.stop ]; do python3 ops/secrets/posture.py exec -- env GOAT_CONTEXT=$NET goat warrant apply --membership --scope $NET --file $MEMB --acl-declaration ops/ansible --mode enforce --max-changes 1 --mgmt-url https://netbird.$zone --state-dir /tmp/fb-warrant-state >> /tmp/fb-converger.log 2>&1; echo \"-- \$(date -u +%H:%M:%SZ) exit \$?\" >> /tmp/fb-converger.log; sleep 15; done' > /dev/null 2>&1 &)" || { STOPPED="starting the membership converger"; break; }
       fi
       rc=0; step "fb-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $NET --node $FB --class federation-boundary --address $FB_ADDR --from $n --to $n" || rc=1
       if [ "$n" = 10 ]; then

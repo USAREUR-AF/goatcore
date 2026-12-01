@@ -123,6 +123,12 @@ class ThenFederationBoundary(unittest.TestCase):
         sent = subprocess.run(["bash", "-c", 'NET=zagros; zone=zagros.lan; MEMB=ops/warrant/membership/zagros\n'
                                'on_laptop() { printf "%s\\n" "$1"; }\n' + run.strip().split(" || ")[0]], capture_output=True, text=True).stdout.strip()
         self.assertEqual(subprocess.run(["bash", "-n", "-c", sent], capture_output=True).returncode, 0, sent)
+        # ssh runs it in a shell that is not a login shell, whose PATH lacks ~/.local/bin,
+        # where the laptop's provisioning installs goat: the loop puts it there first.
+        loop = sent[sent.index("sh -c '"):]
+        self.assertLess(loop.index("export PATH=$HOME/.local/bin:$PATH;"), loop.index("goat warrant apply"), loop)
+        prov = (ROOT / "ops/vm-image/zero-saas/laptop-provision.sh").read_text()
+        self.assertIn('crates/target/release/goat "$HOME/.local/bin/"', prov)
 
     def test_the_machine_is_declared_before_its_first_phase_and_named_as_its_peer(self):
         body = self.leg()
