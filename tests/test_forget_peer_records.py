@@ -213,6 +213,7 @@ class Forget(unittest.TestCase):
         (self.repo / "state").mkdir(exist_ok=True)
         for bad in ("{not json", '["a list"]', '{"pb": {"ips": [1]}}'):
             (self.repo / "state/forget-peer-records-pending.json").write_text(bad)
+            self.assertNotEqual(self.forget("--check").returncode, 0, "the check before a delete reads it too")
             r = self.forget("--peer-id", "pb")
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("Nothing was changed", r.stderr, bad)

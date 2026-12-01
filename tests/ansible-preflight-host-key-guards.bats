@@ -12,7 +12,7 @@ setup() {
   command -v ssh >/dev/null || skip "no ssh client"
   SCRIPT="$BATS_TEST_DIRNAME/../ops/scripts/ansible-preflight.sh"
   GUARDS="$BATS_TEST_TMPDIR/guards.sh"
-  { sed -n '/^goat_ssh_args_guard() {/,/^}/p' "$SCRIPT"; sed -n '/^goat_mesh_peer_check() {/,/^}/p' "$SCRIPT"; } > "$GUARDS"
+  { sed -n '/^goat_ssh_args_guard() {/,/^}/p' "$SCRIPT"; sed -n '/^goat_mesh_peer_check() {/,/^}/p' "$SCRIPT"; sed -n '/^goat_ssh_client_guard() {/,/^}/p' "$SCRIPT"; } > "$GUARDS"
   grep -q '^goat_ssh_args_guard()' "$GUARDS" && grep -q '^goat_mesh_peer_check()' "$GUARDS"
   KH=/o/inventory/zagros/known_hosts
   R="$BATS_TEST_TMPDIR/repo"
@@ -92,4 +92,46 @@ inventory() {
   printf 'mgmt-b ansible_host=100.127.0.11 netbird_peer_id=pb\n' >> "$R/ops/ansible/inventory/hosts.ini"
   inventory 1
   [ "$status" -ne 0 ] && [[ "$output" == *"records NetBird peers"* ]]
+}
+
+client() {
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR/home" REPO_ROOT="$R" GOAT_LAB_RUN="${2:-0}" ${1:+ANSIBLE_CONFIG="$1"} \
+    bash -c '. "$1"; goat_ssh_client_guard && echo "passed $ANSIBLE_CONFIG"' _ "$GUARDS"
+}
+
+@test "the plays read this tree's ansible.cfg and no other" {
+  printf '[defaults]\n' > "$R/ops/ansible/ansible.cfg"
+  mkdir -p "$BATS_TEST_TMPDIR/home/.ssh"
+  client
+  [ "$status" -eq 0 ] && [[ "$output" == *"passed $R/ops/ansible/ansible.cfg"* ]]
+  client "$BATS_TEST_TMPDIR/other.cfg"
+  [ "$status" -ne 0 ] && [[ "$output" == *"ANSIBLE_CONFIG names"* ]]
+}
+
+@test "an operator ssh config that answers for every host's keys is refused" {
+  printf '[defaults]\n' > "$R/ops/ansible/ansible.cfg"
+  mkdir -p "$BATS_TEST_TMPDIR/home/.ssh"
+  printf 'Host *\n  HostKeyAlias anything\n' > "$BATS_TEST_TMPDIR/home/.ssh/config"
+  client
+  [ "$status" -ne 0 ] && [[ "$output" == *"HostKeyAlias"* ]]
+  client "" 1
+  [ "$status" -eq 0 ]
+}
+
+@test "a quoted key, an inline -e, vars beside the inventory or paramiko are refused" {
+  mkdir -p "$R/ops/ansible/inventory/zagros/group_vars"
+  printf '[g]\nx ansible_host=192.0.2.13\n' > "$R/ops/ansible/inventory/zagros/hosts.ini"
+  g() { env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" bash -c 'cd "$2/ops/ansible"; . "$1"; shift 2; goat_mesh_peer_check "$@" && echo passed' _ "$GUARDS" "$R" "$@"; }
+  run g -i inventory/zagros/hosts.ini site.yml
+  [ "$status" -eq 0 ]
+  printf '"ansible_ssh_args": "-o StrictHostKeyChecking=no"\n' > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
+  run g -i inventory/zagros/hosts.ini site.yml
+  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]]
+  : > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_args=-oStrictHostKeyChecking=no' site.yml
+  [ "$status" -ne 0 ] && [[ "$output" == *"-e: "* ]]
+  run g -i inventory/zagros/hosts.ini -c paramiko site.yml
+  [ "$status" -ne 0 ] && [[ "$output" == *paramiko* ]]
+  run g -i inventory/zagros/hosts.ini -c local -e ansible_connection=local site.yml
+  [ "$status" -eq 0 ]
 }

@@ -433,11 +433,12 @@ fi
 # there refuses rather than skips. Run with the argument guards, before the
 # staleness bypass: GOAT_SKIP_ANSIBLE_PREFLIGHT never skips it.
 goat_mesh_peer_check() {
-  local srcs=() extras=() a next=0 nexte=0 s f lim="" nextl=0
+  local conn=() srcs=() extras=() inline=() a next=0 nexte=0 s f lim="" nextl=0 nextc=0
   for a in "$@"; do
     if [ "$next" = 1 ]; then srcs+=("$a"); next=0; continue; fi
     if [ "$nextl" = 1 ]; then lim="$a"; nextl=0; continue; fi
-    if [ "$nexte" = 1 ]; then case "$a" in @*) extras+=("${a#@}") ;; esac; nexte=0; continue; fi
+    if [ "$nextc" = 1 ]; then conn+=("$a"); nextc=0; continue; fi
+    if [ "$nexte" = 1 ]; then case "$a" in @*) extras+=("${a#@}") ;; *) inline+=("$a") ;; esac; nexte=0; continue; fi
     case "$a" in
       -i|--inventory|--inventory-file) next=1 ;;
       --inventory=*) srcs+=("${a#--inventory=}") ;;
@@ -447,7 +448,12 @@ goat_mesh_peer_check() {
       -l*) lim="${a#-l}" ;;
       -e|--extra-vars) nexte=1 ;;
       --extra-vars=@*) extras+=("${a#--extra-vars=@}") ;;
+      --extra-vars=*) inline+=("${a#--extra-vars=}") ;;
       -e@*) extras+=("${a#-e@}") ;;
+      -e?*) inline+=("${a#-e}") ;;
+      -c|--connection) nextc=1 ;;
+      --connection=*) conn+=("${a#--connection=}") ;;
+      -c?*) conn+=("${a#-c}") ;;
     esac
   done
   [ -n "${ANSIBLE_INVENTORY:-}" ] && srcs+=("$ANSIBLE_INVENTORY")
@@ -477,8 +483,21 @@ goat_mesh_peer_check() {
   # group_vars or host_vars only a lab of throwaway machines may set either (GB-457).
   if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
     local hit
-    local pat='(^|[[:space:]])ansible_ssh_args[[:space:]]*[=:]|KnownHostsCommand|HostKeyAlias'
+    local pat='ansible_ssh_args|KnownHostsCommand|HostKeyAlias|ansible_connection[^a-z_]*paramiko'
+    local near=() d
+    for f in ${files[@]+"${files[@]}"}; do
+      d="$(dirname "$f")"
+      for s in "$d/group_vars" "$d/host_vars"; do [ -d "$s" ] && near+=("$s"); done
+    done
+    for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"}; do
+      case "$a" in *paramiko*)
+        echo "ansible-preflight: REFUSE — the connection $a does not use ansible.cfg's ssh_args, which check every host key against the goatnet's known_hosts. (GB-457)" >&2
+        return 1 ;;
+      esac
+    done
     hit="$( { grep -inE "$pat" ${files[@]+"${files[@]}"} ${extras[@]+"${extras[@]}"} /dev/null
+              [ "${#near[@]}" = 0 ] || grep -rinE "$pat" "${near[@]}"
+              printf '%s\n' ${inline[@]+"${inline[@]}"} | grep -inE "$pat" | sed 's/^/-e: /'
               grep -rinE "$pat" "$REPO_ROOT/ops/ansible/group_vars" "$REPO_ROOT/ops/ansible/host_vars" "$REPO_ROOT/ops/ansible/inventory/group_vars" "$REPO_ROOT/ops/ansible/inventory/host_vars"
               printf '%s\n' "${ANSIBLE_SSH_COMMON_ARGS:-}" "${ANSIBLE_SSH_EXTRA_ARGS:-}" | grep -inE "$pat" | sed 's/^/ANSIBLE_SSH_COMMON_ARGS or ANSIBLE_SSH_EXTRA_ARGS: /'; } 2>/dev/null | head -3)"
     if [ -n "$hit" ]; then
@@ -539,6 +558,31 @@ goat_ssh_args_guard() {
   fi
 }
 goat_ssh_args_guard || exit 1
+# Every play reads ansible.cfg's ssh_args, which carry the pin: this tree's own
+# ansible.cfg, never another one ANSIBLE_CONFIG names. The pin's file is named
+# there as ${GOAT_KNOWN_HOSTS}, which ssh expands itself from OpenSSH 8.4 on; and
+# the operator's own ssh config must not answer for the file (KnownHostsCommand)
+# or check another name's keys (HostKeyAlias) for every host.
+goat_ssh_client_guard() {
+  [ "${GOAT_LAB_RUN:-0}" != 1 ] || return 0
+  local cfg="$REPO_ROOT/ops/ansible/ansible.cfg" v eff
+  if [ -n "${ANSIBLE_CONFIG:-}" ] && [ "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ANSIBLE_CONFIG")" != "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$cfg")" ]; then
+    echo "ansible-preflight: REFUSE — ANSIBLE_CONFIG names $ANSIBLE_CONFIG; the plays read this tree's ops/ansible/ansible.cfg, whose ssh_args check every host key against the goatnet's known_hosts. Unset it. (GB-457)" >&2
+    return 1
+  fi
+  export ANSIBLE_CONFIG="$cfg"
+  v="$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -1)"
+  if [ -z "$v" ] || [ "${v% *}" -lt 8 ] || { [ "${v% *}" = 8 ] && [ "${v#* }" -lt 4 ]; }; then
+    echo "ansible-preflight: REFUSE — this ssh client ($(ssh -V 2>&1 | head -1)) is older than OpenSSH 8.4, which cannot read the goatnet's known_hosts from GOAT_KNOWN_HOSTS as ansible.cfg names it. Use OpenSSH 8.4 or later. (GB-457)" >&2
+    return 1
+  fi
+  eff="$(ssh -G goat-preflight.invalid 2>/dev/null)" || eff=""
+  if printf '%s\n' "$eff" | grep -qE '^(knownhostscommand|hostkeyalias) '; then
+    echo "ansible-preflight: REFUSE — the operator's ssh config sets KnownHostsCommand or HostKeyAlias for every host, which answers for the goatnet's known_hosts. Scope it to the hosts it is for. (GB-457)" >&2
+    return 1
+  fi
+}
+goat_ssh_client_guard || exit 1
 goat_mesh_peer_check "$@" || exit $?
 goat_unresolved_reference_guard
 goat_ladder_gate "$@"

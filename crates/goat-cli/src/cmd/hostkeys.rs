@@ -7,13 +7,10 @@
 //! differs, is refused by ssh. A mesh address can be given to a later peer, so
 //! no key is accepted because the address answers.
 
-/// `-o` options for ssh, or why there are none. `goatnet`: the context's, when
-/// GOAT_GOATNET does not name one.
+/// `-o` options for ssh, or why there are none. `goatnet`: the context's; a
+/// GOAT_GOATNET that names another goatnet is refused, never preferred.
 pub fn ssh_opts(goatnet: Option<&str>) -> Result<Vec<String>, String> {
-    let want = std::env::var("GOAT_GOATNET")
-        .ok()
-        .filter(|g| !g.is_empty())
-        .or_else(|| goatnet.map(String::from));
+    let want = goatnet_of(std::env::var("GOAT_GOATNET").ok(), goatnet)?;
     let file = std::env::var("GOAT_KNOWN_HOSTS").ok();
     // The file as it resolves: a link to another goatnet's file is that file.
     // (Resolved whether or not the file is there yet: a link on the way counts.)
@@ -21,7 +18,13 @@ pub fn ssh_opts(goatnet: Option<&str>) -> Result<Vec<String>, String> {
         let p = std::path::Path::new(f);
         std::fs::canonicalize(p)
             .ok()
-            .or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
+            .or_else(|| {
+                Some(
+                    std::fs::canonicalize(p.parent()?)
+                        .ok()?
+                        .join(p.file_name()?),
+                )
+            })
             .map(|r| r.display().to_string())
             .unwrap_or_else(|| f.to_string())
     });
@@ -59,9 +62,11 @@ fn opts_for(
         {
             name.to_string()
         }
-        _ => return Err(format!(
+        _ => {
+            return Err(format!(
             "GB-457: GOAT_KNOWN_HOSTS is {checked}, which is not a goatnet's known_hosts ({shape})"
-        )),
+        ))
+        }
     };
     match goatnet {
         None => Err(format!(
@@ -78,19 +83,50 @@ fn opts_for(
             format!("UserKnownHostsFile={f}"),
             "-o".into(),
             "GlobalKnownHostsFile=/dev/null".into(),
-            // An ssh older than 8.5 has no KnownHostsCommand, and cannot have one
-            // set either: it ignores the option rather than stopping.
-            "-o".into(),
-            "IgnoreUnknown=KnownHostsCommand".into(),
-            "-o".into(),
-            "KnownHostsCommand=none".into(),
         ]),
+    }
+}
+
+/// The goatnet whose known_hosts applies: the shell's GOAT_GOATNET or the
+/// context's, and a refusal when they name two goatnets.
+fn goatnet_of(shell: Option<String>, context: Option<&str>) -> Result<Option<String>, String> {
+    let shell = shell.filter(|g| !g.is_empty());
+    match (shell, context) {
+        (Some(s), Some(c)) if s != c => Err(format!(
+            "GB-457: GOAT_GOATNET is {s} and this context's goatnet is {c}: a machine's host key is one goatnet's"
+        )),
+        (Some(s), _) => Ok(Some(s)),
+        (None, c) => Ok(c.map(String::from)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::opts_for;
+    use super::{goatnet_of, opts_for};
+
+    #[test]
+    fn a_shell_goatnet_that_is_not_the_contexts_is_refused() {
+        let e = goatnet_of(Some("zagros".into()), Some("beta")).unwrap_err();
+        assert!(
+            e.contains("GOAT_GOATNET is zagros") && e.contains("beta"),
+            "{e}"
+        );
+        assert_eq!(
+            goatnet_of(Some("beta".into()), Some("beta"))
+                .unwrap()
+                .as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            goatnet_of(None, Some("beta")).unwrap().as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            goatnet_of(Some("zagros".into()), None).unwrap().as_deref(),
+            Some("zagros")
+        );
+        assert_eq!(goatnet_of(Some(String::new()), None).unwrap(), None);
+    }
 
     #[test]
     fn the_key_is_checked_against_this_goatnets_file_and_never_taken() {
@@ -103,10 +139,7 @@ mod tests {
             o.contains("UserKnownHostsFile=/o/inventory/zagros/known_hosts"),
             "{o}"
         );
-        assert!(
-            o.contains("KnownHostsCommand=none") && !o.contains("accept-new"),
-            "{o}"
-        );
+        assert!(!o.contains("accept-new"), "{o}");
         for (file, real, goatnet, says) in [
             (None, None, Some("zagros"), "is not set"),
             (Some(""), None, Some("zagros"), "is not set"),

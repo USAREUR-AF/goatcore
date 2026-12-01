@@ -182,11 +182,11 @@ def main(argv):
     except goat_known_hosts.Refused as e:
         print(f"forget-peer-records: {e} Nothing was changed.", file=sys.stderr)
         return 2
+    pend_f = pending_file(repo)
+    pending = read_pending(pend_f)
     if a.check:
         print(f"forget-peer-records: the records of a deleted peer can be removed here ({inv.relative_to(repo)}, {kh})")
         return 0
-    pend_f = pending_file(repo)
-    pending = read_pending(pend_f)
     mine = pending.get(a.peer_id, {})
 
     text, hosts, addrs, groups = drop_mesh_lines(inv.read_text(), a.peer_id, a.ip)
