@@ -14,6 +14,15 @@ netbird_version: ""
 # fresh host with a slow archive or a slow release download can take minutes.
 netbird_client_pin_install_seconds: 900
 
+# Each fetch of the release .deb or its checksums (a host with no netbird apt
+# source) may take this long, in seconds, and is retried 3 times on a transient
+# failure; all of it fits inside netbird_client_pin_install_seconds.
+netbird_client_pin_fetch_seconds: 90
+
+# The reinstall writes each step, with its time, here on the host; a reinstall
+# that does not finish prints its last lines.
+netbird_client_pin_install_log: /var/log/netbird-client-pin-install.log
+
 # -- netbird.out / netbird.err rotation ---------------------------------------
 # The netbird unit sends the daemon's raw stdout/stderr to FILES:
 #   StandardOutput=file:/var/log/netbird/netbird.out
