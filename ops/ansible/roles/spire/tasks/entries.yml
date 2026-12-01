@@ -11,10 +11,17 @@
   # present and creates nothing, so this agent's workload never gets an SVID
   # while the deploy reports clean (ADR 1164, Consequences).
   ansible.builtin.command:
-    cmd: >-
-      docker exec spire-server {{ spire_bin_dir }}/spire-server entry show
-      -parentID spiffe://{{ spire_trust_domain }}/{{ spire_agent_node_path }}
-      -spiffeID spiffe://{{ spire_trust_domain }}/{{ item.spiffe_id }}
+    argv:
+      - docker
+      - exec
+      - spire-server
+      - "{{ spire_bin_dir }}/spire-server"
+      - entry
+      - show
+      - -parentID
+      - "spiffe://{{ spire_trust_domain }}/{{ spire_agent_node_path }}"
+      - -spiffeID
+      - "spiffe://{{ spire_trust_domain }}/{{ item.spiffe_id }}"
     chdir: "{{ spire_compose_dir }}"
   register: spire_entry_show
   changed_when: false
@@ -29,13 +36,23 @@
   # like "1h" does NOT apply here — passing a stripped "1" would mint 1-second
   # SVIDs). spire_*_ttl_seconds carries the seconds value.
   ansible.builtin.command:
-    cmd: >-
-      docker exec spire-server {{ spire_bin_dir }}/spire-server entry create
-      -parentID spiffe://{{ spire_trust_domain }}/{{ spire_agent_node_path }}
-      -spiffeID spiffe://{{ spire_trust_domain }}/{{ item.item.spiffe_id }}
-      -selector {{ item.item.selector }}
-      -dns {{ item.item.cn_dns_name }}
-      -x509SVIDTTL {{ item.item.x509_svid_ttl_seconds | default(spire_default_svid_ttl_seconds) }}
+    argv:
+      - docker
+      - exec
+      - spire-server
+      - "{{ spire_bin_dir }}/spire-server"
+      - entry
+      - create
+      - -parentID
+      - "spiffe://{{ spire_trust_domain }}/{{ spire_agent_node_path }}"
+      - -spiffeID
+      - "spiffe://{{ spire_trust_domain }}/{{ item.item.spiffe_id }}"
+      - -selector
+      - "{{ item.item.selector }}"
+      - -dns
+      - "{{ item.item.cn_dns_name }}"
+      - -x509SVIDTTL
+      - "{{ item.item.x509_svid_ttl_seconds | default(spire_default_svid_ttl_seconds) }}"
   loop: "{{ spire_entry_show.results }}"
   loop_control:
     label: "{{ item.item.spiffe_id }}"
