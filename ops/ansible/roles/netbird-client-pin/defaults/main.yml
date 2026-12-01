@@ -8,6 +8,12 @@
 # (sites upgrade independently).
 netbird_version: ""
 
+# How long the background reinstall (apt-get update, then the pinned package,
+# from the apt repository or the release .deb) may run before Ansible ends it,
+# in seconds. The play waits for it for the same time. A first install on a
+# fresh host with a slow archive or a slow release download can take minutes.
+netbird_client_pin_install_seconds: 900
+
 # -- netbird.out / netbird.err rotation ---------------------------------------
 # The netbird unit sends the daemon's raw stdout/stderr to FILES:
 #   StandardOutput=file:/var/log/netbird/netbird.out

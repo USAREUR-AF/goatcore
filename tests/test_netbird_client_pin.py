@@ -21,7 +21,11 @@ Checked:
     hold waits for it and lands;
   - a reinstall that fails after unpacking: the play fails, naming the job,
     and the package is not held;
-  - a host already at the pin: no reinstall, the hold lands.
+  - a host already at the pin: no reinstall, the hold lands;
+  - the reinstall may run for netbird_client_pin_install_seconds and the play
+    waits that long: an install slower than the budget is ended ("Timeout
+    exceeded") and fails the play, one inside it lands. The default budget is
+    minutes, for a first install over a slow archive or release download.
 
 Run: python3 -m pytest tests/test_netbird_client_pin.py
 """
@@ -89,7 +93,7 @@ def require_ansible_playbook(case):
 
 class NetbirdClientPin(unittest.TestCase):
 
-    def run_role(self, binary, dpkg, apt_seconds=0, apt_rc=0):
+    def run_role(self, binary, dpkg, apt_seconds=0, apt_rc=0, budget=None):
         """Run the role's tasks with the host's client at `binary` (running) and
         `dpkg` (registered). Returns (result, state directory)."""
         require_ansible_playbook(self)
@@ -107,13 +111,19 @@ class NetbirdClientPin(unittest.TestCase):
         (state / "candidate").write_text(PIN)
         (state / "selection").write_text("install")
         play = d / "play.yml"
+        if budget is None:
+            # The task file is included without its role, so the role's default
+            # is passed as the role would give it.
+            import yaml
+            budget = yaml.safe_load((ROOT / "ops/ansible/roles/netbird-client-pin/defaults/main.yml").read_text())["netbird_client_pin_install_seconds"]
+        budget_line = f"\n                netbird_client_pin_install_seconds: {budget}"
         play.write_text(textwrap.dedent(f"""\
             - hosts: localhost
               connection: local
               gather_facts: false
               vars:
                 netbird_version: "{PIN}"
-                netbird_log_rotate_enabled: false
+                netbird_log_rotate_enabled: false{budget_line}
               tasks:
                 - ansible.builtin.include_tasks: {TASKS}
             """))
@@ -152,6 +162,28 @@ class NetbirdClientPin(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertNotIn("changed: [localhost]", r.stdout.split("Reinstall pinned")[1].split("TASK")[0])
         self.assertEqual((state / "selection").read_text(), "hold")
+
+    def test_an_install_slower_than_its_budget_is_ended_and_fails_the_play(self):
+        r, state = self.run_role(binary="", dpkg="", apt_seconds=9, budget=3)
+        self.assertNotEqual(r.returncode, 0, r.stdout[-3000:])
+        self.assertIn("Timeout exceeded", r.stdout)
+        self.assertEqual((state / "selection").read_text(), "install")
+
+    def test_an_install_inside_its_budget_lands_and_is_held(self):
+        # A first install (no client yet) that takes longer than the play's
+        # wait for the connection, inside the budget.
+        r, state = self.run_role(binary="", dpkg="", apt_seconds=9, budget=30)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        self.assertEqual((state / "dpkg").read_text(), PIN)
+        self.assertEqual((state / "selection").read_text(), "hold")
+
+    def test_the_default_budget_is_minutes_and_the_wait_covers_it(self):
+        import yaml
+        d = yaml.safe_load((ROOT / "ops/ansible/roles/netbird-client-pin/defaults/main.yml").read_text())
+        self.assertGreaterEqual(d["netbird_client_pin_install_seconds"], 600)
+        tasks = TASKS.read_text()
+        self.assertIn('async: "{{ netbird_client_pin_install_seconds | int }}"', tasks)
+        self.assertIn("retries: \"{{ ((netbird_client_pin_install_seconds | int) / 5) | round(0, 'ceil') | int + 1 }}\"", tasks)
 
 
 if __name__ == "__main__":

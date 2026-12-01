@@ -72,7 +72,7 @@
           ln -sf /usr/bin/netbird /usr/local/bin/netbird
         fi
         systemctl restart netbird
-      async: 180
+      async: "{{ netbird_client_pin_install_seconds | int }}"
       poll: 0
       register: nb_pin_job
       when: nb_pin_reinstall | bool
@@ -94,7 +94,8 @@
         jid: "{{ nb_pin_job.ansible_job_id }}"
       register: nb_pin_done
       until: nb_pin_done.finished
-      retries: 36
+      # Checks every 5 s for as long as the job may run, and one more.
+      retries: "{{ ((netbird_client_pin_install_seconds | int) / 5) | round(0, 'ceil') | int + 1 }}"
       delay: 5
       when: nb_pin_reinstall | bool
 
