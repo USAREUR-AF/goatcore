@@ -115,7 +115,7 @@ class ThenFederationBoundary(unittest.TestCase):
         self.assertLess(body.index('step "fb-join-$n"'), body.index("touch /tmp/fb-converger.stop"), "stopped after it")
         run = next(l for l in body.splitlines() if "goat warrant apply" in l and "on_laptop" in l)
         for want in ("--membership --scope $NET", "--mode enforce", "--max-changes 1", "--acl-declaration ops/ansible",
-                     "GOAT_CA_ROOTS=ops/enrollment/ca/$NET/root-cert.pem", "python3 ops/secrets/posture.py exec --"):
+                     "GOAT_CONTEXT=$NET", "cp ops/enrollment/ca/$NET/root-cert.pem ~/.goat/contexts/$NET/ca-roots.pem", "python3 ops/secrets/posture.py exec --"):
             self.assertIn(want, run)
         self.assertIn('mask "$RECORD/fb-converger.log"', body)
         # The phase 10 failure is recorded after the converger is stopped and its log kept.
