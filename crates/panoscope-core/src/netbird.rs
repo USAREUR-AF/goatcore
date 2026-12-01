@@ -358,26 +358,44 @@ pub struct NetbirdClient {
 
 impl NetbirdClient {
     pub fn new(base_url: String, token: String) -> Self {
-        Self::with_roots(base_url, token, &[])
-    }
-
-    /// As [`NetbirdClient::new`], trusting also the CA certificates in
-    /// `roots_pem` (PEM; any other PEM item is ignored): a management server
-    /// whose certificate the goatnet's own CA signs, as a goatlite's is, besides
-    /// a publicly trusted one. Verification is never turned off.
-    pub fn with_roots(base_url: String, token: String, roots_pem: &[u8]) -> Self {
         if base_url.is_empty() || token.is_empty() {
             return Self { inner: None };
         }
-        let mut builder = Client::builder().timeout(Duration::from_secs(10));
-        if !roots_pem.is_empty() {
-            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(roots_pem) {
-                for c in certs {
-                    builder = builder.add_root_certificate(c);
-                }
-            }
+        let http = Client::builder()
+            .timeout(Duration::from_secs(10))
+            // Public roots: default verification, never
+            // danger_accept_invalid_certs.
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self::from_http(http, base_url, token)
+    }
+
+    /// As [`NetbirdClient::new`], trusting also the CA certificates in
+    /// `roots_pem` besides the public roots: a management server whose
+    /// certificate the goatnet's own CA signs, as a goatlite's is. Verification
+    /// is never turned off. Roots that do not parse as certificates, or that
+    /// the TLS layer refuses, are an error: a CA that was named is never
+    /// dropped silently. Empty `roots_pem` is [`NetbirdClient::new`].
+    pub fn with_roots(base_url: String, token: String, roots_pem: &[u8]) -> Result<Self, String> {
+        if roots_pem.is_empty() || base_url.is_empty() || token.is_empty() {
+            return Ok(Self::new(base_url, token));
         }
-        let http = builder.build().unwrap_or_else(|_| Client::new());
+        let certs = reqwest::Certificate::from_pem_bundle(roots_pem)
+            .map_err(|e| format!("the CA roots are not PEM certificates: {e}"))?;
+        if certs.is_empty() {
+            return Err("the CA roots hold no certificate".into());
+        }
+        let mut builder = Client::builder().timeout(Duration::from_secs(10));
+        for c in certs {
+            builder = builder.add_root_certificate(c);
+        }
+        let http = builder
+            .build()
+            .map_err(|e| format!("the CA roots were refused: {e}"))?;
+        Ok(Self::from_http(http, base_url, token))
+    }
+
+    fn from_http(http: Client, base_url: String, token: String) -> Self {
         Self {
             inner: Some(Inner {
                 http,
@@ -1456,17 +1474,22 @@ mod roots_tests {
     use super::NetbirdClient;
 
     #[test]
-    fn extra_roots_never_disable_the_client_or_verification() {
-        // Roots that do not parse are skipped: the client is still built, and
-        // still verifies against the public roots.
+    fn a_named_ca_is_used_or_refused_never_dropped() {
+        // A named CA that is not a usable certificate is an error, never a
+        // client that quietly trusts the public roots alone.
         let url = || "https://netbird.zagros.example.org".to_string();
         for pem in [
-            &b""[..],
-            b"not pem",
+            &b"not pem"[..],
             b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
         ] {
-            assert!(NetbirdClient::with_roots(url(), "t".into(), pem).is_enabled());
+            assert!(NetbirdClient::with_roots(url(), "t".into(), pem).is_err());
         }
-        assert!(!NetbirdClient::with_roots(String::new(), "t".into(), b"").is_enabled());
+        // No roots: the public ones, as `new`.
+        assert!(NetbirdClient::with_roots(url(), "t".into(), b"")
+            .unwrap()
+            .is_enabled());
+        assert!(!NetbirdClient::with_roots(String::new(), "t".into(), b"")
+            .unwrap()
+            .is_enabled());
     }
 }
