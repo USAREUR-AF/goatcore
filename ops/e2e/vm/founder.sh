@@ -846,7 +846,7 @@ RECV
     [ -n "$STOPPED" ] || class_acl TAP "A network tap (design section 3.8, ADR 1275 2b): reached by the administrator on SSH only." || STOPPED="the TAP class in the goatlite's ACL"
     [ -n "$STOPPED" ] || step tp-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the TAP class"
     DECLS+=("the TAP class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to TAP on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && cat >> ops/pins/fleet-pins.yaml" <<PINS || STOPPED="declaring goatrope's release in the pins"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && ! grep -q '^  goatrope:\$' ops/pins/fleet-pins.yaml && cat >> ops/pins/fleet-pins.yaml" <<PINS || STOPPED="declaring goatrope's release in the pins"
   goatrope:
     var: goatrope_release
     artifact_type: release
@@ -860,7 +860,16 @@ RECV
       play: deploy/ansible/goatrope-deploy.yml
 PINS
     DECLS+=("goatrope's release as a component of the pins (ops/pins/fleet-pins.yaml, appended: the public table has no row for it), $GOATROPE_PIN, its play carried in its own verified archive")
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$TPG]\n$TP ansible_host=$TP_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$TPG ops/ansible/host_vars && printf 'site_id: $NET\nplatform_family: small-computer\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$TPG/vars.yml && printf 'goatrope_release: \"$GOATROPE_PIN\"\n' > ops/ansible/group_vars/$TPG/pins.yml" || STOPPED="declaring the network tap"
+    # Its group is a member of the goatnet in the goatlite's pin sidecar: a release
+    # component's pin reaches a machine only through a member group (join-node phase 13).
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $TPG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $TPG' ops/pins/lite-pins.yaml" || STOPPED="the tap's group as a member of the goatnet"
+    DECLS+=("the tap's group, $TPG, a member of the goatnet $NET in ops/pins/lite-pins.yaml")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$TPG]\n$TP ansible_host=$TP_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$TPG ops/ansible/host_vars && printf 'site_id: $NET\nplatform_family: small-computer\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$TPG/vars.yml" || STOPPED="declaring the network tap"
+    # The pins changed, so the goatnet's intent is rendered again and signed with its CA,
+    # as the goatlite's render does (goatlite-render.py run_pins, sign_intent); a second
+    # render would put back its own blocks of lite-pins.yaml and the rule intents.
+    [ -n "$STOPPED" ] || step tp-pins "python3 ops/pins/generate-pins.py && ops/enrollment/bin/intent-sign --intent ops/consistency/intent/$NET/intent.json --root-key \$HOME/.goat/state/$NET-ca/ca.key.age --age-identity \$HOME/.config/age/keys.txt --pubkey-dir ops/enrollment/public-keys --audit-log \$HOME/.goat/ca-audit.jsonl" || STOPPED="the goatnet's pins and signed intent with goatrope"
+    DECLS+=("the goatnet's pins rendered again (ops/pins/generate-pins.py) and its intent signed with its CA (ops/enrollment/bin/intent-sign), as the goatlite's render does")
     tap_declare() { # tap_declare <mode>: the machine's tap declaration, as a person writes it
       local d
       case "$1" in
@@ -870,7 +879,7 @@ PINS
       on_laptop "cd ~/goatcore && printf 'platform_family: small-computer\n$d\n' > ops/ansible/host_vars/$TP.yml && grep -q 'mode: $1' ops/ansible/host_vars/$TP.yml"
     }
     [ -n "$STOPPED" ] || tap_declare inline || STOPPED="declaring the tap inline"
-    DECLS+=("the network tap $TP: the network-tap class at $NET in goatbuilder.yaml, its line under [$TPG] in inventory/mgmt-hosts.ini, group_vars/$TPG with its site (site_id), the small-computer family, the NetBird client the run pins ($NB_VERSION) and goatrope's pin, and host_vars/$TP.yml declaring the tap inline on tap0 and tap1 with lan0 as its management interface, recording on tap0; later the same file declaring it listening from a bypass relay, recording on both ports")
+    DECLS+=("the network tap $TP: the network-tap class at $NET in goatbuilder.yaml, its line under [$TPG] in inventory/mgmt-hosts.ini, group_vars/$TPG with its site (site_id), the small-computer family and the NetBird client the run pins ($NB_VERSION) (its pins.yml, goatrope's pin among them, rendered from the pins), and host_vars/$TP.yml declaring the tap inline on tap0 and tap1 with lan0 as its management interface, recording on tap0; later the same file declaring it listening from a bypass relay, recording on both ports")
     STAND_INS+=("the tap's links: each wired interface is a QEMU hub with two far ends on the machine running the harness (vm.sh VM_TAP_FAREND, ops/e2e/vm/tap-farend.py), standing in for the link the tap sits in or listens to")
     # hstep <name> <command here> [<what its output says>...]: a step on this machine (the
     # far ends are here); a "!" before a phrase means the output must not say it.
