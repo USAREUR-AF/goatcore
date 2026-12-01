@@ -61,7 +61,7 @@ VM
 
 type_cases() {
   step phase-13-undeclared 1 "GB-415 first-bite's capture is not declared" -- join_13_with "grep -v ^first_bite_"
-  step phase-13 0 "release verified: $FB_FILE" "first-bite-deploy.yml" "first-bite | 5 the service is active and has not restarted" "failed=0" "!fatal:" -- join_13
+  step phase-13 0 "release verified:" "$FB_FILE ($VM_ARCH) sha256" "first-bite-deploy.yml" "first-bite | 5 the service is active and has not restarted" "failed=0" "!fatal:" -- join_13
   # shellcheck disable=SC2016 # expanded on the VM
   step installed 0 "$FB_PIN" "\"artifact_type\": \"release\"" "FIRST_BITE_INTERFACE=tap0" "BITE_DICT_PATH=/etc/first-bite/dictionary" -- vm_ssh 'set -e; cat "$(dirname "$(readlink -e /opt/goat/releases/first-bite/current)")/.ref"; echo; cat /var/lib/goat/first-bite/deploy-history.jsonl; systemctl is-active first-bite; sudo grep -E "^(FIRST_BITE_INTERFACE|BITE_DICT_PATH)=" /etc/first-bite/first-bite.env'
   step decodes 0 '"message_type":"Heartbeat"' -- fb_feed
@@ -75,7 +75,7 @@ type_cases() {
   step phase-13-put-right 0 "failed=0" "!fatal:" -- fb_env_then_13 "s/^FIRST_BITE_INTERFACE=.*/FIRST_BITE_INTERFACE=tap0/"
   # The rollback: a second release installed, then the one before put back.
   step repin 0 "pinned $FB_PIN2" -- fb_repin
-  step phase-13-second-release 0 "release verified: $FB_FILE2" "first-bite | 5 the service is active and has not restarted" "failed=0" "!fatal:" -- join_13
+  step phase-13-second-release 0 "release verified:" "$FB_FILE2 ($VM_ARCH) sha256" "first-bite | 5 the service is active and has not restarted" "failed=0" "!fatal:" -- join_13
   step installed-second 0 "$FB_PIN2" "active" -- fb_running
   step decodes-second 0 '"message_type":"Heartbeat"' -- fb_feed
   step rollback 0 "rolling first-bite (artifact_type=release) to the previous file" "!NOT rolled back" -- "$GB" rollback first-bite 1 --site "$SITE" --yes
