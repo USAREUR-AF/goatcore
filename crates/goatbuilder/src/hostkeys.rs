@@ -15,8 +15,21 @@ use std::path::Path;
 pub(crate) fn file(repo: &Path, goatnet: Option<&str>) -> anyhow::Result<String> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     // The file as it resolves: a link to another goatnet's file is that file.
-    let value = var("GOAT_KNOWN_HOSTS").map(|v| if v.starts_with('/') { std::fs::canonicalize(&v).map(|p| p.display().to_string()).unwrap_or(v) } else { v });
+    let value = var("GOAT_KNOWN_HOSTS").map(|v| if v.starts_with('/') { resolved(&v) } else { v });
     check(value.as_deref(), goatnet.map(String::from).or_else(|| var("GOAT_GOATNET")).as_deref(), var("GOAT_LAB_SSH").as_deref() == Some("1"), repo)
+}
+
+/// `path` with every link on the way resolved, the file itself too when it is
+/// there; a link in its directory counts even before the file exists.
+pub(crate) fn resolved(path: &str) -> String {
+    let p = Path::new(path);
+    if let Ok(r) = std::fs::canonicalize(p) {
+        return r.display().to_string();
+    }
+    match (p.parent().and_then(|d| std::fs::canonicalize(d).ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n).display().to_string(),
+        _ => path.to_string(),
+    }
 }
 
 fn check(value: Option<&str>, goatnet: Option<&str>, lab: bool, repo: &Path) -> anyhow::Result<String> {
@@ -64,13 +77,13 @@ pub(crate) fn run_env(repo: &Path, goatnet: &str) -> anyhow::Result<Vec<(String,
 
 /// ssh's words, one per element, checking against `file`.
 pub(crate) fn opts(file: &str) -> Vec<String> {
-    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into(), "-o".into(), "KnownHostsCommand=none".into()]
+    vec!["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={file}"), "-o".into(), "GlobalKnownHostsFile=/dev/null".into(), "-o".into(), "IgnoreUnknown=KnownHostsCommand".into(), "-o".into(), "KnownHostsCommand=none".into()]
 }
 
 /// The same, as words for a plan line: the file is the run's GOAT_KNOWN_HOSTS
 /// ([`run_env`]), read when the line runs, and ssh refuses when it is unset.
 pub(crate) fn shell() -> &'static str {
-    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none"
+    "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none"
 }
 
 #[cfg(test)]

@@ -121,7 +121,7 @@ class Forget(unittest.TestCase):
         self.assertEqual(found, set(why), "classify each peer delete above")
         # goat machine revoke forgets each peer the portal deleted.
         for rel in ("crates/goat-cli/src/cmd/admin.rs", "crates/goat-cli/src/cmd/machine.rs"):
-            self.assertIn("forget_peer_records(", (ROOT / rel).read_text(), rel)
+            self.assertIn("ForgetRecords::ready(", (ROOT / rel).read_text(), rel)
         self.assertIn("forget_records", (ROOT / "ops/peer-cleanup.sh").read_text())
         self.assertIn("forgetRecordsHint(", (ROOT / "ops/mgmt-host-bootstrap/main.go").read_text())
         self.assertIn("print(forget_hint(", (ROOT / "ops/scripts/lifecycle-sweep.py").read_text())
@@ -186,6 +186,16 @@ class Forget(unittest.TestCase):
         self.assertEqual((self.inv / "mgmt-hosts-mesh.ini").read_text(), before)
         (self.inv / "mgmt-hosts-mesh.ini").unlink()
         self.assertEqual(self.forget("--check").returncode, 3)
+
+    def test_an_unreadable_pending_record_is_refused_and_nothing_changes(self):
+        before = (self.inv / "mgmt-hosts-mesh.ini").read_text()
+        (self.repo / "state").mkdir(exist_ok=True)
+        for bad in ("{not json", '["a list"]', '{"pb": {"ips": [1]}}'):
+            (self.repo / "state/forget-peer-records-pending.json").write_text(bad)
+            r = self.forget("--peer-id", "pb")
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("Nothing was changed", r.stderr, bad)
+            self.assertEqual((self.inv / "mgmt-hosts-mesh.ini").read_text(), before, bad)
 
     def test_a_tree_with_no_mesh_inventory_is_refused(self):
         (self.inv / "mgmt-hosts-mesh.ini").unlink()

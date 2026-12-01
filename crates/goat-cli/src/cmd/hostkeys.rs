@@ -16,11 +16,15 @@ pub fn ssh_opts(goatnet: Option<&str>) -> Result<Vec<String>, String> {
         .or_else(|| goatnet.map(String::from));
     let file = std::env::var("GOAT_KNOWN_HOSTS").ok();
     // The file as it resolves: a link to another goatnet's file is that file.
-    let real = file
-        .as_deref()
-        .filter(|f| f.starts_with('/'))
-        .and_then(|f| std::fs::canonicalize(f).ok())
-        .map(|p| p.display().to_string());
+    // (Resolved whether or not the file is there yet: a link on the way counts.)
+    let real = file.as_deref().filter(|f| f.starts_with('/')).map(|f| {
+        let p = std::path::Path::new(f);
+        std::fs::canonicalize(p)
+            .ok()
+            .or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
+            .map(|r| r.display().to_string())
+            .unwrap_or_else(|| f.to_string())
+    });
     opts_for(file.as_deref(), real.as_deref(), want.as_deref())
 }
 
@@ -74,6 +78,10 @@ fn opts_for(
             format!("UserKnownHostsFile={f}"),
             "-o".into(),
             "GlobalKnownHostsFile=/dev/null".into(),
+            // An ssh older than 8.5 has no KnownHostsCommand, and cannot have one
+            // set either: it ignores the option rather than stopping.
+            "-o".into(),
+            "IgnoreUnknown=KnownHostsCommand".into(),
             "-o".into(),
             "KnownHostsCommand=none".into(),
         ]),

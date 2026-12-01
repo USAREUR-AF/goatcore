@@ -3400,7 +3400,7 @@ mod tests {
         let o = Options { address: Some("192.0.2.9"), ..opts("zagros-b", "core", "zagros") };
         let p2 = plan(t.path(), &o).unwrap().into_iter().find(|p| p.n == 2).unwrap();
         // The probe checks the box's host key against the goatnet's known_hosts.
-        assert!(p2.cmd.starts_with("if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 <deploy.ssh_user>@192.0.2.9 sudo -n true; then echo"), "{}", p2.cmd);
+        assert!(p2.cmd.starts_with("if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${GOAT_KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 <deploy.ssh_user>@192.0.2.9 sudo -n true; then echo"), "{}", p2.cmd);
         assert!(p2.cmd.contains("seed skipped") && p2.cmd.contains("else '") && p2.cmd.contains("seed-ssh-key.sh' <deploy.ssh_user>@192.0.2.9 ZAGROS_B_NODE_PASS; fi"), "{}", p2.cmd);
         let r = execute(t.path(), &o).unwrap();
         assert!(r.checks.iter().any(|c| c.name == "cmd" && c.detail.contains("sudo -n true")));

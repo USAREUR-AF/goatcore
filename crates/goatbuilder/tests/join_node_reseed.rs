@@ -226,13 +226,13 @@ fn a_run_takes_the_eight_steps_in_order_against_the_node_and_its_founder() {
     let first = &s.log()[0];
     assert!(
         first.contains(&format!(
-            "GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
         )),
         "{first}"
     );
     assert!(
         first.contains(
-            "GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@100.127.0.1 sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@100.127.0.1 sudo docker exec -i postgres-a psql -U postgres"
         ),
         "{first}"
     );
@@ -384,16 +384,16 @@ fn the_detector_runs_without_yes_and_lists_every_slot() {
     assert!(line.starts_with("slots "), "{line}");
     assert!(
         line.contains(&format!(
-            "GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
+            "GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@{NODE_MESH} sudo docker exec -i postgres-a psql -U postgres"
         )),
         "{line}"
     );
     assert!(
-        line.contains("GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@100.127.0.1 "),
+        line.contains("GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@100.127.0.1 "),
         "{line}"
     );
     assert!(
-        line.contains("GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@100.127.0.2 sudo docker exec -i postgres-a psql -U postgres"),
+        line.contains("GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@100.127.0.2 sudo docker exec -i postgres-a psql -U postgres"),
         "{line}"
     );
     let slot_lines: Vec<_> = v["checks"]
@@ -465,7 +465,7 @@ fn an_unaccepted_export_stops_the_run_and_accept_resumes_it_with_the_peers() {
         s.log()
     );
     assert!(
-        s.log()[0].contains("GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none operator@100.127.0.2 "),
+        s.log()[0].contains("GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none operator@100.127.0.2 "),
         "{:?}",
         s.log()
     );

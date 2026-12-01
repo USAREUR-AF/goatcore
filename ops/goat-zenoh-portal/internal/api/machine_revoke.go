@@ -138,7 +138,11 @@ func (s *Server) machineRevoke(w http.ResponseWriter, r *http.Request) {
 					if i < len(cut.PeerAddresses) {
 						ip = cut.PeerAddresses[i]
 					}
-					parts = append(parts, fmt.Sprintf("ops/scripts/forget-peer-records.py --peer-id %s --ip %s", id, ip))
+					cmd := "ops/scripts/forget-peer-records.py --peer-id " + id
+					if ip != "" {
+						cmd += " --ip " + ip
+					}
+					parts = append(parts, cmd)
 				}
 				gone = fmt.Sprintf(" Before the failure %d peer(s) were already deleted; in the goatnet's checkout run: %s.", len(cut.PeersDeleted), strings.Join(parts, "; "))
 			}

@@ -90,10 +90,21 @@ def pending_file(repo):
 
 
 def read_pending(f):
-    try:
-        return json.loads(f.read_text())
-    except (OSError, ValueError):
+    """The addresses earlier runs are still forgetting, by peer id. A file that
+    is there and unreadable, or not that shape, is refused: read as empty, a
+    retry would finish with an old address's records still in place."""
+    if not f.exists():
         return {}
+    try:
+        doc = json.loads(f.read_text())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"forget-peer-records: {f} cannot be read ({e}); it holds the addresses earlier runs "
+                         "are still forgetting. Repair or remove it by hand. Nothing was changed.")
+    ok = isinstance(doc, dict) and all(isinstance(v, dict) and all(isinstance(x, str) for k in ("ips", "groups") for x in v.get(k, []))
+                                       for v in doc.values())
+    if not ok:
+        raise SystemExit(f"forget-peer-records: {f} is not a pending-forget record. Repair or remove it by hand. Nothing was changed.")
+    return doc
 
 
 def write_pending(f, doc):

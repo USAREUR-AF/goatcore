@@ -40,7 +40,8 @@ def check(value, goatnet=None, lab=False):
         raise Refused("GB-457: GOAT_KNOWN_HOSTS is not set. Export the absolute path of this goatnet's "
                       "known_hosts, <overlay>/inventory/<goatnet>/known_hosts (the overlay's .envrc does this).")
     # The file as it resolves: a link to another goatnet's file is that file.
-    if os.path.isabs(value) and os.path.exists(value):
+    # (Resolved whether or not the file is there yet: a link on the way to it counts.)
+    if os.path.isabs(value):
         value = os.path.realpath(value)
     if lab and os.path.isabs(value) and not SHAPE.match(value):
         return value  # a lab's throwaway machines: any absolute file but a goatnet's
@@ -72,7 +73,7 @@ def path(goatnet=None):
 
 def ssh_opts(goatnet=None):
     return ["-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={path(goatnet)}", "-o", "GlobalKnownHostsFile=/dev/null",
-            "-o", "KnownHostsCommand=none"]
+            "-o", "IgnoreUnknown=KnownHostsCommand", "-o", "KnownHostsCommand=none"]
 
 
 def ssh_opts_str(goatnet=None):

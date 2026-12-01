@@ -2647,7 +2647,9 @@ List mesh peers (id, name, mesh IP, connected, last-seen, groups). The IP shown 
 
 ## `goat admin peer cut`
 
-Eject a peer from the mesh — the authoritative cut. Selector is an exact peer id, an exact mesh IP, or a case-insensitive substring of the peer name/hostname (as shown by `ls`). Refuses if the selector matches more than one peer (re-run with a more specific selector)
+Eject a peer from the mesh — the authoritative cut. Selector is an exact peer id, an exact mesh IP, or a case-insensitive substring of the peer name/hostname (as shown by `ls`). Refuses if the selector matches more than one peer (re-run with a more specific selector).
+
+A machine's peer (any name outside the person grammar `peer-…`) has records in the goatnet's checkout: its mesh inventory line and the host keys under its mesh address. Once the peer is deleted they are removed with `ops/scripts/forget-peer-records.py`, found in the checkout this is run from (or `$GOAT_REPO`); with no checkout found, a machine's peer is not cut.
 
 **Arguments**
 

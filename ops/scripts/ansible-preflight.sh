@@ -468,9 +468,9 @@ goat_mesh_peer_check() {
   if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
     local hit
     local pat='(^|[[:space:]])ansible_ssh_args[[:space:]]*[=:]|KnownHostsCommand|HostKeyAlias'
-    hit="$( { grep -nE "$pat" ${files[@]+"${files[@]}"} /dev/null
-              grep -rnE "$pat" "$REPO_ROOT/ops/ansible/group_vars" "$REPO_ROOT/ops/ansible/host_vars" "$REPO_ROOT/ops/ansible/inventory/group_vars" "$REPO_ROOT/ops/ansible/inventory/host_vars"
-              printf '%s\n' "${ANSIBLE_SSH_COMMON_ARGS:-}" "${ANSIBLE_SSH_EXTRA_ARGS:-}" | grep -nE "$pat" | sed 's/^/ANSIBLE_SSH_COMMON_ARGS or ANSIBLE_SSH_EXTRA_ARGS: /'; } 2>/dev/null | head -3)"
+    hit="$( { grep -inE "$pat" ${files[@]+"${files[@]}"} /dev/null
+              grep -rinE "$pat" "$REPO_ROOT/ops/ansible/group_vars" "$REPO_ROOT/ops/ansible/host_vars" "$REPO_ROOT/ops/ansible/inventory/group_vars" "$REPO_ROOT/ops/ansible/inventory/host_vars"
+              printf '%s\n' "${ANSIBLE_SSH_COMMON_ARGS:-}" "${ANSIBLE_SSH_EXTRA_ARGS:-}" | grep -inE "$pat" | sed 's/^/ANSIBLE_SSH_COMMON_ARGS or ANSIBLE_SSH_EXTRA_ARGS: /'; } 2>/dev/null | head -3)"
     if [ -n "$hit" ]; then
       echo "ansible-preflight: REFUSE — an inventory or its vars set ansible_ssh_args or KnownHostsCommand, which drop the goatnet's host-key check (GB-457):" >&2
       printf '  %s\n' "$hit" >&2

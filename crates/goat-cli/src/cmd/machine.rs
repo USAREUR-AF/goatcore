@@ -256,7 +256,7 @@ pub async fn run(ctx: &super::Ctx, op: MachineCmd) -> anyhow::Result<()> {
             json,
         } => mesh_key(out, &portal, machine, exercise, json).await,
         MachineCmd::Revoke { machine, yes, json } => {
-            revoke(out, &portal, machine, yes, json).await
+            revoke(out, &portal, &ctx.profile, machine, yes, json).await
         }
         MachineCmd::Ls { custodian, json } => list(out, &portal, custodian, json).await,
         MachineCmd::Ssh { op } => super::machine_ssh::run(ctx, &portal, op).await,
@@ -667,6 +667,7 @@ async fn mesh_key(
 async fn revoke(
     out: &OutputContext,
     portal: &PortalClient,
+    profile: &crate::profile::Profile,
     machine: String,
     yes: bool,
     json: bool,
@@ -682,17 +683,7 @@ async fn revoke(
     // The machine's peer has records in the goatnet's checkout (its mesh
     // inventory line, the host keys under its mesh address): they go with it,
     // so find where before anything is cut.
-    let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
-    let forget = super::admin::forget_records_script(repo, std::env::current_dir().ok())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "`{machine}`'s peer has records in the goatnet's checkout (its mesh inventory \
-                 line and host keys), which go with it, and no checkout holding \
-                 ops/scripts/forget-peer-records.py was found here or in $GOAT_REPO. Run \
-                 this from the goatnet's checkout. Nothing was retired."
-            )
-        })?;
-    super::admin::forget_records_ready(&forget)?;
+    let forget = super::admin::ForgetRecords::ready(profile, &format!("`{machine}`'s peer"))?;
     if !yes {
         eprint!(
             "Retire machine `{machine}` (anchor {anchor})? Its peer and any unconsumed \
@@ -717,7 +708,7 @@ async fn revoke(
         .enumerate()
         .filter_map(|(i, id)| {
             let ip = res.peer_addresses.get(i).map(String::as_str).unwrap_or("");
-            super::admin::forget_peer_records(&forget, id, ip)
+            forget.forget(id, ip)
                 .err()
                 .map(|e| format!("{id}: {e}"))
         })
@@ -803,10 +794,11 @@ fn map_revoke_err(e: PortalError) -> anyhow::Error {
              non-retired topics — retire them and re-run to finish the registry side{server}"
         ),
         Some(502) => anyhow::anyhow!(
-            "refused (502): the mesh cut failed, so NOTHING was changed — the machine, \
-             its slot and its cert are exactly as they were. Retry once the netbird \
-             mgmt server answers; the portal will not retire a registry row while the \
-             peer is still live.{server}"
+            "refused (502): the mesh cut failed, so the machine's registry row, slot and \
+             cert are as they were. Any peer the server names below as already deleted is \
+             gone: run the forget it names for each. Retry once the netbird mgmt server \
+             answers; the portal will not retire a registry row while the peer is still \
+             live.{server}"
         ),
         // Was `anyhow::Error::new(e)` — the raw PortalError, unlike
         // every sibling map_*_err in this file, which all delegate their
@@ -1358,7 +1350,7 @@ mod tests {
     #[test]
     fn map_revoke_err_with_body_composes_server_line() {
         let msg = map_revoke_err(body_err(502, "mgmt unreachable")).to_string();
-        assert!(msg.contains("NOTHING was changed"), "{msg}");
+        assert!(msg.contains("registry row, slot and cert are as they were"), "{msg}");
         assert!(msg.contains("server: mgmt unreachable"), "{msg}");
     }
 
@@ -1579,7 +1571,7 @@ mod tests {
     fn revoke_err_502_says_nothing_was_changed() {
         let msg = map_revoke_err(PortalError::status(reqwest::StatusCode::BAD_GATEWAY))
         .to_string();
-        assert!(msg.contains("NOTHING was changed"), "{msg}");
+        assert!(msg.contains("registry row, slot and cert are as they were"), "{msg}");
         assert!(msg.contains("Retry"), "{msg}");
     }
 }

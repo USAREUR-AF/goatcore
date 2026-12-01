@@ -28,7 +28,7 @@ goat_known_hosts_check() {
   fi
   # The file as it resolves: a link to another goatnet's file is that file.
   case "$v" in
-    /*) [ ! -e "$v" ] || v="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$v")" ;;
+    /*) v="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$v")" ;;
   esac
   # A lab's throwaway machines: any absolute file but a goatnet's own, which is
   # checked as on any run.
@@ -61,7 +61,7 @@ goat_known_hosts_check() {
 }
 goat_known_hosts_check || exit 1
 # shellcheck disable=SC2034  # read by the scripts that source this file
-GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none)
+GOAT_HOSTKEY_OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOAT_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o IgnoreUnknown=KnownHostsCommand -o KnownHostsCommand=none)
 # The same options as one shell-quoted string, for a script that builds its ssh
 # command as a string and runs it through eval.
 # shellcheck disable=SC2034

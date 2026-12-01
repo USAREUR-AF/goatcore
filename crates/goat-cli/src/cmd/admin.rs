@@ -3130,32 +3130,18 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                     let forget = if panoscope_core::peername::rest(&p.name).is_some() {
                         None
                     } else {
-                        let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
-                        let script = forget_records_script(repo, std::env::current_dir().ok());
-                        let script = script.ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "`{}` is a machine's peer: its mesh inventory line and host keys \
-                                 must go with it, and no checkout holding \
-                                 ops/scripts/forget-peer-records.py was found here or in \
-                                 $GOAT_REPO. Run this from the goatnet's checkout. Nothing was \
-                                 deleted.",
-                                p.name
-                            )
-                        })?;
-                        forget_records_ready(&script)?;
-                        Some(script)
+                        let what = format!("`{}`, a machine's peer,", p.name);
+                        Some(ForgetRecords::ready(&ctx.profile, &what)?)
                     };
                     if dry_run {
                         println!(
                             "dry-run: DELETE <netbird>/api/peers/{} (not executed)",
                             p.id
                         );
-                        if let Some(script) = &forget {
+                        if forget.is_some() {
                             println!(
-                                "dry-run: then {} --peer-id {} --ip {} (not executed)",
-                                script.display(),
-                                p.id,
-                                p.ip
+                                "dry-run: then forget-peer-records.py --peer-id {} --ip {} (not executed)",
+                                p.id, p.ip
                             );
                         }
                         return Ok(());
@@ -3175,8 +3161,8 @@ async fn run_peer(ctx: &super::Ctx, op: PeerCmd) -> anyhow::Result<()> {
                     }
                     nb.delete_peer(&p.id).await.map_err(map_nb_err)?;
                     println!("cut peer `{}` ({}) — mesh tunnel severed", p.name, p.id);
-                    if let Some(script) = forget {
-                        forget_peer_records(&script, &p.id, &p.ip)?;
+                    if let Some(f) = forget {
+                        f.forget(&p.id, &p.ip)?;
                     }
                     Ok(())
                 }
@@ -3201,61 +3187,98 @@ pub(crate) fn forget_records_script(
     cwd.ancestors().map(|d| d.join(REL)).find(|f| f.is_file())
 }
 
-/// Whether the checkout's records of a peer could be removed here (the mesh
-/// inventory is there, the goatnet's known_hosts may be used): asked before a
-/// peer is deleted, so a delete never leaves records that cannot then go.
-pub(crate) fn forget_records_ready(script: &std::path::Path) -> anyhow::Result<()> {
-    let repo = script
-        .ancestors()
-        .nth(3)
-        .unwrap_or(std::path::Path::new("."));
-    let out = std::process::Command::new("python3")
-        .arg(script)
-        .arg("--check")
-        .arg("--repo")
-        .arg(repo)
-        .output()
-        .map_err(|e| anyhow::anyhow!("could not run {}: {e}", script.display()))?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "the peer's records could not be removed afterwards, so nothing was deleted: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
+/// The checkout's forget step for a deleted machine peer
+/// (`ops/scripts/forget-peer-records.py`), run for one goatnet: the context's
+/// (its profile's `goatnet`), or GOAT_GOATNET, which must agree with it. Its
+/// records are only that goatnet's: a mesh address of another goatnet may be
+/// the same.
+pub(crate) struct ForgetRecords {
+    script: std::path::PathBuf,
+    goatnet: String,
 }
 
-/// Remove what the checkout recorded about a deleted machine peer.
-pub(crate) fn forget_peer_records(
-    script: &std::path::Path,
-    id: &str,
-    ip: &str,
-) -> anyhow::Result<()> {
-    let repo = script
-        .ancestors()
-        .nth(3)
-        .unwrap_or(std::path::Path::new("."));
-    let mut cmd = std::process::Command::new("python3");
-    // What it removed goes to stderr: stdout may be a --json document.
-    cmd.arg(script)
-        .args(["--peer-id", id, "--repo"])
-        .arg(repo)
-        .stdout(std::process::Stdio::from(std::io::stderr()));
-    if !ip.is_empty() {
-        cmd.args(["--ip", ip.split('/').next().unwrap_or(ip)]);
+impl ForgetRecords {
+    /// Found, and asked whether a forget could run here (the mesh inventory is
+    /// there, the goatnet's known_hosts may be used), before anything is
+    /// deleted: a delete never leaves records that cannot then go.
+    pub(crate) fn ready(
+        profile: &crate::profile::Profile,
+        what: &str,
+    ) -> anyhow::Result<Self> {
+        let repo = std::env::var_os("GOAT_REPO").map(std::path::PathBuf::from);
+        let script = forget_records_script(repo, std::env::current_dir().ok()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{what} has records in the goatnet's checkout (its mesh inventory line and host \
+                 keys), which go with it, and no checkout holding \
+                 ops/scripts/forget-peer-records.py was found here or in $GOAT_REPO. Run this \
+                 from the goatnet's checkout. Nothing was deleted."
+            )
+        })?;
+        let shell = std::env::var("GOAT_GOATNET").ok().filter(|g| !g.is_empty());
+        let context = profile.goatnet_endpoints().goatnet;
+        let goatnet = match (shell, context) {
+            (Some(s), Some(c)) if s != c => anyhow::bail!(
+                "GOAT_GOATNET is {s} and this context's goatnet is {c}: {what}'s records are one \
+                 goatnet's. Nothing was deleted."
+            ),
+            (Some(g), _) | (None, Some(g)) => g,
+            (None, None) => anyhow::bail!(
+                "this context names no goatnet (profile.toml `goatnet`) and GOAT_GOATNET is not \
+                 set, so {what}'s records cannot be told from another goatnet's. Nothing was \
+                 deleted."
+            ),
+        };
+        let f = Self { script, goatnet };
+        let out = f
+            .cmd()
+            .arg("--check")
+            .output()
+            .map_err(|e| anyhow::anyhow!("could not run {}: {e}", f.script.display()))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "{what}'s records could not be removed afterwards, so nothing was deleted: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(f)
     }
-    let st = cmd
-        .status()
-        .map_err(|e| anyhow::anyhow!("could not run {}: {e}", script.display()))?;
-    if !st.success() {
-        anyhow::bail!(
-            "the peer is deleted, but {} exited {}: remove its records by hand (its mesh \
-             inventory line and the host keys under its mesh address)",
-            script.display(),
-            st.code().map_or("on a signal".into(), |c| c.to_string())
-        );
+
+    fn cmd(&self) -> std::process::Command {
+        let repo = self
+            .script
+            .ancestors()
+            .nth(3)
+            .unwrap_or(std::path::Path::new("."));
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(&self.script)
+            .arg("--repo")
+            .arg(repo)
+            .env("GOAT_GOATNET", &self.goatnet);
+        cmd
     }
-    Ok(())
+
+    /// Remove what the checkout recorded about a deleted machine peer.
+    pub(crate) fn forget(&self, id: &str, ip: &str) -> anyhow::Result<()> {
+        let mut cmd = self.cmd();
+        // What it removed goes to stderr: stdout may be a --json document.
+        cmd.args(["--peer-id", id])
+            .stdout(std::process::Stdio::from(std::io::stderr()));
+        if !ip.is_empty() {
+            cmd.args(["--ip", ip.split('/').next().unwrap_or(ip)]);
+        }
+        let st = cmd
+            .status()
+            .map_err(|e| anyhow::anyhow!("could not run {}: {e}", self.script.display()))?;
+        if !st.success() {
+            anyhow::bail!(
+                "the peer is deleted, but {} exited {}: run it again with --peer-id {id} once what \
+                 it names can go",
+                self.script.display(),
+                st.code().map_or("on a signal".into(), |c| c.to_string())
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3648,7 +3671,9 @@ async fn pqc_remote(ctx: &super::Ctx, args: &PqcArgs<'_>, selector: &str) -> any
 
     // The peer's host key is checked against the goatnet's known_hosts: a mesh
     // address can belong to a later peer, and this runs sudo there.
-    let pin = super::hostkeys::ssh_opts(Some(&ctx.profile.context)).map_err(anyhow::Error::msg)?;
+    // The context's goatnet (profile.toml `goatnet`), never guessed from its name.
+    let goatnet = ctx.profile.goatnet_endpoints().goatnet;
+    let pin = super::hostkeys::ssh_opts(goatnet.as_deref()).map_err(anyhow::Error::msg)?;
     if !json {
         eprintln!("ssh {dest}: launching detached netbird down && up{flags} ...");
     }
