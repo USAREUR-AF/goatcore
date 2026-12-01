@@ -134,3 +134,20 @@ def test_a_larger_unused_data_disk_still_fails_the_data_roots_row():
     h = fake_host(mod, bigger, disk_encryption="declared-off")
     mod.check(h)
     assert "container data-roots" in h.fails
+
+
+def test_only_the_goatnet_file_vouches_for_a_host_key(monkeypatch):
+    # The first contact's ssh: no KnownHostsCommand from the operator's config,
+    # no key from DNS, and no key the server offers is written to the file.
+    mod = load()
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        raise mod.subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    mod.Host("192.0.2.10", "ubuntu").sh("true")
+    argv = " ".join(seen[0])
+    for o in ("GlobalKnownHostsFile=/dev/null", "KnownHostsCommand=none", "VerifyHostKeyDNS=no", "UpdateHostKeys=no"):
+        assert "-o " + o in argv, argv

@@ -40,6 +40,20 @@ ssh_args() {
   ssh_args "-F /dev/null $pin -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
   [ "$status" -ne 0 ]
   [[ "$output" == *"-F"* ]]
+  # -F in a cluster of flags is still a config of its own.
+  ssh_args "-qF /dev/null $pin -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"-F"* ]]
+  # Only VerifyHostKeyDNS left open.
+  ssh_args "$pin -o KnownHostsCommand=none -o UpdateHostKeys=no"
+  [ "$status" -ne 0 ]
+  # Split as ansible splits it: an escaped space makes one word, so the
+  # KnownHostsCommand=none inside it is no option at all.
+  ssh_args "-o SetEnv=Z=1\\ -oKnownHostsCommand=none $pin -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
+  [ "$status" -ne 0 ]
+  # An option whose value merely contains F is not a config.
+  ssh_args "-oForwardAgent=no $pin -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
+  [ "$status" -eq 0 ]
 }
 
 @test "the first value of an option is what ssh uses, and a later yes does not save a no" {
@@ -193,6 +207,17 @@ client() {
   # ansible.cfg's options come first on ssh's command line and win.
   run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-F "/state/phone.ssh"' site.yml
   [ "$status" -eq 0 ]
+  run g -i inventory/zagros/hosts.ini -e ansible_connection=ansible.netcommon.netconf site.yml
+  [ "$status" -ne 0 ]
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o UpdateHostKeys=yes' site.yml
+  [ "$status" -ne 0 ]
+  printf 'ansible_connection: >-\n  paramiko\n' > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
+  run g -i inventory/zagros/hosts.ini site.yml
+  [ "$status" -ne 0 ]
+  printf 'ansible_connection: ssh\n' > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
+  run g -i inventory/zagros/hosts.ini site.yml
+  [ "$status" -eq 0 ]
+  : > "$R/ops/ansible/inventory/zagros/group_vars/all.yml"
   run g -i inventory/zagros/hosts.ini -c local -e ansible_connection=local site.yml
   [ "$status" -eq 0 ]
   run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o ProxyJump=192.0.2.1' site.yml

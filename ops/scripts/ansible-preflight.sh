@@ -483,13 +483,18 @@ goat_mesh_peer_check() {
   # group_vars or host_vars only a lab of throwaway machines may set either (GB-457).
   if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
     local hit
-    local pat='ansible_ssh_args|KnownHostsCommand|HostKeyAlias|ansible_connection[^a-z_]*[^ ]*(paramiko|libssh|network_cli)|VerifyHostKeyDNS|UpdateHostKeys'
+    local pat='ansible_ssh_args|KnownHostsCommand|HostKeyAlias|VerifyHostKeyDNS|UpdateHostKeys'
     local near=() d
     for f in ${files[@]+"${files[@]}"}; do
       d="$(dirname "$f")"
       for s in "$d/group_vars" "$d/host_vars"; do [ -d "$s" ] && near+=("$s"); done
     done
-    for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"}; do
+    # A connection named in an inventory, its vars or -e: the value, judged as -c is.
+    local named
+    named="$( { grep -rhoiE 'ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]]*' ${files[@]+"${files[@]}"} ${extras[@]+"${extras[@]}"} ${near[@]+"${near[@]}"} /dev/null
+                printf '%s\n' ${inline[@]+"${inline[@]}"} | grep -oiE 'ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]]*'; } 2>/dev/null \
+              | sed -E 's/^ansible_connection["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?//I')"
+    for a in ${conn[@]+"${conn[@]}"} ${ANSIBLE_TRANSPORT:+"$ANSIBLE_TRANSPORT"} $named; do
       case "$a" in ssh|smart|local|ansible.builtin.ssh|ansible.builtin.local) ;; *)
         echo "ansible-preflight: REFUSE — the connection $a does not use ansible.cfg's ssh_args, which check every host key against the goatnet's known_hosts. (GB-457)" >&2
         return 1 ;;
@@ -546,18 +551,42 @@ fi
 # Only a lab of throwaway machines may do otherwise, and says so (GOAT_LAB_SSH=1).
 goat_ssh_args_guard() {
   [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "${GOAT_LAB_RUN:-0}" != 1 ] || return 0
-  local eff probe
-  # Judged against a config that sets every option that adds keys beside the
-  # file: the arguments must override each one themselves, and name no config.
-  case " $ANSIBLE_SSH_ARGS " in *" -F"*)
-    echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS names an ssh config (-F); the plays use ansible.cfg's host-key options. Unset it. (GB-457)" >&2
-    return 1 ;;
+  local eff
+  # Split into words as ansible splits it (shlex), and judged against a config
+  # that sets every option that adds keys beside the file: the arguments must
+  # override each one themselves, and name no config of their own (-F, alone or
+  # in a cluster of flags).
+  eff="$(python3 - "$ANSIBLE_SSH_ARGS" <<'PY'
+import os, shlex, subprocess, sys, tempfile
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError:
+    sys.exit(3)
+takes = set("BbcDEeFIiJLlmOoPpQRSWw")
+skip = False
+for w in words:
+    if skip:
+        skip = False
+        continue
+    if not w.startswith("-") or w.startswith("--") or w == "-":
+        continue
+    for i, c in enumerate(w[1:]):
+        if c == "F":
+            sys.exit(2)
+        if c in takes:
+            skip = i == len(w) - 2
+            break
+with tempfile.NamedTemporaryFile("w", suffix=".conf") as probe:
+    probe.write("Host *\n  KnownHostsCommand /bin/false\n  VerifyHostKeyDNS yes\n  UpdateHostKeys yes\n")
+    probe.flush()
+    r = subprocess.run(["ssh", "-G", "-F", probe.name, *words, "goat-preflight.invalid"], capture_output=True, text=True)
+print(r.stdout if r.returncode == 0 else "")
+PY
+)"
+  case $? in
+    2) echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS names an ssh config (-F); the plays use ansible.cfg's host-key options. Unset it. (GB-457)" >&2; return 1 ;;
+    3) echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS cannot be split into words as ansible splits it (an unclosed quote). (GB-457)" >&2; return 1 ;;
   esac
-  probe="$(mktemp)"
-  printf 'Host *\n  KnownHostsCommand /bin/false\n  VerifyHostKeyDNS yes\n  UpdateHostKeys yes\n' > "$probe"
-  # shellcheck disable=SC2086 # split into words as ansible splits it
-  eff="$(ssh -G -F "$probe" $ANSIBLE_SSH_ARGS goat-preflight.invalid 2>/dev/null)" || eff=""
-  rm -f "$probe"
   if ! printf '%s\n' "$eff" | grep -qx 'stricthostkeychecking true' \
      || ! printf '%s\n' "$eff" | grep -qx 'verifyhostkeydns false' \
      || ! printf '%s\n' "$eff" | grep -qx 'updatehostkeys false' \
