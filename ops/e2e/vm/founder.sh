@@ -579,7 +579,7 @@ EOF
     if [ -s "$WORK/deadman-token" ]; then
       dmhits="$( { grep -rlF -f "$WORK/deadman-token" "$RECORD" 2>/dev/null; on_laptop "grep -rlF -f ~/.vm-deadman-token ~/.goat/state 2>/dev/null" 2>/dev/null; } | wc -l | tr -d ' ')"
       python3 -c 'import json,sys; print(json.dumps({"step": "deadman-token-in-no-log", "ok": sys.argv[1] == "0", "files_holding_the_token": sys.argv[1]}))' "$dmhits" >> "$STEPS"
-      if [ "$dmhits" = 0 ]; then echo "PASS deadman-token-in-no-log"; else echo "FAIL deadman-token-in-no-log: $dmhits file(s)"; FAILS=$((FAILS + 1)); STOPPED="${STOPPED:-the dead-man token is in $dmhits file(s)}"; fi
+      if [ "$dmhits" = 0 ]; then echo "PASS deadman-token-in-no-log"; else echo "FAIL deadman-token-in-no-log: $dmhits file(s)"; FAILS=$((FAILS + 1)); [ -n "$STOPPED" ] || STOPPED="the dead-man token is in $dmhits file(s)"; fi
     fi
   fi
   # --then breakglass: a break-glass machine joins the founder's site, declared as a person
