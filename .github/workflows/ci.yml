@@ -269,7 +269,9 @@ jobs:
   # The repository's pytest run, apart from python-and-ansible: it was 22 to 23
   # of that job's minutes, and the job reached its 30-minute cap on slower
   # runners (measured 2026-12-01: 25 min on main, 27.5 and 30+ on pull requests,
-  # cancelled in the playbook parse after the tests). Same deps, its own cap.
+  # cancelled in the playbook parse after the tests). Same deps. Its cap is 45:
+  # on its own it took 26 min 47 s on its first run (deps 4 min 10 s, pytest
+  # 22 min 28 s), too near 30 on a slow runner.
   python-tests:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -277,7 +279,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/apt-failover
