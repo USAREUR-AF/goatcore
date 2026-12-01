@@ -61,8 +61,8 @@ def holds(conditions, task_vars=None, **facts):
 
 
 class PeerByKey(unittest.TestCase):
-    def facts(self, peer_line, ip="100.127.0.40", enrolled=False, before=("pold",), recorded=None, others=None):
-        hostvars = {"node-x": {"inventory_hostname": "node-x"}}
+    def facts(self, peer_line, ip="100.127.0.40", enrolled=False, before=("pold",), recorded=None, others=None, host="100.127.0.40"):
+        hostvars = {"node-x": {"inventory_hostname": "node-x", "ansible_host": host}}
         if recorded is not None:
             hostvars["node-x"]["netbird_peer_id"] = recorded
         for host, pid in (others or {}).items():
@@ -100,6 +100,17 @@ class PeerByKey(unittest.TestCase):
         self.assertTrue(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=(), recorded="pa"))
         self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=(), recorded="pb"))
         self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=()))
+
+    def test_a_node_enrolled_before_and_reached_on_its_lan_address_is_the_peer_with_its_key(self):
+        # A LAN site's own hosts (standup phase 12 on a goatlite) record no peer id;
+        # reached on the LAN address their pinned host key names, a second run passes.
+        self.assertTrue(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=("pa",), host="192.0.2.10"))
+        # Reached on a mesh address, which another peer may have held: the record decides.
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=("pa",), host="100.127.0.40"))
+        # A record that names another peer is never overruled by the LAN address.
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=("pa",), recorded="pb", host="192.0.2.10"))
+        # Another machine's line naming the peer still refuses.
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=("pa",), host="192.0.2.10", others={"node-y": "pa"}))
 
     def test_a_disconnected_node_enrolled_again_keeps_its_recorded_peer(self):
         # Not connected, so the play enrols it again; netbird up brings back the

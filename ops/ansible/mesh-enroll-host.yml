@@ -568,6 +568,11 @@
         _pid: "{{ (_me_peer_id.stdout_lines | select | first | default('') | trim).split(' ') | first }}"
         _before: "{{ _me_peers_before.stdout_lines | default([]) | select | map('trim') | list }}"
         _recorded: "{{ hostvars[inventory_hostname].netbird_peer_id | default('') | string | trim }}"
+        # How this session reaches the node: a mesh address (100.64.0.0/10) can
+        # have been another peer's, so there only the record says whose peer it is;
+        # a LAN address is the machine its pinned host key names, and a LAN site
+        # records no peer ids (it has no phase 8).
+        _by_mesh: "{{ (hostvars[inventory_hostname].ansible_host | default(inventory_hostname) | string) is match('^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.') }}"
         # Another machine's line naming this peer id.
         _elsewhere: >-
           {{ groups['all'] | reject('equalto', inventory_hostname)
@@ -581,7 +586,10 @@
           - (_me_peer_id.stdout_lines | select | first | trim).split(' ') | last == '"' ~ mesh_enrolled_ip ~ '"'
           # Its own recorded peer (a node enrolled before, or re-enrolled while
           # disconnected, keeps its peer id), or a peer this enrolment made.
+          # Or a node enrolled before and reached on its LAN address, which
+          # records no peer id: the peer that holds the key it reports.
           - (_recorded != '' and _pid == _recorded) or (not (_me_enrolled | bool) and _pid not in _before)
+            or ((_me_enrolled | bool) and _recorded == '' and not (_by_mesh | bool))
           - _elsewhere | length == 0
         fail_msg: >-
           {{ inventory_hostname }} ({{ mesh_enrolled_ip }}): the management database answers
@@ -589,7 +597,7 @@
           {{ _me_id_accounts.stdout_lines | select | list | length }} account(s); or that peer's address is
           not the one the node reports; or the peer is not this node's
           ({{ 'it was in the account before this enrolment' if not (_me_enrolled | bool)
-              else ('its mesh line records peer ' ~ (_recorded or 'no peer id') ~ '; a node enrolled before this goatcore records its peer id through the backfill first') }});
+              else ('its mesh line records peer ' ~ (_recorded or 'no peer id') ~ ('' if _recorded else ', and it is reached on its mesh address') ~ '; a node enrolled before this goatcore records its peer id through the backfill first') }});
           or another machine's line already names it ({{ _elsewhere | join(', ') }}). Nothing is recorded.
         quiet: true
 
