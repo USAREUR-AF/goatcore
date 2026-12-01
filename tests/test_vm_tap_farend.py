@@ -70,7 +70,7 @@ class Farend(unittest.TestCase):
             return subprocess.run(["bash", "-c", f". {VM / 'vm.sh'}; vm_tap_net 2"], env={**os.environ, **env},
                                   capture_output=True, text=True, timeout=30).stdout.split("\n")
         plain = args({})
-        self.assertEqual([a for a in plain if a], ["-netdev", "hubport,id=t2,hubid=2", "-device", "e1000,netdev=t2,mac=52:54:00:00:00:02"])
+        self.assertEqual([a for a in plain if a], ["-netdev", "hubport,id=t2,hubid=2", "-device", "e1000,netdev=t2,mac=" + ":".join(["52", "54", "00", "00", "00", "02"])])
         far = args({"VM_TAP_FAREND": "41000"})
         self.assertIn("hubport,id=h20,hubid=2,netdev=f20", far)
         self.assertIn("hubport,id=h22,hubid=2,netdev=f22", far)
