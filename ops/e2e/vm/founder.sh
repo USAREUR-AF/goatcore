@@ -43,7 +43,9 @@
 # ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN reaches on SSH (ADR
 # 1275 2d), declares the machine and lists the goat-processors-runner release
 # component for the goatnet, and the machine runs join-node --class goat-processors
-# phase by phase, doctor --target, then the runner's own self test.
+# phase by phase and doctor --target, then the row's acceptance: the conformance vectors
+# the installed package carries are the engines' repository's at the release's commit,
+# byte for byte, and the runner replays every one and matches each.
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
@@ -232,6 +234,36 @@ step() {
   on_laptop "bash -lc 'cd ~/goatcore && timeout ${FOUNDER_STEP_TIMEOUT:-3600} $2'" > "$RECORD/$1.log" 2>&1 </dev/null || rc=$?
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
+}
+# host_step <name> <command and its arguments>: as step, for a check this host runs
+# itself (one that reads a public source the laptop need not reach).
+host_step() {
+  local rc=0 t0 name="$1"; t0=$(date +%s); shift
+  "$@" > "$RECORD/$name.log" 2>&1 </dev/null || rc=$?
+  python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$name" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
+  if [ "$rc" = 0 ]; then echo "PASS $name ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $name: exit $rc"; mask "$RECORD/$name.log"; tail -25 "$RECORD/$name.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
+}
+# The goat-processors machine's conformance (gate J11's acceptance): the vectors the
+# installed package carries are byte for byte the engines' repository's at the release's
+# own commit, and the installed runner replays every one of them and matches each.
+# runner-v0.8.1, the version the public pins hold, is this commit of that repository.
+GP_VERSION=0.8.1
+GP_COMMIT=4a7ed49b6873b31de0145ebbaac421a24bd91b56
+on_gp() { on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR '$1'"; }
+gp_vectors_same() {
+  local d="$R/gp-src"
+  mkdir -p "$d"
+  curl -fsSL --retry 3 "https://codeload.github.com/USAREUR-AF/goat-processors/tar.gz/$GP_COMMIT" | tar -xz -C "$d" --strip-components=1 --wildcards '*/packs/*/vectors/*.json' || return 1
+  (cd "$d" && find packs -path '*/vectors/*.json' -type f | LC_ALL=C sort | xargs sha256sum) > "$R/gp-repo.sha256"
+  echo "repository vectors at $GP_COMMIT: $(wc -l < "$R/gp-repo.sha256")"
+  on_gp 'cd /usr/share/goat-processors && find packs -path "*/vectors/*.json" -type f | LC_ALL=C sort | xargs sha256sum' > "$R/gp-host.sha256" || return 1
+  echo "installed vectors: $(wc -l < "$R/gp-host.sha256")"
+  [ -s "$R/gp-repo.sha256" ] && diff "$R/gp-repo.sha256" "$R/gp-host.sha256" && echo "the same vectors"
+}
+gp_replay() {
+  on_gp 'goat-processors selftest -o json' > "$R/gp-selftest.json"
+  cat "$R/gp-selftest.json"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); n=int(sys.argv[2]); ok=n > 0 and r["failed"]==[] and r["vectors"]==n and r["passed"]==n; print("selftest: %s of %s vectors, failed %s, the repository has %s" % (r["passed"], r["vectors"], r["failed"], n)); sys.exit(0 if ok else 1)' "$R/gp-selftest.json" "$(wc -l < "$R/gp-repo.sha256")"
 }
 # node_diag <step>: from phase 13 on the node runs the site's data plane, so a failed
 # phase there keeps what the node looked like (its router's state, log and REST
@@ -615,13 +647,33 @@ site_dns_zone: $zone
 site_enrollment_dns: netbird.$zone
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
+# The runner's whole configuration (GB-395: goatcore holds no default). It runs as a
+# Zenoh peer of its own, connected to no router: its acceptance is the engines on
+# recorded data against their conformance vectors, which reads no fabric.
+goat_processors_runner_config:
+  name: $GP
+  site: $JSITE
+  tick_ms: 500
+  fabric:
+    mode: peer
+  inputs:
+    udp:
+      - listen: 127.0.0.1:7600
+  pipeline:
+    - {function: correlate, pack: correlate-assign-time}
+    - {function: quality, pack: quality-feed}
+  outputs:
+    fabric: {peer: $JSITE, trace: false}
+  api: {audit_max_mb: 64, audit_keep: 9}
 EOF
-    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class and the site facts its plays read")
+    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: a Zenoh peer of its own, connected to no router, with the correlate and quality packs")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "gp-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $JSITE --node $GP --class goat-processors --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class goat-processors phase $n"; break; }
     done
     [ -n "$STOPPED" ] || step gp-doctor-target "goatbuilder -v --offline doctor --target goat-processors --site $JSITE --node $GP --all --live" || STOPPED="doctor --target goat-processors"
-    [ -n "$STOPPED" ] || step gp-selftest "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors selftest -o json" || STOPPED="the runner's self test"
+    [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
+    [ -n "$STOPPED" ] || host_step gp-conformance-vectors gp_vectors_same || STOPPED="the runner's conformance vectors"
+    [ -n "$STOPPED" ] || host_step gp-conformance-replay gp_replay || STOPPED="the runner's replay of its conformance vectors"
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then

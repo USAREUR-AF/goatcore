@@ -96,6 +96,71 @@ class ThenGoatProcessors(unittest.TestCase):
                      'netbird_version: "$NB_VERSION"'):
             self.assertIn(line, vars_block)
 
+    def test_the_runner_configuration_is_declared_and_reads_no_router(self):
+        # GB-395: the runner's play installs nothing without it. The leg's acceptance is
+        # the conformance replay, so the runner is a Zenoh peer of its own.
+        b = self.block()
+        start = b.index("platform_family: host-class")
+        text = b[start:b.index("\nEOF", start)]
+        for var, val in (("$GP", "beta-goat-processors-1"), ("$JSITE", "beta"), ("$NET", "zagros"),
+                         ("$zone", "zagros.lan"), ("$NB_VERSION", "0.75.1")):
+            text = text.replace(var, val)
+        c = yaml.safe_load(text)["goat_processors_runner_config"]
+        self.assertEqual((c["name"], c["site"]), ("beta-goat-processors-1", "beta"))
+        self.assertEqual(c["fabric"], {"mode": "peer"})
+        self.assertTrue(c["inputs"] and c["pipeline"], c)
+
+    def test_the_acceptance_follows_doctor_in_order(self):
+        b = self.block()
+        order = [b.index(s) for s in ('step gp-doctor-target', 'step gp-running',
+                                      'host_step gp-conformance-vectors gp_vectors_same',
+                                      'host_step gp-conformance-replay gp_replay')]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("gp-selftest", b)
+
+    def functions(self):
+        # host_step's checks, defined before the run starts, with the laptop stood in for.
+        src = self.src
+        start = src.index("GP_VERSION=")
+        return src[start:src.index("# node_diag <step>", start)]
+
+    def run_check(self, d, fn, repo_vectors, host_vectors, selftest):
+        tree = Path(d) / "src" / "goat-processors-x"
+        for name, body in repo_vectors.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(body)
+        subprocess.run(["tar", "-czf", str(Path(d) / "src.tgz"), "-C", str(Path(d) / "src"), "goat-processors-x"], check=True)
+        host = Path(d) / "host"
+        for name, body in host_vectors.items():
+            (host / name).parent.mkdir(parents=True, exist_ok=True)
+            (host / name).write_text(body)
+        (Path(d) / "selftest.json").write_text(selftest)
+        script = (f'R={d}/run; mkdir -p "$R"\n' + self.functions()
+                  + f'\ncurl() {{ cat {d}/src.tgz; }}\n'
+                  + f'on_gp() {{ case "$1" in *selftest*) cat {d}/selftest.json ;; *) (cd {host} && bash -c "${{1#*&& }}") ;; esac; }}\n'
+                  + (f'gp_vectors_same >/dev/null\n' if fn == "gp_replay" else "") + fn + "\n")
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+
+    def test_the_vectors_must_be_the_repositorys_byte_for_byte(self):
+        same = {"packs/p/vectors/a.json": "{}\n", "packs/q/vectors/b.json": "[1]\n"}
+        for host, rc in ((same, 0), ({**same, "packs/q/vectors/b.json": "[2]\n"}, 1),
+                         ({"packs/p/vectors/a.json": "{}\n"}, 1)):
+            with tempfile.TemporaryDirectory() as d:
+                p = self.run_check(d, "gp_vectors_same", same, host, "{}")
+                self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+                if rc == 0:
+                    self.assertIn("the same vectors", p.stdout)
+
+    def test_the_replay_must_match_every_vector_the_repository_has(self):
+        vectors = {"packs/p/vectors/a.json": "{}\n", "packs/q/vectors/b.json": "[1]\n"}
+        for selftest, rc in (('{"vectors": 2, "passed": 2, "failed": []}', 0),
+                             ('{"vectors": 2, "passed": 1, "failed": ["b"]}', 1),
+                             ('{"vectors": 1, "passed": 1, "failed": []}', 1)):
+            with tempfile.TemporaryDirectory() as d:
+                p = self.run_check(d, "gp_replay", vectors, vectors, selftest)
+                self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+                self.assertIn("the repository has 2", p.stdout)
+
     def test_then_takes_goat_processors_with_a_joining_site(self):
         # The case statement, run alone with each value.
         case = re.search(r'case "\$THEN" in\n.*?\nesac', self.src, re.S).group(0)
