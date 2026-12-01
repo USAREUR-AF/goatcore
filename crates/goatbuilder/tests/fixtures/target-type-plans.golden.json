@@ -2911,12 +2911,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -5696,12 +5696,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [SKIP] [spire] zagros-c's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-c's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo '>> [spire] zagros-c'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
+      "detail": "echo '>> [spire] zagros-c'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -10884,12 +10884,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -14105,12 +14105,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [SKIP] [spire] delta's and alpha's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+      "detail": "=== Phase 13 [SKIP] [spire] delta's and alpha's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "echo '>> [spire] delta'\\''s and alpha'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
+      "detail": "echo '>> [spire] delta'\\''s and alpha'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",

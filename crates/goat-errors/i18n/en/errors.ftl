@@ -1872,3 +1872,7 @@ gb-467-cause-2 = an entry's bootstrap_from is not a plain inventory host name (a
 gb-467-cause-3 = an entry's bundle_endpoint_url does not name the port the other site publishes its bundle endpoint on (spire_federation_bundle_host_port, 8444 by default)
 gb-467-cause-4 = two spire_federates_with entries name the same trust domain
 gb-467-cause-5 = spire_federation_bundle_host_bind is left on loopback, where the other site's server cannot reach the bundle endpoint
+gb-468-title = a site declares SPIRE federation and a trust domain cannot be read
+gb-468-what = A joining site declares SPIRE federation, or its founder declares it toward the joining site (an entry whose bootstrap_from is the joining node or one of the joining site's hosts) (ADR 1164 D2), and join-node cannot read one site's trust domain from group_vars: spire_trust_domain is templated, or there is no site_id and site_dns_zone to derive it as the spire role does. Without both names join-node cannot check the two sites' declarations, the founder's server or the bundles each holds, so it refuses when it makes the plan, before any phase changes a machine. A run where neither site declares federation is not refused: its plan says in a SKIP line that the two servers are not federated.
+gb-468-cause-1 = spire_trust_domain is set with a template in the site's group_vars
+gb-468-cause-2 = the site's group_vars declare neither spire_trust_domain nor site_id and site_dns_zone
