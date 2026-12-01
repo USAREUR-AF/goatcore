@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1118 variables, 149 of them secret-bearing by name.
+# 1123 variables, 149 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -481,7 +481,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 969 variables.
+# 974 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -1401,6 +1401,12 @@ export FOUNDER_SSH_PORT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_STEP_TIMEOUT=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TP_ARCH=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TP_MB=""
 
 # ops/ci/ansible-galaxy-install.sh
 export GALAXY_ATTEMPTS=""
@@ -3247,7 +3253,7 @@ export VM_TAP_FAREND=""
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
 
-# ops/e2e/vm/vm.sh
+# ops/e2e/vm/founder.sh, ops/e2e/vm/vm.sh
 export VM_UEFI=""
 
 # ops/scripts/vxlan-rca.sh
