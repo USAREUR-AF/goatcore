@@ -550,7 +550,7 @@ EOF
     DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where the goatlite declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface oob0 (QEMU's user network on 198.51.100.0/24 standing in for a bearer with its own way out) and the small-computer family")
     STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
-      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
+      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
     done
     # breakglass requires an encrypted root and doctor --target reads the checkout, so on
     # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh

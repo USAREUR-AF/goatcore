@@ -128,6 +128,14 @@ class ThenBreakglass(unittest.TestCase):
                 p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                                    env={"PATH": f"{d}:/usr/bin:/bin"})
                 self.assertEqual(p.returncode, want, out)
+    def test_every_standup_and_join_node_the_harness_runs_takes_the_run_mode(self):
+        # --mode reaches every leg: each goatbuilder standup and join-node line
+        # passes $MODEARG (empty without --mode, " --mode <mode>" with it).
+        runs = re.findall(r"goatbuilder -v --offline (?:--yes )?(?:standup|join-node) \$NET\S*", self.src)
+        self.assertGreater(len(runs), 5)
+        for r in runs:
+            self.assertTrue(r.endswith("$NET$MODEARG"), r)
+        self.assertIn("join-node $NET$MODEARG --site $NET --node $BG --class breakglass", self.leg())
 
 if __name__ == "__main__":
     unittest.main()
