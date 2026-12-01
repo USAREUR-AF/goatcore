@@ -765,3 +765,12 @@
     argv: [systemctl, is-active, goat-obs-expose-guard-check.timer]
   changed_when: false
   when: not (obs_bind_all | bool)
+
+# Very last: run the handlers now (the compose handler can restart the stack), then
+# wait until Prometheus has scraped every active target once, so whatever reads the
+# targets next does not count a target as down only because it is not yet scraped.
+- name: obs-host | run the pending handlers before the first-scrape wait
+  ansible.builtin.meta: flush_handlers
+
+- name: obs-host | every active target has had its first scrape
+  ansible.builtin.import_tasks: wait-first-scrape.yml
