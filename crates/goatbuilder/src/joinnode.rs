@@ -814,6 +814,12 @@ fn declared_group_problem(repo: &Path, site: &str, class: &str, overlay: bool, s
         if RESERVED_GROUPS.contains(&suffix) {
             return Some(format!("{suffix} is one of goatcore's reserved tiers ({}), which an overlay's type never declares (ADR 1275 2e)", RESERVED_GROUPS.join(", ")));
         }
+        if PERSON_TIERS.contains(&suffix) {
+            return Some(format!("{suffix} is a tier of people or a person's capability ({}), which a machine's type never declares (ADR 1275 2e)", PERSON_TIERS.join(", ")));
+        }
+        if suffix.starts_with("PROBATION-") || suffix == "QUARANTINED" {
+            return Some(format!("{suffix} is a holding lane the lifecycle places a peer in (ADR 1089, ADR 1091), which no type declares (ADR 1275 2e)"));
+        }
     }
     // Read as Ansible reads them (a repeated key keeps its last value, as a
     // goatlite's appended block does); a file that is not YAML is the problem.
@@ -865,6 +871,16 @@ fn declared_groups_problems(repo: &Path, site: &str, class: &str, overlay: bool,
 /// overlay's type may declare any other group of its site's own taxonomy, only
 /// where the site's rule intents let PLATFORM-ADMIN reach it on SSH one way.
 const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "PEERING-EDGE"];
+
+/// The taxonomy's tiers of people, and the capabilities and device attributes
+/// that belong to a person (ADR 1275 2e): a machine's type never joins one. The
+/// taxonomy carries no classification that marks them (its `family:` marks
+/// gear classes only), so they are listed by name: PLATFORM-ADMIN (human
+/// admins), MONITOR, DEVELOPER and OBSERVER (participant roles), CREW (people
+/// with accounts), P2P (a person's graduated lateral reach) and HANDSET (a
+/// person's phone). The holding lanes (PROBATION-*, QUARANTINED) are refused
+/// beside them.
+const PERSON_TIERS: &[&str] = &["PLATFORM-ADMIN", "MONITOR", "DEVELOPER", "OBSERVER", "CREW", "P2P", "HANDSET"];
 
 /// The tier every declarable group must be reachable from: platform admins
 /// reach a break-glass node on any port (ADR 1114 §2).
@@ -2208,6 +2224,13 @@ mod tests {
             let ph = gate();
             assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("{reserved} is one of goatcore")) && ph[0].cmd.contains("reserved tiers (INFRA, BREAKGLASS"), "{reserved}: {}", ph[0].cmd);
             assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{reserved}: nothing minted");
+        }
+        // A tier of people, a person's capability or device, or a holding lane: refused.
+        for person in PERSON_TIERS.iter().copied().chain(["PROBATION-DEVELOPER", "PROBATION-POD", "QUARANTINED"]) {
+            declare(person);
+            let ph = gate();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("{person} is a")) && ph[0].cmd.contains("ADR 1275 2e"), "{person}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{person}: nothing minted");
         }
         // The reserved tiers are exactly the groups goatcore's own types declare.
         let mut own: Vec<&str> = DECLARABLE_GROUPS.iter().map(|(g, _)| *g).collect();
