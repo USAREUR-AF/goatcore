@@ -8,7 +8,7 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1115 variables, 149 of them secret-bearing by name.
+# 1117 variables, 149 of them secret-bearing by name.
 #
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
@@ -481,7 +481,7 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 966 variables.
+# 968 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -3079,6 +3079,9 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -3225,6 +3228,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
