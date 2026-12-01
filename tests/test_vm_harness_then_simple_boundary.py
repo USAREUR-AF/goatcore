@@ -74,9 +74,13 @@ class ThenSimpleBoundary(unittest.TestCase):
             at = next(i for i, l in enumerate(n) if re.match(r"^(netbird_exercise_rules_template|netbird_acl_tests):", l))
             n[at:at] = ["  # BEGIN goatlite zagros"] + r.acl_intents_block(f).split("\n") + ["  # END goatlite zagros"]
             intents.write_text("\n".join(n))
-            edit = self.heredoc("<<'PY'", "PY")
+            fn = self.src[self.src.index("class_acl() {"):]
+            edit = fn[fn.index("\n", fn.index("<<'PY'")) + 1:fn.index("\nPY\n")]
+            call = next(l.strip() for l in self.leg().splitlines() if "class_acl SIMPLE-BOUNDARY" in l)
+            what = re.search(r'class_acl SIMPLE-BOUNDARY "([^"]*)"', call).group(1)
+            self.assertNotIn("'", what, "it goes to the laptop inside single quotes")
             for _ in range(2):  # a second run changes nothing
-                p = subprocess.run(["python3", "-", "ops/ansible/netbird_acl_taxonomy.yml", "ops/warrant/rule-intents/netbird-acl.yaml", "zagros"],
+                p = subprocess.run(["python3", "-", "ops/ansible/netbird_acl_taxonomy.yml", "ops/warrant/rule-intents/netbird-acl.yaml", "zagros", "SIMPLE-BOUNDARY", what],
                                    input=edit, cwd=d, capture_output=True, text=True, timeout=30)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 g = subprocess.run(["python3", "ops/warrant/generate.py"], cwd=d, capture_output=True, text=True, timeout=60)
@@ -94,6 +98,16 @@ class ThenSimpleBoundary(unittest.TestCase):
             self.assertEqual(rule["ports"], ["22"])
             self.assertEqual((rule["sources"], rule["destinations"]), (["PLATFORM-ADMIN"], ["SIMPLE-BOUNDARY"]))
             self.assertIn("platform-admin → breakglass (any port)", [x["name"] for x in rules], "the goatlite's own rules are kept")
+
+    def test_class_acl_sends_the_laptop_one_valid_command(self):
+        fn = self.src[self.src.index("class_acl() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        script = 'on_laptop() { printf "%s\\n" "$1"; cat > /dev/null; }\nNET=zagros\n' + fn + 'class_acl SIMPLE-BOUNDARY "A simple boundary (ADR 1253): reached on SSH only."\n'
+        p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        sent = p.stdout.strip()
+        self.assertIn("zagros SIMPLE-BOUNDARY 'A simple boundary (ADR 1253): reached on SSH only.' && python3 ops/warrant/generate.py", sent)
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", sent], capture_output=True).returncode, 0, sent)
 
     def test_the_declarations_parse_and_carry_the_vm_types_simple_bn(self):
         body = self.leg()

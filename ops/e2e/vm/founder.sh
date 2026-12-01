@@ -246,6 +246,44 @@ node_diag() {
   on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$NODE_ADDR 'bash -s -- 8000'" < "$HERE/node-diag.sh" > "$RECORD/$1-node-diag.log" 2>&1 || true
   echo "     | the node's state at the failure: $RECORD/$1-node-diag.log"
 }
+# class_acl <SUFFIX> <what the class is>: a class the goatlite's ACL does not carry, added
+# as a person adds one: the group in the goatlite's taxonomy block, and in its rule
+# intents PLATFORM-ADMIN reaching it on tcp 22, one way, which join-node requires before
+# it gives a machine the group (GB-431) and uses to finish the machine in phases 11 to 14.
+# The matrix is regenerated; standup phase 12 applies it. A second run changes nothing.
+class_acl() {
+  on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET $1 '$2' && python3 ops/warrant/generate.py" <<'PY'
+import sys
+tax, intents, net, suffix, what = sys.argv[1:6]
+name = f"platform-admin → {suffix.lower()} (ssh)"
+def last_block(lines, end):
+    # The goatlite's own block: the last one for this goatnet (its render appends it).
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+lines = open(tax).read().split("\n")
+start = last_block(lines, len(lines))
+at = next(i for i in range(start + 1, len(lines)) if lines[i] == "    groups:")
+if not any(l == f"    - suffix: {suffix}" for l in lines[start:]):
+    lines[at + 1:at + 1] = [f"    - suffix: {suffix}", f"      description: \"{what}\""]
+open(tax, "w").write("\n".join(lines))
+lines = open(intents).read().split("\n")
+end = lines.index("netbird_acl_tests:") if "netbird_acl_tests:" in lines else len(lines)
+start = last_block(lines, end)
+at = next(i for i in range(start + 1, end) if lines[i] == "    rules:")
+if not any(name in l for l in lines[start:end]):
+    lines[at + 1:at + 1] = [
+        f"      - name: \"{name}\"",
+        f"        description: \"The administrator reaches the class on SSH, one way: join-node finishes a machine of it so.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        f"        destinations: [{suffix}]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(lines))
+PY
+}
 zone="$NET.lan"
 on_laptop "cat > ~/goatcore/goatlite.yaml" <<EOF
 schema: goatbuilder/v1
@@ -602,39 +640,7 @@ SPIFFE
     SBG="$(printf '%s' "$NET" | tr '-' '_')_simple_boundary_hosts"
     SB_ENV="env OWNER_EMAIL=admin@example.org ${UPN}_SBN_RECEIVER=127.0.0.1:47001"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, simple-boundary: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, simple-boundary: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the simple-boundary class at $NET"
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the SIMPLE-BOUNDARY class in the goatlite's ACL"
-import sys
-tax, intents, net = sys.argv[1:4]
-def last_block(lines, end):
-    # The goatlite's own block: the last one for this goatnet (its render appends it).
-    return max(i for i in range(end) if lines[i] == f"  {net}:")
-lines = open(tax).read().split("\n")
-start = last_block(lines, len(lines))
-at = next(i for i in range(start + 1, len(lines)) if lines[i] == "    groups:")
-if not any(l == "    - suffix: SIMPLE-BOUNDARY" for l in lines[start:]):
-    lines[at + 1:at + 1] = [
-        "    - suffix: SIMPLE-BOUNDARY",
-        "      description: \"A simple boundary (ADR 1253, ADR 1275 2a): reached by the administrator on SSH only.\"",
-    ]
-open(tax, "w").write("\n".join(lines))
-lines = open(intents).read().split("\n")
-end = lines.index("netbird_acl_tests:") if "netbird_acl_tests:" in lines else len(lines)
-start = last_block(lines, end)
-at = next(i for i in range(start + 1, end) if lines[i] == "    rules:")
-if not any("platform-admin → simple-boundary" in l for l in lines[start:end]):
-    lines[at + 1:at + 1] = [
-        "      - name: \"platform-admin → simple-boundary (ssh)\"",
-        "        description: \"ADR 1275 2a: the administrator reaches a simple boundary on SSH, one way; join-node finishes it so.\"",
-        "        sources: [PLATFORM-ADMIN]",
-        "        destinations: [SIMPLE-BOUNDARY]",
-        "        protocol: tcp",
-        "        port_set: shell",
-        "        action: accept",
-        "        bidirectional: false",
-        "",
-    ]
-open(intents, "w").write("\n".join(lines))
-PY
+    [ -n "$STOPPED" ] || class_acl SIMPLE-BOUNDARY "A simple boundary (ADR 1253, ADR 1275 2a): reached by the administrator on SSH only." || STOPPED="the SIMPLE-BOUNDARY class in the goatlite's ACL"
     [ -n "$STOPPED" ] || step sb-acl "goatbuilder -v --offline standup $NET --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the SIMPLE-BOUNDARY class"
     DECLS+=("the SIMPLE-BOUNDARY class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to SIMPLE-BOUNDARY on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && mkdir -p ops/goatbuilder/overlay/simple-bn && printf '%s\n' '{\"radar-a\": {\"base\": \"hemispheric-cuas\", \"title\": \"Radar A (notional)\", \"sic\": 11, \"src_port\": 40011},' ' \"radar-b\": {\"base\": \"surveillance-3d\", \"title\": \"Radar B (notional)\", \"sic\": 12, \"src_port\": 40012}}' > ops/goatbuilder/overlay/simple-bn/profiles.json && printf '\n[$SBG]\n$SB ansible_host=$SB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$SBG && cat > ops/ansible/group_vars/$SBG/vars.yml" <<EOF || STOPPED="declaring the simple boundary"
