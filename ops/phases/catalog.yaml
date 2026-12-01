@@ -1643,6 +1643,14 @@ phases:
     limited to the node;
     ADR 1164),
     so a site cut off from the others still issues its workloads' identities,
+    then,
+    behind a read-only check that the host the site names runs the founder's server (spire-server-check.yml),
+    deploys the founder's SPIRE server again there,
+    so the two servers federate and each takes the other's bundle over the control path,
+    then checks that each holds the other's
+    (ADR 1164 D2;
+    refused at plan time unless both sites' group_vars declare it,
+    GB-467),
     then runs its own data router (zenoh-deploy.yml,
     limited to the node),
     which trusts that server's CA,
@@ -1740,6 +1748,7 @@ phases:
     ops/scripts/mint-site-certs.sh,
     ops/ansible/stage-service-leaves.yml,
     ops/ansible/spire-deploy.yml,
+    ops/ansible/spire-server-check.yml,
     ops/ansible/zenoh-deploy.yml,
     ops/ansible/lan-traefik-routes.yml,
     ops/goatbuilder/endstate/endstate.py,

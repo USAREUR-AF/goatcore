@@ -217,6 +217,13 @@
   register: spire_hba
   changed_when: "'spire_hba_changed' in spire_hba.stdout"
 
+# --- The bundle endpoint on the host (ADR 1164 D2) -------------------------
+# Checked and rendered before anything is started, so a refused address is never
+# published. In bundle-endpoint.yml, so tests/test_spire_bundle_endpoint.py runs
+# it alone.
+- name: spire | the bundle endpoint on the host
+  ansible.builtin.import_tasks: bundle-endpoint.yml
+
 # --- Render config + env ---------------------------------------------------
 - name: spire | render server.conf
   ansible.builtin.template:
@@ -225,6 +232,7 @@
     owner: root
     group: root
     mode: "0644"
+  register: spire_server_conf
 
 - name: spire | render agent.conf
   ansible.builtin.template:
@@ -250,12 +258,24 @@
   # Jinja treats it as a recursive definition and fails (max recursion depth).
 
 # --- Bring up server, then attest agent ------------------------------------
+# Every compose call that reaches spire-server passes the bundle overlay, the
+# agent's too (its depends_on starts the server), so the server's config is the
+# same on each and compose never recreates it for a missing file.
 - name: spire | up spire-server
   ansible.builtin.command:
     cmd: >-
       docker compose --env-file .env --env-file .env.spire
-      -f docker-compose.yml -f docker-compose.spire.yml up -d spire-server
+      -f docker-compose.yml -f docker-compose.spire.yml
+      -f docker-compose.spire-bundle.yml up -d spire-server
     chdir: "{{ spire_compose_dir }}"
+  changed_when: true
+
+# server.conf is bind-mounted, so `up -d` does not notice it changed: a sibling
+# added to spire_federates_with would otherwise never be loaded.
+- name: spire | restart spire-server to load a changed server.conf
+  ansible.builtin.command:
+    cmd: docker restart spire-server
+  when: spire_server_conf is changed
   changed_when: true
 
 - name: spire | wait for spire-server healthcheck
@@ -288,6 +308,13 @@
 # then folds the federated bundles into the router trust every tick.
 - name: spire | bootstrap federated partner bundles (one-time bundle set)
   ansible.builtin.import_tasks: partner-bundle-bootstrap.yml
+
+# Sibling sites of this goatnet (ADR 1164 D2): their bundles are read on their
+# own servers over the control path, checked to name their trust domain, and set
+# only while this server holds none. In federation-bootstrap.yml, so
+# tests/test_spire_federation_bootstrap.py runs it alone.
+- name: spire | bootstrap sibling sites' bundles from their own servers
+  ansible.builtin.import_tasks: federation-bootstrap.yml
 
 - name: spire | drop a retired partner's bundle from the SPIRE datastore
   # Defence in depth behind the edge trust file. The file is what a router reads,
@@ -367,7 +394,8 @@
   ansible.builtin.command:
     cmd: >-
       docker compose --env-file .env --env-file .env.spire
-      -f docker-compose.yml -f docker-compose.spire.yml up -d spire-agent
+      -f docker-compose.yml -f docker-compose.spire.yml
+      -f docker-compose.spire-bundle.yml up -d spire-agent
     chdir: "{{ spire_compose_dir }}"
   changed_when: true
 

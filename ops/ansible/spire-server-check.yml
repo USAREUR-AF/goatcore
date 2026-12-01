@@ -1,0 +1,74 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Read-only: the named host already runs the SPIRE server of the trust domain
+# given (ADR 1164). join-node runs it before it deploys a founder's SPIRE server
+# again for federation, so that deploy, which passes spire_enabled=true, reaches
+# only the host that already holds that trust domain's CA and never a standby
+# or another host, where it would mint a second CA.
+#
+#   ansible-playbook spire-server-check.yml -e target=<group> -l <host> \
+#     -e spire_expected_trust_domain=<trust domain> \
+#     [-e spire_expected_federated_bundle=<a sibling's trust domain>]
+#
+# With spire_expected_federated_bundle it also proves the server holds that
+# sibling's bundle: after both sites' servers are deployed, each holds the
+# other's, or the federation did not take. Changes nothing.
+
+- name: The SPIRE server of a trust domain runs on this host
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: spire-server-check | exactly one host
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          spire-server-check: {{ ansible_play_hosts_all | length }} hosts matched
+          ({{ ansible_play_hosts_all | join(', ') }}). It checks one host, the
+          one whose SPIRE server is about to be deployed again.
+      run_once: true
+
+    - name: spire-server-check | its spire-server container is running
+      ansible.builtin.command:
+        argv: [docker, inspect, -f, "{{ '{{' }}.State.Running{{ '}}' }}", spire-server]
+      register: spire_check_running
+      changed_when: false
+      failed_when: spire_check_running.rc != 0 or (spire_check_running.stdout | trim) != 'true'
+
+    - name: spire-server-check | its server.conf
+      ansible.builtin.command:
+        argv: [cat, "{{ spire_config_dir | default('/opt/spire/config') }}/server.conf"]
+      register: spire_check_conf
+      changed_when: false
+
+    - name: spire-server-check | it is the server of the expected trust domain
+      ansible.builtin.assert:
+        that:
+          - >-
+            (spire_check_conf.stdout | regex_findall('trust_domain\\s*=\\s*"([^"]+)"'))
+            == [spire_expected_trust_domain | mandatory]
+        fail_msg: >-
+          spire-server-check: the SPIRE server on {{ inventory_hostname }} is not
+          the server of {{ spire_expected_trust_domain }} (its server.conf reads
+          {{ spire_check_conf.stdout_lines | select('search', 'trust_domain') | list | join(' ') | default('no trust_domain', true) }}).
+          Nothing was deployed. Name the host that runs that site's SPIRE server.
+
+    - name: spire-server-check | it holds the federated bundle expected
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - spire-server
+          - "{{ spire_bin_dir | default('/opt/spire/bin') }}/spire-server"
+          - bundle
+          - list
+          - -id
+          - "spiffe://{{ spire_expected_federated_bundle }}"
+          - -format
+          - pem
+      register: spire_check_federated
+      changed_when: false
+      failed_when: spire_check_federated.rc != 0 or 'BEGIN CERTIFICATE' not in spire_check_federated.stdout
+      when: (spire_expected_federated_bundle | default('')) | length > 0

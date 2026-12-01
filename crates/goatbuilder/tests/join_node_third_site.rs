@@ -779,7 +779,21 @@ fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
     ] {
         assert!(line.contains(want), "{want:?} in {line}");
     }
-    assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml")).count(), 1, "{plays:#?}");
+    assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml -e target=gamma_hosts")).count(), 1, "{plays:#?}");
+    // ADR 1164 D2: then alpha's server is deployed again, on alpha-core-1
+    // alone, so it federates with gamma's; then the router.
+    let founder = plays
+        .iter()
+        .position(|l| l.contains("spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true"))
+        .unwrap_or_else(|| panic!("alpha's server was not redeployed: {plays:#?}"));
+    assert!(spire < founder && founder < router, "{plays:#?}");
+    // A read-only check that alpha-core-1 already runs alpha's server comes
+    // first; after, each server is checked to hold the other's bundle.
+    let checks: Vec<usize> = (0..plays.len()).filter(|&i| plays[i].contains("spire-server-check.yml")).collect();
+    assert_eq!(checks.len(), 3, "{plays:#?}");
+    assert!(checks[0] < founder && founder < checks[1] && checks[2] < router, "{plays:#?}");
+    assert!(plays[checks[0]].contains("-e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org"), "{}", plays[checks[0]]);
+    assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml")).count(), 2, "{plays:#?}");
 
     // gamma's spire.yml names another router: refused before any phase.
     let spire_yml = s.checkout.join("ops/ansible/group_vars/gamma_hosts/spire.yml");
@@ -790,6 +804,15 @@ fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
     assert!(!out.status.success(), "{all}");
     assert!(phases(&v).is_empty(), "no phase runs: {all}");
     assert!(all.contains("GB-465") && all.contains("/etc/gamma-zenoh/tls/ca-root-cert.pem") && all.contains("gamma-zenoh-router"), "{all}");
+
+    // alpha's group_vars no longer federate with gamma: refused (GB-467).
+    std::fs::write(&spire_yml, declared).unwrap();
+    std::fs::remove_file(s.checkout.join("ops/ansible/group_vars/alpha_hosts/spire.yml")).unwrap();
+    let (out, v) = join_node_with(&s, None, &["--dry-run"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(phases(&v).is_empty(), "no phase runs: {all}");
+    assert!(all.contains("GB-467") && all.contains("group_vars/alpha_hosts/spire.yml") && all.contains("bootstrap_from: gamma-core-1"), "{all}");
 }
 
 /// Gate row I3, the data router: a joining site's core node runs its own
