@@ -2215,6 +2215,9 @@ export MINIO_USER=""
 # ops/netbird/netbird-boot-selfheal.sh
 export MIN_PEERS=""
 
+# ops/e2e/vm/founder.sh
+export MODE=""
+
 # ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
