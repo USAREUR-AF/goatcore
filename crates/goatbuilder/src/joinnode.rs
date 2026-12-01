@@ -921,8 +921,26 @@ fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_grou
         return Ok(());
     }
     let (Some((ours, _)), Some((theirs, _))) = (spire_trust_domain_of(repo, site_group, founder_group), spire_trust_domain_of(repo, founder_group, founder_group)) else {
-        // Not judged, and said so: the plan does not federate the two servers.
-        let why = format!("[spire] {site}'s and {founder}'s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)");
+        // A site that declares federation must have it wired: refused. Neither
+        // declaring it: not judged, and said so.
+        // Declared between these two sites: by the joining site at all, or by
+        // the founder in an entry whose bootstrap host is this node or one of
+        // the joining site's hosts (the founder's entries for other sites do
+        // not count).
+        let site_hosts = crate::standup::inventory_hosts(repo, &[site_group], false);
+        let toward_site = group_maps(repo, founder_group, "spire_federates_with").iter().any(|m| {
+            m.get("bootstrap_from").and_then(|v| v.as_str()).is_some_and(|h| h == node || site_hosts.iter().any(|x| x == h))
+        });
+        let declared = group_raw_bool(repo, site_group, "spire_federation_enabled") == Some(true) || !group_maps(repo, site_group, "spire_federates_with").is_empty() || toward_site;
+        let unread: Vec<&str> = [(site, site_group), (founder, founder_group)]
+            .iter()
+            .filter(|(_, g)| spire_trust_domain_of(repo, g, founder_group).is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        if declared {
+            return Err(goat_errors::coded("GB-468", format!("{site} and {founder} declare SPIRE federation (ADR 1164 D2), and the trust domain of {} cannot be read from group_vars: spire_trust_domain is templated, or there is no site_id and site_dns_zone to derive it from, so join-node cannot check or wire the federation. Set spire_trust_domain plainly in that site's group_vars, or its site_id and site_dns_zone", unread.join(" and "))).into());
+        }
+        let why = format!("[spire] {site}'s and {founder}'s SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of {} cannot be read from group_vars (ADR 1164 D2)", unread.join(" and "));
         ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));
         return Ok(());
     };
@@ -4251,8 +4269,24 @@ mod tests {
         let t = joiner_checkout();
         let gv = t.path().join("ops/ansible/group_vars");
         let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
-        // No founder trust domain to read: not judged, no founder step.
-        assert!(core().unwrap().iter().all(|p| !p.label.contains("federates with")));
+        // No founder trust domain to read and no federation declared: a SKIP
+        // line, no founder step.
+        let ph = core().unwrap();
+        assert!(ph.iter().all(|p| !p.label.contains("federates with")));
+        assert!(ph.iter().any(|p| p.kind == "SKIP" && p.label.contains("neither site's group_vars declares SPIRE federation with the other")));
+        // Federation declared by the joining site, the founder's trust domain unreadable: refused.
+        std::fs::write(gv.join("zagros_b_hosts/fed.yml"), "spire_federation_enabled: true\n").unwrap();
+        let e = core().err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-468"), "{e}");
+        assert!(e.to_string().contains("trust domain of zagros"), "{e}");
+        std::fs::remove_file(gv.join("zagros_b_hosts/fed.yml")).unwrap();
+        // The founder's entry naming this node counts; one for another site does not.
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/fed.yml"), "spire_federates_with:\n  - {trust_domain: other.example.org, bootstrap_from: other-core-1}\n").unwrap();
+        assert!(core().is_ok());
+        std::fs::write(gv.join("zagros_hosts/fed.yml"), "spire_federates_with:\n  - {trust_domain: zagros-b.example.org, bootstrap_from: node-x}\n").unwrap();
+        assert_eq!(core().err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone())).as_deref(), Some("GB-468"));
+        std::fs::remove_file(gv.join("zagros_hosts/fed.yml")).unwrap();
         std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
         std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
         std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
