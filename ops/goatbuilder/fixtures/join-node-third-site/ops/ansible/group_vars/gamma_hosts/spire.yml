@@ -16,5 +16,5 @@ spire_federation_bundle_host_bind: "{{ mesh_ip_a }}"
 spire_federates_with:
   - trust_domain: alpha.zagros.example.org
     endpoint_spiffe_id: "spiffe://alpha.zagros.example.org/spire/server"
-    bundle_endpoint_url: "https://100.127.0.1:8443"
+    bundle_endpoint_url: "https://100.127.0.1:8444"
     bootstrap_from: alpha-core-1

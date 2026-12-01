@@ -102,7 +102,7 @@ class JoinerSpireName(unittest.TestCase):
                 self.assertEqual(doc["spire_federates_with"], [{
                     "trust_domain": td,
                     "endpoint_spiffe_id": f"spiffe://{td}/spire/server",
-                    "bundle_endpoint_url": f"https://{{{{ hostvars['{host}'].mesh_ip_a }}}}:8443",
+                    "bundle_endpoint_url": f"https://{{{{ hostvars['{host}'].mesh_ip_a }}}}:8444",
                     "bootstrap_from": host,
                 }], group)
 

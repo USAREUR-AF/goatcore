@@ -2496,6 +2496,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -2902,6 +2907,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -5316,6 +5331,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] zagros-c's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -5672,6 +5692,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_c_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_C_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_C_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-c's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-c'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -10419,6 +10449,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -10845,6 +10880,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -12601,6 +12646,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] alpha's SPIRE server (alpha-core-1) federates ..."
     },
     {
@@ -12991,22 +13041,32 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ALPHA_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [spire] alpha's SPIRE server (alpha-core-1) federates with gamma's (gamma.zagros.example.org) and takes its bundle from node-x over the control path (ADR 1164 D2): recognition only. Deploys alpha's server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ALPHA_PG_PASS\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ALPHA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ALPHA_SPIRE_DB_PASS\") }}'"
     },
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [GATE] [spire] gamma's and alpha's SPIRE servers each hold the other's bundle ==="
+      "detail": "=== Phase 13 [GATE] [spire] gamma's and alpha's SPIRE servers each hold the other's bundle and reach the other's bundle endpoint ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=gamma_hosts -l node-x -e spire_expected_trust_domain=gamma.zagros.example.org -e spire_expected_federated_bundle=alpha.zagros.example.org && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_expected_federated_bundle=gamma.zagros.example.org"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=gamma_hosts -l node-x -e spire_expected_trust_domain=gamma.zagros.example.org -e spire_expected_federated_bundle=alpha.zagros.example.org -e spire_check_bundle_endpoint_url=https://100.127.0.1:8444 && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_expected_federated_bundle=gamma.zagros.example.org -e spire_check_bundle_endpoint_url='https://{{ hostvars['\\''gamma-core-1'\\''].mesh_ip_a }}:8444'"
     },
     {
       "name": "phase",
@@ -13660,6 +13720,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] delta's and alpha's SPIRE servers are not fede..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -14046,6 +14111,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=delta_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"DELTA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"DELTA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] delta's and alpha's SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] delta'\\''s and alpha'\\''s SPIRE servers are not federated by this run: the trust domain of one of them cannot be read from group_vars (spire_trust_domain templated, or no site_id and site_dns_zone to derive it from), so join-node cannot check or wire their federation (ADR 1164 D2)'"
     },
     {
       "name": "phase",

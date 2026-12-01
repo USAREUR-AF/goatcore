@@ -56,6 +56,7 @@ const NODE_PASS: &str = "NODEPASS-SENTINEL-0002";
 const MINTED_KEY: &str = "MINTEDKEY-SENTINEL-0003";
 const PG_PASS: &str = "PGPASS-SENTINEL-0004";
 const SPIRE_DB_PASS: &str = "SPIREDBPASS-SENTINEL-0005";
+const FOUNDER_SPIRE_DB_PASS: &str = "SPIREDBPASS-SENTINEL-0006";
 
 /// The platform-admin roster the host baseline seeds (GB-477 refuses an empty one).
 const ADMIN_ROSTER: &str = "ssh-ed25519 stand-in-key admin@example.org";
@@ -354,6 +355,7 @@ fn join_node_with(s: &Site, from: Option<&str>, extra: &[&str]) -> (Output, serd
         .env("GAMMA_PG_PASS", PG_PASS)
         .env("GAMMA_SPIRE_DB_PASS", SPIRE_DB_PASS)
         .env("PLATFORM_ADMIN_SSH_PUBKEYS", ADMIN_ROSTER)
+        .env("ALPHA_SPIRE_DB_PASS", FOUNDER_SPIRE_DB_PASS)
         .env("ZAGROS_SIGNAL_FEDERATION_TOKEN", "token-stand-in")
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
         .envs(PLAY_SECRETS)
@@ -396,7 +398,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
