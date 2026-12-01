@@ -175,6 +175,15 @@ class KnownHosts(unittest.TestCase):
         evald, arr = out.split("--\n")
         self.assertEqual(evald, arr)
         self.assertIn(f"UserKnownHostsFile={spaced}\n", arr)
+        # Nothing but the file vouches for a key: no KnownHostsCommand from the
+        # operator's config, no DNS, and no key the server offers is added.
+        for o in ("KnownHostsCommand=none", "VerifyHostKeyDNS=no", "UpdateHostKeys=no"):
+            self.assertIn(o + "\n", arr)
+        cfg = (SCRIPT.parents[1] / "ansible/ansible.cfg").read_text()
+        py = (SCRIPT.parent / "lib/goat_known_hosts.py").read_text()
+        for o in ("KnownHostsCommand=none", "VerifyHostKeyDNS=no", "UpdateHostKeys=no"):
+            self.assertIn("-o " + o, cfg)
+            self.assertIn(f'"{o}"', py)
 
     def test_backup_restore_and_the_relay_check_the_host_key(self):
         ops = SCRIPT.parents[1]

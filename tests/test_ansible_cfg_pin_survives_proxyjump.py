@@ -22,8 +22,10 @@ class ProxyJumpKeepsThePin(unittest.TestCase):
             stub = d / "ssh"
             stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$STUB_OUT"\nexit 255\n')
             stub.chmod(0o755)
+            # An ssh config of its own that would add keys beside the file.
+            (d / "hostile.conf").write_text("Host *\n  KnownHostsCommand /bin/echo x\n  VerifyHostKeyDNS yes\n  UpdateHostKeys yes\n")
             (d / "inv.ini").write_text('[g]\nx ansible_host=192.0.2.1 ansible_user=u ansible_ssh_common_args="-o ProxyJump=jump@192.0.2.2 '
-                                       '-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"\n')
+                                       f'-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -F {d}/hostile.conf"\n')
             env = {**os.environ, "STUB_OUT": str(d / "argv"), "GOAT_KNOWN_HOSTS": KH, "ANSIBLE_SSH_EXECUTABLE": str(stub),
                    "HOME": str(d), "ANSIBLE_LOCAL_TEMP": str(d / "tmp")}
             subprocess.run(["ansible", "x", "-i", str(d / "inv.ini"), "-m", "raw", "-a", "true"], cwd=ROOT / "ops/ansible",
@@ -36,6 +38,9 @@ class ProxyJumpKeepsThePin(unittest.TestCase):
             self.assertIn("stricthostkeychecking true", eff)
             self.assertIn(f"userknownhostsfile {KH}", eff)
             self.assertIn("globalknownhostsfile /dev/null", eff)
+            self.assertFalse([l for l in eff if l.startswith("knownhostscommand ")], "no KnownHostsCommand vouches for a key")
+            self.assertIn("verifyhostkeydns false", eff)
+            self.assertIn("updatehostkeys false", eff)
 
 
 if __name__ == "__main__":

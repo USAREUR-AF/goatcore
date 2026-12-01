@@ -87,6 +87,11 @@ fn opts_for(
             // would vouch for keys beside the file (OpenSSH 8.5 or later).
             "-o".into(),
             "KnownHostsCommand=none".into(),
+            // Nor may DNS vouch for a key, nor a server add its own to the file.
+            "-o".into(),
+            "VerifyHostKeyDNS=no".into(),
+            "-o".into(),
+            "UpdateHostKeys=no".into(),
         ]),
     }
 }
@@ -144,7 +149,10 @@ mod tests {
             "{o}"
         );
         assert!(
-            o.contains("KnownHostsCommand=none") && !o.contains("accept-new"),
+            o.contains("KnownHostsCommand=none")
+                && o.contains("VerifyHostKeyDNS=no")
+                && o.contains("UpdateHostKeys=no")
+                && !o.contains("accept-new"),
             "{o}"
         );
         for (file, real, goatnet, says) in [

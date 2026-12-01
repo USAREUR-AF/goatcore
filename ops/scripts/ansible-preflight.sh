@@ -483,7 +483,7 @@ goat_mesh_peer_check() {
   # group_vars or host_vars only a lab of throwaway machines may set either (GB-457).
   if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
     local hit
-    local pat='ansible_ssh_args|KnownHostsCommand|HostKeyAlias|ansible_connection[^a-z_]*[^ ]*(paramiko|libssh)|-F[[:space:]]'
+    local pat='ansible_ssh_args|KnownHostsCommand|HostKeyAlias|ansible_connection[^a-z_]*[^ ]*(paramiko|libssh|network_cli)|VerifyHostKeyDNS|UpdateHostKeys'
     local near=() d
     for f in ${files[@]+"${files[@]}"}; do
       d="$(dirname "$f")"
@@ -546,14 +546,25 @@ fi
 # Only a lab of throwaway machines may do otherwise, and says so (GOAT_LAB_SSH=1).
 goat_ssh_args_guard() {
   [ -n "${ANSIBLE_SSH_ARGS:-}" ] && [ "${GOAT_LAB_RUN:-0}" != 1 ] || return 0
-  local eff
+  local eff probe
+  # Judged against a config that sets every option that adds keys beside the
+  # file: the arguments must override each one themselves, and name no config.
+  case " $ANSIBLE_SSH_ARGS " in *" -F"*)
+    echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS names an ssh config (-F); the plays use ansible.cfg's host-key options. Unset it. (GB-457)" >&2
+    return 1 ;;
+  esac
+  probe="$(mktemp)"
+  printf 'Host *\n  KnownHostsCommand /bin/false\n  VerifyHostKeyDNS yes\n  UpdateHostKeys yes\n' > "$probe"
   # shellcheck disable=SC2086 # split into words as ansible splits it
-  eff="$(ssh -G $ANSIBLE_SSH_ARGS goat-preflight.invalid 2>/dev/null)" || eff=""
+  eff="$(ssh -G -F "$probe" $ANSIBLE_SSH_ARGS goat-preflight.invalid 2>/dev/null)" || eff=""
+  rm -f "$probe"
   if ! printf '%s\n' "$eff" | grep -qx 'stricthostkeychecking true' \
+     || ! printf '%s\n' "$eff" | grep -qx 'verifyhostkeydns false' \
+     || ! printf '%s\n' "$eff" | grep -qx 'updatehostkeys false' \
      || [ "$(printf '%s\n' "$eff" | sed -n 's/^userknownhostsfile //p')" != "$GOAT_KNOWN_HOSTS" ] \
      || ! printf '%s\n' "$eff" | grep -qx 'globalknownhostsfile /dev/null' \
      || printf '%s\n' "$eff" | grep -qE '^(knownhostscommand|hostkeyalias) '; then
-    echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set, and with it ssh does not check host keys strictly against $GOAT_KNOWN_HOSTS alone (StrictHostKeyChecking=yes, UserKnownHostsFile, GlobalKnownHostsFile=/dev/null, no KnownHostsCommand or HostKeyAlias). Unset it, or make it so. (GB-457)" >&2
+    echo "ansible-preflight: REFUSE — ANSIBLE_SSH_ARGS is set, and with it ssh does not check host keys strictly against $GOAT_KNOWN_HOSTS alone (StrictHostKeyChecking=yes, UserKnownHostsFile, GlobalKnownHostsFile=/dev/null, KnownHostsCommand=none, VerifyHostKeyDNS=no, UpdateHostKeys=no, no HostKeyAlias). Unset it, or make it so. (GB-457)" >&2
     return 1
   fi
 }

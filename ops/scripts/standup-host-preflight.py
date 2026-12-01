@@ -121,6 +121,10 @@ class Host:
                 ["ssh", "-o", f"StrictHostKeyChecking={first_contact_policy(self.addr)}",
                  "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
                  "-o", "GlobalKnownHostsFile=/dev/null",
+                 # Only that file vouches for a key: not the operator's own
+                 # KnownHostsCommand, not DNS, and the server adds none.
+                 "-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no",
+                 "-o", "UpdateHostKeys=no",
                  "-o", "HashKnownHosts=no",
                  # Without this, ssh's own "Permanently added ... to the list of
                  # known hosts" lands on stderr and gets read back as if it were

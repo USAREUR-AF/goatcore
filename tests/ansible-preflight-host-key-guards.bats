@@ -26,9 +26,20 @@ ssh_args() {
 }
 
 @test "an ANSIBLE_SSH_ARGS that keeps the pin passes" {
-  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
+  ssh_args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
   [ "$status" -eq 0 ]
   [[ "$output" == *passed* ]]
+}
+
+@test "ANSIBLE_SSH_ARGS that leave a KnownHostsCommand, DNS keys or host-key updates open, or name a config, are refused" {
+  pin="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=/dev/null"
+  ssh_args "$pin"
+  [ "$status" -ne 0 ]
+  ssh_args "$pin -o KnownHostsCommand=none -o VerifyHostKeyDNS=no"
+  [ "$status" -ne 0 ]
+  ssh_args "-F /dev/null $pin -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"-F"* ]]
 }
 
 @test "the first value of an option is what ssh uses, and a later yes does not save a no" {
@@ -174,8 +185,14 @@ client() {
   [ "$status" -ne 0 ]
   run g -i inventory/zagros/hosts.ini -e ansible_connection=ansible.builtin.paramiko_ssh site.yml
   [ "$status" -ne 0 ]
-  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-F /tmp/other.conf' site.yml
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o VerifyHostKeyDNS=yes' site.yml
   [ "$status" -ne 0 ]
+  run g -i inventory/zagros/hosts.ini -e ansible_connection=ansible.netcommon.network_cli site.yml
+  [ "$status" -ne 0 ]
+  # The phone join's own ssh config, named in its generated inventory, is allowed:
+  # ansible.cfg's options come first on ssh's command line and win.
+  run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-F "/state/phone.ssh"' site.yml
+  [ "$status" -eq 0 ]
   run g -i inventory/zagros/hosts.ini -c local -e ansible_connection=local site.yml
   [ "$status" -eq 0 ]
   run g -i inventory/zagros/hosts.ini -e 'ansible_ssh_common_args=-o ProxyJump=192.0.2.1' site.yml
