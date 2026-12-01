@@ -93,6 +93,9 @@ pub struct Options<'a> {
     pub parallel: bool,
     /// The view of the run's graph drawn before its first step.
     pub graph: crate::standup::GraphView,
+    /// A site bundle (`goatbuilder bundle`): its images are loaded on the node
+    /// before phase 13's plays, which then fetch only what the bundle lacked.
+    pub bundle: Option<&'a std::path::Path>,
     /// Who accepts the risk of a listed service whose rollout is not cleanly
     /// reversible (ADR 1211): its deploy takes it, and its ledger row records it.
     pub ack: &'a str,
@@ -215,6 +218,47 @@ fn unset_variable_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&st
     )
 }
 
+/// Where NetBird's client writes the SSH client configuration of the machine it
+/// runs on (NetBird's own fixed path, the same on every machine).
+pub(crate) const NETBIRD_SSH_CONFIG: &str = "/etc/ssh/ssh_config.d/99-netbird.conf";
+
+/// The command that turns that configuration off, NetBird's own switch.
+pub(crate) const NETBIRD_SSH_CONFIG_OFF: &str = "sudo netbird service reconfigure --service-env NB_DISABLE_SSH_CONFIG=true";
+
+/// Whether NetBird's SSH client configuration (`config`, the text of
+/// NETBIRD_SSH_CONFIG) makes this machine's ssh run `netbird ssh detect` before
+/// connecting to `node` (by its name, a name under it, or one of `addrs`). That
+/// detection opens a bare connection to the node's port 22 and closes it before
+/// logging in, on every ssh invocation; an OpenSSH 10 server (Debian 13, which a
+/// phone node's VM runs) penalises an address that makes enough of them, and
+/// the run's next login is dropped. False when it does not.
+pub(crate) fn netbird_ssh_detect_covers(config: &str, node: &str, addrs: &[&str]) -> bool {
+    config.lines().map(str::trim).filter(|l| l.starts_with("Match ") && l.contains("netbird ssh detect")).any(|l| {
+        let Some(rest) = l.strip_prefix("Match ").and_then(|r| r.trim_start().strip_prefix("host")) else { return false };
+        let rest = rest.trim_start();
+        let hosts = rest.strip_prefix('"').and_then(|r| r.split('"').next()).unwrap_or_else(|| rest.split_whitespace().next().unwrap_or(""));
+        hosts.split(',').map(str::trim).any(|h| h == node || h.strip_prefix(node).is_some_and(|r| r.starts_with('.')) || addrs.contains(&h))
+    })
+}
+
+/// The warning row for `node`, where this machine's NetBird client would make
+/// every ssh to it open a bare connection first (the file read as it is now).
+pub(crate) fn operator_ssh_warning(node: &str, addrs: &[&str]) -> Option<Check> {
+    let config = std::fs::read_to_string(NETBIRD_SSH_CONFIG).ok()?;
+    operator_ssh_warning_from(&config, node, addrs)
+}
+
+pub(crate) fn operator_ssh_warning_from(config: &str, node: &str, addrs: &[&str]) -> Option<Check> {
+    netbird_ssh_detect_covers(config, node, addrs).then(|| Check {
+        name: "operator-ssh".into(),
+        ok: true,
+        detail: format!(
+            "warning: {NETBIRD_SSH_CONFIG} makes every ssh from this machine to {node} first run `netbird ssh detect`, which opens a bare connection to its port 22 and closes it before logging in; an OpenSSH 10 server (Debian 13, a phone node's VM) blocks this machine's address after enough of them, and the run's next login is dropped. Turn NetBird's SSH client configuration off on this machine (the mesh is unchanged)"
+        ),
+        fix: Some(NETBIRD_SSH_CONFIG_OFF.into()),
+    })
+}
+
 fn row(name: &str, detail: String) -> Check {
     Check { name: name.into(), ok: true, detail, fix: None }
 }
@@ -270,6 +314,12 @@ fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
         return String::new();
     }
     format!("printf 'export NETBIRD_MANAGEMENT_CA_PEM=%q\\n' \"$(cat '{}/{root}')\"; ", repo.display())
+}
+
+/// Whether `site` declares itself a joining site (`goatnet_founder: false` in its
+/// core group's vars), as join-node reads it to pick a type's steps.
+pub(crate) fn site_is_joiner(repo: &Path, site: &str) -> bool {
+    declares_joiner(&repo.join("ops/ansible/group_vars").join(format!("{}_hosts", site.replace('-', "_"))).join("vars.yml"))
 }
 
 fn declares_joiner(file: &Path) -> bool {
@@ -1042,6 +1092,12 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     } else {
         p(10, "GATE", &format!("enrol the node: refused for --class {} ({})", o.class, &refusal[..6]), format!("echo {} >&2; exit 1", sh_quote(&refusal)))
     };
+    // GB-460: a class with its own group resolves the site facts its enrolment reads.
+    if !refused {
+        if let Some(why) = class_site_facts(repo, target, o)? {
+            ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {} resolves the site facts its enrolment reads (netbird_version; its site, for the goatnet's root): refused before the node changes (GB-460)", o.class), format!("echo {} >&2; exit 1", sh_quote(&why))));
+        }
+    }
     if let Some(Err(why)) = &declared_at {
         // At the run's first phase (after GB-430's, which is put before it), so a resume (--from 11) is refused before the node changes too.
         if o.from <= 14 && o.to >= 11 {
@@ -1152,6 +1208,13 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // Standup's acceptance line: the site's end-state model first, so a row
     // whose services the site declares absent reads N/A, not FAIL (ADR 1206).
     ev.push(p(15, "GATE", "done means proven: every applicable acceptance row PASS, never UNKNOWN (a joiner adds the replicating-both-ways evidence)", crate::assay::phase13(repo, site, &crate::settings::state_dir_abs(repo)).phase_line()));
+    // --bundle: the site bundle's images loaded on the node first in phase 13,
+    // through the stand-up's pre-pull play, so its plays pull only what the
+    // bundle lacked (docs/design/site-bundle.md, build order step 5).
+    if let Some(b) = o.bundle {
+        let at = ev.iter().position(|x| x.n == 13).unwrap_or(ev.len());
+        ev.insert(at, p(13, "A", "the site bundle's images loaded on the node, then every pinned image it lacks pulled", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-image-pull.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
     Ok(ev)
 }
 
@@ -1202,6 +1265,49 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
     obs_site_facts(repo, t, o)
 }
 
+/// GB-460: a machine whose class has its own inventory group (every class but
+/// core and phone, whose machines sit in the site's group) takes none of the
+/// facts the site's group carries, and its enrolment reads two of them for the
+/// machine itself: the NetBird client it enrols with (the host baseline's
+/// netbird-client-pin installs nothing without `netbird_version`, so phase 9
+/// found no client), and its site (`site_id`, or `join_founder_site` at a
+/// joining site), by which mesh-enroll-host.yml finds the goatnet's root that a
+/// LAN site's management is verified against (without it the client was given
+/// no root and `netbird up` timed out at phase 10). The site is not needed
+/// where the management carries a public certificate (`netbird_api_ca:
+/// public`, or certificates not delivered as files). Every missing one is
+/// named at once, at the run's first phase, before the node changes, for a run
+/// that reaches enrolment. An obs machine is GB-454's.
+fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<Option<String>> {
+    // Judged only for a run that enrols the machine (phases 9 and 10): one that
+    // stops before them reads neither fact, and one resumed after them has enrolled.
+    if matches!(o.class, "core" | "phone" | "obs") || o.to < 9 || o.from > 10 {
+        return Ok(None);
+    }
+    let resolves = |k: &str| targets::resolves(repo, t, o.site, o.node, k);
+    let value = |k: &str| targets::value_of(repo, t, o.site, o.node, k);
+    let mut missing = Vec::new();
+    if !resolves("netbird_version")? {
+        missing.push("netbird_version (the NetBird client the host baseline installs)".to_string());
+    }
+    let public = value("netbird_api_ca")?.as_deref() == Some("public") || value("dashboard_cert_delivery_mode")?.is_some_and(|m| m != "file");
+    if !public && !resolves("site_id")? && !resolves("join_founder_site")? {
+        missing.push("site_id, or join_founder_site at a joining site (whose CA root the NetBird client is given)".to_string());
+    }
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+            "GB-460: {}, a --class {} machine at {}, does not resolve {}: its group, {}, is not the site's group, so it takes none of the site's facts, and its enrolment reads these for the machine itself. Declare them in group_vars/{}/vars.yml. Nothing on the machine was changed",
+            o.node,
+            o.class,
+            o.site,
+            missing.join("; "),
+            t.group(o.site),
+            t.group(o.site)
+        )))
+}
+
 /// The site facts an obs machine's own plays read: the client it enrols with
 /// (netbird-client-pin does nothing without it), where it enrols and against
 /// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
@@ -1248,6 +1354,9 @@ fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<(
 }
 
 pub fn join_node(repo: &Path, o: &Options) -> Result<Report> {
+    if let Some(b) = o.bundle {
+        crate::bundle::check_for(b, o.env, o.site)?;
+    }
     declared(repo, o)?;
     execute(repo, o)
 }
@@ -1629,6 +1738,9 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         checks.extend(listing_probes.iter().map(|l| row("probe-ran", l.clone())));
     }
     checks.extend(draw(&phases, o).into_iter().map(|l| row("graph", l)));
+    // This machine's NetBird client, where it would make every ssh to the node
+    // open a bare connection first: a warning, the run goes on.
+    checks.extend(operator_ssh_warning(o.node, &o.address.into_iter().collect::<Vec<_>>()));
     let mut exit = EXIT_OK;
     // Each executed step is a row in <state_dir>/join-node-<site>-<node>-timings.tsv,
     // with standup's columns, and the summary gets standup's timing line.
@@ -1796,7 +1908,7 @@ mod tests {
     }
 
     fn opts<'a>(site: &'a str, class: &'a str, env: &'a str) -> Options<'a> {
-        Options { ack: "", env, site, node: "node-x", class, address: None, pass_var: None, via: "mesh", from: 0, to: 99, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main }
+        Options { ack: "", env, site, node: "node-x", class, address: None, pass_var: None, via: "mesh", from: 0, to: 99, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None }
     }
 
     /// Phases 3 and 7 run before the node enrols, so they pass the config
@@ -2046,6 +2158,14 @@ mod tests {
         assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
         std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PEERING-EDGE\n    - suffix: PLATFORM-ADMIN\n").unwrap();
         std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {name: shell, sources: [PLATFORM-ADMIN], destinations: [PEERING-EDGE], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}\n").unwrap();
+        // Its group is its own, so it declares the site facts its enrolment reads (GB-460).
+        let ph = plan(t.path(), &opts("zagros-b", "federation-boundary", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-460: node-x, a --class federation-boundary machine at zagros-b"), "{}", ph[0].cmd);
+        for (site, g) in [("zagros-b", "zagros_b_federation_boundary_hosts"), ("zagros", "zagros_federation_boundary_hosts")] {
+            let d = acl.join("group_vars").join(g);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("vars.yml"), format!("netbird_version: \"0.75.1\"\nsite_id: {site}\n")).unwrap();
+        }
         for site in ["zagros-b", "zagros"] {
             let ph = plan(t.path(), &opts(site, "federation-boundary", "zagros")).unwrap();
             assert!(!ph.iter().any(|p| p.cmd.contains("GB-430") || p.cmd.contains("GB-431")), "{site}: phases 1 and 10 pass: {:#?}", ph.iter().filter(|p| p.n <= 10).map(|p| (&p.n, &p.cmd)).collect::<Vec<_>>());
@@ -2178,6 +2298,74 @@ mod tests {
         let core = targets.require("core").unwrap();
         obs_site_facts(t.path(), core, &opts("zagros-b", "core", "zagros")).unwrap();
         obs_site_facts(t.path(), obs, &opts("zagros", "obs", "zagros")).unwrap();
+    }
+
+    /// A machine of a class with its own group (break-glass, network-jump, and
+    /// every type file's class but core, phone and obs) takes none of the site's
+    /// facts, so a run that enrols it is refused before anything runs (GB-460)
+    /// when it does not resolve the NetBird client it enrols with, or its site,
+    /// by which mesh-enroll-host.yml finds the goatnet's root on a LAN site.
+    /// Each missing one is named; a public management certificate needs no site.
+    #[test]
+    fn a_class_with_its_own_group_needs_the_site_facts_its_enrolment_reads() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let bg = targets.require("breakglass").unwrap();
+        let g = t.path().join("ops/ansible/group_vars/zagros_breakglass_hosts");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("vars.yml"), "breakglass_oob_interface: oob0\n").unwrap();
+        let o = opts("zagros", "breakglass", "zagros");
+        let e = class_site_facts(t.path(), bg, &o).unwrap().expect("refused");
+        assert!(e.starts_with("GB-460: node-x,") && e.contains("node-x, a --class breakglass machine at zagros, does not resolve netbird_version (the NetBird client the host baseline installs); site_id, or join_founder_site"), "{e}");
+        assert!(e.contains("group_vars/zagros_breakglass_hosts/vars.yml"), "{e}");
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\n").unwrap();
+        let e = class_site_facts(t.path(), bg, &o).unwrap().expect("refused");
+        assert!(!e.contains("netbird_version") && e.contains("site_id, or join_founder_site"), "only the site left: {e}");
+        // A public management certificate is verified against the system roots: no site needed.
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\nnetbird_api_ca: public\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\nsite_id: zagros\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        // join_founder_site counts as the site, from the machine's own host_vars too.
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\n").unwrap();
+        std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "join_founder_site: zagros\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        std::fs::remove_file(t.path().join("ops/ansible/host_vars/node-x.yml")).unwrap();
+        // Not judged: a run that stops before enrolment, one resumed after it,
+        // and the classes that sit in the site's group or are GB-454's.
+        assert_eq!(class_site_facts(t.path(), bg, &Options { to: 6, ..opts("zagros", "breakglass", "zagros") }).unwrap(), None);
+        assert_eq!(class_site_facts(t.path(), bg, &Options { from: 11, ..opts("zagros", "breakglass", "zagros") }).unwrap(), None);
+        assert!(class_site_facts(t.path(), bg, &Options { from: 9, to: 9, ..opts("zagros", "breakglass", "zagros") }).unwrap().is_some());
+        for class in ["core", "obs"] {
+            assert_eq!(class_site_facts(t.path(), targets.require(class).unwrap(), &opts("zagros-b", class, "zagros")).unwrap(), None);
+        }
+        // Through the plan: the refusal is the run's first phase, before the node changes.
+        std::fs::write(g.join("vars.yml"), "breakglass_oob_interface: oob0\n").unwrap();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: BREAKGLASS\n").unwrap();
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {name: in, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: false}\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "breakglass", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.n == 1 && p.kind == "GATE" && p.cmd.contains("GB-460: node-x, a --class breakglass machine")), "{}", ph[0].cmd);
+    }
+
+    /// NetBird's SSH client configuration on the operator machine makes every
+    /// ssh to a covered peer run `netbird ssh detect`, a bare connection to its
+    /// port 22; join-node and doctor --target warn, naming the file and the one
+    /// command, and go on.
+    #[test]
+    fn netbird_ssh_detect_on_the_operator_machine_is_a_warning_naming_the_fix() {
+        let conf = "# NetBird SSH client configuration\n# Generated automatically - do not edit manually\n\nMatch host \"100.64.77.58,mgmt-zagros-01.netbird.selfhosted,mgmt-zagros-01,100.64.59.217,beta-phone-1.netbird.selfhosted,beta-phone-1\" exec \"/usr/bin/netbird ssh detect %h %p\"\n    PreferredAuthentications password,publickey,keyboard-interactive\n    ProxyCommand /usr/bin/netbird ssh proxy %h %p\n";
+        assert!(netbird_ssh_detect_covers(conf, "beta-phone-1", &[]));
+        assert!(netbird_ssh_detect_covers(conf, "node-x", &["100.64.59.217"]), "by its address");
+        assert!(!netbird_ssh_detect_covers(conf, "beta-phone", &[]), "a name is matched whole");
+        assert!(!netbird_ssh_detect_covers(conf, "node-x", &["192.0.2.9"]));
+        assert!(!netbird_ssh_detect_covers("# NetBird SSH client configuration\n", "beta-phone-1", &[]), "no Match block: SSH config management is off");
+        assert!(!netbird_ssh_detect_covers("Match host \"beta-phone-1\" exec \"/bin/true\"\n", "beta-phone-1", &[]), "another Match exec is not NetBird's detection");
+        let w = operator_ssh_warning_from(conf, "beta-phone-1", &[]).expect("a warning");
+        assert!(w.ok && w.name == "operator-ssh" && w.detail.starts_with("warning: /etc/ssh/ssh_config.d/99-netbird.conf makes every ssh from this machine to beta-phone-1"), "{}", w.detail);
+        assert_eq!(w.fix.as_deref(), Some("sudo netbird service reconfigure --service-env NB_DISABLE_SSH_CONFIG=true"));
+        assert!(operator_ssh_warning_from("", "beta-phone-1", &[]).is_none());
     }
 
     /// A goatlite named after a goatnet the checkout already lists appends its
@@ -2424,7 +2612,7 @@ mod tests {
         let mut ran = 0;
         for (class, vias) in [("core", &["mesh", "door"][..]), ("obs", &["mesh", "door"]), ("phone", &["usb"])] {
             for via in vias.iter().copied() {
-                let o = Options { ack: "", env: "zagros", site: "zagros-b", node: "node-x", class, address: (via != "usb").then_some("192.0.2.30"), pass_var: None, via, from: 1, to: 15, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main };
+                let o = Options { ack: "", env: "zagros", site: "zagros-b", node: "node-x", class, address: (via != "usb").then_some("192.0.2.30"), pass_var: None, via, from: 1, to: 15, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None };
                 for ph in plan(&repo, &o).unwrap().into_iter().filter(|p| p.kind != "MANUAL") {
                     let out = Command::new("bash")
                         .args(["-c", &ph.cmd])

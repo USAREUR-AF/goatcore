@@ -2218,6 +2218,9 @@ export MINIO_USER=""
 # ops/netbird/netbird-boot-selfheal.sh
 export MIN_PEERS=""
 
+# ops/e2e/vm/founder.sh
+export MODE=""
+
 # ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
@@ -3088,6 +3091,9 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -3234,6 +3240,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
