@@ -762,6 +762,51 @@ fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_grou
     Ok(())
 }
 
+/// The sha256 digests of the grant-keyd images that know `standby`, oldest
+/// first (`ops/goatbuilder/image-features.yaml`); empty when the file is
+/// missing or lists none.
+fn keyd_standby_images(repo: &Path) -> Vec<String> {
+    let Ok(t) = std::fs::read_to_string(repo.join("ops/goatbuilder/image-features.yaml")) else {
+        return Vec::new();
+    };
+    let Ok(d) = serde_yaml::from_str::<serde_yaml::Value>(&t) else {
+        return Vec::new();
+    };
+    d.get("grant-keyd").and_then(|v| v.get("standby")).and_then(|v| v.get("images")).and_then(|v| v.as_sequence())
+        .map(|s| s.iter().filter_map(|x| x.as_str()).map(|x| x.trim_start_matches("sha256:").to_ascii_lowercase()).collect())
+        .unwrap_or_default()
+}
+
+/// The sha256 digest of the grant-keyd image the site's group pins: its
+/// `grant_keyd_image` (the group's files, else `group_vars/all`), as
+/// `...@sha256:<digest>`. None when unset or pinned without a digest.
+fn keyd_pinned_digest(repo: &Path, site_group: &str) -> Option<String> {
+    let image = group_raw(repo, site_group, "grant_keyd_image").or_else(|| group_raw(repo, "all", "grant_keyd_image"))?;
+    let (_, d) = image.rsplit_once("@sha256:")?;
+    let d = d.trim().trim_end_matches(['"', '\'']).to_ascii_lowercase();
+    (d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit())).then_some(d)
+}
+
+/// Phase 13's key service at a joining site's core node (gate row I3, ADR
+/// 1164): grant-keyd in standby, admitted by the site's router and publishing
+/// nothing while the founder's key service answers. An image that does not
+/// know `standby` refuses the config, so the step runs only when the group pins
+/// one that does (`ops/goatbuilder/image-features.yaml`); otherwise a SKIP line
+/// names the image to pin, and the join continues.
+fn key_service(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, node: &str, pre: &str, inv: &str) {
+    let r = repo.display().to_string();
+    let known = keyd_standby_images(repo);
+    let pinned = keyd_pinned_digest(repo, site_group);
+    if pinned.as_ref().is_some_and(|d| known.contains(d)) {
+        ev.push(p13("A", &format!("[key service] {site}'s key service in standby (grant-keyd-deploy.yml), limited to the node: running and admitted by the site's router, publishing nothing while the founder's answers (ADR 1164); an operator turns standby off to take over"), format!("cd '{r}/ops/ansible' && {pre} {inv} grant-keyd-deploy.yml -e target={site_group} -l {node} -e grant_keyd_standby=true")));
+        return;
+    }
+    let min = known.first().map(|d| format!("grant-keyd@sha256:{d}")).unwrap_or_else(|| "a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml lists none yet)".to_string());
+    let pinned_text = pinned.map(|d| format!("sha256:{d}")).unwrap_or_else(|| "no digest".to_string());
+    let why = format!("[key service] grant-keyd standby: skipped, needs grant_keyd_image >= {min} (group_vars/{site_group} pins {pinned_text}); pin it to add the standby");
+    ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));
+}
+
 /// What a joining site's mesh DNS step runs with, derived from the
 /// checkout: the zone, its file's directory and a name it answers (the play's
 /// smoke test), the site's nameserver group, the founder's management API and
@@ -893,6 +938,8 @@ impl Converge<'_> {
             }
             "site-leaves" => self.site_leaves(ev)?,
             // The site's own SPIRE server and agent (ADR 1164).
+            // The site's key service in standby, when its pinned image knows it.
+            "key-service" => key_service(ev, repo, site, site_group, node, pre, inv),
             "site-spire" => {
                 site_spire(ev, repo, site, site_group, node, upper, pre, inv)?;
                 site_spire_federation(ev, repo, site, site_group, founder_site, founder_group, node, pre, inv)?;
@@ -3239,17 +3286,37 @@ mod tests {
     /// joining site's core node runs the site's key service in standby, after
     /// its data router (which admits it) and its own SPIRE server (which issues
     /// its SVID): grant-keyd-deploy.yml, limited to the node, with
-    /// grant_keyd_standby=true. Other classes run none.
+    /// grant_keyd_standby=true, only when the group pins an image that knows
+    /// standby; otherwise a SKIP line names the image to pin and the join goes
+    /// on. Other classes run none.
     #[test]
     fn a_joiners_core_node_runs_its_key_service_in_standby() {
         let t = joiner_checkout();
-        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        // No image known to carry standby: a SKIP line naming what to pin, and
+        // the join goes on to the steps after it.
+        let ph = core();
+        let skip = ph.iter().position(|p| p.kind == "SKIP" && p.label.starts_with("[key service]")).expect("skip line");
+        assert!(ph[skip].label.contains("grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby"), "{}", ph[skip].label);
+        assert!(ph.iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
+        assert!(ph[skip + 1..].iter().any(|p| p.cmd.contains("goat-coredns.yml")), "the join continues");
+        // The list names an image, and the group pins another: still skipped, naming both.
+        let (old, new) = ("1".repeat(64), "2".repeat(64));
+        std::fs::create_dir_all(t.path().join("ops/goatbuilder")).unwrap();
+        std::fs::write(t.path().join("ops/goatbuilder/image-features.yaml"), format!("grant-keyd:\n  standby:\n    images: [\"sha256:{new}\"]\n")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/pins.yml"), format!("grant_keyd_image: \"ghcr.io/example-org/grant-keyd@sha256:{old}\"\n")).unwrap();
+        let ph = core();
+        let skip = ph.iter().find(|p| p.kind == "SKIP" && p.label.starts_with("[key service]")).expect("skip line");
+        assert!(skip.label.contains(&format!(">= grant-keyd@sha256:{new}")) && skip.label.contains(&format!("pins sha256:{old}")), "{}", skip.label);
+        // Pinned to an image that knows standby: the step runs after the router
+        // and the site's own SPIRE server, limited to the node.
+        std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/pins.yml"), format!("grant_keyd_image: \"ghcr.io/{{{{ ghcr_org }}}}/grant-keyd@sha256:{new}\"\n")).unwrap();
+        let ph = core();
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
         let (spire, router, keyd) = (at("spire-deploy.yml -e target=zagros_b_hosts"), at("zenoh-deploy.yml"), at("grant-keyd-deploy.yml"));
         assert!(spire < router && router < keyd, "{spire} {router} {keyd}");
         assert_eq!((ph[keyd].n, ph[keyd].kind), (13, "A"));
-        assert!(ph[keyd].cmd.contains("grant-keyd-deploy.yml -e target=zagros_b_hosts -e grant_keyd_standby=true -l node-x"), "{}", ph[keyd].cmd);
-        assert!(ph[keyd].label.contains("standby"), "{}", ph[keyd].label);
+        assert!(ph[keyd].cmd.contains("grant-keyd-deploy.yml -e target=zagros_b_hosts -l node-x -e grant_keyd_standby=true"), "{}", ph[keyd].cmd);
         assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
     }
 

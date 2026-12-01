@@ -65,14 +65,11 @@ phases:
     plays:
       - {play: node-exporter-deploy.yml, args: "-e target={site_group} -e node_exporter_listen_on_mesh=true"}
   # The site's key service in standby (ADR 1164): its SVID from the site's own
-  # SPIRE server, admitted by the site's router, healthy, publishing nothing
-  # while the founder's key service answers; an operator turns standby off to
-  # take over. Ends at once where the site declares grant_keyd_enabled false.
-  - tag: key service
-    label: "the site's key service in standby (grant-keyd-deploy.yml), limited to the node: running, publishing nothing while the founder's answers (ADR 1164)"
+  # SPIRE server, admitted by the site's router, publishing nothing while the
+  # founder's key service answers. Only with a pinned image that knows standby
+  # (ops/goatbuilder/image-features.yaml); otherwise a SKIP line names it.
+  - builtin: key-service
     when: joiner
-    plays:
-      - {play: grant-keyd-deploy.yml, args: "-e target={site_group} -e grant_keyd_standby=true"}
   - builtin: mesh-dns
     when: joiner
   - builtin: single-host-obs
