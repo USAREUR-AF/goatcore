@@ -7,10 +7,30 @@
 #
 # The refusals: no mode, and management on a tap port, before any phase (GB-380); a
 # root that is not encrypted, by `doctor --target --live` (a cloud image's is not).
-# Not run here: a known feed across the link, and the far end losing none when the
-# machine stops. Each tap interface is a QEMU hub with nothing else on it, so no frame
-# reaches the machine and none can be counted at a far end.
+#
+# The link: each tap interface is a QEMU hub that also holds two far ends, a and b, on
+# this machine (vm.sh VM_TAP_FAREND, ops/e2e/vm/tap-farend.py). A numbered feed sent
+# from one end is counted where it arrives, and in the machine's own recording
+# (ops/e2e/vm/tap-count.py). Inline, the feed crosses the machine both ways and every
+# frame is recorded on tap0, the one bridge port recorded. Listening, the hub stands in
+# for the passive tap the declaration names: each port's feed is recorded on that port
+# only, nothing reaches the other port, and after the machine powers off the far end
+# still gets every frame (the VM stays up as a machine that is off, so its hubs pass
+# frames).
 VM_TAPS=2
+# Two far ends on each of the two hubs: eight loopback UDP ports from a free base.
+VM_TAP_FAREND="$(python3 -c '
+import socket
+for base in range(41000, 60000, 100):
+    try:
+        ss = []
+        for p in [base + 10 * h + e for h in (1, 2) for e in range(4)]:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", p)); ss.append(s)
+    except OSError:
+        continue
+    print(base); break
+')"
+FAREND=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" feed)
 GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.2.0@sha256:1b8029c6705b95f233454c255fa8d74e4530a6a26bcd4d87e60bb72700aaa194"
 GOATROPE_ARCHIVE="goatrope-0.2.0.tar.gz"
 COMPONENTS="  goatrope:
@@ -87,6 +107,27 @@ tap_deploy_was() {
 # shellcheck disable=SC2016 # it runs on the VM
 tap_check() { vm_ssh 'sudo goatrope check; rc=$?; sudo goatrope status; exit $rc'; }
 
+# tap_recorded <feed step> <port...>: how many frames of that step's feed the machine
+# recorded on each port, once each recorder has written out what it holds (tcpdump
+# writes its buffer on SIGUSR2).
+tap_recorded() {
+  local run
+  run="$(sed -n 's/^run \([0-9a-f]\{16\}\):.*/\1/p' "$RECORD/$1.log")"; shift
+  [ -n "$run" ] || { echo "no run id in that step's log"; return 1; }
+  vm_ssh "sudo systemctl kill -s USR2 'goatrope-record@*' && sleep 2 && sudo python3 - $run $*" < "$HERE/tap-count.py"
+}
+
+# The machine powers off, and the VM stays as a machine that is off.
+tap_power_off() {
+  vm_ssh 'sudo systemctl poweroff' || true
+  local i
+  for i in $(seq 1 60); do
+    if ! vm_ssh true 2>/dev/null; then sleep 5; kill -0 "$VM_PID" && echo "the machine is off; its links' hubs remain"; return; fi
+    sleep 5
+  done
+  echo "the machine still answers"; return 1
+}
+
 # A listening tap sends nothing: no frame leaves either port in 30 seconds.
 tap_silent() {
   # shellcheck disable=SC2016 # it runs on the VM
@@ -116,6 +157,11 @@ $TAP_RECORD
   step phase-13-inline 0 "release verified: $GOATROPE_ARCHIVE" "TASK [goatrope | install the tap]" "failed=0" "!fatal:" -- join_13
   step goatrope-installed 0 "goatrope deploy task: changed:" -- tap_deploy_was
   step goatrope-check-inline 0 "matches the declaration" -- tap_check
+  # A known feed across the link, each way, and in the recording on tap0, which sees both.
+  step feed-inline-1-to-2 0 "received 500 of them at end 2a" -- "${FAREND[@]}" --from 1a --to 2a
+  step feed-inline-2-to-1 0 "received 500 of them at end 1a" -- "${FAREND[@]}" --from 2a --to 1a
+  step recorded-inline-1-to-2 0 "port tap0: 500 frames" -- tap_recorded feed-inline-1-to-2 tap0
+  step recorded-inline-2-to-1 0 "port tap0: 500 frames" -- tap_recorded feed-inline-2-to-1 tap0
   # A cloud image's root is not encrypted: that row fails on a machine that is otherwise a tap.
   step doctor-live-inline 1 "one bridge of exactly tap0, tap1, STP off, forward delay zero, LLDP forwarded" \
     "no address on tap0, tap1" "the default route is on mgmt0" "a recorder is on the port, not on a bridge" \
@@ -131,5 +177,14 @@ $TAP_RECORD
     "no address on tap0, tap1" "a recorder is on the port, not on a bridge" "the root is not encrypted" \
     "!FAIL  tap $NODE listen" "!FAIL  tap $NODE addresses" "!FAIL  tap $NODE recording" "!FAIL  tap $NODE silent" -- "${DOCTOR[@]}" --live
   step listen-sends-nothing 0 "no frame sent" -- tap_silent
-  not_run "a known feed recorded across the link, and the far end losing none when the machine stops: each tap interface is a QEMU hub with nothing else on it"
+  # Each port's feed reaches its far end, is recorded on that port only, and nothing of
+  # it reaches the other port.
+  step feed-listen-1 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
+  step feed-listen-2 0 "received 500 of them at end 2b" -- "${FAREND[@]}" --from 2a --to 2b
+  step feed-listen-not-across 0 "received 0 of them at end 2a" -- "${FAREND[@]}" --from 1a --to 2a --expect 0
+  step recorded-listen-1 0 "port tap0: 500 frames" "port tap1: 0 frames" -- tap_recorded feed-listen-1 tap0 tap1
+  step recorded-listen-2 0 "port tap1: 500 frames" "port tap0: 0 frames" -- tap_recorded feed-listen-2 tap0 tap1
+  # The machine stops: the far end loses none.
+  step listen-machine-off 0 "the machine is off" -- tap_power_off
+  step feed-listen-machine-off 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
 }
