@@ -12,7 +12,9 @@ ansible-playbook and a stand-in docker that keeps the server's bundles in a file
 
 Checked:
   - none held: the decoded bundle is set;
-  - one held: nothing is set, and the held bundle stays;
+  - one held: nothing is set, and the held bundle stays; when it differs from
+    bundle_b64, the run says so and names the command that replaces it; when it is
+    the same, it says nothing;
   - the held check answers neither a bundle nor NotFound: refused, nothing set;
   - federation off: nothing is read or set.
 
@@ -107,6 +109,17 @@ class PartnerBundleBootstrap(unittest.TestCase):
         r, held, calls = self.run_with({f"spiffe://{TD}": REFRESHED})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(held, {f"spiffe://{TD}": REFRESHED})
+        self.assertEqual(calls, ["list"])
+
+    def test_a_held_bundle_that_differs_is_named_with_the_command_that_replaces_it(self):
+        r, _, _ = self.run_with({f"spiffe://{TD}": REFRESHED})
+        self.assertIn("WARNING the bundle this server holds for " + TD, r.stdout)
+        self.assertIn(f"bundle delete -id spiffe://{TD}", r.stdout)
+
+    def test_a_held_bundle_that_is_the_same_says_nothing(self):
+        r, held, calls = self.run_with({f"spiffe://{TD}": NEW})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("WARNING the bundle", r.stdout)
         self.assertEqual(calls, ["list"])
 
     def test_a_held_check_that_answers_neither_is_refused(self):

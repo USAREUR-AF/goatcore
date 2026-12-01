@@ -56,3 +56,27 @@
   loop: "{{ spire_partner_bundle_held.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'ne', 0) | list }}"
   loop_control:
     label: "{{ item.item.trust_domain }}"
+
+# A held bundle that differs from bundle_b64 is never replaced here, and never
+# silently: the run says so, and names the way to replace it. After the partner's
+# CA rotates, the bundle endpoint's refresh has already replaced it, and the
+# difference is that refresh. A bundle that is wrong (set by hand, or the
+# partner rebuilt its CA so the refresh cannot verify its endpoint) is replaced by
+# deleting it, then deploying again, which bootstraps bundle_b64.
+- name: spire | say when a held partner bundle differs from bundle_b64
+  ansible.builtin.debug:
+    msg: >-
+      spire: WARNING the bundle this server holds for {{ item.item.trust_domain }}
+      differs from its bundle_b64 in group_vars, and is left as it is. If the
+      partner rotated its CA, the bundle endpoint's refresh replaced it and nothing
+      is needed. If the held bundle is wrong, replace it:
+      docker exec spire-server {{ spire_bin_dir }}/spire-server bundle delete
+      -id spiffe://{{ item.item.trust_domain | regex_replace('^spiffe://', '') }}
+      (add -mode dissociate if registration entries federate with it), then
+      deploy again.
+  loop: "{{ spire_partner_bundle_held.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'eq', 0) | list }}"
+  loop_control:
+    label: "{{ item.item.trust_domain }}"
+  when: >-
+    (item.stdout | regex_findall('-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----') | map('regex_replace', '\\s', '') | sort)
+    != (item.item.bundle_b64 | b64decode | regex_findall('-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----') | map('regex_replace', '\\s', '') | sort)
