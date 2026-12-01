@@ -626,7 +626,7 @@ if not any("admin → fusion" in l for l in r[start:]):
         "        sources: [PLATFORM-ADMIN]",
         "        destinations: [FUSION]",
         "        protocol: tcp",
-        "        ports: [\"22\"]",
+        "        port_set: shell",
         "        action: accept",
         "        bidirectional: false",
         "",

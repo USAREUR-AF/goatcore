@@ -42,7 +42,11 @@ class ThenGoatProcessors(unittest.TestCase):
         m = render()
         facts = {"name": "zagros", "upper": "ZAGROS"}
         with tempfile.TemporaryDirectory() as d:
-            tax, intents = Path(d) / "taxonomy.yml", Path(d) / "intents.yaml"
+            # A policy directory as ops/warrant/generate.py reads it: the port sets and
+            # the rule intents, so the grown intents are generated as the harness does.
+            (Path(d) / "rule-intents").mkdir()
+            (Path(d) / "port-sets.yaml").write_text((ROOT / "ops/warrant/port-sets.yaml").read_text())
+            tax, intents = Path(d) / "taxonomy.yml", Path(d) / "rule-intents/netbird-acl.yaml"
             tax.write_text("netbird_acl_taxonomy:\n" + m.acl_taxonomy_block(facts) + "\n")
             intents.write_text("netbird_acl_matrix:\n" + m.acl_intents_block(facts) + "\n")
             script = Path(d) / "growth.py"
@@ -56,8 +60,16 @@ class ThenGoatProcessors(unittest.TestCase):
             fusion = [r for r in rules if "FUSION" in r.get("destinations", [])]
             self.assertEqual(len(fusion), 1, rules)
             r = fusion[0]
-            self.assertEqual((r["sources"], r["protocol"], r["ports"], r["action"], r["bidirectional"]),
-                             (["PLATFORM-ADMIN"], "tcp", ["22"], "accept", False))
+            self.assertEqual((r["sources"], r["protocol"], r["port_set"], r["action"], r["bidirectional"]),
+                             (["PLATFORM-ADMIN"], "tcp", "shell", "accept", False))
+            # The generator refuses a literal `ports:` line in the intents, and renders
+            # the named set: tcp 22 alone.
+            g = subprocess.run(["python3", str(ROOT / "ops/warrant/generate.py"), "--policy-dir", d, "--stdout"],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(g.returncode, 0, g.stderr)
+            out = yaml.safe_load(g.stdout)["netbird_acl_matrix"]["zagros"]["rules"]
+            gen = [x for x in out if "FUSION" in x.get("destinations", [])]
+            self.assertEqual([(x["protocol"], x["ports"]) for x in gen], [("tcp", ["22"])])
 
     def test_the_class_is_declared_at_the_joining_site_before_the_first_join(self):
         b = self.block()
