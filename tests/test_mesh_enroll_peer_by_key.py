@@ -1,8 +1,13 @@
 """mesh-enroll-host.yml records a node by the NetBird peer that holds the node's
 WireGuard public key, and only when that peer's address is the one the node
-reports: a node that reports another peer's address takes no record. The
-play's conditions are rendered here with the facts a run would have. All keys
-and addresses are synthetic."""
+reports, and the peer is this node's: one this enrolment made (not in the
+account before the key was minted), or, for a node enrolled before, the one its
+own mesh line records, and no other machine's line names it. A node that
+reports another peer's key and address takes no record. Every check runs before
+anything is written, and the keys recorded under the mesh address are the ones
+already recorded for the name the play's session reached the node by, never
+what the node prints. The play's conditions are rendered here with the facts a
+run would have. All keys and addresses are synthetic."""
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLAY = ROOT / "ops/ansible/mesh-enroll-host.yml"
 FORM = "mesh-enroll | the node's reported mesh address and WireGuard key are well formed"
 READ = "mesh-enroll | the node's NetBird peer id and address, read by its WireGuard key"
-ONE = "mesh-enroll | exactly one peer holds the node's key, at the address the node reports"
+ONE = "mesh-enroll | exactly one peer holds the node's key, at the address the node reports, and it is this node's"
 WG = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 
@@ -33,32 +38,88 @@ def task(name):
     raise AssertionError(f"no task named {name!r}")
 
 
-def holds(conditions, **facts):
-    env = jinja2.Environment()
-    env.tests["match"] = lambda v, p: re.match(p, str(v)) is not None
-    env.filters["select"] = lambda seq: [x for x in seq if x]
-    return all(env.compile_expression(c)(**facts) for c in conditions)
+def env():
+    e = jinja2.Environment()
+    e.tests["match"] = lambda v, p: re.match(p, str(v)) is not None
+    e.filters["select"] = lambda seq: [x for x in seq if x]
+    e.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
+    e.filters["extract"] = lambda key, container: container[key]
+    return e
+
+
+def native(e, text, ctx):
+    m = re.fullmatch(r"\s*\{\{(.*)\}\}\s*", text, re.S)
+    return e.compile_expression(m.group(1).strip())(**ctx) if m else text
+
+
+def holds(conditions, task_vars=None, **facts):
+    e = env()
+    ctx = dict(facts)
+    for k, v in (task_vars or {}).items():
+        ctx[k] = native(e, v, ctx)
+    return all(e.compile_expression(c)(**ctx) for c in conditions)
 
 
 class PeerByKey(unittest.TestCase):
-    def facts(self, peer_line, ip="100.127.0.40"):
-        return dict(mesh_enrolled_ip=ip, mesh_enrolled_wg_key=WG,
+    def facts(self, peer_line, ip="100.127.0.40", enrolled=False, before=("pold",), recorded=None, others=None):
+        hostvars = {"node-x": {"inventory_hostname": "node-x"}}
+        if recorded is not None:
+            hostvars["node-x"]["netbird_peer_id"] = recorded
+        for host, pid in (others or {}).items():
+            hostvars[host] = {"inventory_hostname": host, "netbird_peer_id": pid}
+        return dict(mesh_enrolled_ip=ip, mesh_enrolled_wg_key=WG, inventory_hostname="node-x",
+                    _me_enrolled=enrolled, _me_peers_before={"stdout_lines": list(before)},
+                    hostvars=hostvars, groups={"all": list(hostvars)},
                     _me_id_accounts={"stdout_lines": ["acct1"]},
                     _me_peer_id={"stdout_lines": [peer_line]})
+
+    def one(self, **kw):
+        t = task(ONE)
+        return holds(t["ansible.builtin.assert"]["that"], t.get("vars"), **self.facts(**kw))
 
     def test_the_peer_is_read_by_the_wireguard_key_not_the_address(self):
         sql = task(READ)["ansible.builtin.command"]["argv"][-1]
         self.assertIn("key = '{{ mesh_enrolled_wg_key }}'", sql)
         self.assertNotIn("ip =", sql)
 
-    def test_the_peer_at_the_reported_address_is_recorded(self):
-        self.assertTrue(holds(task(ONE)["ansible.builtin.assert"]["that"], **self.facts('pa "100.127.0.40"')))
+    def test_the_new_peer_at_the_reported_address_is_recorded(self):
+        self.assertTrue(self.one(peer_line='pa "100.127.0.40"'))
 
     def test_a_node_reporting_another_peers_address_is_refused(self):
-        self.assertFalse(holds(task(ONE)["ansible.builtin.assert"]["that"], **self.facts('pa "100.127.0.41"')))
+        self.assertFalse(self.one(peer_line='pa "100.127.0.41"'))
 
     def test_no_peer_with_the_key_is_refused(self):
-        self.assertFalse(holds(task(ONE)["ansible.builtin.assert"]["that"], **self.facts("")))
+        self.assertFalse(self.one(peer_line=""))
+
+    def test_a_node_reporting_an_existing_peers_key_and_address_is_refused(self):
+        # Every peer sees every other peer's key and address: a node that reports
+        # both, for a peer already in the account, is not that peer.
+        self.assertFalse(self.one(peer_line='pold "100.127.0.40"', before=("pold", "pother")))
+
+    def test_a_node_enrolled_before_is_its_own_recorded_peer_only(self):
+        self.assertTrue(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=(), recorded="pa"))
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=(), recorded="pb"))
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', enrolled=True, before=()))
+
+    def test_a_peer_another_machines_line_names_is_refused(self):
+        self.assertFalse(self.one(peer_line='pa "100.127.0.40"', others={"node-y": "pa"}))
+        self.assertTrue(self.one(peer_line='pa "100.127.0.40"', others={"node-y": "pz"}))
+
+    def test_every_check_runs_before_anything_is_written_and_no_node_output_is_recorded(self):
+        names = [t.get("name", "") for play in yaml.safe_load(PLAY.read_text()) for t in walk(play.get("tasks"))]
+        record = names.index("mesh-enroll | record those keys under the node's mesh address")
+        for n in (FORM, READ, ONE, "mesh-enroll | the node's peer id"):
+            self.assertLess(names.index(n), record, n)
+        rec = task("mesh-enroll | record those keys under the node's mesh address")["ansible.builtin.command"]
+        self.assertEqual(rec["stdin"], "{{ _me_session_keys.stdout }}")
+        self.assertNotIn("--add-types", rec["argv"])
+        self.assertEqual(rec["argv"][-1], "{{ mesh_enrolled_ip }}")
+        self.assertNotIn("/etc/ssh/ssh_host_", PLAY.read_text())
+        keys = task("mesh-enroll | the keys recorded for the name this session reached the node by")
+        self.assertEqual(keys["ansible.builtin.command"]["argv"][2], "keys")
+        self.assertEqual(keys["delegate_to"], "localhost")
+        self.assertLess(names.index("mesh-enroll | the account's peers before this enrolment"),
+                        names.index("mesh-enroll | mint a single-use setup key (one use, one hour)"))
 
     def test_a_key_that_is_not_a_wireguard_key_never_reaches_the_query(self):
         that = task(FORM)["ansible.builtin.assert"]["that"]

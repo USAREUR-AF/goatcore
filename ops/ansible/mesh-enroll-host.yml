@@ -306,6 +306,26 @@
                 daemon_reload: true
               when: (_me_ca_copy is changed) or (_me_ca_dropin is changed)
 
+        # The account's peers before this enrolment. The node's peer must be a new
+        # one (below): a node that reports another peer's WireGuard key and
+        # address, both of which every peer can see, takes no record of it.
+        - name: mesh-enroll | the account's peers before this enrolment
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - postgres-a
+              - psql
+              - -U
+              - postgres
+              - -d
+              - netbird
+              - -tAc
+              - "SELECT id FROM peers WHERE account_id = '{{ _me_accounts.stdout_lines | select | first | trim }}'"
+          delegate_to: "{{ _me_first_host }}"
+          register: _me_peers_before
+          changed_when: false
+
         - name: mesh-enroll | mint a single-use setup key (one use, one hour)
           ansible.builtin.command:
             argv: >-
@@ -499,43 +519,20 @@
         # address it reports must be that peer's (below).
         mesh_enrolled_wg_key: "{{ (_me_after.stdout | from_json).publicKey | default('') }}"
 
-    # Every play checks a machine's SSH host key against the goatnet's own
-    # known_hosts (ansible.cfg). The node's keys are read over the session
-    # this play already holds, and recorded under its new mesh address and
-    # its inventory name. A different key already recorded under either is
-    # refused (GB-457): the machine at that address is not this one.
-    - name: mesh-enroll | the node's SSH host public keys, read on the node
-      ansible.builtin.shell: cat /etc/ssh/ssh_host_*_key.pub
-      register: _me_hostkeys
-      changed_when: false
-
-    - name: mesh-enroll | record the node's host keys under its mesh address
-      ansible.builtin.command:
-        argv:
-          - python3
-          - "{{ playbook_dir }}/../scripts/goatnet-known-hosts.py"
-          - record
-          # Read on the node over this play's own checked session: every type it holds.
-          - --add-types
-          - "{{ mesh_known_hosts_file | default(lookup('ansible.builtin.env', 'GOAT_KNOWN_HOSTS'), true) }}"
-          - "{{ mesh_enrolled_ip }}"
-          - "{{ inventory_hostname }}"
-        stdin: "{{ _me_hostkeys.stdout }}"
-      delegate_to: localhost
-      become: false
-      register: _me_recorded
-      changed_when: "'recorded' in _me_recorded.stdout and 'already' not in _me_recorded.stdout"
-
     # The node's NetBird peer, by its id: a record keyed by the id, not the
     # address, is resolved to the live address before a run, so a later peer
     # given the same address is never taken for this one. The peer is found by
     # the node's WireGuard public key, and the address the node reports must be
-    # that peer's: a node that reports another peer's address takes no record.
+    # that peer's. Both are the node's own report, and every peer can see every
+    # other peer's key and address, so the peer must also be one this play made
+    # (not among the account's peers before the key was minted), or, for a node
+    # enrolled before, the one its own mesh line already records. Every check
+    # runs before anything is written.
     - name: mesh-enroll | the node's reported mesh address and WireGuard key are well formed
       ansible.builtin.assert:
         that:
-          - mesh_enrolled_ip is match('^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$')
-          - mesh_enrolled_wg_key is match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
+          - mesh_enrolled_ip is match('^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}\\Z')
+          - mesh_enrolled_wg_key is match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\\Z')
         fail_msg: "{{ inventory_hostname }} reports a mesh address that is not one (100.64.0.0/10), or no WireGuard public key; nothing is recorded."
         quiet: true
 
@@ -566,23 +563,75 @@
       register: _me_peer_id
       changed_when: false
 
-    - name: mesh-enroll | exactly one peer holds the node's key, at the address the node reports
+    - name: mesh-enroll | exactly one peer holds the node's key, at the address the node reports, and it is this node's
+      vars:
+        _pid: "{{ (_me_peer_id.stdout_lines | select | first | default('') | trim).split(' ') | first }}"
+        _before: "{{ _me_peers_before.stdout_lines | default([]) | select | map('trim') | list }}"
+        _recorded: "{{ hostvars[inventory_hostname].netbird_peer_id | default('') | string | trim }}"
+        # Another machine's line naming this peer id.
+        _elsewhere: >-
+          {{ groups['all'] | reject('equalto', inventory_hostname)
+             | map('extract', hostvars) | selectattr('netbird_peer_id', 'defined')
+             | selectattr('netbird_peer_id', 'equalto', _pid) | map(attribute='inventory_hostname') | list }}
       ansible.builtin.assert:
         that:
           - (_me_id_accounts.stdout_lines | select | list | length) == 1
           - (_me_peer_id.stdout_lines | select | list | length) == 1
-          - (_me_peer_id.stdout_lines | select | first | trim).split(' ') | first is match('^[A-Za-z0-9_-]+$')
+          - _pid is match('^[A-Za-z0-9_-]+\\Z')
           - (_me_peer_id.stdout_lines | select | first | trim).split(' ') | last == '"' ~ mesh_enrolled_ip ~ '"'
+          - (_pid not in _before) if not (_me_enrolled | bool) else (_pid == _recorded)
+          - _elsewhere | length == 0
         fail_msg: >-
           {{ inventory_hostname }} ({{ mesh_enrolled_ip }}): the management database answers
           {{ _me_peer_id.stdout_lines | select | list | length }} peer(s) with the node's WireGuard key in
-          {{ _me_id_accounts.stdout_lines | select | list | length }} account(s), or that peer's address is
-          not the one the node reports; exactly one, at that address, is needed to record the node by its peer id.
+          {{ _me_id_accounts.stdout_lines | select | list | length }} account(s); or that peer's address is
+          not the one the node reports; or the peer is not this node's
+          ({{ 'it was in the account before this enrolment' if not (_me_enrolled | bool)
+              else ('its mesh line records peer ' ~ (_recorded or 'no peer id') ~ '; a node enrolled before this goatcore records its peer id through the backfill first') }});
+          or another machine's line already names it ({{ _elsewhere | join(', ') }}). Nothing is recorded.
         quiet: true
 
     - name: mesh-enroll | the node's peer id
       ansible.builtin.set_fact:
         mesh_enrolled_peer_id: "{{ (_me_peer_id.stdout_lines | select | first | trim).split(' ') | first }}"
+
+    # Every play checks a machine's SSH host key against the goatnet's own
+    # known_hosts (ansible.cfg). The keys recorded under the node's new mesh
+    # address are the ones already recorded for the name this play's session
+    # reached it by, which ssh checked when the session opened. Nothing the
+    # node itself prints is recorded. A different key already recorded under
+    # the mesh address is refused (GB-457): that address holds another machine's.
+    - name: mesh-enroll | the keys recorded for the name this session reached the node by
+      vars:
+        _addr: "{{ ansible_host | default(inventory_hostname) }}"
+        _port: "{{ ansible_port | default(22) | int }}"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../scripts/goatnet-known-hosts.py"
+          - keys
+          - "{{ mesh_known_hosts_file | default(lookup('ansible.builtin.env', 'GOAT_KNOWN_HOSTS'), true) }}"
+          - "{{ _addr if _port | int == 22 else '[' ~ _addr ~ ']:' ~ _port }}"
+      delegate_to: localhost
+      become: false
+      register: _me_session_keys
+      changed_when: false
+      failed_when: _me_session_keys.rc != 0 or (_me_session_keys.stdout_lines | select | list | length) == 0
+
+    - name: mesh-enroll | record those keys under the node's mesh address
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../scripts/goatnet-known-hosts.py"
+          - record
+          - "{{ mesh_known_hosts_file | default(lookup('ansible.builtin.env', 'GOAT_KNOWN_HOSTS'), true) }}"
+          - "{{ mesh_enrolled_ip }}"
+        stdin: "{{ _me_session_keys.stdout }}"
+      delegate_to: localhost
+      become: false
+      register: _me_recorded
+      changed_when: "'recorded' in _me_recorded.stdout and 'already' not in _me_recorded.stdout"
+
 
 - name: mesh-enroll — report each host's mesh IP to the operator machine
   hosts: "{{ target | mandatory }}"

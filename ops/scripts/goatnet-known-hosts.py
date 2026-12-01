@@ -5,16 +5,14 @@ known_hosts file that every play checks against (ops/ansible/ansible.cfg).
   record <file> <name> [<name> ...]   read the machine's host public keys on stdin
                                        (one `<type> <base64> [comment]` per line)
                                        and record them under every name
-         [--add-types]                 a name that holds any key is pinned: a key
-                                       of another type is refused too, unless the
-                                       keys were read on the machine over a session
-                                       already checked (mesh-enroll-host.yml)
+  keys   <file> <name>                print the keys recorded under one name, one
+                                       `<type> <base64>` per line (exit 1: none)
   forget <file> <name> [<name> ...]   remove every line that names one of them
   check  <file> <name> [<name> ...]   exit 0 when each name has a key recorded
 
 record never replaces a key: a name that already holds a different key of the
-same type, or (without --add-types) any key while a key of another type is
-offered, is refused (exit 3, GB-457), and nothing is written. A hashed entry
+same type, or any key while a key of another type is offered (a name that holds
+any key is pinned), is refused (exit 3, GB-457), and nothing is written. A hashed entry
 (`|1|...`) cannot be matched to a name, so a file holding one is refused for
 record and forget alike. A machine rebuilt
 on purpose is forgotten first (`forget`), by a person who knows why its key
@@ -99,14 +97,12 @@ def valid_name(n):
 
 
 def main(argv):
-    if len(argv) < 3 or argv[0] not in ("record", "forget", "check"):
-        die(2, "usage: goatnet-known-hosts.py record|forget|check <file> <name> [<name> ...]")
-    add_types = "--add-types" in argv
-    argv = [a for a in argv if a != "--add-types"]
+    if len(argv) < 3 or argv[0] not in ("record", "keys", "forget", "check") or (argv[0] == "keys" and len(argv) != 3):
+        die(2, "usage: goatnet-known-hosts.py record|forget|check <file> <name> [<name> ...] | keys <file> <name>")
     verb, path, names = argv[0], argv[1], argv[2:]
     # Only a goatnet's own known_hosts is written (GB-457); a lab of throwaway
     # machines (GOAT_LAB_SSH=1) may name another file.
-    if verb != "check" and os.environ.get("GOAT_LAB_SSH") != "1":
+    if verb not in ("check", "keys") and os.environ.get("GOAT_LAB_SSH") != "1":
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
         import goat_known_hosts
         try:
@@ -120,6 +116,11 @@ def main(argv):
     lines = read_lines(path)
     if verb != "check" and any(ln.lstrip().startswith("|") for ln in lines):
         die(3, f"GB-457: {path} holds a hashed entry, which cannot be matched to a name; remove it, then run again")
+    if verb == "keys":
+        found = sorted({(e[1], e[2]) for ln in lines if (e := entry(ln)) and names[0] in e[0]})
+        for t, k in found:
+            print(t, k)
+        return 0 if found else 1
     if verb == "check":
         held = {n for ln in lines if (e := entry(ln)) for n in e[0]}
         missing = [n for n in names if n not in held]
@@ -143,8 +144,7 @@ def main(argv):
             for n in e[0]:
                 held.setdefault(n, {})[e[1]] = e[2]
     clash = [(n, t) for n in names for t, k in keys.items() if held.get(n, {}).get(t) not in (None, k)]
-    if not add_types:
-        clash += [(n, t) for n in names for t in keys if held.get(n) and t not in held[n]]
+    clash += [(n, t) for n in names for t in keys if held.get(n) and t not in held[n]]
     if clash:
         what = ", ".join(f"{n} ({t})" for n, t in clash)
         named = sorted({n for n, _ in clash})

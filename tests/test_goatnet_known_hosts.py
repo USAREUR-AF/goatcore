@@ -78,17 +78,26 @@ class KnownHosts(unittest.TestCase):
 
     def test_a_key_of_another_type_under_a_pinned_name_is_refused(self):
         # The pin covers the name, not one key type: another machine answering
-        # with only an ECDSA key is refused, unless the keys were read on the
-        # machine over a checked session (--add-types, mesh-enroll).
+        # with only an ECDSA key is refused, and so is the same key beside another
+        # type; there is no way to add a type to a pinned name.
         run("record", str(self.f), "100.127.0.31", "node-x", stdin=ED_A)
         before = self.f.read_text()
-        r = run("record", str(self.f), "100.127.0.31", "node-x", stdin=EC_A)
-        self.assertEqual(r.returncode, 3, r.stdout)
-        self.assertIn("GB-457: 100.127.0.31 (ecdsa-sha2-nistp256)", r.stderr)
-        self.assertEqual(self.f.read_text(), before)
-        r = run("record", "--add-types", str(self.f), "100.127.0.31", "node-x", stdin=ED_A + "\n" + EC_A)
+        for offered in (EC_A, ED_A + "\n" + EC_A):
+            r = run("record", str(self.f), "100.127.0.31", "node-x", stdin=offered)
+            self.assertEqual(r.returncode, 3, r.stdout)
+            self.assertIn("GB-457: 100.127.0.31 (ecdsa-sha2-nistp256)", r.stderr)
+            self.assertEqual(self.f.read_text(), before)
+        r = run("record", "--add-types", str(self.f), "100.127.0.31", stdin=ED_A + "\n" + EC_A)
+        self.assertEqual(r.returncode, 2, "there is no --add-types: it is refused as a file name")
+
+    def test_keys_prints_what_one_name_holds(self):
+        run("record", str(self.f), "192.0.2.31", "node-x", stdin=ED_A + "\n" + EC_A)
+        run("record", str(self.f), "192.0.2.32", stdin=ED_B)
+        r = run("keys", str(self.f), "192.0.2.31")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("ecdsa-sha2-nistp256", self.f.read_text())
+        self.assertEqual(sorted(r.stdout.splitlines()), sorted(" ".join(k.split()[:2]) for k in (ED_A, EC_A)))
+        self.assertEqual(run("keys", str(self.f), "192.0.2.33").returncode, 1)
+        self.assertEqual(run("keys", str(self.f), "192.0.2.31", "node-x").returncode, 2, "one name")
 
     def test_a_symlinked_file_is_written_through(self):
         real = Path(self._t.name) / "real_known_hosts"
