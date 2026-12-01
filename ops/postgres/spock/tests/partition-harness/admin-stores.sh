@@ -206,12 +206,14 @@ opk_approve() { # opk_approve <site> <key id>  -> rows approved (0 or 1); the ke
             , s AS (INSERT INTO operator_key_secrets (id, secret, created_at) SELECT id, '$secret', $(now_s) FROM a RETURNING id)
             SELECT count(*) FROM s;"
 }
-opk_reject() { # opk_reject <site> <key id>   RejectOperatorKey's guarded UPDATE, without the owner filter
+opk_reject() { # opk_reject <site> <key id>   RejectOperatorKey's UPDATE without its owner filter: the store refuses
+  # this at a site that does not own the key; it stands for a reject by a new owner after a handover (not built)
   cdb "$1" "UPDATE operator_keys SET status = 'rejected', decided_by = 'partition-harness', decided_at = $(now_s)
             WHERE id = '$2' AND status = 'requested';" >/dev/null
 }
-opk_revoke() { # opk_revoke <site> <key id>   RevokeOperatorKey: any site, any state
-  cdb "$1" "UPDATE operator_keys SET status = 'revoked', revoked_by = 'partition-harness', revoked_at = $(now_s) WHERE id = '$2';
+opk_revoke() { # opk_revoke <site> <key id>   RevokeOperatorKey: any site, from the state it reads
+  cdb "$1" "UPDATE operator_keys SET status = 'revoked', revoked_by = 'partition-harness', revoked_at = $(now_s)
+            WHERE id = '$2' AND status <> 'revoked';
             DELETE FROM operator_key_secrets WHERE id = '$2';" >/dev/null
 }
 opk_status() { cdb "$1" "SELECT status FROM operator_keys WHERE id = '$2';"; }

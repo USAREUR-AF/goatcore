@@ -278,6 +278,19 @@ func (s *Server) operatorKeyDecision(w http.ResponseWriter, r *http.Request, act
 	dir := s.operatorKeyDir()
 	note := strings.TrimSpace(r.URL.Query().Get("note"))
 
+	// A decision that writes or removes a key file holds the reconcile lock
+	// until the record and the file agree, so a reconcile pass cannot act on
+	// the directory in between.
+	releaseDirLock := func() {}
+	if dir.Managed() && (action == "approve" || action == "revoke") {
+		release, lerr := s.Onboard.LockOperatorKeyReconcile(r.Context())
+		if lerr != nil {
+			onboardError(w, http.StatusInternalServerError, "lock_error", "could not take the operator-key directory lock")
+			return
+		}
+		releaseDirLock = release
+		defer release()
+	}
 	var row *onboardstore.OperatorKey
 	var err error
 	var revokeNote string
@@ -318,6 +331,7 @@ func (s *Server) operatorKeyDecision(w http.ResponseWriter, r *http.Request, act
 		onboardError(w, http.StatusBadRequest, "bad_action", "unknown action")
 		return
 	}
+	releaseDirLock()
 
 	switch {
 	case errors.Is(err, onboardstore.ErrOperatorKeySelfDecision):
@@ -391,6 +405,15 @@ func (s *Server) apiReconcileOperatorKeys(w http.ResponseWriter, r *http.Request
 	}
 	apply := r.URL.Query().Get("apply") == "true"
 	env := strings.TrimSpace(r.URL.Query().Get("env"))
+	if apply && s.operatorKeyDir().Managed() {
+		// The same lock as the reconciler and the decisions.
+		release, lerr := s.Onboard.LockOperatorKeyReconcile(r.Context())
+		if lerr != nil {
+			onboardError(w, http.StatusInternalServerError, "lock_error", "could not take the operator-key directory lock")
+			return
+		}
+		defer release()
+	}
 	res, err := s.operatorKeyDir().Reconcile(r.Context(), s.Onboard, env, apply)
 	if err != nil {
 		onboardError(w, http.StatusInternalServerError, "reconcile_error", err.Error())

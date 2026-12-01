@@ -165,16 +165,22 @@ console has a site:
 - The replicated row carries `verifier`, the sha256 of the key in hex. Each site's console
   writes `<handle>:sha256=<verifier>` into its portal's key directory on a timer
   (`OPERATOR_KEY_RECONCILE_INTERVAL`, 30 seconds by default) and removes the files of
-  rejected and revoked keys. The portal accepts a key whose sha256 a line holds
-  (`docs/design/portal-service-keystore.md`). No key file at any site holds a key.
+  rejected and revoked keys. Every console, with or without a site, writes a key file in
+  this form, so it needs a portal that accepts a key whose sha256 a line holds (the
+  portal's operator-key store; `docs/design/portal-service-keystore.md`).
 - The reconciler acts on an active, rejected or revoked row, never on a requested one, so a
-  site whose copy of a row is stale cannot remove a key another site has just approved. It
-  takes a lock in the site's database, so two console processes at one site do not
-  reconcile at once. The site that approves or revokes a key also writes or removes the
-  file at once, as before.
+  site whose copy of a row is stale cannot remove a key another site has just approved. For
+  a rejected or revoked row it removes only a file this console wrote that holds a verifier.
+  It takes a lock in the site's database, which the approve and revoke doors also hold
+  while they change the row and its file, so a pass never acts on the directory between a
+  decision's record and its file. The site that approves or revokes a key also writes or
+  removes the file at once, as before.
+- At version 4 the reconciler's other steps (writing refused keys again, below, and
+  deleting the keys of rejected and revoked rows) run every 30 seconds at every site, with
+  or without a key directory and whatever the interval says.
 - A key approved and collected before version 4 has no verifier. Its file at the approving
-  site stays as it is, and no other site can write one; the reconciler reports it as
-  recorded but not granted.
+  site holds the key, as it always did, until the key is revoked; no other site can write
+  one, and the reconciler reports it there as recorded but not granted.
 
 Which form a store uses follows its schema version, not the site setting: a console with no
 site opened on a version 4 store keeps the key at the site as well.
@@ -202,8 +208,14 @@ in the site-local `operator_key_refused` with the outcome `refused`: honest conc
 across a cut produces such a change, so it is not a forgery. Whole-row last-write-wins
 (§2) can leave the lower status at the site that wrote it later, so the refusing site's
 reconciler writes its own row again as a local change, which is later still, and the other
-site applies it. A concurrent approve and revoke across a cut therefore end revoked at both
-sites, and a concurrent approve and reject end rejected. The losing site's key stays at
+site applies it. That write goes again 1, 10, 100 and 1000 minutes after the last, so a
+site whose clock runs behind the other's still ends up with the later write. A concurrent
+approve and revoke across a cut therefore end revoked at both sites. A reject is an owner
+decision, so a concurrent approve and reject needs two sites deciding one key, which only
+a handover between them could produce; the harness forces one and it ends rejected. The
+row that converges is the higher site's whole row: where an approval lost, its record that
+a key was minted (fingerprint, verifier, approver) is not kept in the row, only in that
+site's audit log. The losing site's key stays at
 that site until its reconciler, once the row is terminal there, removes the key file and
 deletes the key. This takes the place of a revocation ledger for operator keys (§3.1,
 class 3). The change that adds the console's tables to a replication set (§9) refuses

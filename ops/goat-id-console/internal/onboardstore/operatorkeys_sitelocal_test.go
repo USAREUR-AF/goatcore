@@ -107,6 +107,9 @@ func TestSchemaVersion4LeavesNoSecretInOperatorKeys(t *testing.T) {
 	if _, err := a.CollectOperatorKey(ctx, uncollected.ID, uncollected.Handle); !errors.Is(err, ErrOperatorKeyAlreadyDelivered) {
 		t.Fatalf("second collect: err = %v, want ErrOperatorKeyAlreadyDelivered", err)
 	}
+	if n := countWhere(t, a, `SELECT count(*) FROM operator_key_secrets WHERE id IN ($1, $2)`, collectedRevoked.ID, leftOver.ID); n != 0 {
+		t.Fatalf("operator_key_secrets holds %d rows for the revoked keys, want 0", n)
+	}
 	for _, id := range []string{collectedRevoked.ID, leftOver.ID} {
 		k, err := a.OperatorKey(ctx, id)
 		if err != nil || k.Status != OperatorKeyRevoked || k.Secret != "" || k.Verifier != "" {
@@ -248,4 +251,70 @@ func TestOperatorKeyReconcileLockIsHeldByOneProcess(t *testing.T) {
 		t.Fatalf("lock after release = %v, %v", ok, err)
 	}
 	release2()
+}
+
+// At version 4 a reject changes the key only while it is still requested: an
+// approval that lands between the reject's read and its write is kept, and the
+// reject reports the state it found.
+func TestRejectAtVersion4ChangesOnlyARequestedKey(t *testing.T) {
+	ctx := context.Background()
+	a := openAt(t, pgtest.DSN(t), siteHub)
+	k := requestedOperatorKey(t, a)
+	operatorKeyLocalBeforeWrite = func(id string) {
+		if _, err := a.ApproveOperatorKey(ctx, id, "approver", nil); err != nil {
+			t.Errorf("approve between the reject's read and write: %v", err)
+		}
+	}
+	t.Cleanup(func() { operatorKeyLocalBeforeWrite = nil })
+	if _, err := a.RejectOperatorKey(ctx, k.ID, "admin", "no", nil); !errors.Is(err, ErrOperatorKeyWrongState) {
+		t.Fatalf("reject after a concurrent approval: err = %v, want ErrOperatorKeyWrongState", err)
+	}
+	got, err := a.OperatorKey(ctx, k.ID)
+	if err != nil || got.Status != OperatorKeyActive || got.DecidedBy != "approver" {
+		t.Fatalf("key after the refused reject = %+v, %v; want the approval kept", got, err)
+	}
+}
+
+// At version 4 a revoke reads the key's state with the row locked and writes
+// only that state, so it always wins and is idempotent on a revoked key.
+func TestRevokeAtVersion4WinsAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	a := openAt(t, pgtest.DSN(t), siteHub)
+	k := requestedOperatorKey(t, a)
+	if _, err := a.ApproveOperatorKey(ctx, k.ID, "admin", nil); err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.RevokeOperatorKey(ctx, k.ID, "admin", "gone")
+	if err != nil || first.Status != OperatorKeyRevoked {
+		t.Fatalf("revoke = %+v, %v", first, err)
+	}
+	again, err := a.RevokeOperatorKey(ctx, k.ID, "someone-else", "again")
+	if err != nil || again.RevokedBy != "admin" || again.RevokedAt != first.RevokedAt {
+		t.Fatalf("second revoke = %+v, %v; want the first revoke kept", again, err)
+	}
+}
+
+// The reconciler's lock, taken by a decision while it writes or removes a key
+// file, keeps a reconcile pass out until the decision is done.
+func TestOperatorKeyDecisionLockKeepsTheReconcilerOut(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	b := openAt(t, dsn, siteHub)
+	ran := false
+	err := a.WithOperatorKeyReconcileLock(ctx, func() error {
+		ran = true
+		if _, ok, err := b.TryOperatorKeyReconcileLock(ctx); err != nil || ok {
+			t.Errorf("reconcile lock during a decision = %v, %v; want not taken", ok, err)
+		}
+		return nil
+	})
+	if err != nil || !ran {
+		t.Fatalf("WithOperatorKeyReconcileLock = %v, ran %v", err, ran)
+	}
+	release, ok, err := b.TryOperatorKeyReconcileLock(ctx)
+	if err != nil || !ok {
+		t.Fatalf("reconcile lock after the decision = %v, %v", ok, err)
+	}
+	release()
 }

@@ -230,6 +230,40 @@ func TestRefusedOperatorKeyIsWrittenAgainLocally(t *testing.T) {
 		t.Fatalf("%d refusals not marked written again", got)
 	}
 	if n, err := a.ReassertRefusedOperatorKeys(ctx); err != nil || n != 0 {
-		t.Fatalf("second reassert = %d, %v; want 0", n, err)
+		t.Fatalf("second reassert at once = %d, %v; want 0", n, err)
+	}
+	// The write goes again at growing gaps (1, 10, 100 and 1000 minutes after
+	// the last), so a site whose clock runs behind the other's still ends up
+	// with the later write; five writes in all.
+	backdate := func(minutes int) {
+		t.Helper()
+		if _, err := a.DB().ExecContext(ctx, `UPDATE operator_key_refused
+			SET reasserted_at = reasserted_at - make_interval(mins => $1)`, minutes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, gap := range []int{1, 10, 100, 1000} {
+		backdate(gap - 1)
+		if n, err := a.ReassertRefusedOperatorKeys(ctx); err != nil || n != 0 {
+			t.Fatalf("write %d before its gap = %d, %v; want 0", i+2, n, err)
+		}
+		backdate(2)
+		if n, err := a.ReassertRefusedOperatorKeys(ctx); err != nil || n != 1 {
+			t.Fatalf("write %d after its gap = %d, %v; want 1", i+2, n, err)
+		}
+	}
+	backdate(100000)
+	if n, err := a.ReassertRefusedOperatorKeys(ctx); err != nil || n != 0 {
+		t.Fatalf("a sixth write = %d, %v; want none", n, err)
+	}
+	// A refusal written again five times is deleted 30 days after it was made.
+	if _, err := a.DB().ExecContext(ctx, `UPDATE operator_key_refused SET at = at - interval '31 days'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReassertRefusedOperatorKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := countWhere(t, a, `SELECT count(*) FROM operator_key_refused`); got != 0 {
+		t.Fatalf("%d refusals kept after 30 days", got)
 	}
 }

@@ -96,9 +96,9 @@ func TestReconcile_writesEachActiveVerifier(t *testing.T) {
 	}
 }
 
-// A managed file for a handle whose row is rejected or revoked here, with no
-// active row, is removed, whether or not this site's row says the key was
-// issued: the site that approved it may have lost the approval to a reject or
+// A managed file holding a verifier, for a handle whose row is rejected or
+// revoked here and with no active row, is removed, whether or not this site's
+// row says the key was issued: the site that approved it may have lost the approval to a reject or
 // revoke made elsewhere, and its file must go. A handle known only from a
 // request (this site's copy is stale) and an unmanaged file are left alone.
 func TestReconcile_removesTheFilesOfTerminalKeysOnly(t *testing.T) {
@@ -111,17 +111,24 @@ func TestReconcile_removesTheFilesOfTerminalKeysOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d.Path, "service.key"), []byte("service:op_service\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// A key file this console wrote before verifiers, holding the key: the
+	// sweep leaves it (it may be a key issued before the registry, or one whose
+	// row is gone); only the revoke of an issued row removes it.
+	if err := os.WriteFile(filepath.Join(d.Path, "legacy-plain.key"),
+		[]byte(managedHeader+" — edit through the console, not here\nlegacy-plain:op_legacy\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	site := fakeSite{
-		known:    []string{"lost-to-reject", "lost-to-revoke", "stale-here", "service"},
-		terminal: []string{"lost-to-reject", "lost-to-revoke", "service"},
+		known:    []string{"lost-to-reject", "lost-to-revoke", "stale-here", "service", "legacy-plain"},
+		terminal: []string{"lost-to-reject", "lost-to-revoke", "service", "legacy-plain"},
 	}
 	res, err := d.Reconcile(context.Background(), site, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	have, _ := d.Handles()
-	if strings.Join(have, ",") != "service,stale-here" {
-		t.Fatalf("files left = %v, want [service stale-here]", have)
+	if strings.Join(have, ",") != "legacy-plain,service,stale-here" {
+		t.Fatalf("files left = %v, want [legacy-plain service stale-here]", have)
 	}
 	if strings.Join(res.Stale, ",") != "lost-to-reject,lost-to-revoke" {
 		t.Fatalf("Stale = %v", res.Stale)

@@ -474,6 +474,9 @@ func (s *Store) RejectOperatorKey(ctx context.Context, id, decidedBy, note strin
 	if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
 		return nil, err
 	}
+	if s.keysLocal {
+		return s.rejectOperatorKeyLocal(ctx, id, decidedBy, note)
+	}
 	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id})
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4 WHERE id = $5`+owned,

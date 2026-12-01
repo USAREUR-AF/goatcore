@@ -20,8 +20,7 @@ type TickStore interface {
 
 // TickResult is what one pass did.
 type TickResult struct {
-	// Ran is false when the directory is not configured or another console
-	// process at this site holds the lock.
+	// Ran is false when another console process at this site holds the lock.
 	Ran bool
 	// Reasserted is how many keys refused at apply were written again.
 	Reasserted int
@@ -35,14 +34,13 @@ type TickResult struct {
 // OPERATOR_KEY_RECONCILE_INTERVAL). Under the site's lock it writes again each
 // key whose replicated change was refused at apply, so the other site receives
 // the higher status; deletes the site-local secrets of keys now rejected or
-// revoked; and applies Reconcile, which writes each active key's verifier and
-// removes the files of terminal keys. A handle known only from a request is
-// never acted on (Reconcile).
+// revoked; and, when the directory is configured, applies Reconcile, which
+// writes each active key's verifier and removes the files of terminal keys. A
+// handle known only from a request is never acted on (Reconcile). The first two
+// steps run without a directory too: a site's convergence and its secrets do
+// not depend on its having one.
 func Tick(ctx context.Context, d Dir, s TickStore, env string) (TickResult, error) {
 	var out TickResult
-	if !d.Managed() {
-		return out, nil
-	}
 	release, ok, err := s.TryOperatorKeyReconcileLock(ctx)
 	if err != nil {
 		return out, fmt.Errorf("operator key reconcile: lock: %w", err)
@@ -57,6 +55,9 @@ func Tick(ctx context.Context, d Dir, s TickStore, env string) (TickResult, erro
 	}
 	if out.Purged, err = s.PurgeTerminalOperatorKeySecrets(ctx); err != nil {
 		return out, err
+	}
+	if !d.Managed() {
+		return out, nil
 	}
 	out.Result, err = d.Reconcile(ctx, s, env, true)
 	return out, err

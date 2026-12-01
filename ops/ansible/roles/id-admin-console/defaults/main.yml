@@ -259,8 +259,10 @@ id_admin_console_operator_key_host_dir: "/opt/goat-zenoh-portal/operator-keys.d"
 # How often the console reconciles that directory from its record: it writes
 # each active key's verifier (the portal accepts a key whose sha256 it is) and
 # removes the files of rejected and revoked keys. At every site of a goatnet
-# this is what grants a key approved at another site. "off" stops it; key
-# files then change only at the site where a key is approved or revoked.
+# this is what grants a key approved at another site. "off" stops the file
+# part; key files then change only at the site where a key is approved or
+# revoked. A console whose store holds keys at their site still writes refused
+# keys again and deletes terminal keys every 30 seconds.
 id_admin_console_operator_key_reconcile_interval: "30s"
 id_admin_console_notify_relay_health_url: ""
 # Environment identity in onboarding email — which goatnet is this and what is

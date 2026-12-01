@@ -242,7 +242,10 @@ type Config struct {
 	// OperatorKeyReconcileInterval paces the reconciler that runs at every
 	// site while OperatorKeyDir is set (opkeys.Tick): it writes each active
 	// key's verifier from the replicated record and removes the files of
-	// rejected and revoked keys. 30s by default; `off` stops it.
+	// rejected and revoked keys. 30s by default; `off` stops the file part.
+	// At onboarding store schema version 4 the pass's other steps (writing
+	// refused keys again, deleting terminal keys' secrets) run regardless,
+	// every 30s, with or without a directory.
 	OperatorKeyReconcileInterval time.Duration
 	EnrollWatchToken             string
 	EnrollWatchInterval          time.Duration

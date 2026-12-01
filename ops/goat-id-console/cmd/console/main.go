@@ -288,18 +288,30 @@ func run() error {
 		slog.Info("stale-claim requeue sweep disabled (ONBOARD_CLAIM_REQUEUE_AFTER=off); a claim a runner never reports back on stays stuck")
 	}
 
-	// Operator-key reconciler (opkeys.Tick): at every site, writes each
-	// active key's verifier from the replicated record and removes the files
-	// of rejected and revoked keys; at schema version 4 it also writes again
-	// each key whose replicated change was refused at apply, and deletes the
-	// site-local secrets of terminal keys. Off when no key directory is set.
-	if cfg.OperatorKeyDir != "" && cfg.OperatorKeyReconcileInterval > 0 {
+	// Operator-key reconciler (opkeys.Tick): at schema version 4 it writes
+	// again each key whose replicated change was refused at apply and deletes
+	// the site-local secrets of terminal keys, at every site whether or not it
+	// has a key directory; with a directory it also writes each active key's
+	// verifier from the replicated record and removes the files of rejected
+	// and revoked keys. OPERATOR_KEY_RECONCILE_INTERVAL=off stops the file
+	// part only: at version 4 the rest still runs, every 30 seconds, because
+	// the other sites' convergence depends on it.
+	reconcileDir := opkeys.Dir{Path: cfg.OperatorKeyDir}
+	reconcileEvery := cfg.OperatorKeyReconcileInterval
+	if reconcileEvery == 0 {
+		reconcileDir = opkeys.Dir{}
+		reconcileEvery = 30 * time.Second
+		if cfg.OperatorKeyDir != "" {
+			slog.Info("operator-key reconciler: key files are not reconciled (OPERATOR_KEY_RECONCILE_INTERVAL=off); they change only where a key is approved or revoked")
+		}
+	}
+	if reconcileDir.Managed() || onboard.LocalOperatorKeySecrets() {
 		slog.Info("operator-key reconciler armed",
-			slog.String("dir", cfg.OperatorKeyDir),
-			slog.Duration("interval", cfg.OperatorKeyReconcileInterval),
+			slog.String("dir", reconcileDir.Path),
+			slog.Duration("interval", reconcileEvery),
 			slog.Bool("site_local_secrets", onboard.LocalOperatorKeySecrets()))
 		go func() {
-			dir := opkeys.Dir{Path: cfg.OperatorKeyDir}
+			dir := reconcileDir
 			pass := func() {
 				out, err := opkeys.Tick(ctx, dir, onboard, "")
 				if err != nil {
@@ -328,7 +340,7 @@ func run() error {
 				})
 			}
 			pass()
-			t := time.NewTicker(cfg.OperatorKeyReconcileInterval)
+			t := time.NewTicker(reconcileEvery)
 			defer t.Stop()
 			for {
 				select {
@@ -339,8 +351,6 @@ func run() error {
 				}
 			}
 		}()
-	} else if cfg.OperatorKeyDir != "" {
-		slog.Info("operator-key reconciler disabled (OPERATOR_KEY_RECONCILE_INTERVAL=off): key files change only where a key is approved or revoked")
 	}
 
 	errCh := make(chan error, 1)

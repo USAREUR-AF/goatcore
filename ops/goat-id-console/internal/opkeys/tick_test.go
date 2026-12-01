@@ -58,11 +58,16 @@ func TestTick_runsEveryStepUnderTheSiteLock(t *testing.T) {
 	}
 }
 
-// With no directory configured the reconciler does not run at all.
-func TestTick_unmanagedDirDoesNothing(t *testing.T) {
-	st := &fakeTickStore{}
+// With no directory configured a pass still writes refused keys again and
+// deletes the keys of terminal rows: a site's convergence and its secrets do
+// not depend on its having a key directory. Nothing touches a directory.
+func TestTick_unmanagedDirStillConverges(t *testing.T) {
+	st := &fakeTickStore{reassertN: 1, purgeN: 1}
 	out, err := Tick(context.Background(), Dir{}, st, "")
-	if err != nil || out.Ran || st.lockCalls != 0 {
-		t.Fatalf("tick on an unmanaged dir = %+v, %v, lock calls %d", out, err, st.lockCalls)
+	if err != nil || !out.Ran || out.Reasserted != 1 || out.Purged != 1 || st.released != 1 {
+		t.Fatalf("tick on an unmanaged dir = %+v, %v, released %d", out, err, st.released)
+	}
+	if len(out.Result.Written)+len(out.Result.Stale) != 0 {
+		t.Fatalf("tick on an unmanaged dir touched files: %+v", out.Result)
 	}
 }

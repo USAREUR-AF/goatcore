@@ -3,9 +3,13 @@ package onboardstore
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,7 +70,8 @@ CREATE TABLE IF NOT EXISTS operator_key_refused (
   status_received TEXT COLLATE "C" NOT NULL,
   outcome         TEXT COLLATE "C" NOT NULL DEFAULT 'refused' CHECK (outcome = 'refused'),
   applied_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
-  reasserted_at   TIMESTAMPTZ
+  reasserted_at   TIMESTAMPTZ,
+  reassert_count  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE OR REPLACE FUNCTION operator_key_status_rank(status TEXT) RETURNS INTEGER
@@ -76,7 +81,7 @@ LANGUAGE sql IMMUTABLE AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION operator_keys_status_rank() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql AS $$
 DECLARE
   had INTEGER := operator_key_status_rank(OLD.status);
   got INTEGER := operator_key_status_rank(NEW.status);
@@ -92,6 +97,13 @@ BEGIN
   END IF;
   RAISE EXCEPTION 'operator key %: status % cannot change to %: an operator key''s status only moves requested, active, rejected, revoked, and a revoked or rejected key is never reinstated (request a new one)',
     OLD.id, OLD.status, NEW.status USING ERRCODE = 'check_violation';
+END $$;
+
+-- The trigger runs in Spock's apply worker too, whose search_path is not the
+-- console's: it resolves its names in pg_catalog and the console's schema only.
+DO $$
+BEGIN
+  EXECUTE format('ALTER FUNCTION operator_keys_status_rank() SET search_path = pg_catalog, %I', current_schema());
 END $$;
 
 -- Every UPDATE, not UPDATE OF status: Spock's apply names no updated columns,
@@ -124,11 +136,23 @@ func (s *Store) operatorKeyVerifierExpr() string {
 // on the row and the reconciler writes key files at every site.
 func (s *Store) LocalOperatorKeySecrets() bool { return s.keysLocal }
 
+// operatorKeyReassertWrites is how many times a refused key is written again:
+// at once, then 1, 10, 100 and 1000 minutes after the previous write. Each
+// write is later than the last, so a site whose clock runs behind the other
+// site's by less than the last gap still ends up with the later write.
+const operatorKeyReassertWrites = 5
+
+// operatorKeyRefusedKeep is how long a refusal written again
+// operatorKeyReassertWrites times is kept.
+const operatorKeyRefusedKeep = "30 days"
+
 // ReassertRefusedOperatorKeys writes again, as a local change, every operator
-// key whose replicated change this site refused at apply and has not yet
-// written again, and returns how many keys it wrote. The row's values are
-// unchanged; the write is what carries this site's higher status to the site
-// that sent the lower one. A store before version 4 has no refusals: 0.
+// key whose replicated change this site refused at apply and whose next write
+// is due, and returns how many keys it wrote. The row's values are unchanged;
+// the write is what carries this site's higher status to the site that sent
+// the lower one. It also deletes refusals written again
+// operatorKeyReassertWrites times and older than operatorKeyRefusedKeep. A
+// store before version 4 has no refusals: 0.
 func (s *Store) ReassertRefusedOperatorKeys(ctx context.Context) (int, error) {
 	if !s.keysLocal {
 		return 0, nil
@@ -138,12 +162,20 @@ func (s *Store) ReassertRefusedOperatorKeys(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("reassert refused operator keys: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM operator_key_refused
+		WHERE reassert_count >= $1 AND at < clock_timestamp() - $2::interval`,
+		operatorKeyReassertWrites, operatorKeyRefusedKeep); err != nil {
+		return 0, fmt.Errorf("reassert refused operator keys: prune: %w", err)
+	}
 	var refusals []struct {
 		ID    int64  `db:"id"`
 		KeyID string `db:"key_id"`
 	}
 	if err := tx.SelectContext(ctx, &refusals, `SELECT id, key_id FROM operator_key_refused
-		WHERE reasserted_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED`); err != nil {
+		WHERE reassert_count = 0
+		   OR (reassert_count < $1
+		       AND reasserted_at <= clock_timestamp() - make_interval(mins => power(10, reassert_count - 1)::int))
+		ORDER BY id FOR UPDATE SKIP LOCKED`, operatorKeyReassertWrites); err != nil {
 		return 0, fmt.Errorf("reassert refused operator keys: %w", err)
 	}
 	keys := map[string]bool{}
@@ -158,11 +190,11 @@ func (s *Store) ReassertRefusedOperatorKeys(ctx context.Context) (int, error) {
 			return 0, fmt.Errorf("reassert operator key %s: %w", r.KeyID, err)
 		}
 	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE operator_key_refused SET reasserted_at = clock_timestamp() WHERE id = ANY($1)`, ids); err != nil {
-		return 0, fmt.Errorf("reassert refused operator keys: mark: %w", err)
+	if len(ids) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE operator_key_refused
+			SET reasserted_at = clock_timestamp(), reassert_count = reassert_count + 1 WHERE id = ANY($1)`, ids); err != nil {
+			return 0, fmt.Errorf("reassert refused operator keys: mark: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("reassert refused operator keys: commit: %w", err)
@@ -235,19 +267,68 @@ func (s *Store) approveOperatorKeyLocal(ctx context.Context, id, decidedBy, secr
 	return s.OperatorKey(ctx, id)
 }
 
-// revokeOperatorKeyLocal is RevokeOperatorKey at schema version 4: the row
-// becomes revoked and any secret this site still holds for it is deleted, in
-// one transaction.
+// operatorKeyLocalBeforeWrite, when set (tests only), runs between a version
+// 4 decision's read of the key and its write.
+var operatorKeyLocalBeforeWrite func(id string)
+
+// rejectOperatorKeyLocal is RejectOperatorKey's write at schema version 4:
+// the key becomes rejected only while it is still requested and owned by this
+// site, so an approval made since the caller's read is kept and reported as
+// the state found.
+func (s *Store) rejectOperatorKeyLocal(ctx context.Context, id, decidedBy, note string) (*OperatorKey, error) {
+	if operatorKeyLocalBeforeWrite != nil {
+		operatorKeyLocalBeforeWrite(id)
+	}
+	owned, args := s.ownerFilter("owner_site", []any{OperatorKeyRejected, decidedBy, time.Now().Unix(), strings.TrimSpace(note), id, OperatorKeyRequested})
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE operator_keys SET status = $1, decided_by = $2, decided_at = $3, note = $4
+		 WHERE id = $5 AND status = $6`+owned,
+		args...)
+	if err != nil {
+		return nil, fmt.Errorf("reject operator key: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("reject operator key: count affected rows: %w", err)
+	}
+	if n != 1 {
+		if err := s.requireOwner(ctx, "operator_keys", id); err != nil {
+			return nil, err
+		}
+		row, err := s.OperatorKey(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s", ErrOperatorKeyWrongState, row.Status)
+	}
+	return s.OperatorKey(ctx, id)
+}
+
+// revokeOperatorKeyLocal is RevokeOperatorKey at schema version 4: in one
+// transaction, with the row locked from the read to the write, the key becomes
+// revoked from the state read and any key this site still holds for it is
+// deleted. A decision racing the revoke waits and then finds the key revoked,
+// so a revoke always wins; revoking a revoked key changes nothing.
 func (s *Store) revokeOperatorKeyLocal(ctx context.Context, id, revokedBy, note string) (*OperatorKey, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("revoke operator key: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE operator_keys SET status = $1, revoked_by = $2, revoked_at = $3, note = $4 WHERE id = $5`,
-		OperatorKeyRevoked, revokedBy, time.Now().Unix(), strings.TrimSpace(note), id); err != nil {
+	var status string
+	err = tx.GetContext(ctx, &status, `SELECT status FROM operator_keys WHERE id = $1 FOR UPDATE`, id)
+	if errors.Is(err, sqlErrNoRows()) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, fmt.Errorf("revoke operator key: %w", err)
+	}
+	if status != OperatorKeyRevoked {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE operator_keys SET status = $1, revoked_by = $2, revoked_at = $3, note = $4 WHERE id = $5 AND status = $6`,
+			OperatorKeyRevoked, revokedBy, time.Now().Unix(), strings.TrimSpace(note), id, status); err != nil {
+			return nil, fmt.Errorf("revoke operator key: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM operator_key_secrets WHERE id = $1`, id); err != nil {
 		return nil, fmt.Errorf("revoke operator key: delete the key held at this site: %w", err)
@@ -323,15 +404,64 @@ func (s *Store) TryOperatorKeyReconcileLock(ctx context.Context) (func(), bool, 
 	}
 	var ok bool
 	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, operatorKeyReconcileLockKey).Scan(&ok); err != nil {
-		_ = conn.Close()
+		closeLockConn(conn)
 		return nil, false, err
 	}
 	if !ok {
-		_ = conn.Close()
+		closeLockConn(conn)
 		return nil, false, nil
 	}
 	return func() {
-		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, operatorKeyReconcileLockKey)
-		_ = conn.Close()
+		unlockReconcile(ctx, conn)
+		closeLockConn(conn)
 	}, true, nil
+}
+
+// LockOperatorKeyReconcile takes the reconcile lock, waiting for it, and
+// returns its release, which may be called more than once. A decision that
+// writes or removes a key file holds it, so a reconcile pass cannot read the
+// record before the decision and act on the directory after it (writing back
+// a key just revoked, or removing a key just approved).
+func (s *Store) LockOperatorKeyReconcile(ctx context.Context) (func(), error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, operatorKeyReconcileLockKey); err != nil {
+		closeLockConn(conn)
+		return nil, fmt.Errorf("operator key reconcile lock: %w", err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unlockReconcile(ctx, conn)
+			closeLockConn(conn)
+		})
+	}, nil
+}
+
+// WithOperatorKeyReconcileLock runs fn holding the reconcile lock
+// (LockOperatorKeyReconcile).
+func (s *Store) WithOperatorKeyReconcileLock(ctx context.Context, fn func() error) error {
+	release, err := s.LockOperatorKeyReconcile(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn()
+}
+
+// unlockReconcile releases the reconcile lock held on conn. A failure is
+// logged: closing the connection, which follows, releases a session lock too.
+func unlockReconcile(ctx context.Context, conn *sql.Conn) {
+	if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, operatorKeyReconcileLockKey); err != nil {
+		slog.Warn("operator key reconcile lock: unlock", slog.Any("error", err))
+	}
+}
+
+// closeLockConn returns the lock's connection to the pool.
+func closeLockConn(conn *sql.Conn) {
+	if err := conn.Close(); err != nil {
+		slog.Warn("operator key reconcile lock: close connection", slog.Any("error", err))
+	}
 }

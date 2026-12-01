@@ -127,6 +127,19 @@ func isVerifier(v string) bool {
 	return true
 }
 
+// holdsVerifier reports whether a key file's key line is a verifier line for
+// handle h.
+func holdsVerifier(body, h string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		v, ok := strings.CutPrefix(line, safeHandle(h)+":sha256=")
+		return ok && isVerifier(v)
+	}
+	return false
+}
+
 // readKeyFile returns a handle's key file content, or "" when there is none.
 func (d Dir) readKeyFile(handle string) (string, error) {
 	body, err := os.ReadFile(d.fileFor(handle))
@@ -478,7 +491,10 @@ func (d Dir) Reconcile(ctx context.Context, s ActiveLister, env string, apply bo
 			if rerr != nil {
 				return res, rerr
 			}
-			if strings.HasPrefix(body, managedHeader) {
+			// Only a file this console wrote holding a verifier: a key file
+			// written before verifiers, which holds the key, may be a key
+			// issued before the registry or one whose row is gone, and is left.
+			if strings.HasPrefix(body, managedHeader) && holdsVerifier(body, h) {
 				res.Stale = append(res.Stale, h)
 			} else {
 				res.Unmanaged = append(res.Unmanaged, h)
