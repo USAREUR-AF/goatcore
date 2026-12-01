@@ -14333,7 +14333,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros, mode sequential, detailed"
+      "detail": "graph: standup zagros, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -14373,12 +14373,12 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     obs-host: observability host: baseline + LUKS, then ut..."
+      "detail": "     || obs-host: observability host: bas... (joins before 12)"
     },
     {
       "name": "graph",
       "ok": true,
-      "detail": "     pull: every pinned image for zagros_hosts, pulled on i..."
+      "detail": "     || pull: every pinned image for zagro... (joins before 5)"
     },
     {
       "name": "graph",
@@ -14394,6 +14394,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  name-fallback snapshot (generate + sign)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- pull joins"
     },
     {
       "name": "graph",
@@ -14423,7 +14428,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     obs-stack: observability host: stack (Prometheus/Alert..."
+      "detail": "     || obs-stack: observability host: st... (joins before 13)"
     },
     {
       "name": "graph",
@@ -14478,6 +14483,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- obs-host joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 12  every input the phases after the manual step will reac..."
     },
     {
@@ -14509,6 +14519,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 12  the acceptance probe identity on the first management ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- obs-stack joins"
     },
     {
       "name": "graph",
@@ -14616,11 +14631,6 @@
       "detail": "(log: <home>/.goat/state/standup-zagros-obs-host.log)"
     },
     {
-      "name": "leg",
-      "ok": true,
-      "detail": "=== join observability leg \"host\" before phase 12 ==="
-    },
-    {
       "name": "phase",
       "ok": true,
       "detail": "=== Image pull [A ∥] every pinned image for zagros_hosts, pulled on its hosts in parallel (joined before phase 5) ==="
@@ -14634,11 +14644,6 @@
       "name": "note",
       "ok": true,
       "detail": "(log: <home>/.goat/state/standup-zagros-images.log)"
-    },
-    {
-      "name": "phase",
-      "ok": true,
-      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -14669,6 +14674,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '<repo>/ops/ansible/group_vars/zagros_hosts/vars.yml' 2>/dev/null; then      python3 '<repo>/ops/dns/generate-mesh-hosts.py';      if [ -f ~/.goat/state/zagros-ca/ca.key.age ]; then        ( cd '<repo>/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '<repo>/ops/dns/zagros/name-snapshot.json' --root-key ~/.goat/state/zagros-ca/ca.key.age --age-identity ~/.config/age/keys.txt --audit-log ~/.goat/ca-audit.jsonl );      else echo 'name_snapshot: no ~/.goat/state/zagros-ca/ca.key.age — generate ran, SIGN manually with ops/enrollment/cmd/name-snapshot-sign'; fi;    else echo 'name_snapshot_enabled not true for zagros_hosts — skipping (ADR 1082)'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -14734,11 +14744,6 @@
       "name": "note",
       "ok": true,
       "detail": "(log: <home>/.goat/state/standup-zagros-obs-stack.log)"
-    },
-    {
-      "name": "leg",
-      "ok": true,
-      "detail": "=== join observability leg \"stack\" before phase 13 ==="
     },
     {
       "name": "phase",
@@ -14841,6 +14846,11 @@
       "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini portal-deploy.yml -e target=zagros_hosts -l 'mgmt-zagros-01*' -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_PG_PASS\") }}'"
     },
     {
+      "name": "leg",
+      "ok": true,
+      "detail": "=== join observability leg \"host\" before phase 12 ==="
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 12 [T] mint the pubsub-state mirror bot on the obs host's Forgejo (once; skipped when FORGEJO_PUBSUB_TOKEN is set) ==="
@@ -14924,6 +14934,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/zagros_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' zagros --from-config; else echo 'assay_probe_enabled not true for zagros_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "leg",
+      "ok": true,
+      "detail": "=== join observability leg \"stack\" before phase 13 ==="
     },
     {
       "name": "phase",
@@ -15324,7 +15339,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros, mode sequential, detailed"
+      "detail": "graph: standup zagros, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -15364,12 +15379,12 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     obs-host: observability host: baseline + LUKS, then ut..."
+      "detail": "     || obs-host: observability host: bas... (joins before 12)"
     },
     {
       "name": "graph",
       "ok": true,
-      "detail": "     pull: every pinned image for zagros_hosts, pulled on i..."
+      "detail": "     || pull: every pinned image for zagro... (joins before 5)"
     },
     {
       "name": "graph",
@@ -15385,6 +15400,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  name-fallback snapshot (generate + sign)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- pull joins"
     },
     {
       "name": "graph",
@@ -15454,7 +15474,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     obs-stack: observability host: stack (Prometheus/Alert..."
+      "detail": "     || obs-stack: observability host: st... (joins before 13)"
     },
     {
       "name": "graph",
@@ -15509,6 +15529,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- obs-host joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 12  every input the phases after the manual step will reac..."
     },
     {
@@ -15545,6 +15570,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 12  the acceptance probe identity on the first management ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- obs-stack joins"
     },
     {
       "name": "graph",
@@ -15652,11 +15682,6 @@
       "detail": "(log: <home>/.goat/state/standup-zagros-obs-host.log)"
     },
     {
-      "name": "leg",
-      "ok": true,
-      "detail": "=== join observability leg \"host\" before phase 12 ==="
-    },
-    {
       "name": "phase",
       "ok": true,
       "detail": "=== Image pull [A ∥] every pinned image for zagros_hosts, pulled on its hosts in parallel (joined before phase 5) ==="
@@ -15670,11 +15695,6 @@
       "name": "note",
       "ok": true,
       "detail": "(log: <home>/.goat/state/standup-zagros-images.log)"
-    },
-    {
-      "name": "phase",
-      "ok": true,
-      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -15705,6 +15725,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '<repo>/ops/ansible/group_vars/zagros_hosts/vars.yml' 2>/dev/null; then      python3 '<repo>/ops/dns/generate-mesh-hosts.py';      if [ -f ~/.goat/state/zagros-ca/ca.key.age ]; then        ( cd '<repo>/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '<repo>/ops/dns/zagros/name-snapshot.json' --root-key ~/.goat/state/zagros-ca/ca.key.age --age-identity ~/.config/age/keys.txt --audit-log ~/.goat/ca-audit.jsonl );      else echo 'name_snapshot: no ~/.goat/state/zagros-ca/ca.key.age — generate ran, SIGN manually with ops/enrollment/cmd/name-snapshot-sign'; fi;    else echo 'name_snapshot_enabled not true for zagros_hosts — skipping (ADR 1082)'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -15852,11 +15877,6 @@
       "detail": "(log: <home>/.goat/state/standup-zagros-obs-stack.log)"
     },
     {
-      "name": "leg",
-      "ok": true,
-      "detail": "=== join observability leg \"stack\" before phase 13 ==="
-    },
-    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 10 [A] [internet] dashboard ==="
@@ -15957,6 +15977,11 @@
       "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini portal-deploy.yml -e target=zagros_hosts -l 'mgmt-zagros-01*' -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_PG_PASS\") }}'"
     },
     {
+      "name": "leg",
+      "ok": true,
+      "detail": "=== join observability leg \"host\" before phase 12 ==="
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 12 [T] mint the pubsub-state mirror bot on the obs host's Forgejo (once; skipped when FORGEJO_PUBSUB_TOKEN is set) ==="
@@ -16050,6 +16075,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/zagros_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' zagros --from-config; else echo 'assay_probe_enabled not true for zagros_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "leg",
+      "ok": true,
+      "detail": "=== join observability leg \"stack\" before phase 13 ==="
     },
     {
       "name": "phase",
@@ -16455,7 +16485,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros, mode sequential, detailed"
+      "detail": "graph: standup zagros, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -16866,7 +16896,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros, mode sequential, detailed"
+      "detail": "graph: standup zagros, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -16906,7 +16936,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     pull: every pinned image for zagros_hosts, pulled on i..."
+      "detail": "     || pull: every pinned image for zagro... (joins before 5)"
     },
     {
       "name": "graph",
@@ -16922,6 +16952,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  name-fallback snapshot (generate + sign)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- pull joins"
     },
     {
       "name": "graph",
@@ -17141,11 +17176,6 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== join the image pull before phase 5 ==="
-    },
-    {
-      "name": "phase",
-      "ok": true,
       "detail": "=== Phase 3 [T] generate per-instance secrets ==="
     },
     {
@@ -17172,6 +17202,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '<repo>/ops/ansible/group_vars/zagros_hosts/vars.yml' 2>/dev/null; then      python3 '<repo>/ops/dns/generate-mesh-hosts.py';      if [ -f ~/.goat/state/zagros-ca/ca.key.age ]; then        ( cd '<repo>/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '<repo>/ops/dns/zagros/name-snapshot.json' --root-key ~/.goat/state/zagros-ca/ca.key.age --age-identity ~/.config/age/keys.txt --audit-log ~/.goat/ca-audit.jsonl );      else echo 'name_snapshot: no ~/.goat/state/zagros-ca/ca.key.age — generate ran, SIGN manually with ops/enrollment/cmd/name-snapshot-sign'; fi;    else echo 'name_snapshot_enabled not true for zagros_hosts — skipping (ADR 1082)'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -17792,7 +17827,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros-b, mode sequential, detailed"
+      "detail": "graph: standup zagros-b, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -17832,7 +17867,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     pull: every pinned image for zagros_b_hosts, pulled on..."
+      "detail": "     || pull: every pinned image for zagro... (joins before 5)"
     },
     {
       "name": "graph",
@@ -17848,6 +17883,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  name-fallback snapshot (generate + sign)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- pull joins"
     },
     {
       "name": "graph",
@@ -18097,11 +18137,6 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== join the image pull before phase 5 ==="
-    },
-    {
-      "name": "phase",
-      "ok": true,
       "detail": "=== Phase 3 [T] generate per-instance secrets ==="
     },
     {
@@ -18128,6 +18163,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '<repo>/ops/ansible/group_vars/zagros_b_hosts/vars.yml' 2>/dev/null; then      python3 '<repo>/ops/dns/generate-mesh-hosts.py';      if [ -f ~/.goat/state/zagros-b-ca/ca.key.age ]; then        ( cd '<repo>/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '<repo>/ops/dns/zagros-b/name-snapshot.json' --root-key ~/.goat/state/zagros-b-ca/ca.key.age --age-identity ~/.config/age/keys.txt --audit-log ~/.goat/ca-audit.jsonl );      else echo 'name_snapshot: no ~/.goat/state/zagros-b-ca/ca.key.age — generate ran, SIGN manually with ops/enrollment/cmd/name-snapshot-sign'; fi;    else echo 'name_snapshot_enabled not true for zagros_b_hosts — skipping (ADR 1082)'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
@@ -18863,7 +18903,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "graph: standup zagros-d, mode sequential, detailed"
+      "detail": "graph: standup zagros-d, mode max-speed, detailed"
     },
     {
       "name": "graph",
@@ -18903,7 +18943,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "     pull: every pinned image for zagros_d_hosts, pulled on..."
+      "detail": "     || pull: every pinned image for zagro... (joins before 5)"
     },
     {
       "name": "graph",
@@ -18919,6 +18959,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  name-fallback snapshot (generate + sign)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- pull joins"
     },
     {
       "name": "graph",
@@ -19128,11 +19173,6 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== join the image pull before phase 5 ==="
-    },
-    {
-      "name": "phase",
-      "ok": true,
       "detail": "=== Phase 3 [T] generate per-instance secrets ==="
     },
     {
@@ -19159,6 +19199,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '<repo>/ops/ansible/group_vars/zagros_d_hosts/vars.yml' 2>/dev/null; then      python3 '<repo>/ops/dns/generate-mesh-hosts.py';      if [ -f ~/.goat/state/zagros-d-ca/ca.key.age ]; then        ( cd '<repo>/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '<repo>/ops/dns/zagros-d/name-snapshot.json' --root-key ~/.goat/state/zagros-d-ca/ca.key.age --age-identity ~/.config/age/keys.txt --audit-log ~/.goat/ca-audit.jsonl );      else echo 'name_snapshot: no ~/.goat/state/zagros-d-ca/ca.key.age — generate ran, SIGN manually with ops/enrollment/cmd/name-snapshot-sign'; fi;    else echo 'name_snapshot_enabled not true for zagros_d_hosts — skipping (ADR 1082)'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the image pull before phase 5 ==="
     },
     {
       "name": "phase",
