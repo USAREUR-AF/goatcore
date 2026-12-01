@@ -1536,6 +1536,7 @@ x-ansible-006-title = an Alertmanager render would drop a receiver or its creden
 x-ansible-006-what = obs-alertmanager-render.yml refused to write an obs host's Alertmanager config, because a heartbeat address has no token or because the new config lacks a receiver, or a receiver's credential, that the running config has. Nothing was written.
 x-ansible-006-cause-1 = a receiver's secret (the heartbeat token, a paging key, a webhook password) is missing from the deploy environment, so the template rendered the receiver without it
 x-ansible-006-cause-2 = the site's settings no longer declare a receiver the host still runs
+x-ansible-006-cause-3 = an ntfy topic URL names a template other than goat-alertmanager; ntfy's built-in alertmanager template overflows its 4096-byte message limit and the 400 is not retried
 x-ssh-001-title = the host refused the key
 x-ssh-001-what = the connection reached the host and SSH rejected every key offered.
 x-ssh-001-cause-1 = your public key is not on the host's operator user (ssh-key-self-service)
