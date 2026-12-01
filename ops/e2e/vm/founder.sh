@@ -633,7 +633,7 @@ if not any("admin → fusion" in l for l in r[start:]):
     ]
 open(intents, "w").write("\n".join(r))
 PY
-    [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
+    [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
     DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, goat-processors: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, goat-processors: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the goat-processors class at $JSITE"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [goat-processors-runner]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml" || STOPPED="listing goat-processors-runner for $NET"
@@ -668,7 +668,7 @@ goat_processors_runner_config:
 EOF
     DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: a Zenoh peer of its own, connected to no router, with the correlate and quality packs")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
-      step "gp-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET --site $JSITE --node $GP --class goat-processors --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class goat-processors phase $n"; break; }
+      step "gp-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $GP --class goat-processors --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class goat-processors phase $n"; break; }
     done
     [ -n "$STOPPED" ] || step gp-doctor-target "goatbuilder -v --offline doctor --target goat-processors --site $JSITE --node $GP --all --live" || STOPPED="doctor --target goat-processors"
     [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
