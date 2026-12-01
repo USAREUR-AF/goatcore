@@ -187,6 +187,27 @@ class Forget(unittest.TestCase):
         (self.inv / "mgmt-hosts-mesh.ini").unlink()
         self.assertEqual(self.forget("--check").returncode, 3)
 
+    def test_a_pending_address_recorded_again_since_is_left_alone(self):
+        # A run stopped part way leaves .12 pending; then the address is given to
+        # another machine, which records it (here as ansible_ssh_host). The retry
+        # leaves the new holder's line and records alone and drops the entry.
+        kh_before = self.kh.read_text()
+        self.kh.write_text(kh_before + "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAA\n")
+        self.assertEqual(self.forget("--peer-id", "pb").returncode, 1)
+        self.kh.write_text(kh_before)
+        with open(self.inv / "mgmt-hosts-mesh.ini", "a") as f:
+            f.write("[zagros_hosts]\nmgmt-c ansible_ssh_host=100.127.0.12 netbird_peer_id=pc\n")
+        gv = self.repo / "ops/ansible/group_vars/zagros_hosts"
+        gv.mkdir(parents=True)
+        (gv / "vars.yml").write_text("mesh_ip_b: 100.127.0.12\n")
+        r = self.forget("--peer-id", "pb")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("recorded again since", r.stdout)
+        self.assertEqual((gv / "vars.yml").read_text(), "mesh_ip_b: 100.127.0.12\n")
+        self.assertIn("100.127.0.12", self.kh.read_text())
+        self.assertIn("mgmt-c", (self.inv / "mgmt-hosts-mesh.ini").read_text())
+        self.assertNotIn("pb", json.loads((self.repo / "state/forget-peer-records-pending.json").read_text()))
+
     def test_an_unreadable_pending_record_is_refused_and_nothing_changes(self):
         before = (self.inv / "mgmt-hosts-mesh.ini").read_text()
         (self.repo / "state").mkdir(exist_ok=True)

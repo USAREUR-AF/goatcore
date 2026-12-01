@@ -80,7 +80,8 @@ def drop_mesh_lines(text, peer_id, ip):
 
 
 def points_at(text, ip):
-    return any(host is not None and kv.get("ansible_host") == ip for _, _, host, kv in live_lines(text))
+    """Whether a live line of the mesh inventory gives a host this address."""
+    return any(host is not None and ip in (kv.get("ansible_host"), kv.get("ansible_ssh_host")) for _, _, host, kv in live_lines(text))
 
 
 def pending_file(repo):
@@ -190,12 +191,21 @@ def main(argv):
 
     text, hosts, addrs, groups = drop_mesh_lines(inv.read_text(), a.peer_id, a.ip)
     groups = sorted({*groups, *mine.get("groups", [])})
+    # An address an earlier run left pending that a live line holds again was
+    # recorded since, for the peer that has it now: it is no longer this peer's,
+    # and its records are left alone.
+    for ip in mine.get("ips", []):
+        if points_at(text, ip):
+            print(f"  {ip}: recorded again since for the peer that holds it now; left alone and no longer pending")
     # The addresses this peer held, unless a line kept still points at one: that
     # line is another peer's, and so are its records.
     ips = sorted({x for x in [a.ip, *addrs, *mine.get("ips", [])] if x and not points_at(text, x)})
     edits = mesh_var_edits(repo, groups, ips)
     if ips or hosts:
         pending[a.peer_id] = {"ips": ips, "groups": groups}
+        write_pending(pend_f, pending)
+    elif a.peer_id in pending:
+        del pending[a.peer_id]
         write_pending(pend_f, pending)
 
     # Then the writes, the mesh inventory first.

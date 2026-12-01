@@ -73,3 +73,23 @@ inventory() {
   inventory 0 "-o HostKeyAlias=other"
   [ "$status" -ne 0 ] && [[ "$output" == *ANSIBLE_SSH_COMMON_ARGS* ]]
 }
+
+@test "an -e @file of vars that sets ansible_ssh_args is refused" {
+  printf 'ansible_ssh_args: "-o StrictHostKeyChecking=no"\n' > "$BATS_TEST_TMPDIR/extra.yml"
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" \
+    bash -c 'cd "$2/ops/ansible"; . "$1"; goat_mesh_peer_check -i inventory/hosts.ini -e "@$3" site.yml && echo passed' _ "$GUARDS" "$R" "$BATS_TEST_TMPDIR/extra.yml"
+  [ "$status" -ne 0 ] && [[ "$output" == *GB-457* ]] && [[ "$output" == *extra.yml* ]]
+}
+
+@test "with no -i, the inventory ansible.cfg names is the one scanned" {
+  printf '[defaults]\ninventory = inventory/cfg.ini\n' > "$R/ops/ansible/ansible.cfg"
+  printf '[g]\nx ansible_host=192.0.2.12 ansible_ssh_args="-o StrictHostKeyChecking=no"\n' > "$R/ops/ansible/inventory/cfg.ini"
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" REPO_ROOT="$R" bash -c 'cd "$2/ops/ansible"; . "$1"; goat_mesh_peer_check site.yml && echo passed' _ "$GUARDS" "$R"
+  [ "$status" -ne 0 ] && [[ "$output" == *cfg.ini* ]]
+}
+
+@test "a lab's run on an inventory that records NetBird peers is refused" {
+  printf 'mgmt-b ansible_host=100.127.0.11 netbird_peer_id=pb\n' >> "$R/ops/ansible/inventory/hosts.ini"
+  inventory 1
+  [ "$status" -ne 0 ] && [[ "$output" == *"records NetBird peers"* ]]
+}

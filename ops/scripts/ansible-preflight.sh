@@ -433,10 +433,11 @@ fi
 # there refuses rather than skips. Run with the argument guards, before the
 # staleness bypass: GOAT_SKIP_ANSIBLE_PREFLIGHT never skips it.
 goat_mesh_peer_check() {
-  local srcs=() a next=0 s f lim="" nextl=0
+  local srcs=() extras=() a next=0 nexte=0 s f lim="" nextl=0
   for a in "$@"; do
     if [ "$next" = 1 ]; then srcs+=("$a"); next=0; continue; fi
     if [ "$nextl" = 1 ]; then lim="$a"; nextl=0; continue; fi
+    if [ "$nexte" = 1 ]; then case "$a" in @*) extras+=("${a#@}") ;; esac; nexte=0; continue; fi
     case "$a" in
       -i|--inventory|--inventory-file) next=1 ;;
       --inventory=*) srcs+=("${a#--inventory=}") ;;
@@ -444,9 +445,18 @@ goat_mesh_peer_check() {
       -l|--limit) nextl=1 ;;
       --limit=*) lim="${a#--limit=}" ;;
       -l*) lim="${a#-l}" ;;
+      -e|--extra-vars) nexte=1 ;;
+      --extra-vars=@*) extras+=("${a#--extra-vars=@}") ;;
+      -e@*) extras+=("${a#-e@}") ;;
     esac
   done
   [ -n "${ANSIBLE_INVENTORY:-}" ] && srcs+=("$ANSIBLE_INVENTORY")
+  # No inventory named: the one ansible.cfg names, which the play then reads.
+  if [ "${#srcs[@]}" = 0 ]; then
+    local cfg_inv
+    cfg_inv="$(sed -n 's/^inventory[[:space:]]*=[[:space:]]*//p' "$REPO_ROOT/ops/ansible/ansible.cfg" | head -1)"
+    [ -z "$cfg_inv" ] || srcs+=("$REPO_ROOT/ops/ansible/$cfg_inv")
+  fi
   local files=()
   for a in ${srcs[@]+"${srcs[@]}"}; do
     local IFS=','
@@ -468,7 +478,7 @@ goat_mesh_peer_check() {
   if [ "${GOAT_LAB_RUN:-0}" != 1 ]; then
     local hit
     local pat='(^|[[:space:]])ansible_ssh_args[[:space:]]*[=:]|KnownHostsCommand|HostKeyAlias'
-    hit="$( { grep -inE "$pat" ${files[@]+"${files[@]}"} /dev/null
+    hit="$( { grep -inE "$pat" ${files[@]+"${files[@]}"} ${extras[@]+"${extras[@]}"} /dev/null
               grep -rinE "$pat" "$REPO_ROOT/ops/ansible/group_vars" "$REPO_ROOT/ops/ansible/host_vars" "$REPO_ROOT/ops/ansible/inventory/group_vars" "$REPO_ROOT/ops/ansible/inventory/host_vars"
               printf '%s\n' "${ANSIBLE_SSH_COMMON_ARGS:-}" "${ANSIBLE_SSH_EXTRA_ARGS:-}" | grep -inE "$pat" | sed 's/^/ANSIBLE_SSH_COMMON_ARGS or ANSIBLE_SSH_EXTRA_ARGS: /'; } 2>/dev/null | head -3)"
     if [ -n "$hit" ]; then
@@ -476,6 +486,16 @@ goat_mesh_peer_check() {
       printf '  %s\n' "$hit" >&2
       return 1
     fi
+  fi
+  # A lab's run is a run on throwaway machines that join no mesh: an inventory that
+  # records NetBird peers is a goatnet's, and its host keys are checked as on any run.
+  if [ "${GOAT_LAB_RUN:-0}" = 1 ]; then
+    for f in ${files[@]+"${files[@]}"}; do
+      if grep -q 'netbird_peer_id=' "$f" 2>/dev/null; then
+        echo "ansible-preflight: REFUSE — GOAT_LAB_SSH=1 is for throwaway lab machines, and $f records NetBird peers: it is a goatnet's inventory. Unset GOAT_LAB_SSH and export that goatnet's GOAT_KNOWN_HOSTS and GOAT_GOATNET. (GB-457)" >&2
+        return 1
+      fi
+    done
   fi
   for f in ${files[@]+"${files[@]}"}; do
     grep -q 'netbird_peer_id=' "$f" 2>/dev/null || continue
