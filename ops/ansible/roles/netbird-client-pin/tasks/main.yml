@@ -53,10 +53,15 @@
           step() { echo "$(date -u +%H:%M:%S) netbird-client-pin: $*"; }
           step "unhold, then apt-get update"
           apt-mark unhold netbird >/dev/null 2>&1 || true
-          apt-get update -qq || true
+          # apt waits on a stalled mirror with no limit of its own: each request
+          # is bounded and retried, so the update ends inside the job's budget.
+          apt_bounded="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+          # shellcheck disable=SC2086 # the options are words
+          apt-get $apt_bounded update -qq || true
           if apt-cache policy netbird 2>/dev/null | grep -q "{{ netbird_version }}"; then
             step "apt-get install netbird={{ netbird_version }} from the apt repository"
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades "netbird={{ netbird_version }}"
+            # shellcheck disable=SC2086 # the options are words
+            DEBIAN_FRONTEND=noninteractive apt-get $apt_bounded install -y --reinstall --allow-downgrades "netbird={{ netbird_version }}"
           else
             # No apt candidate for the pin: a host enrolled from a hand-placed
             # binary with no netbird apt source (the zagros-prod Orins, F-306), or
@@ -133,7 +138,9 @@
               {{ nb_pin_done.msg | default('failed') }} (rc {{ nb_pin_done.rc | default('none') }}).
               Its log, {{ netbird_client_pin_install_log }}, last lines:
               {{ (nb_pin_log.stdout_lines | default([])) | join(' | ') }}
-              {{ ('stderr: ' ~ nb_pin_done.stderr) if (nb_pin_done.stderr | default('')) else '' }}
+              {{ ('stdout: ' ~ (nb_pin_done.stdout | default('') | trim)[-800:]) if (nb_pin_done.stdout | default('')) else '' }}
+              {{ ('stderr: ' ~ (nb_pin_done.stderr | default('') | trim)[-800:]) if (nb_pin_done.stderr | default('')) else '' }}
+              The job's result file: {{ nb_pin_done.results_file | default('none') }}.
 
     - name: Verify the running binary now reports the pin
       ansible.builtin.command: netbird version

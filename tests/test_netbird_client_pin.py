@@ -73,6 +73,7 @@ STUBS = {
     # update: nothing. install: the binary is unpacked at once; configuring the
     # package then holds dpkg's lock for NB_APT_SECONDS; NB_APT_RC is the result.
     "apt-get": """\
+        echo "$*" >> "$NB_STATE/apt-args"
         case " $* " in *" install "*) ;; *) exit 0 ;; esac
         touch "$NB_STATE/lock"
         cat "$NB_STATE/candidate" > "$NB_STATE/binary"
@@ -189,6 +190,7 @@ class NetbirdClientPin(unittest.TestCase):
         # The failure carries the job's own log of its steps, with their times.
         msg = r.stdout[r.stdout.index("the reinstall of netbird " + PIN + " did not finish: Timeout exceeded"):]
         self.assertIn("netbird-client-pin: apt-get install netbird=" + PIN + " from the apt repository", msg)
+        self.assertIn("The job's result file: ", msg)
         self.assertEqual((state / "selection").read_text(), "install")
 
     def test_a_host_with_no_apt_source_takes_the_release_deb_with_bounded_retried_fetches(self):
@@ -209,6 +211,17 @@ class NetbirdClientPin(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertEqual((state / "dpkg").read_text(), PIN)
         self.assertEqual((state / "selection").read_text(), "hold")
+
+    def test_apt_requests_are_bounded_and_retried(self):
+        r, state = self.run_role(binary="", dpkg="", budget=60)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        calls = (state / "apt-args").read_text().splitlines()
+        update = [c for c in calls if c.rstrip().endswith("update -qq")]
+        install = [c for c in calls if " install " in f" {c} "]
+        self.assertEqual((len(update), len(install)), (1, 1), calls)
+        for c in update + install:
+            for opt in ("Acquire::http::Timeout=30", "Acquire::https::Timeout=30", "Acquire::Retries=3"):
+                self.assertIn(opt, c)
 
     def test_the_default_budget_is_minutes_and_the_wait_covers_it(self):
         import yaml
