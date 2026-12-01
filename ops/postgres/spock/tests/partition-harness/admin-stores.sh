@@ -12,7 +12,10 @@
 #     site, built from ops/goat-id-console;
 #   - an onboard-runner per site, built from ops/onboard-runner, run one cycle at
 #     a time against its site's console. Its mint is mint-standin.sh, and the
-#     harness makes the mint's writes at that site (admin_stores_apply_mints).
+#     harness makes the mint's writes at that site (admin_stores_apply_mints);
+#   - an operator-key directory per site ($WORK/opkeys-<site>), which that
+#     site's console reconciles every second from the replicated record
+#     (OPERATOR_KEY_RECONCILE_INTERVAL; opkeys.Tick).
 #
 # Sourced by run.sh after DBS and EXTRA are declared and two-site.sh is loaded.
 # Inputs, each optional: CONSOLE_IMAGE (built here when unset), RUNNER_BIN
@@ -72,13 +75,17 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       "host=$PFX-$s user=postgres password=$PW dbname=portal_registry sslmode=disable"
   done
   echo "  portal registry at the portal's schema at both sites: $("${PY[@]}" tables portal_registry | wc -l | tr -d ' ') declared tables"
+  mkdir -p "$WORK/opkeys-a" "$WORK/opkeys-b"
   for s in a b; do
     port="CONSOLE_PORT_$s"
+    # As this user, so the harness can read the key files the console writes.
     ts_run_published "${!port}" docker run -d --name "$PFX-console-$s" --network "$NET" -p "127.0.0.1:${!port}:8080" \
+      --user "$(id -u):$(id -g)" \
       -e ONBOARD_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
       -e ORG_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_orgs sslmode=disable" \
       -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN" \
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" \
+      -e OPERATOR_KEY_DIR=/opkeys -e OPERATOR_KEY_RECONCILE_INTERVAL=1s -v "$WORK/opkeys-$s:/opkeys" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
@@ -175,4 +182,45 @@ admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   eac
       *) echo "admin_stores_apply_mints: Kratos at site $s answered $code for $email" >&2; return 1 ;;
     esac
   done < "$2"
+}
+
+# ---------------------------------------------------------------- operator keys (C26-C29)
+# The console store's own operator-key writes at schema version 4
+# (onboardstore/operatorkeys.go, operatorkeys_sitelocal.go), made as the store
+# makes them. The console API's decision doors need a roster person and two
+# people, which the harness does not seed; the trigger, the replication and
+# each site's reconciler are the console's own.
+opk_request() { # opk_request <site> <key id> <handle>   RequestOperatorKey, owned by that site
+  cdb "$1" "INSERT INTO operator_key_requesters (id, requested_by) VALUES ('$2', 'partition-harness');
+            INSERT INTO operator_keys (id, created_at, handle, env, reason, status, owner_site)
+            VALUES ('$2', $(now_s), '$3', '$CONSOLE_ENV', 'harness', 'requested', 'site_$1');" >/dev/null
+}
+opk_approve() { # opk_approve <site> <key id>  -> rows approved (0 or 1); the key is held only at that site
+  local secret
+  secret="op_$(openssl rand -hex 16)"
+  cdb "$1" "WITH a AS (
+              UPDATE operator_keys SET status = 'active', verifier = encode(sha256(convert_to('$secret', 'UTF8')), 'hex'),
+                     fingerprint = 'sha256:' || left(encode(sha256(convert_to('$secret', 'UTF8')), 'hex'), 16),
+                     decided_by = 'partition-harness', decided_at = $(now_s)
+               WHERE id = '$2' AND status = 'requested' AND owner_site = 'site_$1' RETURNING id)
+            , s AS (INSERT INTO operator_key_secrets (id, secret, created_at) SELECT id, '$secret', $(now_s) FROM a RETURNING id)
+            SELECT count(*) FROM s;"
+}
+opk_reject() { # opk_reject <site> <key id>   RejectOperatorKey's guarded UPDATE, without the owner filter
+  cdb "$1" "UPDATE operator_keys SET status = 'rejected', decided_by = 'partition-harness', decided_at = $(now_s)
+            WHERE id = '$2' AND status = 'requested';" >/dev/null
+}
+opk_revoke() { # opk_revoke <site> <key id>   RevokeOperatorKey: any site, any state
+  cdb "$1" "UPDATE operator_keys SET status = 'revoked', revoked_by = 'partition-harness', revoked_at = $(now_s) WHERE id = '$2';
+            DELETE FROM operator_key_secrets WHERE id = '$2';" >/dev/null
+}
+opk_status() { cdb "$1" "SELECT status FROM operator_keys WHERE id = '$2';"; }
+opk_file() { # opk_file <site> <handle>  -> the key line in that site's directory, or "none"
+  local f="$WORK/opkeys-$1/$2.key"
+  if [[ -f "$f" ]]; then grep -v '^#' "$f" || true; else echo none; fi
+}
+opk_wait() { # opk_wait <seconds> <command...>   until the command succeeds; the reconcilers run every second
+  local i
+  for ((i = 0; i < $1; i++)); do "${@:2}" && return 0; sleep 1; done
+  return 1
 }

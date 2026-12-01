@@ -437,6 +437,7 @@ issued to two subjects.
 | `console-c2-claim-both-runners` | C7, C8, C18 | One runner claims; one setup key and one identity minted |
 | `console-c2-invite-edit-owner-only` | C13 | The non-owner edit is refused |
 | `console-c2-operator-key-approve-owner-only` | C27 | One secret issued |
+| `console-c2-operator-key-approve-vs-reject` | C27 | Rejected at both sites; neither key directory holds the key |
 | `console-c2-org-edit-owner-only` | C32 | The non-owner edit is refused |
 | `console-c3-offboard-runs-at-both-sites` | C11 | Both sites' runners finish; no error from the second |
 | `console-c3-invite-revoke-vs-consume` | C14, C40 | Token refused at both sites after heal |
