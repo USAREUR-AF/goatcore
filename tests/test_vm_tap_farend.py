@@ -76,8 +76,6 @@ class Farend(unittest.TestCase):
         self.assertIn("hubport,id=h22,hubid=2,netdev=f22", far)
         self.assertIn("dgram,id=f20,local.type=inet,local.host=127.0.0.1,local.port=41020,remote.type=inet,remote.host=127.0.0.1,remote.port=41021", far)
         self.assertIn("dgram,id=f22,local.type=inet,local.host=127.0.0.1,local.port=41022,remote.type=inet,remote.host=127.0.0.1,remote.port=41023", far)
-        src = (VM / "vm.sh").read_text()
-        self.assertIn('[ -z "${VM_TAP_FAREND:-}" ] || net+=(-no-shutdown)', src, "the hubs outlive a powered-off machine")
 
     @unittest.skipUnless(shutil.which("qemu-system-x86_64"), "no qemu-system-x86_64")
     def test_a_qemu_hub_passes_the_whole_feed_between_its_far_ends(self):
@@ -100,17 +98,17 @@ class Farend(unittest.TestCase):
             q.terminate()
             q.wait(timeout=10)
 
-    def test_the_type_counts_the_feed_inline_and_listening_and_with_the_machine_off(self):
+    def test_the_type_counts_the_feed_inline_and_listening_and_with_the_tap_stopped(self):
         src = (VM / "types/network-tap.sh").read_text()
         cases = src[src.index("type_cases() {"):]
         for line in ('step feed-inline-1-to-2 0 "received 500 of them at end 2a"',
                      'step recorded-inline-1-to-2 0 "port tap0: 500 frames"',
                      'step recorded-listen-1 0 "port tap0: 500 frames" "port tap1: 0 frames"',
                      'step feed-listen-not-across 0 "received 0 of them at end 2a"',
-                     'step feed-listen-machine-off 0 "received 500 of them at end 1b"'):
+                     'step feed-listen-tap-stopped 0 "received 500 of them at end 1b"'):
             self.assertIn(line, cases)
-        self.assertLess(cases.index("step listen-machine-off"), cases.index("step feed-listen-machine-off"))
-        self.assertGreater(cases.index("step listen-machine-off"), cases.index("step doctor-live-listen"), "the machine stops last")
+        self.assertLess(cases.index("step listen-tap-stopped"), cases.index("step feed-listen-tap-stopped"))
+        self.assertGreater(cases.index("step listen-tap-stopped"), cases.index("step doctor-live-listen"), "the tap stops last")
         self.assertNotIn("not_run", cases)
 
 

@@ -8,8 +8,7 @@ VM_TAP_MODEL="${VM_TAP_MODEL:-e1000}"
 # Set before vm_up: VM_WORK, VM_ARCH (amd64|arm64), VM_UBUNTU (24.04), VM_PORT,
 # VM_MEM, VM_CPUS, VM_TAPS (how many extra wired interfaces), VM_IMAGES (the cache).
 # VM_TAP_FAREND=<udp port base>: each extra interface's hub also carries two far ends,
-# a and b (ops/e2e/vm/tap-farend.py), and the VM stays up as a machine that is off
-# when its system powers off, so the hubs, which are QEMU's, still pass frames.
+# a and b (ops/e2e/vm/tap-farend.py).
 # VM_LINK=<local udp port>:<remote udp port>, VM_LINK_ADDR=<address/prefix> and
 # VM_LINK_MAC=<n>: one more interface, link0, a wire to another VM of this machine
 # whose VM_LINK names the same two ports the other way round.
@@ -119,7 +118,6 @@ vm_up() {
   for i in $(seq 1 "$VM_TAPS"); do
     while IFS= read -r a; do net+=("$a"); done < <(vm_tap_net "$i")
   done
-  [ -z "${VM_TAP_FAREND:-}" ] || net+=(-no-shutdown)
   # The wire to the other VM: its frames go as UDP datagrams between two loopback ports.
   [ -z "${VM_LINK:-}" ] || net+=(-netdev "dgram,id=l0,local.type=inet,local.host=127.0.0.1,local.port=${VM_LINK%%:*},remote.type=inet,remote.host=127.0.0.1,remote.port=${VM_LINK##*:}" -device "virtio-net-pci,netdev=l0,mac=$(vm_mac "$VM_LINK_MAC")")
   case "$VM_ARCH" in

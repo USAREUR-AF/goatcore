@@ -14,9 +14,10 @@
 # (ops/e2e/vm/tap-count.py). Inline, the feed crosses the machine both ways and every
 # frame is recorded on tap0, the one bridge port recorded. Listening, the hub stands in
 # for the passive tap the declaration names: each port's feed is recorded on that port
-# only, nothing reaches the other port, and after the machine powers off the far end
-# still gets every frame (the VM stays up as a machine that is off, so its hubs pass
-# frames).
+# only, nothing reaches the other port, and once the tap stops (its recorders stopped
+# and both ports down on the machine) the far end still gets every frame. The machine
+# is not powered off for that: QEMU forwards no frame while its guest is stopped, so
+# the hubs would stop with it.
 VM_TAPS=2
 # Two far ends on each of the two hubs: eight loopback UDP ports from a free base.
 VM_TAP_FAREND="$(python3 -c '
@@ -117,15 +118,13 @@ tap_recorded() {
   vm_ssh "sudo systemctl kill -s USR2 'goatrope-record@*' && sleep 2 && sudo python3 - $run $*" < "$HERE/tap-count.py"
 }
 
-# The machine powers off, and the VM stays as a machine that is off.
-tap_power_off() {
-  vm_ssh 'sudo systemctl poweroff' || true
-  local i
-  for i in $(seq 1 60); do
-    if ! vm_ssh true 2>/dev/null; then sleep 5; kill -0 "$VM_PID" && echo "the machine is off; its links' hubs remain"; return; fi
-    sleep 5
-  done
-  echo "the machine still answers"; return 1
+# The tap stops: every goatrope recorder stopped and both ports down, so the machine
+# takes no part in the link; what it reports is read back.
+tap_stop() {
+  # shellcheck disable=SC2016 # it runs on the VM
+  vm_ssh 'sudo systemctl stop "goatrope-record@*" && sudo ip link set tap0 down && sudo ip link set tap1 down
+for p in tap0 tap1; do printf "%s %s\n" "$p" "$(cat /sys/class/net/$p/operstate)"; done
+systemctl is-active "goatrope-record@*" >/dev/null 2>&1 && echo "a recorder still runs" || echo "the tap is stopped"'
 }
 
 # A listening tap sends nothing: no frame leaves either port in 30 seconds.
@@ -184,7 +183,7 @@ $TAP_RECORD
   step feed-listen-not-across 0 "received 0 of them at end 2a" -- "${FAREND[@]}" --from 1a --to 2a --expect 0
   step recorded-listen-1 0 "port tap0: 500 frames" "port tap1: 0 frames" -- tap_recorded feed-listen-1 tap0 tap1
   step recorded-listen-2 0 "port tap1: 500 frames" "port tap0: 0 frames" -- tap_recorded feed-listen-2 tap0 tap1
-  # The machine stops: the far end loses none.
-  step listen-machine-off 0 "the machine is off" -- tap_power_off
-  step feed-listen-machine-off 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
+  # The tap stops: the far end loses none.
+  step listen-tap-stopped 0 "the tap is stopped" "tap0 down" "tap1 down" "!a recorder still runs" -- tap_stop
+  step feed-listen-tap-stopped 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
 }
