@@ -25,7 +25,8 @@ Checked:
   - the sibling's server.conf names another trust domain: refused, nothing read;
   - the sibling's bundle names another trust domain: refused, nothing set;
   - one of two certificates names another trust domain: refused, nothing set;
-  - a certificate that is not a CA, or a PEM block that is not a certificate: refused;
+  - a certificate that is not a CA, one with a second name, or a PEM block that is
+    not a certificate: refused;
   - federation off: nothing is read or set.
 
 Run: python3 -m pytest tests/test_spire_federation_bootstrap.py
@@ -183,6 +184,17 @@ class SiblingBundleBootstrap(unittest.TestCase):
 
     def test_a_certificate_that_is_not_a_ca_is_refused(self):
         r, held, calls = self.run_with({}, self.cert(f"spiffe://{SIBLING_TD}", ca=False))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(held, {})
+        self.assertNotIn("set", calls)
+
+    def test_a_certificate_with_a_second_name_is_refused(self):
+        d = Path(tempfile.mkdtemp(dir=self.tmp))
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-subj", "/CN=spire-ca", "-addext", f"subjectAltName=URI:spiffe://{SIBLING_TD},DNS:spire.example.org",
+                        "-addext", "basicConstraints=critical,CA:TRUE", "-days", "1",
+                        "-keyout", str(d / "k.pem"), "-out", str(d / "c.pem")], check=True, capture_output=True)
+        r, held, calls = self.run_with({}, (d / "c.pem").read_text())
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertEqual(held, {})
         self.assertNotIn("set", calls)

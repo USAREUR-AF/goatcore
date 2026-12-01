@@ -10,11 +10,15 @@
 #   ansible-playbook spire-server-check.yml -e target=<group> -l <host> \
 #     -e spire_expected_trust_domain=<trust domain> \
 #     [-e spire_expected_federated_bundle=<a sibling's trust domain>] \
-#     [-e spire_check_bundle_endpoint_url=<the sibling's bundle endpoint URL>]
+#     [-e spire_check_bundle_endpoint_url=<the sibling's bundle endpoint URL>] \
+#     [-e spire_ca_as_held_by=<a sibling server's host>]
 #
 # With spire_expected_federated_bundle it also proves the server holds that
 # sibling's bundle, and with spire_check_bundle_endpoint_url that the sibling's
-# bundle endpoint answers from this host, which its server's refresh needs.
+# bundle endpoint answers from this host, which its server's refresh needs (a
+# TCP check: the refresh itself authenticates the endpoint by its SVID), and with
+# spire_ca_as_held_by that the CA this server runs is one that host's server
+# already holds for this trust domain.
 # Changes nothing.
 
 - name: The SPIRE server of a trust domain runs on this host
@@ -85,6 +89,49 @@
               if sans != ["URI:" + want]:
                   sys.exit("the running server's CA names " + ", ".join(sans or ["nothing"]) + ", not " + want)
       changed_when: false
+
+    # With spire_ca_as_held_by: the CA this host's server runs is the one the
+    # named host's server already holds for this trust domain (its own deploy
+    # took it from here). A second CA minted for the same trust domain on a
+    # standby has the right name and none of the fingerprints.
+    - name: spire-server-check | the CA fingerprints this host's server runs
+      ansible.builtin.shell:
+        cmd: >-
+          docker exec spire-server {{ (spire_bin_dir | default('/opt/spire/bin')) | quote }}/spire-server
+          bundle show -format pem | python3 -c "$FPS"
+      environment:
+        FPS: &fps |
+          import re, subprocess, sys
+          for b in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", sys.stdin.read(), re.S):
+              print(subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256"], input=b,
+                                   capture_output=True, text=True, check=True).stdout.strip().split("=", 1)[1])
+      register: spire_check_own_fps
+      changed_when: false
+      when: (spire_ca_as_held_by | default('')) | length > 0
+
+    - name: spire-server-check | the CA fingerprints the named host's server holds for this trust domain
+      ansible.builtin.shell:
+        cmd: >-
+          docker exec spire-server {{ (spire_bin_dir | default('/opt/spire/bin')) | quote }}/spire-server
+          bundle list -id {{ ('spiffe://' ~ spire_expected_trust_domain) | quote }} -format pem | python3 -c "$FPS"
+      environment:
+        FPS: *fps
+      delegate_to: "{{ spire_ca_as_held_by }}"
+      register: spire_check_held_fps
+      changed_when: false
+      when: (spire_ca_as_held_by | default('')) | length > 0
+
+    - name: spire-server-check | it runs the CA the named host already holds for it
+      ansible.builtin.assert:
+        that:
+          - spire_check_held_fps.stdout_lines | length > 0
+          - spire_check_own_fps.stdout_lines | intersect(spire_check_held_fps.stdout_lines) | length > 0
+        fail_msg: >-
+          spire-server-check: the SPIRE server on {{ inventory_hostname }} runs a CA
+          that {{ spire_ca_as_held_by }}'s server does not hold for
+          {{ spire_expected_trust_domain }}: it is not the server that site's
+          bundle came from. Nothing was deployed.
+      when: (spire_ca_as_held_by | default('')) | length > 0
 
     - name: spire-server-check | it holds the federated bundle expected
       ansible.builtin.command:

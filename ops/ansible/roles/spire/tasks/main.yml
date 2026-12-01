@@ -257,20 +257,134 @@
   # `vars: spire_join_token: "{{ spire_join_token | default('') }}"` here —
   # Jinja treats it as a recursive definition and fails (max recursion depth).
 
+# --- spire-trust-sync script (router trust freshness + agent rescue) --------
+# Checked and installed before the server is brought up: its agent rescue runs
+# compose for the agent, and through depends_on the server, so a script from
+# before the bundle overlay existed must never run against the new server. Its
+# systemd units and timer follow below, as before.
+- name: spire | refuse the deprecated flat federated trust-file list
+  # spire_trust_sync_federated_trust_files was a LIST OF FILES with no way to say
+  # which partner's bundle belonged in which file, so the trust-sync script wrote
+  # EVERY federated authority into EVERY edge trust file. It is superseded by
+  # spire_trust_sync_federated_edges, which binds one trust file to one trust
+  # domain. Nothing reads the old key any more.
+  #
+  # This FAILS rather than warns on purpose. A silently-ignored variable that an
+  # operator set in order to grant trust is worse than a stopped deploy: the run
+  # would go green and the edge trust file would never be written at all.
+  ansible.builtin.assert:
+    that:
+      - (spire_trust_sync_federated_trust_files | default([]) | length) == 0
+    fail_msg: >-
+      spire: `spire_trust_sync_federated_trust_files` is set on
+      {{ inventory_hostname }} and is no longer honoured. It was a flat list, so
+      every federated partner bundle was written into every file it named — with
+      two partners, the edge facing B also trusted A's certificate authority, and
+      because the Zenoh ACL matches a Common Name and cannot see the issuer,
+      A could mint B's agreed peering CN and be admitted at B's edge.
+      Replace it with `spire_trust_sync_federated_edges`, one entry per peering:
+      `- trust_file: <edge router trust file>` / `trust_domain: <partner trust
+      domain>`. See roles/spire/defaults/main.yml and
+      ops/ci/check-per-partner-trust-isolation.sh.
+
+- name: spire | every federated edge names exactly one partner trust domain
+  # The CI guard checks the DECLARATION in group_vars; this checks the value that
+  # actually reached this host, which may have come from -e, host_vars or an
+  # inventory the guard never reads.
+  when: spire_federation_enabled | default(false)
+  ansible.builtin.assert:
+    that:
+      - item.trust_file is defined and (item.trust_file | length) > 0
+      - item.trust_domain is defined and (item.trust_domain | length) > 0
+      - item.trust_file != (spire_trust_sync_router_trust_file | default(''))
+    fail_msg: >-
+      spire: federated edge entry {{ item }} is not a complete peering. Each
+      entry needs BOTH a trust_file and the ONE trust_domain whose bundle belongs
+      in it, and the trust_file must never be
+      spire_trust_sync_router_trust_file — a partner authority on the CORE router
+      can mint any name the core ACL recognises.
+  loop: "{{ spire_trust_sync_federated_edges | default([]) }}"
+  loop_control:
+    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
+
+- name: spire | a retired partner is not still declared as a federation peer
+  # The edge trust file is the enforcement point and converges regardless, but a
+  # trust domain left in spire_federates_with keeps server.conf federating with
+  # it and keeps the one-time `bundle set` bootstrap re-importing its bundle —
+  # so the authority stays live in the SPIRE datastore and one edit to the edges
+  # list puts it straight back on an edge. Retire it in both places.
+  when: spire_federation_enabled | default(false)
+  ansible.builtin.assert:
+    that:
+      - (item.trust_domain | default('') | regex_replace('^spiffe://', ''))
+        not in (spire_federates_with | default([]) | map(attribute='trust_domain') | list)
+    fail_msg: >-
+      spire: {{ item.trust_domain | default('<no trust_domain>') }} is declared
+      RETIRED in spire_trust_sync_federated_edges_retired but is still listed in
+      spire_federates_with. Remove it there too, or the server keeps federating
+      with it and keeps re-importing its bundle.
+  loop: "{{ spire_trust_sync_federated_edges_retired | default([]) }}"
+  loop_control:
+    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
+
+- name: spire | a retired federated edge is declared, not deleted
+  # Retiring a peering means MOVING the entry to
+  # spire_trust_sync_federated_edges_retired. These asserts catch the two ways
+  # that goes wrong on a host, both of which remove trust from somewhere it is
+  # still needed:
+  #   - the same trust_file in BOTH lists: the active pass would put the partner
+  #     authority back every tick and the retired pass would take it out again,
+  #     restarting the edge router each time.
+  #   - a retired trust_file that is the CORE router's: the retired pass writes
+  #     our own bundle ALONE, which would strip every other CA the core carries.
+  when: spire_federation_enabled | default(false)
+  ansible.builtin.assert:
+    that:
+      - item.trust_file is defined and (item.trust_file | length) > 0
+      - item.trust_file != (spire_trust_sync_router_trust_file | default(''))
+      - item.trust_file not in (spire_trust_sync_federated_edges | default([]) | map(attribute='trust_file') | list)
+    fail_msg: >-
+      spire: retired federated edge {{ item }} is not usable. Each entry needs a
+      trust_file; it must not be spire_trust_sync_router_trust_file (the retired
+      pass writes our own bundle ALONE, which would strip every other CA the core
+      carries); and it must not still appear in
+      spire_trust_sync_federated_edges — a file in both lists is added and
+      removed on every tick, restarting the edge router each time.
+  loop: "{{ spire_trust_sync_federated_edges_retired | default([]) }}"
+  loop_control:
+    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
+
+- name: spire | warn when trust reconciliation is disabled with retirements declared
+  # Not an assert. Turning reconciliation off is a legitimate escape hatch, but
+  # with a retirement declared it means the partner authority stays on that edge,
+  # and a deploy that says nothing is how that becomes permanent.
+  when:
+    - spire_federation_enabled | default(false)
+    - not (spire_trust_sync_prune_enabled | default(true))
+    - (spire_trust_sync_federated_edges_retired | default([]) | length) > 0
+  ansible.builtin.debug:
+    msg: >-
+      spire: WARNING — spire_trust_sync_prune_enabled is false on
+      {{ inventory_hostname }} while
+      {{ spire_trust_sync_federated_edges_retired | length }} peering(s) are
+      declared retired. Nothing will remove those partner certificate
+      authorities from their edge trust files; the retirement is declared but
+      NOT in effect. Re-enable reconciliation, or remove the authority by hand
+      and restart that edge router.
+
+- name: spire | install spire-trust-sync script
+  ansible.builtin.template:
+    src: spire-trust-sync.sh.j2
+    dest: /usr/local/sbin/spire-trust-sync.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: spire_trust_sync_enabled
+
 # --- Bring up server, then attest agent ------------------------------------
 # Every compose call that reaches spire-server passes the bundle overlay, the
 # agent's too (its depends_on starts the server), so the server's config is the
 # same on each and compose never recreates it for a missing file.
-# A trust-sync script from before the bundle overlay existed recreates the agent,
-# and through depends_on the server, without the overlay. Hold its timer while the
-# server is brought up; the role installs the current script and starts the timer
-# again below.
-- name: spire | hold the trust-sync timer while the server is brought up
-  ansible.builtin.command:
-    argv: [systemctl, stop, spire-trust-sync.timer]
-  failed_when: false
-  changed_when: false
-
 - name: spire | up spire-server
   ansible.builtin.command:
     cmd: >-
@@ -285,25 +399,27 @@
 # the file the running server last loaded is kept beside it; a server that has
 # not loaded the current file is restarted, even when an earlier run rendered it
 # and failed before restarting. A first install restarts the new server once.
+- name: spire | the server.conf on the host now
+  ansible.builtin.stat:
+    path: "{{ spire_config_dir }}/server.conf"
+    get_checksum: true
+  register: spire_server_conf_now
+  check_mode: false
+
 - name: spire | the server.conf the running spire-server last loaded
   ansible.builtin.slurp:
     src: "{{ spire_config_dir }}/.server.conf.loaded"
   register: spire_server_conf_loaded
   failed_when: false
+  check_mode: false
 
 - name: spire | restart spire-server to load its current server.conf
   ansible.builtin.command:
     argv: [docker, restart, spire-server]
-  when: (spire_server_conf_loaded.content | default('') | b64decode | trim) != spire_server_conf.checksum
+  when:
+    - not ansible_check_mode
+    - (spire_server_conf_loaded.content | default('') | b64decode | trim) != spire_server_conf_now.stat.checksum
   changed_when: true
-
-- name: spire | record the server.conf the running spire-server loaded
-  ansible.builtin.copy:
-    content: "{{ spire_server_conf.checksum }}\n"
-    dest: "{{ spire_config_dir }}/.server.conf.loaded"
-    owner: root
-    group: root
-    mode: "0644"
 
 - name: spire | wait for spire-server healthcheck
   ansible.builtin.command:
@@ -313,6 +429,16 @@
   delay: 6
   until: spire_srv_health.rc == 0
   changed_when: false
+
+# Only once the server answers on the file it loaded.
+- name: spire | record the server.conf the running spire-server loaded
+  ansible.builtin.copy:
+    content: "{{ spire_server_conf_now.stat.checksum }}\n"
+    dest: "{{ spire_config_dir }}/.server.conf.loaded"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode
 
 - name: spire | export trust-bundle (CA) to host for the router to trust
   # The SPIRE image is distroless — no `sh` inside, so the redirect must run on
@@ -492,126 +618,6 @@
     label: "{{ item.item.spiffe_id }}"
   when: "'Found 0 entries' in item.stdout"
   changed_when: true
-
-# --- spire-trust-sync timer (router trust freshness + agent rescue)
-- name: spire | refuse the deprecated flat federated trust-file list
-  # spire_trust_sync_federated_trust_files was a LIST OF FILES with no way to say
-  # which partner's bundle belonged in which file, so the trust-sync script wrote
-  # EVERY federated authority into EVERY edge trust file. It is superseded by
-  # spire_trust_sync_federated_edges, which binds one trust file to one trust
-  # domain. Nothing reads the old key any more.
-  #
-  # This FAILS rather than warns on purpose. A silently-ignored variable that an
-  # operator set in order to grant trust is worse than a stopped deploy: the run
-  # would go green and the edge trust file would never be written at all.
-  ansible.builtin.assert:
-    that:
-      - (spire_trust_sync_federated_trust_files | default([]) | length) == 0
-    fail_msg: >-
-      spire: `spire_trust_sync_federated_trust_files` is set on
-      {{ inventory_hostname }} and is no longer honoured. It was a flat list, so
-      every federated partner bundle was written into every file it named — with
-      two partners, the edge facing B also trusted A's certificate authority, and
-      because the Zenoh ACL matches a Common Name and cannot see the issuer,
-      A could mint B's agreed peering CN and be admitted at B's edge.
-      Replace it with `spire_trust_sync_federated_edges`, one entry per peering:
-      `- trust_file: <edge router trust file>` / `trust_domain: <partner trust
-      domain>`. See roles/spire/defaults/main.yml and
-      ops/ci/check-per-partner-trust-isolation.sh.
-
-- name: spire | every federated edge names exactly one partner trust domain
-  # The CI guard checks the DECLARATION in group_vars; this checks the value that
-  # actually reached this host, which may have come from -e, host_vars or an
-  # inventory the guard never reads.
-  when: spire_federation_enabled | default(false)
-  ansible.builtin.assert:
-    that:
-      - item.trust_file is defined and (item.trust_file | length) > 0
-      - item.trust_domain is defined and (item.trust_domain | length) > 0
-      - item.trust_file != (spire_trust_sync_router_trust_file | default(''))
-    fail_msg: >-
-      spire: federated edge entry {{ item }} is not a complete peering. Each
-      entry needs BOTH a trust_file and the ONE trust_domain whose bundle belongs
-      in it, and the trust_file must never be
-      spire_trust_sync_router_trust_file — a partner authority on the CORE router
-      can mint any name the core ACL recognises.
-  loop: "{{ spire_trust_sync_federated_edges | default([]) }}"
-  loop_control:
-    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
-
-- name: spire | a retired partner is not still declared as a federation peer
-  # The edge trust file is the enforcement point and converges regardless, but a
-  # trust domain left in spire_federates_with keeps server.conf federating with
-  # it and keeps the one-time `bundle set` bootstrap re-importing its bundle —
-  # so the authority stays live in the SPIRE datastore and one edit to the edges
-  # list puts it straight back on an edge. Retire it in both places.
-  when: spire_federation_enabled | default(false)
-  ansible.builtin.assert:
-    that:
-      - (item.trust_domain | default('') | regex_replace('^spiffe://', ''))
-        not in (spire_federates_with | default([]) | map(attribute='trust_domain') | list)
-    fail_msg: >-
-      spire: {{ item.trust_domain | default('<no trust_domain>') }} is declared
-      RETIRED in spire_trust_sync_federated_edges_retired but is still listed in
-      spire_federates_with. Remove it there too, or the server keeps federating
-      with it and keeps re-importing its bundle.
-  loop: "{{ spire_trust_sync_federated_edges_retired | default([]) }}"
-  loop_control:
-    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
-
-- name: spire | a retired federated edge is declared, not deleted
-  # Retiring a peering means MOVING the entry to
-  # spire_trust_sync_federated_edges_retired. These asserts catch the two ways
-  # that goes wrong on a host, both of which remove trust from somewhere it is
-  # still needed:
-  #   - the same trust_file in BOTH lists: the active pass would put the partner
-  #     authority back every tick and the retired pass would take it out again,
-  #     restarting the edge router each time.
-  #   - a retired trust_file that is the CORE router's: the retired pass writes
-  #     our own bundle ALONE, which would strip every other CA the core carries.
-  when: spire_federation_enabled | default(false)
-  ansible.builtin.assert:
-    that:
-      - item.trust_file is defined and (item.trust_file | length) > 0
-      - item.trust_file != (spire_trust_sync_router_trust_file | default(''))
-      - item.trust_file not in (spire_trust_sync_federated_edges | default([]) | map(attribute='trust_file') | list)
-    fail_msg: >-
-      spire: retired federated edge {{ item }} is not usable. Each entry needs a
-      trust_file; it must not be spire_trust_sync_router_trust_file (the retired
-      pass writes our own bundle ALONE, which would strip every other CA the core
-      carries); and it must not still appear in
-      spire_trust_sync_federated_edges — a file in both lists is added and
-      removed on every tick, restarting the edge router each time.
-  loop: "{{ spire_trust_sync_federated_edges_retired | default([]) }}"
-  loop_control:
-    label: "{{ item.trust_domain | default('<no trust_domain>') }}"
-
-- name: spire | warn when trust reconciliation is disabled with retirements declared
-  # Not an assert. Turning reconciliation off is a legitimate escape hatch, but
-  # with a retirement declared it means the partner authority stays on that edge,
-  # and a deploy that says nothing is how that becomes permanent.
-  when:
-    - spire_federation_enabled | default(false)
-    - not (spire_trust_sync_prune_enabled | default(true))
-    - (spire_trust_sync_federated_edges_retired | default([]) | length) > 0
-  ansible.builtin.debug:
-    msg: >-
-      spire: WARNING — spire_trust_sync_prune_enabled is false on
-      {{ inventory_hostname }} while
-      {{ spire_trust_sync_federated_edges_retired | length }} peering(s) are
-      declared retired. Nothing will remove those partner certificate
-      authorities from their edge trust files; the retirement is declared but
-      NOT in effect. Re-enable reconciliation, or remove the authority by hand
-      and restart that edge router.
-
-- name: spire | install spire-trust-sync script
-  ansible.builtin.template:
-    src: spire-trust-sync.sh.j2
-    dest: /usr/local/sbin/spire-trust-sync.sh
-    owner: root
-    group: root
-    mode: "0755"
-  when: spire_trust_sync_enabled
 
 - name: spire | install spire-trust-sync systemd units
   ansible.builtin.template:
