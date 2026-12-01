@@ -12586,6 +12586,21 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] alpha-core-1 runs alpha's SPIRE server (alpha...."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE server (alpha-core-1) federates ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] gamma's and alpha's SPIRE servers each hold th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -12952,6 +12967,36 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=gamma_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"GAMMA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"GAMMA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha-core-1 runs alpha's SPIRE server (alpha.zagros.example.org), before that server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] alpha's SPIRE server (alpha-core-1) federates with gamma's (gamma.zagros.example.org) and takes its bundle from node-x over the control path (ADR 1164 D2): recognition only. Deploys alpha's server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ALPHA_PG_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] gamma's and alpha's SPIRE servers each hold the other's bundle ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=gamma_hosts -l node-x -e spire_expected_trust_domain=gamma.zagros.example.org -e spire_expected_federated_bundle=alpha.zagros.example.org && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_expected_federated_bundle=gamma.zagros.example.org"
     },
     {
       "name": "phase",

@@ -397,7 +397,7 @@ if [ "$AGENT_RESCUE_ENABLED" = "1" ] \
   if [ -n "$token" ]; then
     sed -i "s/^SPIRE_JOIN_TOKEN=.*/SPIRE_JOIN_TOKEN=${token}/" "$COMPOSE_DIR/.env.spire"
     (cd "$COMPOSE_DIR" && docker compose --env-file .env --env-file .env.spire \
-      -f docker-compose.yml -f docker-compose.spire.yml up -d --force-recreate spire-agent)
+      -f docker-compose.yml -f docker-compose.spire.yml -f docker-compose.spire-bundle.yml up -d --force-recreate spire-agent)
     log "agent recreated with fresh join token"
   else
     log "WARNING: token generation produced no token; agent left as-is"

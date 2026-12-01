@@ -6667,3 +6667,17 @@ entries:
     exit: 1
     matches:
       - "GB-466: "
+  - code: GB-467
+    tool: goatbuilder
+    title: a joining site and its founder do not declare SPIRE federation with each other
+    what: "Every site runs its own SPIRE trust domain, and the sites of one goatnet recognise each other by SPIRE federation (ADR 1164 D2): each server serves its public bundle on its bundle endpoint and refreshes the other's from it. join-node at a joining site's core node deploys the site's own server, then the founder's again, so each federates with the other and takes the other's bundle from its server over the control path, once. The two sites' group_vars do not both declare it: federation on, the bundle endpoint published (spire_federation_publish_bundle_endpoint) on the host's own mesh address, and an entry for the other site's trust domain naming its server's SPIFFE id, its bundle endpoint and the inventory host its bundle is taken from. The message names each line to add, and in which site's group_vars. join-node refuses when it makes the plan, before any phase changes a machine."
+    causes:
+      - "the joining site's spire.yml, or the founder's, declares no federation with the other"
+      - "an entry's bootstrap_from is not a plain inventory host name (a pattern, a group or an @ file is refused), or names a host that does not run the other site's SPIRE server"
+      - "spire_federation_bundle_host_bind is left on loopback, where the other site's server cannot reach the bundle endpoint"
+    fixes:
+      - "add the lines the message names to each site's group_vars/<site>_hosts/spire.yml, then run join-node again"
+    read: docs/design/federated-trust-model.md
+    exit: 1
+    matches:
+      - "GB-467: "
