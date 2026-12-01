@@ -257,7 +257,7 @@ a stale list removes peers another writer added.
 | N11 | `crates/goat-cli/src/cmd/members.rs:827,858,882` `run_move` | `goat members move --apply` | `PUT /api/groups/{id}` built from the plan-time snapshot | **X6** | as N10; the PUT re-reads the group first | `netbird-x6-group-remove-at-a-edit-at-b` |
 | N12 | `lifecycle-sweep.py:1371` (hold record to `/var/lib/peerview/hold-records.jsonl`, host-local `flock`), `:1373 → 705`, `:1385,1447 → 723` | `lifecycle-sweep.py --apply --lane quarantine` (manual) | JSONL append; `PUT /api/groups/{id}` into `<SITE>-PROBATION-<role>` and out of every prior group | **X6** | The hold is ledger kind `netbird.hold` (peer, prior groups); the record moves to Postgres (design §5 B3) | `cross-c3-hold-at-a-release-at-b` |
 | N13 | `lifecycle-sweep.py:1580,1698,1702` (groups), `:1585,1695,1707` (JSONL) | `--lane release`, run by the onboard-runner `ops/onboard-runner/runner.go:448` from console C17 | `PUT /api/groups/{id}` back into prior groups; JSONL rewrite | **3** | A `reinstate` row naming the hold (X14) | `cross-c3-hold-at-a-release-at-b` |
-| N14 | `ops/scripts/external-service-finish.py:612` | `external-service.yml` | `PUT /api/groups/{id}`, fresh read | **5** | — | `netbird-c5-declared-state-hub-only` |
+| N14 | `ops/scripts/external-service-finish.py:612` | `external-service.yml` | `PUT /api/groups/{id}`, fresh read | **5** | — (same write as N9: an update of an existing id) | `netbird-c5-warrant-membership-both-sides` |
 | N15 | `ops/ansible/netbird-acl-cutover.yml:649,693,720,820,839,1204,1214` | playbook | `POST`, `PUT` (full body), `DELETE /api/policies…`; `DELETE /api/groups/{id}` on teardown | **5** | A cut-off site may `PUT` existing policy ids only; `POST` and `DELETE` wait for heal (§9 D8) | `netbird-c5-policy-regenerate-no-duplicates` |
 | N16 | `ops/ansible/netbird-acl-bootstrap.yml:195`; `zagros-bootstrap.yml:151`; `zagros-prod-bootstrap.yml:288` | standup | `POST /api/groups` | **5** | A cut-off site creates no group: `netbird-acl-bootstrap.yml -e cut_off=true` refuses a missing group with GB-295 before any write; the create waits for heal (hub only) | `netbird-c5-declared-state-hub-only` |
 | N17 | `goat-coredns.yml:246,271,346,370`, `mesh-coredns.yml:119,146`, `mgmt-host-dns.yml:132`, `nethost-dns.yml:66`; `ops/relay/deploy-relay.sh:234,240` | playbooks; relay deploy | `POST`, `PUT /api/dns/nameservers[/{id}]` | **5** | as N15 | `netbird-c5-declared-state-hub-only` |
@@ -461,8 +461,8 @@ issued to two subjects.
 | `netbird-c1-service-user-both-sides` | N18 | Two users |
 | `netbird-c3-key-revoke-at-a-use-at-b` | N3 | Key revoked at both sites (PR #1538 `sk-late`, `sk-del`) |
 | `netbird-c3-peer-delete-at-a-connect-at-b` | N4 | Peer absent at both sites (PR #1538 `p-del`) |
-| `netbird-c5-declared-state-hub-only` | N7, N8, N14, N16, N17 | Equal at both sites after the hub run |
-| `netbird-c5-warrant-membership-both-sides` | N9 | Membership equal at both sites |
+| `netbird-c5-declared-state-hub-only` | N7, N8, N16, N17 | Equal at both sites after the hub run |
+| `netbird-c5-warrant-membership-both-sides` | N9, N14 | Membership equal at both sites |
 | `netbird-c5-policy-regenerate-no-duplicates` | N15 | One policy per warrant rule |
 | `netbird-x6-role-demote-at-a-login-at-b` | N6 | Role stays demoted after B's login |
 | `netbird-x6-group-remove-at-a-edit-at-b` | N10, N11 | Peer stays out of the group |
@@ -512,6 +512,13 @@ run of the partition harness job and, for a one-site-only path, its refusal scen
 then measured, with that run named. Every path safe at every site whose scenario is built is
 measured, in partition harness run 46643683985, at 8722066e (its cut step and its delay step).
 
+The class 5 rule (design §3) is "while cut off, regenerate only by updating existing ids; creates
+and deletes run at the hub after heal". An update of an existing id is therefore safe at every site,
+and only a class 5 create or delete is one site only. N8 (the declared admin's promotion), N9 (warrant
+membership) and N14 (an external service's group, the same `PUT /api/groups/{id}` with a fresh read as
+N9, proven by N9's scenario) are such updates, so their verdict is every site. N7, N15, N16, N17 and
+K15 create or delete, and stay one site only: the hub.
+
 | # | Class | Verdict | Across a cut | Inside the delay | Refused at the second site |
 |---|---|---|---|---|---|
 | N1 | 1 | every site (measured) | `netbird-c1-setup-key-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c1-setup-key-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
@@ -521,13 +528,13 @@ measured, in partition harness run 46643683985, at 8722066e (its cut step and it
 | N5 | X5 | every site, by the X5 rule (designed) | `cross-x5-revoke-at-a-mint-at-b`: designed (pending) | not measured | n/a |
 | N6 | X6 | every site, by the X6 rule (designed) | `netbird-x6-role-demote-at-a-login-at-b`: designed (pending) | not measured | n/a |
 | N7 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
-| N8 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
-| N9 | 5 | one site only: the hub (designed) | `netbird-c5-warrant-membership-both-sides`: built | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
+| N8 | 5 | every site (measured) | `netbird-c5-declared-state-hub-only`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
+| N9 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N10 | X6 | every site, by the X6 rule (designed) | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
 | N11 | X6 | every site, by the X6 rule (designed) | `netbird-x6-group-remove-at-a-edit-at-b`: designed (pending) | not measured | n/a |
 | N12 | X6 | every site, by the X6 rule (designed) | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
 | N13 | 3 | every site (designed) | `cross-c3-hold-at-a-release-at-b`: designed (pending) | not measured | n/a |
-| N14 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
+| N14 | 5 | every site (measured) | `netbird-c5-warrant-membership-both-sides`: passed (partition harness run 46643683985, at 8722066e) | `netbird-c5-warrant-membership-both-sides` with `HARNESS_MODE=delay`: passed (the same run) | n/a |
 | N15 | 5 | one site only: the hub (designed) | `netbird-c5-policy-regenerate-no-duplicates`: built | `netbird-c5-policy-regenerate-no-duplicates` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | N16 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | N17 | 5 | one site only: the hub (designed) | `netbird-c5-declared-state-hub-only`: built | `netbird-c5-declared-state-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
