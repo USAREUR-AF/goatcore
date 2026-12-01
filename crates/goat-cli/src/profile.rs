@@ -409,7 +409,19 @@ impl Profile {
                 ),
             })?;
 
-        Ok(panoscope_core::netbird::NetbirdClient::new(mgmt_url, token))
+        Ok(panoscope_core::netbird::NetbirdClient::with_roots(
+            mgmt_url,
+            token,
+            &self.netbird_tls_roots(),
+        ))
+    }
+
+    /// The CA certificates this context names (its `ca-roots.pem`), which a
+    /// NetBird management server's certificate may chain to besides the public
+    /// roots: a goatlite's management serves a certificate its goatnet's own CA
+    /// signed. Nothing else is added; empty when the context names none.
+    pub fn netbird_tls_roots(&self) -> Vec<u8> {
+        std::fs::read(self.ca_roots_path()).unwrap_or_default()
     }
 
     /// Best-effort derive the NetBird mgmt URL from the profile's
@@ -1001,5 +1013,23 @@ mod portal_token_env_tests {
         if let Some(v) = prev {
             unsafe { std::env::set_var("GOAT_PORTAL_TOKEN", v) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tls_roots_tests {
+    use super::Profile;
+
+    #[test]
+    fn only_the_contexts_own_roots_are_added() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Profile { dir: t.path().to_path_buf(), context: "zagros".into() };
+        assert!(p.netbird_tls_roots().is_empty(), "a context that names no CA adds none");
+        std::fs::create_dir_all(p.context_dir()).unwrap();
+        std::fs::write(p.ca_roots_path(), "-----BEGIN CERTIFICATE-----\nCTX\n-----END CERTIFICATE-----\n").unwrap();
+        assert_eq!(String::from_utf8(p.netbird_tls_roots()).unwrap().matches("BEGIN CERTIFICATE").count(), 1);
+        // Another context's roots are not this one's.
+        let q = Profile { dir: t.path().to_path_buf(), context: "beta".into() };
+        assert!(q.netbird_tls_roots().is_empty());
     }
 }
