@@ -88,6 +88,11 @@ struct Phase {
     /// Its usual time on this machine (progress::usual_secs), read when its
     /// header prints.
     usual: Option<u64>,
+    /// The graph node it runs, for a step that runs beside others under one
+    /// phase id (phase 12's waves): its events carry it as `node`.
+    node: Option<String>,
+    /// When it opened, for its `step-finish` seconds.
+    t0: Instant,
 }
 
 /// One phase as the run record keeps it.
@@ -131,6 +136,8 @@ struct Run {
     /// The open phase's failure, for its `step-finish` event: why, the matched
     /// codes, the first fix, and the log of the command that failed.
     failure: Option<StepFailure>,
+    /// Steps whose commands run in the background, waiting for their end.
+    pending: Vec<Pending>,
     phase: Option<Phase>,
     commands: Vec<CommandEntry>,
     verb: String,
@@ -153,11 +160,17 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// The note on a command started in the background (`Cmd::spawn`).
+const IN_BACKGROUND: &str = "started in the background; its end is not recorded";
+
 /// Close the open phase entry, if any: its end, its exit, its command count.
 fn close_phase(r: &mut Run) {
-    let shown = r.phase.as_ref().is_some_and(|p| p.shown);
+    let open = r.phase.as_ref().filter(|p| p.shown).map(|p| (p.node.clone(), p.t0));
     let failure = r.failure.take();
     let last_log = r.commands[r.phase_from..].iter().rev().find_map(|c| c.log.clone());
+    let background = r.commands.len() > r.phase_from
+        && r.commands[r.phase_from..].iter().all(|c| c.log_note.as_deref() == Some(IN_BACKGROUND));
+    let mut pending = None;
     if let Some(p) = r.phases.last_mut().filter(|p| p.ended.is_none()) {
         let cmds = &r.commands[r.phase_from..];
         p.ended = Some(now());
@@ -177,32 +190,113 @@ fn close_phase(r: &mut Run) {
             )
         };
         // --progress json: a phase that started a command ends with its event.
-        if shown && crate::progress::json() {
-            let secs = match (
-                chrono::DateTime::parse_from_rfc3339(&p.started),
-                p.ended.as_deref().map(chrono::DateTime::parse_from_rfc3339),
-            ) {
-                (Ok(a), Some(Ok(b))) => Some((b - a).num_seconds()),
-                _ => None,
-            };
-            let result = match (p.exit, p.commands) {
-                (Some(0), _) => "ok",
-                (Some(3), _) => "not-converged",
-                (None, 0) => "skipped",
-                _ => "failed",
-            };
-            if result == "failed" {
-                *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.id.clone());
+        // One whose commands all run in the background (phase 12's waves, the
+        // observability legs, the image pull) ends when the verb waits for it
+        // (`background_done`), not when the next step opens.
+        if let (Some((node, t0)), true) = (open, crate::progress::json()) {
+            if background {
+                pending = Some(Pending { step: p.id.clone(), node, name: p.name.clone(), t0, log: last_log });
+            } else {
+                let (why, codes, fix, log) = match failure {
+                    Some(f) => (Some(f.why), Some(f.codes), f.fix, f.log.or(last_log)),
+                    None => (None, None, None, last_log),
+                };
+                step_finish(Finish { step: &p.id, node: node.as_deref(), name: &p.name, t0, exit: p.exit, commands: p.commands, log, why, codes, fix });
             }
-            let (why, codes, fix, log) = match failure {
-                Some(f) => (Some(f.why), Some(f.codes), f.fix, f.log.or(last_log)),
-                None => (None, None, None, last_log),
-            };
-            event(
-                "step-finish",
-                serde_json::json!({"step": p.id, "name": p.name, "secs": secs, "result": result, "exit": p.exit, "log": log, "why": why, "codes": codes, "fix": fix}),
-            );
         }
+    }
+    if let Some(w) = pending {
+        r.pending.push(w);
+    }
+}
+
+/// What a step's `step-finish` says it came to, from its exit and how many
+/// commands it started: `ok`, `not-converged` (exit 3), `skipped` (it started
+/// none) or `failed` (a non-zero exit, or a command that did not start).
+pub(crate) fn step_result(exit: Option<i32>, commands: usize) -> &'static str {
+    match (exit, commands) {
+        (Some(0), _) => "ok",
+        (Some(3), _) => "not-converged",
+        (None, 0) => "skipped",
+        _ => "failed",
+    }
+}
+
+/// One step's end, as its `step-finish` event carries it.
+struct Finish<'a> {
+    step: &'a str,
+    node: Option<&'a str>,
+    name: &'a str,
+    t0: Instant,
+    exit: Option<i32>,
+    commands: usize,
+    log: Option<String>,
+    why: Option<Vec<String>>,
+    codes: Option<Vec<String>>,
+    fix: Option<String>,
+}
+
+/// The `step-finish` event of one step; a failed step is remembered as the one
+/// that stopped the run.
+fn step_finish(f: Finish) {
+    let result = step_result(f.exit, f.commands);
+    if result == "failed" {
+        *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.step.to_string());
+    }
+    let secs = (f.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    event(
+        "step-finish",
+        serde_json::json!({"step": f.step, "node": f.node, "name": f.name, "secs": secs, "result": result, "exit": f.exit, "log": f.log, "why": f.why, "codes": f.codes, "fix": f.fix}),
+    );
+}
+
+/// A step whose commands run in the background, open until the verb waits for
+/// it: its `step-finish` comes from `background_done`.
+#[derive(Debug, Clone)]
+struct Pending {
+    step: String,
+    node: Option<String>,
+    name: String,
+    t0: Instant,
+    /// The log of its command: the key `background_done` finds it by.
+    log: Option<String>,
+}
+
+/// The verb waited for a command it started in the background with its log at
+/// `log` (`Cmd::logged_at`), and it ended with `exit`: under `--progress json`,
+/// the `step-finish` event of the step that command belongs to, keyed to that
+/// step and no other, with why it failed when it did.
+pub fn background_done(log: &str, exit: Option<i32>) {
+    let mut guard = lock_run();
+    let Some(r) = guard.as_mut() else { return };
+    // The step may still be the open one: no step opened after it.
+    if r.phase.as_ref().is_some_and(|p| p.shown)
+        && r.commands[r.phase_from..].iter().any(|c| c.log.as_deref() == Some(log))
+    {
+        close_phase(r);
+        r.phase = None;
+    }
+    let Some(i) = r.pending.iter().position(|w| w.log.as_deref() == Some(log)) else { return };
+    let w = r.pending.remove(i);
+    drop(guard);
+    let (why, codes, fix) = if step_result(exit, 1) == "failed" {
+        let (why, codes, fix) = crate::progress::failure_parts(Some(Path::new(log)), false);
+        (Some(why), Some(codes), fix)
+    } else {
+        (None, None, None)
+    };
+    step_finish(Finish { step: &w.step, node: w.node.as_deref(), name: &w.name, t0: w.t0, exit, commands: 1, log: Some(log.to_string()), why, codes, fix });
+}
+
+/// The background steps the verb never waited for (the run stopped before it
+/// joined them): each ends with a `step-finish` whose result is `not-waited`.
+fn not_waited(r: &mut Run) {
+    for w in r.pending.drain(..) {
+        let secs = (w.t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        event(
+            "step-finish",
+            serde_json::json!({"step": w.step, "node": w.node, "name": w.name, "secs": secs, "result": "not-waited", "log": w.log}),
+        );
     }
 }
 
@@ -282,11 +376,13 @@ pub fn begin(
     // The run's log (progress.rs) opened the run's directory already when the
     // verb shows progress; the record goes beside it.
     let dir = crate::progress::run_dir().unwrap_or_else(|| state_dir.join("runs").join(id));
+    *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *lock_run() = Some(Run {
         dir: dir.clone(),
         seq: 0,
         log_shown: false,
         failure: None,
+        pending: Vec::new(),
         phase: None,
         commands: Vec::new(),
         verb: verb.to_string(),
@@ -308,6 +404,7 @@ pub fn begin(
 pub fn end() -> Option<Finished> {
     let mut r = lock_run().take()?;
     close_phase(&mut r);
+    not_waited(&mut r);
     Some(Finished {
         dir: r.dir,
         verb: r.verb,
@@ -350,6 +447,17 @@ pub fn commands() -> Vec<CommandEntry> {
 /// The commands that follow belong to phase `id` (`"5"`, `"image-pull"`), named
 /// `name`, for `purpose`. Its header prints with its first command.
 pub fn phase(id: &str, name: &str, purpose: &str) {
+    open_phase(id, name, purpose, None);
+}
+
+/// As [`phase`], for a step that runs beside others under the same phase id:
+/// `node` is its node in the stand-up's graph (ops/goatbuilder/standup-dag.yaml),
+/// and its `--progress json` events carry it, so a program tells the steps apart.
+pub fn phase_node(id: &str, name: &str, purpose: &str, node: &str) {
+    open_phase(id, name, purpose, Some(node.to_string()));
+}
+
+fn open_phase(id: &str, name: &str, purpose: &str, node: Option<String>) {
     if let Some(r) = lock_run().as_mut() {
         close_phase(r);
         r.phase_from = r.commands.len();
@@ -369,6 +477,8 @@ pub fn phase(id: &str, name: &str, purpose: &str) {
             purpose: purpose.to_string(),
             shown: false,
             usual: None,
+            node,
+            t0: Instant::now(),
         });
     }
 }
@@ -618,7 +728,7 @@ impl Cmd {
                         copy_in_background(e, log, step.clone(), Arc::new(Mutex::new(None)));
                     }
                 }
-                entry.log_note = Some("started in the background; its end is not recorded".into());
+                entry.log_note = Some(IN_BACKGROUND.into());
                 self.record(entry);
                 Ok(c)
             }
@@ -695,7 +805,7 @@ impl Cmd {
                     .unwrap_or_default();
                 say_at(Level::Normal, &format!("Phase {} \u{b7} {}{purpose}{usual}", p.id, p.name));
                 if crate::progress::json() {
-                    event("step-start", serde_json::json!({"step": p.id, "name": p.name, "usual_secs": p.usual}));
+                    event("step-start", serde_json::json!({"step": p.id, "node": p.node, "name": p.name, "usual_secs": p.usual}));
                 }
             }
             say_at(Level::Debug, &format!("  $ {line}   ({at})"));
@@ -1451,6 +1561,87 @@ mod tests {
         assert!(finishes[1]["why"][0].as_str().unwrap().contains("Missing sudo password"), "{f}");
         assert!(finishes[1]["fix"].is_string(), "{f}");
         assert_eq!(failed_step().as_deref(), Some("5"));
+    }
+
+    /// The result a step-finish carries, from the step's exit and its commands.
+    #[test]
+    fn step_result_maps_exit_and_commands() {
+        assert_eq!(step_result(Some(0), 1), "ok");
+        assert_eq!(step_result(Some(0), 0), "ok");
+        assert_eq!(step_result(Some(3), 2), "not-converged");
+        assert_eq!(step_result(Some(2), 1), "failed");
+        assert_eq!(step_result(Some(1), 3), "failed");
+        assert_eq!(step_result(None, 0), "skipped");
+        // A command that did not start, or was killed by a signal.
+        assert_eq!(step_result(None, 1), "failed");
+    }
+
+    /// --progress json, steps side by side (phase 12's waves): each step started
+    /// in the background ends with its own step-finish when the verb waits for
+    /// it, keyed by its graph node, with its own time and result; opening the
+    /// next step does not end the one before. One never waited for ends as
+    /// not-waited when the run ends.
+    #[test]
+    fn progress_json_background_steps_finish_when_waited_for() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        let log_a = t.path().join("12-a.log");
+        let log_b = t.path().join("12-b.log");
+        let log_c = t.path().join("leg.log");
+        let spawn = |log: &Path, script: &str| {
+            let f = std::fs::File::create(log).unwrap();
+            Cmd::new("sh")
+                .args(["-c", script])
+                .stdout(Stdio::from(f.try_clone().unwrap()))
+                .stderr(Stdio::from(f))
+                .logged_at(log)
+                .spawn()
+                .unwrap()
+        };
+        phase_node("12", "first wave step", "", "step-a");
+        let mut a = spawn(&log_a, "sleep 0.6");
+        phase_node("12", "second wave step", "", "step-b");
+        let mut b = spawn(&log_b, "echo 'fatal: [h]: FAILED! => {\"msg\": \"Missing sudo password\"}'; exit 2");
+        phase("observability-leg-stack", "the stack leg", "");
+        let mut c = spawn(&log_c, "sleep 0.3");
+        // Opening the leg closed neither wave step.
+        let before = frame_peek();
+        assert!(!before.contains("step-finish"), "{before}");
+        let sb = b.wait().unwrap();
+        background_done(&log_b.display().to_string(), sb.code());
+        let sa = a.wait().unwrap();
+        background_done(&log_a.display().to_string(), sa.code());
+        end();
+        let _ = c.wait();
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        let starts: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-start").collect();
+        assert_eq!(starts.len(), 3, "{f}");
+        assert_eq!(starts[0]["node"], "step-a", "{f}");
+        assert_eq!(starts[1]["node"], "step-b", "{f}");
+        assert!(starts[2].get("node").is_none(), "{f}");
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 3, "{f}");
+        // In the order the verb waited: b, then a, then the leg it never joined.
+        assert_eq!((finishes[0]["step"].as_str(), finishes[0]["node"].as_str()), (Some("12"), Some("step-b")), "{f}");
+        assert_eq!(finishes[0]["result"], "failed", "{f}");
+        assert_eq!(finishes[0]["exit"], 2, "{f}");
+        assert_eq!(finishes[0]["log"], log_b.display().to_string(), "{f}");
+        assert!(finishes[0]["codes"].as_array().unwrap().iter().any(|c| c == "X-ANSIBLE-002"), "{f}");
+        assert_eq!(finishes[1]["node"], "step-a", "{f}");
+        assert_eq!(finishes[1]["result"], "ok", "{f}");
+        assert!(finishes[1]["secs"].as_f64().unwrap() >= 0.5, "the step's own time, not the time to the next step: {f}");
+        assert_eq!(finishes[2]["step"], "observability-leg-stack", "{f}");
+        assert_eq!(finishes[2]["result"], "not-waited", "{f}");
+        assert_eq!(failed_step().as_deref(), Some("12"));
+    }
+
+    fn frame_peek() -> String {
+        SINK.lock().unwrap().as_ref().map(|p| std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default()
     }
 
     /// Quiet prints nothing for a step that passes, and the whole failure block
