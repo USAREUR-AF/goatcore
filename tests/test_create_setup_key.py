@@ -102,8 +102,15 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = json.loads(result.stdout)
                 self.assertEqual((output["ttl_days"], output["usage_limit"]), (ttl, usage))
-                self.assertIn(MODULE.sql_literal("one-off" if role == "peer" else "reusable"),
+                self.assertIn(MODULE.sql_literal("one-off" if usage == 1 else "reusable"),
                               self.payload()[2])
+
+    def test_the_key_type_follows_the_usage_limit_not_the_role(self):
+        for role, limit, key_type in (("peer", "4", "reusable"), ("admin", "1", "one-off")):
+            with self.subTest(role=role, limit=limit):
+                result = self.invoke(base=[*BASE[:3], role, *BASE[4:], "--usage-limit", limit])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(MODULE.sql_literal(key_type), self.payload()[2])
 
     def test_notes_and_groups_remain_data_across_json_shell_and_sql(self):
         note = "O'Brien \\path\nEOF\n$(touch should-not-exist)\n\\! touch bad"

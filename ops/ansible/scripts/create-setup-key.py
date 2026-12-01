@@ -83,7 +83,9 @@ def request(args, key_value, key_id, key_name, created_by):
     key_hash = base64.b64encode(hashlib.sha256(key_value.encode("ascii")).digest()).decode("ascii")
     # Same key and masked-display format as mgmt-host-bootstrap/main.go.
     key_secret = key_value[:5] + "****"
-    key_type = "one-off" if args.role == "peer" else "reusable"
+    # As mgmt-host-bootstrap's setupKeyType: single use for a limit of one, and
+    # reusable only with a limit above one (both always expire, args.expires).
+    key_type = "one-off" if args.usage_limit == 1 else "reusable"
     literal = sql_literal
     sql = f"""BEGIN;
 CREATE TABLE IF NOT EXISTS setup_keys_audit (
