@@ -330,7 +330,8 @@ EOF
     # join-node reads a site's facts from the top level of its vars.yml. The founder's
     # SPIRE trust domain is not copied: every site runs its own, derived from its
     # site_id (ADR 1164), and join-node refuses the founder's name at a joiner (GB-464).
-    on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p $JG && for f in ${NET}_hosts/*.yml; do [ \"\${f##*/}\" = vars.yml ] || cp \"\$f\" $JG/; done && sed -i '/^spire_trust_domain:/d' $JG/*.yml && cat > /tmp/joiner.yml" <<EOF
+    # Its SPIRE datastore password is its own, <SITE>_SPIRE_DB_PASS, not the founder's.
+    on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p $JG && for f in ${NET}_hosts/*.yml; do [ \"\${f##*/}\" = vars.yml ] || cp \"\$f\" $JG/; done && sed -i -e '/^spire_trust_domain:/d' -e 's/[A-Z0-9_]*_SPIRE_DB_PASS/${JUP}_SPIRE_DB_PASS/' $JG/*.yml && cat > /tmp/joiner.yml" <<EOF
 goatnet_founder: false
 join_founder_site: $NET
 site_id: $JSITE

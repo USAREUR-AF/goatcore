@@ -478,6 +478,7 @@ fn goatbuilder(s: &Site, args: &[&str]) -> (Output, serde_json::Value) {
         .env("HOME", &s.root)
         .env("GOAT_SECRET_STORE", "env")
         .env("DELTA_PG_PASS", "pg-stand-in")
+        .env("DELTA_SPIRE_DB_PASS", "spire-db-stand-in")
         // The founder's management API token, which the mesh DNS step reads.
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
         .env("GOAT_NO_FUN", "1")
@@ -1018,8 +1019,8 @@ fn a_shim_takes_the_executable_tool_and_not_an_earlier_file_of_its_name() {
 
 /// The joiner's end state, as phase 15 hands it to the rows: the four admin
 /// surfaces are declared and not yet built at a second site (gate rows I1,
-/// I4), nor is the site's own SPIRE server and agent (ADR 1164), and the
-/// real runner's plan against that model reads their rows as gaps (SKIPPED
+/// I4); the site's own SPIRE server and agent are built (ADR 1164), so they
+/// are no gap; and the real runner's plan against that model reads their rows as gaps (SKIPPED
 /// in a run, with the gap's words) and exits 0.
 fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
     let run = log
@@ -1039,7 +1040,7 @@ fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
         .collect();
     assert_eq!(
         gaps,
-        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal", "spire", "spire-agent"]
+        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal"]
             .into_iter()
             .collect(),
         "{doc}"

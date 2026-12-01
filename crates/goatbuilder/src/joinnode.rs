@@ -496,6 +496,75 @@ fn refuse_shared_spire_trust_domain(repo: &Path, site: &str, site_group: &str, f
     Err(goat_errors::coded("GB-464", format!("{site} would run SPIRE under {founder}'s trust domain {ours} (set in {from}): every site runs its own (ADR 1164). Set spire_trust_domain in each site's own group_vars, or leave it unset so each derives <site_id>.<site_dns_zone>, and remove it from group_vars/all")).into())
 }
 
+/// A group's raw list value of `key`, merged as [`group_raw`] merges.
+fn group_list(repo: &Path, group: &str, key: &str) -> Option<Vec<String>> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| {
+        d.get(key).and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+    })
+}
+
+/// What the joining site's group_vars must declare so its data router admits
+/// the SVIDs its own SPIRE server issues, and keeps admitting them as that
+/// server's CA rotates: the server's CA among the router's extra trust roots,
+/// and the router's trust file and container as the ones spire-trust-sync
+/// writes and restarts. Each is what goatlite declares for a founder. Each
+/// line it lacks, as the line to add; empty when all are declared.
+fn site_spire_undeclared(repo: &Path, site_group: &str, stack: &str) -> Vec<String> {
+    let data = group_raw(repo, site_group, "spire_data_dir").unwrap_or_else(|| "/opt/spire/data".to_string());
+    let ca = format!("{data}/server/spire-ca.pem");
+    let trust = format!("/etc/{stack}/tls/ca-root-cert.pem");
+    let router = format!("{stack}-router");
+    let mut missing = Vec::new();
+    if !group_list(repo, site_group, "goat_zenoh_extra_ca_paths").is_some_and(|l| l.contains(&ca)) {
+        missing.push(format!("goat_zenoh_extra_ca_paths: [\"{ca}\"]"));
+    }
+    if group_raw(repo, site_group, "spire_trust_sync_router_trust_file").as_deref() != Some(trust.as_str()) {
+        missing.push(format!("spire_trust_sync_router_trust_file: \"{trust}\""));
+    }
+    if !group_list(repo, site_group, "spire_trust_sync_restart_containers").is_some_and(|l| l.contains(&router)) {
+        missing.push(format!("spire_trust_sync_restart_containers: [\"{router}\"]"));
+    }
+    missing
+}
+
+/// What the gate before a joining site's SPIRE step says its datastore
+/// password is for.
+const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registration entries and CA journal in a spire database on the site's Postgres, under this role password";
+
+/// Phase 13's SPIRE step for a joining site's core node (gate row I3, ADR
+/// 1164). The site runs its own SPIRE server and agent under its own trust
+/// domain, so a site cut off from the others still issues its workloads'
+/// SVIDs. It runs before the data router, so the router starts with the
+/// server's CA among its trust roots. Refused when the plan is made unless
+/// the site's group_vars wire that CA into the site's own router (GB-465;
+/// not judged when the router's stack name cannot be read); a gate before it
+/// refuses an unset or unresolved datastore password (GB-466).
+#[allow(clippy::too_many_arguments)]
+fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, node: &str, upper: &str, pre: &str, inv: &str) -> Result<()> {
+    let r = repo.display().to_string();
+    let site_id = crate::federate::preflight::group_var(repo, site_group, "site_id").unwrap_or_else(|| site.to_string());
+    // A templated stack name, or a checkout without the router role's
+    // defaults, gives no verdict here, as for GB-361: the plays decide.
+    if let Some(stack) = crate::zenoh_stack::router_stack(repo, site_group, &site_id) {
+        let missing = site_spire_undeclared(repo, site_group, &stack);
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-465", format!("{site} runs its own SPIRE server (ADR 1164), and its data router {stack}-router must trust that server's CA and be kept trusting it as the CA rotates; group_vars/{site_group}/ does not declare it. Add to group_vars/{site_group}/spire.yml: {}", missing.join("; "))).into());
+        }
+    }
+    let td = spire_trust_domain_of(repo, site_group, site_group).map(|(t, _)| t).unwrap_or_else(|| "<site_id>.<site_dns_zone>".to_string());
+    let db = format!("{upper}_SPIRE_DB_PASS");
+    ev.push(p13("GATE", &format!("[spire] the site's SPIRE datastore password ({db}) resolves, before its SPIRE server is deployed"), format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-466 {} {}", sh_word(&db), sh_quote(SITE_SPIRE_DB_FOR))));
+    ev.push(p13("A", &format!("[spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain {td} (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-deploy.yml -e target={site_group} -l {node} -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{upper}_PG_PASS\") }}}}' -e 'spire_db_password={{{{ lookup(\"env\", \"{db}\") }}}}'")));
+    Ok(())
+}
+
 /// What a joining site's mesh DNS step runs with, derived from the
 /// checkout: the zone, its file's directory and a name it answers (the play's
 /// smoke test), the site's nameserver group, the founder's management API and
@@ -626,6 +695,8 @@ impl Converge<'_> {
                 signal_federation(ev, repo, gv, site, founder_site, pre, inv);
             }
             "site-leaves" => self.site_leaves(ev)?,
+            // The site's own SPIRE server and agent (ADR 1164).
+            "site-spire" => site_spire(ev, repo, site, site_group, node, upper, pre, inv)?,
             "front-door" => self.front_door(ev),
             "health-publishers" => self.health_publishers(ev)?,
             // The site's own mesh DNS replica (ADR 1235).
@@ -1486,12 +1557,13 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 8] = [
+const BUILDERS: [(&str, &[&str]); 9] = [
     ("ory-deploy.yml", &["ory", "kratos-selfservice-ui"]),
     ("signal-federation-transport.yml", &["federation-proxy"]),
     ("traefik-acme.yml", &["traefik"]),
     ("lan-traefik-routes.yml", &["traefik"]),
     ("zenoh-deploy.yml", &["zenoh-router"]),
+    ("spire-deploy.yml", &["spire", "spire-agent"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node, run with grafana_enabled=false.
@@ -2915,6 +2987,53 @@ mod tests {
         assert!(e.to_string().contains("zagros.example.org"), "{e}");
     }
 
+    /// Gate row I3, ADR 1164: a joining site's core node runs the site's own
+    /// SPIRE server and agent (spire-deploy.yml, limited to the node, with
+    /// the site's own datastore password), after its service leaves and
+    /// before its data router, behind a gate that resolves the password
+    /// (GB-466). The plan is refused (GB-465) unless the site's group_vars
+    /// wire the server's CA into the site's own router; a checkout without
+    /// the router role's defaults is not judged. Other classes run no SPIRE.
+    #[test]
+    fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let ph = core().unwrap();
+        let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
+        let (stage, gate, spire, router) = (at("stage-service-leaves.yml"), at("GB-466"), at("spire-deploy.yml"), at("zenoh-deploy.yml"));
+        assert!(stage < gate && gate + 1 == spire && spire < router, "{stage} {gate} {spire} {router}");
+        assert_eq!((ph[gate].n, ph[gate].kind, ph[spire].n, ph[spire].kind), (13, "GATE", 13, "A"));
+        assert!(ph[gate].cmd.contains("with-secrets") && ph[gate].cmd.contains("ZAGROS_B_SPIRE_DB_PASS"), "{}", ph[gate].cmd);
+        let c = &ph[spire].cmd;
+        for want in [" spire-deploy.yml -e target=zagros_b_hosts -l node-x ", "-e spire_enabled=true ", "lookup(\"env\", \"ZAGROS_B_PG_PASS\")", "'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"] {
+            assert!(c.contains(want), "{want:?} in {c}");
+        }
+        assert!(ph[spire].label.contains("zagros-b.zagros.example.org"), "{}", ph[spire].label);
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("spire-deploy.yml")), "only the core node");
+        // With the router role's defaults the router is zagros-b-zenoh, and the
+        // site must wire the SPIRE CA into it.
+        let d = t.path().join("ops/ansible/roles/goat-zenoh/defaults");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("main.yml"), "zenoh_stack: \"{{ site_id }}-zenoh\"\n").unwrap();
+        let refused = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string()))).expect("refused");
+        let (code, m) = refused(core());
+        assert_eq!(code, "GB-465", "{m}");
+        for want in ["goat_zenoh_extra_ca_paths: [\"/opt/spire/data/server/spire-ca.pem\"]", "spire_trust_sync_router_trust_file: \"/etc/zagros-b-zenoh/tls/ca-root-cert.pem\"", "spire_trust_sync_restart_containers: [\"zagros-b-zenoh-router\"]"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        // The founder's spire.yml copied as it is: its router is not this site's.
+        let founders = "goat_zenoh_extra_ca_paths:\n  - \"/opt/spire/data/server/spire-ca.pem\"\nspire_trust_sync_router_trust_file: \"/etc/zagros-zenoh/tls/ca-root-cert.pem\"\nspire_trust_sync_restart_containers:\n  - \"zagros-zenoh-router\"\n";
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), founders).unwrap();
+        let (code, m) = refused(core());
+        assert_eq!(code, "GB-465", "{m}");
+        assert!(!m.contains("goat_zenoh_extra_ca_paths") && m.contains("/etc/zagros-b-zenoh/tls/ca-root-cert.pem") && m.contains("zagros-b-zenoh-router"), "{m}");
+        // Declared for the site's own router: planned.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), founders.replace("zagros-zenoh", "zagros-b-zenoh")).unwrap();
+        assert!(core().unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+    }
+
     /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A
     /// name that resolves to the founder's (set in group_vars/all, or the same
     /// name in both sites' groups) is refused before any phase (GB-464); a name
@@ -3406,7 +3525,8 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
         let (mint, stage, router) = (at("mint-site-certs.sh"), at("stage-service-leaves.yml"), at("zenoh-deploy.yml"));
-        assert!(at("signal-federation-verify.yml") < mint && mint < stage && stage + 1 == router, "{mint} {stage} {router}");
+        // Between the staged leaves and the router: the site's own SPIRE gate and server.
+        assert!(at("signal-federation-verify.yml") < mint && mint < stage && stage + 3 == router && ph[stage + 2].cmd.contains("spire-deploy.yml"), "{mint} {stage} {router}");
         assert_eq!((ph[mint].n, ph[mint].kind, ph[stage].n, ph[stage].kind), (13, "T", 13, "A"));
         assert!(ph[mint].cmd.ends_with("/ops/scripts/mint-site-certs.sh' zagros-b"), "{}", ph[mint].cmd);
         assert!(ph[stage].cmd.contains("stage-service-leaves.yml -e target=zagros_b_hosts -l node-x -e leaf_src_dir=/s/zagros-b-leaves "), "{}", ph[stage].cmd);
