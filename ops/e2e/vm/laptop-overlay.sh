@@ -100,8 +100,16 @@ Y
     render "$A"
     diff -r "$B" "$A"
     echo "the same bytes and exits for $(printf '%s\n' "$public" | wc -l | tr -d ' ') public types and standup, with the overlay's type in place"
-    # The types this run knows, from the refusal of a type that is none (GB-247).
-    out=$(goatbuilder --offline --yes join-node "$NET" --site "$SITE" --node plan-1 --class no-such-type --dry-run 2>&1) && { echo "laptop-overlay: a type that is none was not refused" >&2; exit 1; }
+    # The types this run knows, from the refusal of a type that is none (GB-247). The
+    # site declares that class for this one plan, so the refusal is the type's, not the
+    # site's (a class the site does not declare is refused first); then the file is put back.
+    CFG=ops/goatbuilder/goatbuilder.yaml
+    cp "$CFG" "$HOME/overlay-staged/goatbuilder.yaml"
+    sed -i "s/^\(      - {name: $SITE, .*classes: {\)/\1no-such-type: {}, /" "$CFG"
+    grep -q "^      - {name: $SITE, .*classes: {no-such-type: {}, " "$CFG" || { cp "$HOME/overlay-staged/goatbuilder.yaml" "$CFG"; echo "laptop-overlay: no line for $SITE in $CFG to declare a class on" >&2; exit 1; }
+    rc=0; out=$(goatbuilder --offline --yes join-node "$NET" --site "$SITE" --node plan-1 --class no-such-type --dry-run 2>&1) || rc=$?
+    cp "$HOME/overlay-staged/goatbuilder.yaml" "$CFG"
+    [ "$rc" != 0 ] || { echo "laptop-overlay: a type that is none was not refused" >&2; exit 1; }
     case "$out" in *GB-247*) ;; *) printf '%s\n' "$out" >&2; echo "laptop-overlay: no GB-247 for a type that is none" >&2; exit 1 ;; esac
     known=$(printf '%s\n' "$out" | sed -n 's/.*known: \([^"]*\).*/\1/p' | head -1)
     want=$(printf '%s\nexample-overlay\n' "$public" | LC_ALL=C sort | paste -sd, - | sed 's/,/, /g')
