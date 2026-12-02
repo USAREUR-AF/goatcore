@@ -620,15 +620,19 @@ fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     };
     let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
     let what = format!("read by grafana at {site} (gate row I3)");
-    for (i, env) in [format!("{upper}_GRAFANA_ADMIN_PASS"), format!("{upper}_GRAFANA_OIDC_CLIENT_SECRET")].iter().enumerate() {
-        let cmd = format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-472 {} {}", sh_word(env), sh_quote(&what));
-        ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("[obs, single-host] {env} resolves under the secrets posture, before the node changes: {what}"), cmd, writes: Vec::new() });
+    // The lengths obs.yml and grafana-oidc-client-at-hub.yml require, checked
+    // here so a short one stops the run before phase 4 changes the node.
+    for (i, (env, min)) in [(format!("{upper}_GRAFANA_ADMIN_PASS"), 16), (format!("{upper}_GRAFANA_OIDC_CLIENT_SECRET"), 32)].iter().enumerate() {
+        let cmd = format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-472 {} {} {min}", sh_word(env), sh_quote(&what));
+        ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("[obs, single-host] {env} resolves under the secrets posture, at least {min} characters, before the node changes: {what}"), cmd, writes: Vec::new() });
     }
-    let id = "-e 'obs_grafana_oidc_client_id=grafana-{{ site_id }}'";
     if hub_group == site_group {
-        ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager, the obs exporters and Grafana on the core node (obs.yml), limited to the node: {site} has no obs host of its own, and is the goatnet's hub ({hub}), so the play writes Grafana's OAuth2 client, grafana-<site_id>, at the site's own Hydra. Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} {id} {pg}")));
+        // The hub's own client keeps the id standup gives it, so a node joined
+        // at the hub leaves Grafana on the client it already has.
+        ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager, the obs exporters and Grafana on the core node (obs.yml), limited to the node: {site} has no obs host of its own, and is the goatnet's hub ({hub}), so the play writes Grafana's OAuth2 client at the site's own Hydra, under the id standup gives it (grafana). Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} {pg}")));
         return Ok(());
     }
+    let id = "-e 'obs_grafana_oidc_client_id=grafana-{{ site_id }}'";
     ev.push(p("A", format!("[obs, single-host] {site}'s Grafana OAuth2 client, grafana-<site_id>, written at the goatnet's hub ({hub}, {hub_group}'s Hydra; grafana-oidc-client-at-hub.yml): a Hydra client is a write only the hub makes, and it replicates to {site}'s Hydra"), format!("cd '{r}/ops/ansible' && {pre} {inv} grafana-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={site_group}")));
     ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager, the obs exporters and Grafana on the core node (obs.yml), limited to the node: {site} has no obs host of its own. Grafana logs in with the client the hub holds; the play writes none. Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} -e obs_grafana_oidc_client_at_hub=true {id} {pg}")));
     Ok(())
@@ -4058,10 +4062,14 @@ mod tests {
         assert!(steps[1].cmd.contains("obs.yml -e target=zagros_b_hosts -l node-x -e obs_grafana_oidc_client_at_hub=true -e 'obs_grafana_oidc_client_id=grafana-{{ site_id }}'"), "{}", steps[1].cmd);
         assert!(!steps[1].cmd.contains("grafana_enabled=false"), "{}", steps[1].cmd);
         assert_eq!(ph.iter().rfind(|p| p.n == 13).unwrap().cmd, steps[1].cmd, "obs.yml is phase 13's last step");
-        for env in ["ZAGROS_B_GRAFANA_ADMIN_PASS", "ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET"] {
+        // Each with the length obs.yml and the hub play require, so a short
+        // one stops the run in phase 3, before the node changes.
+        for (env, min) in [("ZAGROS_B_GRAFANA_ADMIN_PASS", 16), ("ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET", 32)] {
             let g = ph.iter().find(|p| p.kind == "GATE" && p.label.contains(env)).unwrap_or_else(|| panic!("no gate for {env}"));
             assert_eq!(g.n, 3, "{}", g.label);
             assert!(g.cmd.contains(&format!("require-secret.sh' GB-472 {env} ")), "{}", g.cmd);
+            assert!(g.cmd.ends_with(&format!("' {min}")), "{}", g.cmd);
+            assert!(g.label.contains(&format!("at least {min} characters")), "{}", g.label);
         }
         assert!(not_run_rows(t.path(), &o).iter().all(|d| !d.starts_with("grafana ")), "{:#?}", not_run_rows(t.path(), &o));
 
@@ -4083,12 +4091,15 @@ mod tests {
         assert_eq!(obs_steps(&plan(t.path(), &o).unwrap()).len(), 1, "zagros is not the pair's node name");
         std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
 
-        // The joining site is the hub: obs.yml writes its own client, at its own Hydra.
+        // The joining site is the hub: obs.yml writes its own client, at its own
+        // Hydra, under the id standup gives the hub's Grafana (`grafana`), so a
+        // node joined there does not move Grafana to a second client.
         std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros_b\n")).unwrap();
         let ph = plan(t.path(), &o).unwrap();
         let steps = obs_steps(&ph);
         assert_eq!(steps.len(), 1, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
-        assert!(!steps[0].cmd.contains("obs_grafana_oidc_client_at_hub") && !steps[0].cmd.contains("grafana_enabled=false") && steps[0].cmd.contains("obs_grafana_oidc_client_id=grafana-"), "{}", steps[0].cmd);
+        assert!(!steps[0].cmd.contains("obs_grafana_oidc_client_at_hub") && !steps[0].cmd.contains("grafana_enabled=false") && !steps[0].cmd.contains("obs_grafana_oidc_client_id"), "{}", steps[0].cmd);
+        assert!(steps[0].label.contains("under the id standup gives it (grafana)"), "{}", steps[0].label);
 
         // Grafana turned off at the site: no client, no gate.
         std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros\ngrafana_enabled: false\n")).unwrap();
