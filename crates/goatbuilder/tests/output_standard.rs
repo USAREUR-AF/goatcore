@@ -382,6 +382,33 @@ fn json_on_a_terminal_is_the_document() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run's text with every run of digits as one `0`, so two runs that differ
+/// only in a timing compare equal however many digits each timing has.
+fn digits_aside(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_number = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !in_number {
+                out.push('0');
+            }
+            in_number = true;
+        } else {
+            out.push(c);
+            in_number = false;
+        }
+    }
+    out
+}
+
+/// A timing of 5 ms and one of 12 ms are the same run (macOS runners are
+/// slow enough to reach two digits).
+#[test]
+fn digits_aside_ignores_how_many_digits_a_timing_has() {
+    assert_eq!(digits_aside("in 5 ms; 0.004 s"), digits_aside("in 12 ms; 0.1 s"));
+    assert_ne!(digits_aside("in 5 ms"), digits_aside("in 5 s"));
+}
+
 /// `--progress json` (goatbuilder-output-levels.md, "Progress for a program"):
 /// for every verb in the corpus, every stderr line is one event that parses and
 /// carries the schema; a run-start comes first when there is one, every
@@ -418,10 +445,9 @@ fn progress_json_puts_only_events_on_stderr_and_leaves_stdout_alone() {
             args.extend(c.args.iter().cloned());
             let o = run(&args, doc, &dir);
             assert_eq!(o.status.code(), plain.status.code(), "{args:?}: the exit changed");
-            // Byte for byte, but for digits: a document's own timings
-            // (`elapsed_secs`) differ between any two runs.
-            let digits_aside = |o: &Output| stdout(o).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
-            assert_eq!(digits_aside(&o), digits_aside(&plain), "{args:?} (-o json {doc}): stdout changed");
+            // Byte for byte, but for numbers: a document's own timings
+            // (`elapsed_secs`, "in 12 ms") differ between any two runs.
+            assert_eq!(digits_aside(&stdout(&o)), digits_aside(&stdout(&plain)), "{args:?} (-o json {doc}): stdout changed");
             let err = String::from_utf8_lossy(&o.stderr).to_string();
             let events: Vec<serde_json::Value> = err
                 .lines()
