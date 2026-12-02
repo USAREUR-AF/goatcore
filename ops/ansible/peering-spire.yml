@@ -9,7 +9,8 @@
 # No partner authority reaches a core router's trust file from here.
 - name: Cross-sovereign SPIRE bundle federation
   hosts: peering_edges
-  gather_facts: true
+  # The core half of a two-driver phase 13 never reaches the edge host.
+  gather_facts: "{{ (peering_spire_half | default('both')) != 'core' }}"
   become: true
   pre_tasks:
     - name: Read what `goat federate apply` rendered for this run

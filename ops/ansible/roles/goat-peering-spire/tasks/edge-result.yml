@@ -1,0 +1,78 @@
+---
+# Phase 13's edge result for a two-driver peering (drivers: two): what the edge half
+# left, written to peering_spire_result on the driver as goatbuilder.phase13-edge/v1.
+# The controller's import checks it, and its core half is told outbound_listen, where
+# the edge listens for our SPIRE server (docs/design/federation-two-drivers.md).
+#
+# Only unit names, listen addresses and whether each socket is active leave the edge.
+# With SPIRE off on this side the result says so and nothing else. The reads and the
+# write run in check mode too: they report the edge's state, and change nothing on it.
+- name: peering-spire edge result | the peering it is for
+  ansible.builtin.assert:
+    that:
+      - peering_spire_peering | length > 0
+    fail_msg: >-
+      peering_spire_result is set and peering_spire_peering is not: the result names
+      the peering the controller imports it for. The edge driver's goatbuilder passes
+      both.
+    quiet: true
+
+- name: peering-spire edge result | whether each forward socket is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ item }}"]
+  loop:
+    - "goat-peering-bundle-in-{{ peering_spire_partner_id }}.socket"
+    - "goat-peering-bundle-out-{{ peering_spire_partner_id }}.socket"
+  register: _pser_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: peering_spire_enabled | bool
+
+- name: peering-spire edge result | the folder of the result, on the driver
+  ansible.builtin.file:
+    path: "{{ peering_spire_result | dirname }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: peering-spire edge result | write it on the driver
+  ansible.builtin.copy:
+    content: >-
+      {%- if peering_spire_enabled | bool -%}
+      {%-   set active = _pser_active.results | map(attribute='stdout') | map('trim') | list -%}
+      {{ {
+        'schema': 'goatbuilder.phase13-edge/v1',
+        'peering': peering_spire_peering,
+        'side': 'edge',
+        'enabled': true,
+        'partner': peering_spire_partner_id,
+        'outbound_listen': peering_spire_outbound_listen,
+        'forwards': {
+          'in': {
+            'unit': 'goat-peering-bundle-in-' ~ peering_spire_partner_id ~ '.socket',
+            'listen': peering_spire_local_link_ip ~ ':' ~ peering_spire_bundle_port,
+            'active': active[0] == 'active'
+          },
+          'out': {
+            'unit': 'goat-peering-bundle-out-' ~ peering_spire_partner_id ~ '.socket',
+            'listen': peering_spire_outbound_listen ~ ':' ~ peering_spire_outbound_port,
+            'active': active[1] == 'active'
+          }
+        }
+      } | to_nice_json }}
+      {%- else -%}
+      {{ {
+        'schema': 'goatbuilder.phase13-edge/v1',
+        'peering': peering_spire_peering,
+        'side': 'edge',
+        'enabled': false
+      } | to_nice_json }}
+      {%- endif -%}
+    dest: "{{ peering_spire_result }}"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  check_mode: false
