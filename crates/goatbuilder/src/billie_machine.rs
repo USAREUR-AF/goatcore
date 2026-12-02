@@ -25,12 +25,14 @@ pub(crate) const KEY: &str = "billie";
 /// Where the platform's package puts its command (billie-platform-deploy.yml).
 const BILLIE: &str = "/usr/local/bin/billie";
 
-/// What is read: one `GBBI <what> <value...>` line per fact. The verification's
+/// What is read: one `GBBI <what> <value...>` line per fact. systemctl's own
+/// exit status is read beside its list, so a failed list is never "no kid". The verification's
 /// output is not printed whole: only its exit and, when it fails, its last
 /// failing line, cut to 200 characters. The command always exits 0, so that
 /// Ansible returns what was printed.
 const READ: &str = concat!(
-    "echo \"GBBI units $(systemctl list-units --all --plain --no-legend --type=service 'billie-kid-*' 2>/dev/null | awk '{print $1\"=\"$3}' | tr '\\n' ' ')\"; ",
+    "u=$(systemctl list-units --all --plain --no-legend --type=service 'billie-kid-*' 2>/dev/null); echo \"GBBI unitsrc $?\"; ",
+    "echo \"GBBI units $(printf '%s\\n' \"$u\" | awk 'NF {print $1\"=\"$3}' | tr '\\n' ' ')\"; ",
     "if [ -x /usr/local/bin/billie ]; then o=$(/usr/local/bin/billie verify 2>&1); r=$?; echo \"GBBI verify $r\"; ",
     "if [ $r -ne 0 ]; then printf '%s\\n' \"$o\" | grep -E '^(fatal|failed):|\"msg\"|billie:' | tail -1 | cut -c1-200 | sed 's/^/GBBI why /'; fi; ",
     "else echo \"GBBI verify absent\"; fi; true"
@@ -55,6 +57,11 @@ fn line(facts: &str, what: &str) -> Option<String> {
 
 /// What the kids row says: Ok((passes, detail)), or Err when the units were not read.
 pub(crate) fn judge_kids(facts: &str, declared: &BTreeSet<String>) -> Result<(bool, String), String> {
+    match line(facts, "unitsrc").as_deref() {
+        Some("0") => {}
+        Some(rc) => return Err(format!("systemctl list-units failed on the machine (exit {rc}), so which kids run is not known")),
+        None => return Err("systemctl list-units's exit status was not read".into()),
+    }
     let units = line(facts, "units").ok_or("the billie-kid units were not read")?;
     // Each kid unit systemd knows, and whether it is active.
     let mut state: std::collections::BTreeMap<String, String> = Default::default();
@@ -138,7 +145,7 @@ pub(crate) fn rows(repo: &Path, inv: &[String], node: &str, declared: Result<BTr
 mod tests {
     use super::*;
 
-    const ONE: &str = "b-1 | CHANGED | rc=0 >>\nGBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n";
+    const ONE: &str = "b-1 | CHANGED | rc=0 >>\nGBBI unitsrc 0\nGBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n";
 
     fn set(k: &[&str]) -> BTreeSet<String> {
         k.iter().map(|s| s.to_string()).collect()
@@ -152,7 +159,7 @@ mod tests {
 
     #[test]
     fn no_sensor_and_no_kid_passes() {
-        let facts = "b-1 | CHANGED | rc=0 >>\nGBBI units \nGBBI verify 0\n";
+        let facts = "b-1 | CHANGED | rc=0 >>\nGBBI unitsrc 0\nGBBI units \nGBBI verify 0\n";
         let (ok, d) = judge_kids(facts, &set(&[])).unwrap();
         assert!(ok && d == "no sensor is declared, and no kid runs", "{d}");
     }
@@ -162,7 +169,7 @@ mod tests {
         for (facts, says) in [
             (ONE.replace("=active", "=failed"), "billie-kid-weather-station-bite.service is failed"),
             (ONE.replace("=active", "=inactive"), "is inactive"),
-            ("GBBI units \n".to_string(), "is not installed"),
+            ("GBBI unitsrc 0\nGBBI units \n".to_string(), "is not installed"),
         ] {
             let (ok, d) = judge_kids(&facts, &set(&["weather-station-bite"])).unwrap();
             assert!(!ok && d.contains(says), "{facts}: {d}");
@@ -180,7 +187,7 @@ mod tests {
 
     #[test]
     fn other_units_are_not_kids() {
-        let facts = "GBBI units billie-health.service=active billie-kid-a.service=active billie-kid-a.socket=active \n";
+        let facts = "GBBI unitsrc 0\nGBBI units billie-health.service=active billie-kid-a.service=active billie-kid-a.socket=active \n";
         let (ok, d) = judge_kids(facts, &set(&["a"])).unwrap();
         assert!(ok && !d.contains("warning"), "{d}");
     }
@@ -199,9 +206,14 @@ mod tests {
     #[test]
     fn a_fact_that_was_not_read_is_unknown_and_never_a_pass() {
         assert!(judge_kids("GBBI verify 0\n", &set(&[])).is_err());
-        assert!(judge_kids("GBBI units garbled\n", &set(&[])).is_err());
+        assert!(judge_kids("GBBI unitsrc 0\nGBBI units garbled\n", &set(&[])).is_err());
         assert!(judge_verify("GBBI units \n").is_err());
         assert!(judge_verify("GBBI verify maybe\n").is_err());
+        // systemctl failed, or its status was not read: its empty list is not "no kid".
+        for facts in ["GBBI unitsrc 1\nGBBI units \n", "GBBI units \n", "GBBI unitsrc x\nGBBI units \n"] {
+            assert!(judge_kids(facts, &set(&[])).is_err(), "{facts}");
+            assert!(judge_kids(facts, &set(&["a"])).is_err(), "{facts}");
+        }
         // "GBBI verifyx" is not the verify line.
         assert!(judge_verify("GBBI verifyx 0\n").is_err());
     }

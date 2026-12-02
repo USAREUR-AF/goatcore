@@ -37,9 +37,9 @@ fn checkout() -> tempfile::TempDir {
     }
     let ok = |body: &str| format!("{{node}} | CHANGED | rc=0 >>\n{body}");
     for (m, text) in [
-        ("b-1", ok("GBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n")),
-        ("b-2", ok("GBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n")),
-        ("b-3", ok("GBBI units billie-kid-weather-station-bite.service=failed \nGBBI verify 2\nGBBI why fatal: [localhost]: FAILED! => {\"msg\": \"health timer inactive\"}\n")),
+        ("b-1", ok("GBBI unitsrc 0\nGBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n")),
+        ("b-2", ok("GBBI unitsrc 0\nGBBI units billie-kid-weather-station-bite.service=active \nGBBI verify 0\n")),
+        ("b-3", ok("GBBI unitsrc 0\nGBBI units billie-kid-weather-station-bite.service=failed \nGBBI verify 2\nGBBI why fatal: [localhost]: FAILED! => {\"msg\": \"health timer inactive\"}\n")),
     ] {
         write(r, &format!("machine/{m}"), &text.replace("{node}", m));
     }
@@ -132,12 +132,18 @@ fn without_live_the_sensors_are_read_from_the_checkout_and_the_machines_are_not(
 #[test]
 fn with_no_platform_pin_a_machine_without_billie_is_not_checked_for_its_verification() {
     let t = checkout();
-    write(t.path(), "machine/b-2", "b-2 | CHANGED | rc=0 >>\nGBBI units \nGBBI verify absent\n");
+    write(t.path(), "machine/b-2", "b-2 | CHANGED | rc=0 >>\nGBBI unitsrc 0\nGBBI units \nGBBI verify absent\n");
     let (_, out) = run(t.path(), &["doctor", "--target", "billie", "--site", "zagros", "--node", "b-2", "--live"]);
     let unpinned = rows(&out);
     let r = row(&unpinned, "billie verify b-2");
     assert!(r.1 && r.2.starts_with("not checked: the platform is not installed, as declared"), "{r:?}");
     assert!(row(&unpinned, "billie kids b-2").2 == "no sensor is declared, and no kid runs", "{unpinned:#?}");
+    // systemctl failed on the machine: its empty list is unknown, never "no kid runs".
+    write(t.path(), "machine/b-2", "b-2 | CHANGED | rc=0 >>\nGBBI unitsrc 1\nGBBI units \nGBBI verify absent\n");
+    let (_, out) = run(t.path(), &["doctor", "--target", "billie", "--site", "zagros", "--node", "b-2", "--live"]);
+    let r = row(&rows(&out), "billie kids b-2").clone();
+    assert!(!r.1 && r.2.starts_with("UNKNOWN") && r.2.contains("systemctl"), "{r:?}");
+    write(t.path(), "machine/b-2", "b-2 | CHANGED | rc=0 >>\nGBBI unitsrc 0\nGBBI units \nGBBI verify absent\n");
     // With a pin, the same machine fails: the platform should be there.
     pin(t.path());
     let (_, out) = run(t.path(), &["doctor", "--target", "billie", "--site", "zagros", "--node", "b-2", "--live"]);
