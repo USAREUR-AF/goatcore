@@ -13,10 +13,10 @@
 #
 # The binaries are shipped to the machines, so they must run on Ubuntu 24.04 (the
 # federation-live-binaries artifact of a federation-e2e run is such a pair).
-# live.sh's router image is private. This run never holds a token: it saves the
-# image from this machine's docker, which must already hold it at live.sh's pinned
-# digest (pull it by that digest first), loads it into each machine's docker,
-# checks it there by that digest, and runs live.sh --images-present.
+# This run never holds a token. live.sh's router image is public: pull it by
+# live.sh's pinned digest first (vm-types.yml's fed-peering job does). The run
+# saves it from this machine's docker, loads it into each machine's docker, checks
+# it there by that digest, and runs live.sh --images-present.
 #
 # Not like a real goatnet, and the record says so: live.sh puts each sovereign's
 # core router and SPIRE server on its edge machine (its README, "One host per
