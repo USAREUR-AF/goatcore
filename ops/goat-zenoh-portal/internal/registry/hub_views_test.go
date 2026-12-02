@@ -111,3 +111,69 @@ func isPgCode(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code
 }
+
+// Ranges written at two cut-off sites can overlap once both arrive (Spock's
+// apply fires no ordinary trigger). A slot that two sites' ranges hold has no
+// owner site: it is the hub's, neither site claims it, and a portal start
+// whose list is not the one held is refused.
+func TestASlotTwoRangesHoldIsTheHubs(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	if _, err := r.InitializeSlotPool(ctx, "overlap", 4); err != nil {
+		t.Fatal(err)
+	}
+	declared, err := registry.ParseSlotRanges("site_a:0-1,site_b:2-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, declared); err != nil {
+		t.Fatal(err)
+	}
+	// site_b's own list, written while cut off, arrives: it overlaps site_a:0-1.
+	tx, err := r.DB().BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_b', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_c"); err != nil {
+		t.Fatal(err)
+	}
+	contested := registry.SlotAnchor("overlap", 1)
+	if err := r.RequireSlotOwner(ctx, contested); !errors.Is(err, registry.ErrNotOwnerSite) {
+		t.Fatalf("site_a on a slot site_b's range also holds: %v, want ErrNotOwnerSite (the hub's)", err)
+	}
+	for _, site := range []string{"site_a", "site_b"} {
+		if err := r.SetSite(ctx, site); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			s, err := r.AllocateSlot(ctx, site+"-claim")
+			if err != nil {
+				break
+			}
+			if s.Idx == 1 {
+				t.Fatalf("%s claimed the contested slot", site)
+			}
+		}
+	}
+	if err := r.SetSite(ctx, "site_c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RequireSlotOwner(ctx, contested); err != nil {
+		t.Fatalf("the hub on the contested slot: %v", err)
+	}
+	if err := r.EnsureSlotRanges(ctx, declared); !errors.Is(err, registry.ErrSlotRangesChanged) {
+		t.Fatalf("a start with the declared list while an overlap is held: %v, want ErrSlotRangesChanged", err)
+	}
+}

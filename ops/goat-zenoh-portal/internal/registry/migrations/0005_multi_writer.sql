@@ -502,17 +502,24 @@ END $$;
 CREATE TRIGGER slot_ranges_disjoint BEFORE INSERT OR UPDATE ON slot_ranges
   FOR EACH ROW EXECUTE FUNCTION portal_slot_ranges_disjoint();
 
+-- The site whose range holds the slot. The trigger above refuses an overlap
+-- written here, but Spock's apply fires no ordinary trigger, so ranges
+-- written at two cut-off sites can overlap once both arrive. A slot that more
+-- than one range holds has no owner site: it is the hub's
+-- (portal_require_owner), and no site claims it.
 CREATE FUNCTION portal_slot_owner(p_idx bigint) RETURNS text
 LANGUAGE sql STABLE AS $$
-  SELECT coalesce((SELECT site FROM slot_ranges WHERE p_idx BETWEEN lo AND hi ORDER BY site LIMIT 1), '')
+  SELECT CASE WHEN count(DISTINCT site) = 1 THEN min(site) ELSE '' END
+    FROM slot_ranges WHERE p_idx BETWEEN lo AND hi
 $$;
 
 -- Whether this site may claim the slot: always at a portal with no site name
--- or while no range is declared; otherwise only inside this site's ranges.
+-- or while no range is declared; otherwise only when this site's range is
+-- the only one holding it.
 CREATE FUNCTION portal_slot_claimable(p_idx bigint) RETURNS boolean
 LANGUAGE sql STABLE AS $$
   SELECT portal_site() = '' OR NOT EXISTS (SELECT 1 FROM slot_ranges)
-      OR EXISTS (SELECT 1 FROM slot_ranges WHERE site = portal_site() AND p_idx BETWEEN lo AND hi)
+      OR (portal_site() <> '' AND portal_slot_owner(p_idx) = portal_site())
 $$;
 
 CREATE TABLE slot_collections (
