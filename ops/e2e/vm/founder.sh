@@ -700,26 +700,24 @@ site_dns_zone: $zone
 site_enrollment_dns: netbird.$zone
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
-# The runner's whole configuration (GB-395: goatcore holds no default). It runs as a
-# Zenoh peer of its own, connected to no router: its acceptance is the engines on
-# recorded data against their conformance vectors, which reads no fabric.
+# The runner's whole configuration (GB-395: goatcore holds no default). It has no
+# fabric section and no fabric output: its acceptance is the engines on recorded data
+# against their conformance vectors, which reads no fabric, and the runner's doctor
+# fails a fabric output that is connected to no router, which the deploy play's health
+# step refuses.
 goat_processors_runner_config:
   name: $GP
   site: $JSITE
   tick_ms: 500
-  fabric:
-    mode: peer
   inputs:
     udp:
       - listen: 127.0.0.1:7600
   pipeline:
     - {function: correlate, pack: correlate-assign-time}
     - {function: quality, pack: quality-feed}
-  outputs:
-    fabric: {peer: $JSITE, trace: false}
   api: {audit_max_mb: 64, audit_keep: 9}
 EOF
-    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: a Zenoh peer of its own, connected to no router, with the correlate and quality packs")
+    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: no fabric section and no fabric output, with the correlate and quality packs")
     # Phase 13 installs a release component only on a member group of the goatnet that
     # pins it, so the machine's group joins the goatnet's members in the goatlite's pin
     # sidecar, as the joining site's core group does. `goatbuilder pins` then renders the

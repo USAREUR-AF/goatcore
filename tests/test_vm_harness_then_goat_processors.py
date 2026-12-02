@@ -150,7 +150,9 @@ class ThenGoatProcessors(unittest.TestCase):
 
     def test_the_runner_configuration_is_declared_and_reads_no_router(self):
         # GB-395: the runner's play installs nothing without it. The leg's acceptance is
-        # the conformance replay, so the runner is a Zenoh peer of its own.
+        # the conformance replay, so the runner has no fabric section and no fabric
+        # output: the runner's doctor fails a fabric output connected to no router, and
+        # the deploy play's health step refuses any doctor fail.
         b = self.block()
         start = b.index("platform_family: host-class")
         text = b[start:b.index("\nEOF", start)]
@@ -159,7 +161,8 @@ class ThenGoatProcessors(unittest.TestCase):
             text = text.replace(var, val)
         c = yaml.safe_load(text)["goat_processors_runner_config"]
         self.assertEqual((c["name"], c["site"]), ("beta-goat-processors-1", "beta"))
-        self.assertEqual(c["fabric"], {"mode": "peer"})
+        self.assertNotIn("fabric", c)
+        self.assertNotIn("fabric", c.get("outputs") or {})
         self.assertTrue(c["inputs"] and c["pipeline"], c)
 
     def test_the_acceptance_follows_doctor_in_order(self):
