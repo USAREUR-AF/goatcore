@@ -804,8 +804,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.phase11_mint {
         ev.push(p(12, "A", "the dashboard's admin reconcile: a person in the Ory admin group (PLATFORM-ADMIN) who signs in becomes a NetBird admin (the netbird-admin-reconcile timer, installed and run once; ADR 1274)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' netbird-admin-reconcile.yml -e target={g}")));
     }
+    // The founder alone holds the NetBird store the play writes: a node join-node
+    // added to the site's own group has no postgres-a, and the play failed there.
     if !s.joiner {
-        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-netbird-account-init.yml --limit {g}")));
+        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} goat-netbird-account-init.yml --limit '{lim}'")));
     }
     if internet {
         match &s.mesh_dns {
@@ -1449,13 +1451,14 @@ fn flush_waves(repo: &Path, s: &Site, rs: &mut RunState, q: &mut Vec<Queued>, ch
         for i in &idx {
             let log = format!("{}/standup-{}-12-{}.log", s.state_dir, s.site, q[*i].id);
             let f = std::fs::File::create(&log).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&log)).display())))?;
-            crate::runner::phase("12", &q[*i].label, "");
+            crate::runner::phase_node("12", &q[*i].label, "", &q[*i].id);
             let child = site_phase_command(repo, s, &q[*i].cmd, rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(&log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
             kids.push((*i, child, std::time::Instant::now(), log));
         }
         let mut failed = Vec::new();
         for (i, mut child, t0, log) in kids {
             let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+            crate::runner::background_done(&log, status.code());
             let secs = t0.elapsed().as_secs();
             let rc = status.code().unwrap_or(1);
             checks.push(row("time", format!("phase 12 {} took {secs}s (exit {rc})", q[i].id)));
@@ -1910,7 +1913,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
             let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
             if !failed.is_empty() {
                 let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
-                checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}. Steps in that wave that passed stay done; no later wave has run.", failed.join(", ")), fix: Some(format!("every phase-12 step is idempotent: fix each failure named above, then resume: {resume} --from 12 --parallel{prof}")) });
+                checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {} (GB-331). Steps in that wave that passed stay done; no later wave has run.", failed.join(", ")), fix: Some(format!("every phase-12 step is idempotent: fix each failure named above, then resume: {resume} --from 12 --parallel{prof}")) });
                 exit = EXIT_REFUSED;
                 break 'run;
             }
@@ -1960,6 +1963,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 let Some((mut child, log)) = pulling.take() else { continue };
                 checks.push(row("phase", format!("=== join the image pull before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
                 let tail: Vec<String> = text.lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
                 for l in tail {
@@ -1988,6 +1992,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 let Some((mut child, log)) = legs.remove(leg) else { continue };
                 checks.push(row("leg", format!("=== join observability leg \"{leg}\" before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
                 let tail: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
                 for l in tail {
                     checks.push(row("log", format!("| {l}")));
@@ -2071,7 +2076,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     if exit == EXIT_OK && !queue.is_empty() {
         let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
         if !failed.is_empty() {
-            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}.", failed.join(", ")), fix: Some(format!("fix each failure named above, then resume: {resume} --from 12 --parallel")) });
+            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {} (GB-331).", failed.join(", ")), fix: Some(format!("fix each failure named above, then resume: {resume} --from 12 --parallel")) });
             exit = EXIT_REFUSED;
         }
     }
@@ -2091,13 +2096,19 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
         checks.push(row("timings", line));
     }
+    // One that has ended already gets its step's end; one still running ends as
+    // not waited for (runner::end).
     if let Some((mut child, log)) = pulling {
-        let _ = child.try_wait();
+        if let Ok(Some(st)) = child.try_wait() {
+            crate::runner::background_done(&log, st.code());
+        }
         checks.push(row("note", format!("the image pull is still running in the background (log: {log})")));
     }
     // A leg still running when the run stopped early is left to finish; its log names it.
     for (leg, (mut child, log)) in legs {
-        let _ = child.try_wait();
+        if let Ok(Some(st)) = child.try_wait() {
+            crate::runner::background_done(&log, st.code());
+        }
         checks.push(row("note", format!("obs leg {leg} still running in the background (log: {log})")));
     }
     let mut r = Report::new("standup", checks, EXIT_REFUSED);
@@ -3282,6 +3293,30 @@ mod tests {
             assert_eq!(out.status.code(), Some(0), "{c}\n{}", String::from_utf8_lossy(&out.stderr));
             assert!(out.stdout.is_empty() && out.stderr.is_empty());
         }
+    }
+
+    /// A rerun of phase 12 on a founder after join-node added a node to the
+    /// site's own group failed in the account baseline: the play is `hosts:
+    /// all`, it ran with `--limit <site>_hosts`, and the new node has no
+    /// postgres-a. It reaches the founder alone (`--limit`, which
+    /// ops/ci/check-standup-golden-path.py requires of a `hosts: all` play),
+    /// its GB-355 check first, in both profiles; a joining site runs it nowhere.
+    #[test]
+    fn the_account_baseline_reaches_the_founder_alone() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for profile in ["lan", "internet"] {
+            let mut s = test_site(false);
+            s.profile = profile.into();
+            let lines = phase_lines(&s, &o);
+            let base: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("goat-netbird-account-init.yml")).collect();
+            assert_eq!(base.len(), 1, "{profile}: {base:#?}");
+            let (check, play) = base[0].2.split_once(" && PRE ").unwrap_or_else(|| panic!("{profile}: no check before the play: {}", base[0].2));
+            assert!(check.ends_with("--match 'mgmt-zagros-01*' --require GB-355 >/dev/null"), "{profile}: {}", base[0].2);
+            assert!(play.ends_with("goat-netbird-account-init.yml --limit 'mgmt-zagros-01*'"), "{profile}: {}", base[0].2);
+        }
+        let mut j = test_site(true);
+        j.profile = "lan".into();
+        assert!(!phase_lines(&j, &o).iter().any(|l| l.2.contains("goat-netbird-account-init.yml")));
     }
 
     /// Phase 5 no longer stops on purpose and phase 6 no longer re-runs the whole

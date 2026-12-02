@@ -23,6 +23,25 @@ Eight workflows are listed under R4 today. `leak-gate` and `contributor-trust` a
 
 A workflow with a `paths` filter runs only when a change touches those paths, so an upstream change (a package withdrawn from a mirror, an image tag removed) leaves it broken until an unrelated pull request touches them. `weekly-path-filtered.yml` starts every path-filtered workflow on `main` each Monday through `workflow_dispatch` (`ops/ci/weekly-path-filtered.py`), opens one issue per red workflow and closes it when the workflow is green again. A path-filtered workflow therefore declares `workflow_dispatch`; one that reads pull-request context and cannot run on `main` is listed with its reason in `ops/ci/weekly-path-filtered-exceptions.txt` (`tests/test_weekly_path_filtered.py` enforces this).
 
+
+## Merge queue
+
+`main` takes pull requests through GitHub's merge queue. A pull request is queued with `gh pr merge <N> --squash --auto` (or the "Merge when ready" button). The queue builds one commit per queued pull request: `main`, plus the entries ahead of it, plus this pull request. The required checks run on that commit, and the queue merges the entries whose checks pass. A pull request is tested against the `main` it lands on. Nobody merges `main` into a pull request only to keep it current. A push to a queued pull request takes it out of the queue.
+
+Every required check and required workflow must report on the queue's commit, or the queue waits until its timeout. Each one carries the `merge_group` trigger:
+
+| Check | Workflow | What it does in the merge group |
+|---|---|---|
+| `leak-gate` | `leak-gate.yml` | Scans that entry's own diff and commit messages (merge group base to head) with the scanner from `main`. The queue's commit is fetched as data and never checked out. |
+| `contributor-trust` | `contributor-trust.yml` | Reads the pull request number from the queue's branch name (`gh-readonly-queue/main/pr-<N>-<sha>`) and decides again for that pull request, with the check from `main`. A `security-reviewed` label removed while the pull request is queued still stops it. |
+| `commit-identity` | `commit-identity.yml` | Sets its status on the merge group's head commit. |
+| every commit is signed and verified | `verified-commits.yml` (organization `.github`) | Passes: GitHub creates and signs the queue's commits. |
+| CI | `ci.yml` | Runs the whole build: the `changes` job runs everything for any event but `pull_request`. The `ci-result` job is one check that fails when any `ci.yml` job failed or was cancelled. |
+
+A workflow that keys `concurrency` on `github.event.pull_request.number` adds `github.event.merge_group.head_ref` as the fallback, so the queue's runs do not share one group and cancel each other. `ci.yml` keys on `github.ref`, which is the queue's branch, and needs no change. The `merge_group` trigger takes no `paths` filter, so a path-filtered workflow that becomes required reports in the merge group only through a job that always runs, like `ci.yml`'s `changes` job.
+
+The queue is a rule in the `main-protection` ruleset: squash merge, up to five entries built at once, at least one, a wait of five minutes for more entries, and every entry's own commit must pass (`ALLGREEN`). The required checks are `leak-gate`, `contributor-trust`, `commit-identity` and the required workflow `verified-commits`. `ci-result` is not a required check. Until a ruleset requires it, the queue merges an entry when those four pass, and CI on the queue's commit reports without holding the merge.
+
 ## Rules for writing a workflow
 
 A new workflow, and every line you add to an existing one, follows these four rules ([ADR 1246](../adr/1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md)). OpenSSF Scorecard reads each of them; [openssf-scorecard.md](openssf-scorecard.md) has the result per check.
@@ -38,7 +57,7 @@ How to follow each rule:
 
 - **W1.** Find the commit a version tag points at with `gh api repos/<owner>/<action>/commits/<tag> --jq .sha`, and write the tag in the comment. Dependabot moves the SHA and the comment together when the action publishes a new version.
 - **W2 and W3.** A top-level `permissions` block sets every scope it does not name to `none`. A job that needs more declares its own `permissions` with every scope it uses, `contents: read` included. A job that pulls from the package registry, for example through `.github/actions/apt-failover`, declares `packages: read`. A job that calls a reusable workflow grants every scope the called workflow asks for; `ops/ci/check-reusable-workflow-permissions.py` refuses a caller that grants less.
-- **W4.** `leak-gate.yml` and `agent-references.yml` are the pattern for a gate that must run its script from the pull request's recorded base commit. They check out with no `ref`, pass `github.event.pull_request.base.sha` to a run step through `env:`, and run `git checkout --detach "$BASE_SHA"` there. `contributor-trust.yml` checks out `github.base_ref`, the base branch by name. The pull request's head is fetched as data for the scan and is never executed.
+- **W4.** `leak-gate.yml` checks out with no `ref` and keeps that trusted base-branch scanner throughout the run. It passes `github.event.pull_request.base.sha` through `env:` as a comparison input and fetches missing commits without checking them out. `agent-references.yml` also checks out with no `ref`, then moves its working tree to the recorded base commit. `contributor-trust.yml` checks out `github.base_ref`, the base branch by name. The pull request's head is fetched as data for the scan and is never executed.
 
 Status of the rules on `main`:
 
@@ -53,6 +72,24 @@ No check refuses a workflow that breaks W1 to W4. Before you push a workflow cha
 ```bash
 scorecard --local=. --checks=Pinned-Dependencies,Token-Permissions,Dangerous-Workflow --show-details
 ```
+
+## Leak-gate on edits to older pull requests
+
+**Built:** `leak-gate.yml` runs the scanner from its trusted base-branch
+checkout, including when a title or body edit triggers the workflow. The
+recorded base and head remain the inputs to the diff and commit-message scan.
+Moving the working tree to an older recorded base would replace the scanner
+with a version that may not support the current workflow's arguments, such
+as `--messages` and `--text-env`.
+
+**Measured:** `tests/test_leak_gate_workflow.py` runs the workflow's shell
+steps against synthetic local repositories with an older scanner at the
+recorded base, a newer trusted scanner, and a PR that replaces the scanner.
+A closing reference passes, matches in added lines, messages, title, body
+and branch name fail without printing the matched value, and a missing
+needle list fails closed. Missing commits are fetched, the trusted checkout
+stays in place, and the PR's scanner never runs. These local results do not
+establish a passing hosted recheck of an existing PR after merge.
 
 ## Every ops/ci script is run by something
 
