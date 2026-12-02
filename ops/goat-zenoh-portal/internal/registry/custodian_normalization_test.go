@@ -129,7 +129,7 @@ func TestUnresolvableCustodianIsLeftAsWritten(t *testing.T) {
 	}
 }
 
-// Legacy rows written before normalization are rewritten at Open() — both the
+// Legacy rows written before normalization are rewritten at start (RunStartFills) — both the
 // grant row and the custody stamps that the quota counts, or the quota splits.
 func TestOpenBackfillsLegacyHandleKeyedRows(t *testing.T) {
 	r, path := poolRegistry(t)
@@ -166,6 +166,11 @@ func TestOpenBackfillsLegacyHandleKeyedRows(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	t.Cleanup(func() { _ = r2.Close() })
+	// The portal makes its start fills after recording its site; a portal at
+	// one site makes them every start (start_fills_test.go has the hub rule).
+	if _, err := r2.RunStartFills(ctx); err != nil {
+		t.Fatalf("start fills: %v", err)
+	}
 
 	var custodian string
 	if err := r2.DB().GetContext(ctx, &custodian, `SELECT custodian FROM machine_grants`); err != nil {

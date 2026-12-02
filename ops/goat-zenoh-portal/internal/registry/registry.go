@@ -299,23 +299,9 @@ func Open(dsn string) (*Registry, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	// ADR 1075 — a producer flagged synthetic:true (the pre-labels
-	// self-declaration) is fidelity:notional in the label lanes. Only fills an
-	// UNLABELED fidelity lane, never overwrites an explicit one; idempotent.
-	if _, err := db.ExecContext(ctx,
-		`UPDATE vendors SET label_fidelity = 'notional' WHERE synthetic = 1 AND label_fidelity = ''`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate synthetic->fidelity:notional: %w", err)
-	}
-	// One-shot normalization of the polymorphic custodian key (the
-	// identity fragility audit §1.2: machine_grants.custodian took an anchor OR
-	// a handle OR free text and the quota join keyed on it, so a grant under one
-	// spelling and an enrollment under another silently read quota 0 or a
-	// doubled quota). Idempotent — a second boot finds nothing left to rewrite.
-	if err := normalizeMachineCustodians(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("normalize machine_grants.custodian: %w", err)
-	}
+	// The data fixes a portal makes at start (the ADR 1075 label fill and the
+	// custodian normalization) are not made here: they run only at the hub,
+	// after the portal has recorded its site (RunStartFills, schema version 7).
 	return &Registry{db: db, dsn: dsn}, nil
 }
 

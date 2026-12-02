@@ -192,6 +192,15 @@ func cmdServe(args []string) error {
 	if err := reg.ApplySlotRanges(context.Background(), ranges, site.Site, site.Hub); err != nil {
 		return err
 	}
+	// The data fixes made at start run only at the hub (or a single-site
+	// portal) and write only values that are empty or wrong (design
+	// island-mode-multi-writer.md §5.2); away from the hub they write nothing.
+	fills, err := reg.RunStartFills(context.Background())
+	if err != nil {
+		return err
+	}
+	slog.Info("start fills", "at_hub", site.SingleSite() || site.IsHub(),
+		"labels", fills.Labels, "grants", fills.Grants, "stamps", fills.Stamps)
 	slog.Info("registry site", "site", site.Site, "hub", site.Hub, "slot_ranges", cfg.SlotRanges)
 
 	// Per-uuid slot-pool mode (ADR 1025): bake the deterministic slot pool into
