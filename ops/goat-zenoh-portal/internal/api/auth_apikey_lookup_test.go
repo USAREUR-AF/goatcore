@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
-	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/pgtest"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registrytest"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/web"
 )
 
@@ -15,7 +15,7 @@ import (
 // its registry.
 func newAuthTestServer(t *testing.T) (*Server, *registry.Registry) {
 	t.Helper()
-	reg, err := registry.Open(pgtest.DSN(t))
+	reg, err := registry.Open(registrytest.DSN(t))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}

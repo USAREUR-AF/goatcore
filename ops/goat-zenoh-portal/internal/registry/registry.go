@@ -12,8 +12,10 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -180,6 +182,17 @@ func loadMigrations() []pgstore.Migration {
 	}
 	sort.Slice(later, func(i, j int) bool { return later[i].Version < later[j].Version })
 	return append(out, later...)
+}
+
+// Fingerprint names the schema the migrations build: a hash of every
+// migration's version and SQL. Test helpers key their template database on it
+// (internal/registrytest), so a changed migration builds a new template.
+func Fingerprint() string {
+	h := sha256.New()
+	for _, m := range Migrations {
+		fmt.Fprintf(h, "%d\x00%s\x00", m.Version, m.SQL)
+	}
+	return "registry-" + hex.EncodeToString(h.Sum(nil))
 }
 
 // TablesV1 are the registry's tables in version 1, in foreign-key order: a
