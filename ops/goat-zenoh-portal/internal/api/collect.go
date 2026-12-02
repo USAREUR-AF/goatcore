@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -72,6 +74,10 @@ type collectResponse struct {
 //
 // Collection is the same mint onboarding does today, moved later and
 // authenticated differently. No new decoupled portal operation is required.
+// collectionWorkTimeout bounds the checks, key rotation, mint and stamp a
+// collection runs while it holds its slot's lock.
+const collectionWorkTimeout = 2 * time.Minute
+
 func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request) {
 	var req collectRequest
 	if err := readJSON(w, r, &req); err != nil {
@@ -118,15 +124,30 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 	// rotation, the mint and the stamp run under the slot's lock, and the
 	// slot is read again once the lock is held.
 	unlock, err := s.reg.LockSlotCollection(r.Context(), anchor)
+	if errors.Is(err, registry.ErrCollectionBusy) {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "collection_busy",
+			"another collection of this slot is running and did not finish in time; nothing was handed out, collect again shortly")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
 	defer unlock()
+	// The work under the lock has a deadline of its own, so a stalled write
+	// cannot hold the slot's lock for as long as the client waits.
+	wctx, cancel := context.WithTimeout(r.Context(), collectionWorkTimeout)
+	defer cancel()
+	r = r.WithContext(wctx)
 	slot, err = s.reg.SlotForIdentity(r.Context(), identityID)
-	if err != nil || slot.SlotID != anchor {
+	switch {
+	case errors.Is(err, registry.ErrNotFound) || (err == nil && slot.SlotID != anchor):
 		writeError(w, http.StatusConflict, "slot_changed_hands",
 			"the slot linked to this identity changed while the collection waited; nothing was handed out, collect again")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
 	handle := ""

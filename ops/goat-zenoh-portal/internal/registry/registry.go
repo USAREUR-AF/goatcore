@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/pgstore"
@@ -137,6 +138,15 @@ type Topic struct {
 type Registry struct {
 	db        *sqlx.DB
 	bundleDir string // see SetBundleDir; empty = never remove tarballs
+
+	// The collection locks' own pool (LockSlotCollection), opened on first
+	// use from dsn, so a request holding a lock never waits on the pool its
+	// own work needs.
+	dsn      string
+	lockOnce sync.Once
+	lockDB   *sql.DB
+	lockErr  error
+	lockWait time.Duration // 0: collectionLockWait
 }
 
 // migrationTimeout bounds connecting and applying the schema at startup.
@@ -304,7 +314,7 @@ func Open(dsn string) (*Registry, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("normalize machine_grants.custodian: %w", err)
 	}
-	return &Registry{db: db}, nil
+	return &Registry{db: db, dsn: dsn}, nil
 }
 
 // OpenExisting connects to a registry database that a portal has already
@@ -332,12 +342,18 @@ func OpenExisting(dsn string) (*Registry, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Registry{db: db}, nil
+	return &Registry{db: db, dsn: dsn}, nil
 }
 
 // Close releases the connection pool.
 func (r *Registry) Close() error {
-	return r.db.Close()
+	err := r.db.Close()
+	if r.lockDB != nil {
+		if lerr := r.lockDB.Close(); err == nil {
+			err = lerr
+		}
+	}
+	return err
 }
 
 // reader returns the read path: the pool, with a deadline on every query.

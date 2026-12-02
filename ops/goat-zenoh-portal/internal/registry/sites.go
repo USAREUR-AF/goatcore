@@ -6,6 +6,8 @@ package registry
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -249,34 +251,100 @@ func (r *Registry) ValueCollisions(ctx context.Context) ([]ValueCollision, error
 	return out, err
 }
 
+// ErrCollectionBusy is a collection that waited its bound for another
+// collection of the same slot, or for a free lock connection, and did not get
+// it. Nothing was changed; the caller asks again.
+var ErrCollectionBusy = errors.New("another collection of this slot is running")
+
+// collectionLockWait bounds the wait for a slot's collection lock.
+const collectionLockWait = 30 * time.Second
+
+// collectionLockConns is the size of the collection locks' own pool: at most
+// this many collections hold a lock at once at one portal; the next waits up
+// to collectionLockWait for one to finish.
+const collectionLockConns = 8
+
+// unlockSQL releases a slot's collection lock; a variable so a test can make
+// the release fail.
+var unlockSQL = `SELECT pg_advisory_unlock(hashtextextended('portal-collect:' || $1, 0))`
+
+func (r *Registry) lockPool() (*sql.DB, error) {
+	r.lockOnce.Do(func() {
+		if r.dsn == "" {
+			r.lockErr = errors.New("this registry was opened without a DSN for its collection locks")
+			return
+		}
+		db, err := sql.Open("pgx", r.dsn)
+		if err != nil {
+			r.lockErr = err
+			return
+		}
+		db.SetMaxOpenConns(collectionLockConns)
+		db.SetMaxIdleConns(2)
+		db.SetConnMaxIdleTime(5 * time.Minute)
+		r.lockDB = db
+	})
+	return r.lockDB, r.lockErr
+}
+
 // LockSlotCollection holds a lock on one slot's collection until the
 // returned function is called: the check that the slot is not collected,
 // the key rotation, the mint and the collection stamp run as one step, so two
 // requests at one site never both rotate the slot's key. It is a session
-// advisory lock on its own connection, so it holds across processes sharing
-// this registry.
+// advisory lock held on a connection of the locks' own pool, so it holds
+// across processes sharing this registry, and the work under it, which uses
+// the registry's main pool, never waits on a connection a lock holds. The
+// wait for the lock is bounded: past it the result is ErrCollectionBusy.
 func (r *Registry) LockSlotCollection(ctx context.Context, slotID string) (func(), error) {
-	conn, err := r.db.Conn(ctx)
+	pool, err := r.lockPool()
 	if err != nil {
 		return nil, fmt.Errorf("lock slot collection: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
-		if cerr := conn.Close(); cerr != nil {
-			slog.Warn("lock slot collection: close connection", "slot", slotID, "err", cerr)
+	wait := r.lockWait
+	if wait <= 0 {
+		wait = collectionLockWait
+	}
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	busy := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("%w: slot %s, waited %s", ErrCollectionBusy, slotID, wait)
 		}
-		return nil, fmt.Errorf("lock slot collection: %w", err)
+		return fmt.Errorf("lock slot collection: %w", err)
+	}
+	conn, err := pool.Conn(wctx)
+	if err != nil {
+		return nil, busy(err)
+	}
+	if _, err := conn.ExecContext(wctx, `SELECT pg_advisory_lock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
+		// The wait may have been cancelled mid-lock: discard the session so a
+		// lock granted as the wait ended cannot stay held in the pool.
+		discardConn(conn, slotID)
+		return nil, busy(err)
 	}
 	// The unlock runs after the request may be done, so its context keeps the
 	// request's values but not its cancellation, with a bound of its own.
 	return func() {
 		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if _, err := conn.ExecContext(uctx, `SELECT pg_advisory_unlock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
-			// Closing the connection ends the session, which releases the lock.
-			slog.Warn("unlock slot collection", "slot", slotID, "err", err)
+		if _, err := conn.ExecContext(uctx, unlockSQL, slotID); err != nil {
+			// The lock may still be held: end the session, which releases it,
+			// rather than hand the connection back to the pool.
+			slog.Warn("unlock slot collection; ending its session", "slot", slotID, "err", err)
+			discardConn(conn, slotID)
+			return
 		}
 		if err := conn.Close(); err != nil {
 			slog.Warn("unlock slot collection: close connection", "slot", slotID, "err", err)
 		}
 	}, nil
+}
+
+// discardConn closes conn's session instead of returning it to its pool:
+// database/sql drops a connection whose Raw callback reports it bad.
+func discardConn(conn *sql.Conn, slotID string) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	if err := conn.Close(); err != nil && !errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
+		slog.Warn("collection lock: close connection", "slot", slotID, "err", err)
+	}
 }
