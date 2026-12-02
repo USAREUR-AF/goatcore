@@ -100,6 +100,40 @@ class AdminWriteGuard(unittest.TestCase):
         self.assertEqual(installed, [])
         self.assertIn("goatnet_hub_site is not set", out)
 
+    def test_open_list_keeps_any_other_play_single_homed(self):
+        # A play that is not one of the three surfaces that gate writes by
+        # class (an intake collector, a rollback, a health publisher) stays at
+        # the admin writer whatever the list holds.
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1, 2], "test_island_surface": False})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a"])
+        self.assertIn("SKIPPING b", out)
+
+    def test_open_list_refuses_hosts_that_name_different_hubs(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"),
+                                  "b": dict(self.B, goatnet_site="zagros_b", goatnet_hub_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("different hubs", out)
+        self.assertIn("zagros_a, zagros_b", out)
+
+    def test_open_list_refuses_two_hosts_with_one_site_name(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_a")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("declares goatnet_site zagros_a", out)
+
+    def test_open_list_refuses_a_surface_override_of_the_hub(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"),
+                                  "b": dict(self.B, goatnet_site="zagros_b", portal_hub_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("b", installed)
+        self.assertIn("portal_hub_site", out)
+
     # ---- the list itself
 
     def test_refuses_a_class_outside_1_to_5(self):

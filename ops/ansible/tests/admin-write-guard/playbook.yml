@@ -10,6 +10,10 @@
   tasks:
     - name: Guard
       ansible.builtin.include_tasks: ../../tasks/assert-admin-write-host.yml
+      vars:
+        # A case sets test_island_surface false to stand for a play that is
+        # not one of the three island-mode surfaces.
+        admin_write_island_surface: "{{ test_island_surface | default(true) }}"
 
     - name: Past the guard
       ansible.builtin.debug:
