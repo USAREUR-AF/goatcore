@@ -28,6 +28,8 @@ cache="${LAB_CACHE:-$HOME/work/cache/site-installer}"
 wait_min="${LAB_TIMEOUT_MIN:-60}"
 net="si-lab-$slot"; site="si-site-$slot"; srv="si-srv-$slot"; cap="si-cap-$slot"; vm="si-vm-$slot"; op="si-op-$slot"
 mac="00:00:5e:00:53:0$slot"; host="core-a-lab-north-vm"
+# Image tags are per run: two runs at once on one Docker host must not retag each other's images.
+itag="lab-$mode-$slot"
 lan_prefix="${LAB_LAN_PREFIX:-192.0.2}"
 mkdir -p "$rec" "$work" "$cache"
 t0=$(date +%s)
@@ -47,7 +49,7 @@ screen_copy() {
 import os, sys
 src, dst, sdir = sys.argv[1:4]
 data = open(src, "rb").read() if os.path.exists(src) else b""
-for name in sorted(os.listdir(sdir)):
+for name in sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []:
     for v in open(os.path.join(sdir, name), "rb").read().split(b"\n"):
         v = v.strip()
         if len(v) >= 16:
@@ -81,21 +83,21 @@ cleanup
 rm -rf "$work/ctx"; mkdir -p "$work/ctx/ops/bootstrap/site-installer" "$work/ctx/ops/bootstrap/autoinstall"
 cp "$repo/ops/bootstrap/site-installer/Dockerfile" "$repo/ops/bootstrap/site-installer/site-installer.py" "$work/ctx/ops/bootstrap/site-installer/"
 cp "$repo/ops/bootstrap/autoinstall/user-data-netboot.yaml" "$work/ctx/ops/bootstrap/autoinstall/"
-docker build -q -f "$work/ctx/ops/bootstrap/site-installer/Dockerfile" -t site-installer:lab "$work/ctx" > "$rec/image-id.txt" \
+docker build -q -f "$work/ctx/ops/bootstrap/site-installer/Dockerfile" -t site-installer:"$itag" "$work/ctx" > "$rec/image-id.txt" \
   || die image "site-installer image did not build"
-docker build -q -t site-installer-lab-tools:lab "$here/tools" >/dev/null || die image "lab tools image did not build"
-docker build -q -t site-installer-lab-vm:lab "$here/vm" >/dev/null || die image "lab VM image did not build"
+docker build -q -t site-installer-lab-tools:"$itag" "$here/tools" >/dev/null || die image "lab tools image did not build"
+docker build -q -t site-installer-lab-vm:"$itag" "$here/vm" >/dev/null || die image "lab VM image did not build"
 {
   echo "goatcore $(git -C "$repo" rev-parse HEAD)"
   echo "site-installer image $(cat "$rec/image-id.txt")"
-  docker run --rm --entrypoint sh site-installer:lab -c 'echo "dnsmasq $(dnsmasq --version | head -1 | cut -d" " -f3)"; echo "shim-signed $(cat /usr/lib/shim/VERSION)"; echo "grub-efi-amd64-signed $(cat /usr/lib/grub/x86_64-efi-signed/VERSION)"'
-  docker run --rm site-installer-lab-vm:lab sh -c 'qemu-system-x86_64 --version | head -1; echo "ovmf $(dpkg-query -W -f "\${Version}" ovmf)"'
+  docker run --rm --entrypoint sh site-installer:"$itag" -c 'echo "dnsmasq $(dnsmasq --version | head -1 | cut -d" " -f3)"; echo "shim-signed $(cat /usr/lib/shim/VERSION)"; echo "grub-efi-amd64-signed $(cat /usr/lib/grub/x86_64-efi-signed/VERSION)"'
+  docker run --rm site-installer-lab-vm:"$itag" sh -c 'qemu-system-x86_64 --version | head -1; echo "ovmf $(dpkg-query -W -f "\${Version}" ovmf)"'
   echo "docker $(docker version --format '{{.Server.Version}}')"
 } > "$rec/versions.txt"
 result PASS image "images built ($(cut -c1-19 "$rec/image-id.txt"))"
 
 # ---- release
-docker run --rm -v "$cache:/cache" site-installer:lab fetch > "$work/fetch.log" 2>&1 || { cp "$work/fetch.log" "$rec/"; die fetch "fetch failed"; }
+docker run --rm -v "$cache:/cache" site-installer:"$itag" fetch > "$work/fetch.log" 2>&1 || { cp "$work/fetch.log" "$rec/"; die fetch "fetch failed"; }
 cp "$work/fetch.log" "$rec/fetch.log"
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("iso", r["iso"], r["iso_sha256"])' "$cache/release.json" >> "$rec/versions.txt"
 result PASS fetch "$(tail -1 "$work/fetch.log")"
@@ -122,12 +124,12 @@ result PASS lab-values "lab key, stored value and box file made for this run onl
 
 # ---- the LAN
 docker network create --driver bridge --subnet "$lan_prefix.0/24" --gateway "$lan_prefix.1" "$net" >/dev/null || die lan "network create failed"
-docker run -d --name "$site" --network "$net" --ip "$lan_prefix.2" --cap-add NET_ADMIN site-installer-lab-tools:lab \
+docker run -d --name "$site" --network "$net" --ip "$lan_prefix.2" --cap-add NET_ADMIN site-installer-lab-tools:"$itag" \
   dnsmasq --no-daemon --interface=eth0 --dhcp-authoritative --dhcp-range="$lan_prefix.100,$lan_prefix.150,1h" \
   --dhcp-option=3,"$lan_prefix.1" --dhcp-option=6,"$lan_prefix.2" --dhcp-leasefile=/tmp/leases --log-dhcp >/dev/null \
   || die lan "stand-in site DHCP did not start"
 docker run -d --name "$op" --network "$net" --ip "$lan_prefix.5" -v "$work/secrets:/secrets:ro" \
-  -v "$repo/ops/bootstrap/site-installer:/tool:ro" --entrypoint sleep site-installer-lab-tools:lab infinity >/dev/null \
+  -v "$repo/ops/bootstrap/site-installer:/tool:ro" --entrypoint sleep site-installer-lab-tools:"$itag" infinity >/dev/null \
   || die lan "operator container did not start"
 result PASS lan "bridge $net $lan_prefix.0/24, stand-in site DHCP and DNS at .2 (range .100-.150), operator at .5"
 
@@ -135,28 +137,28 @@ result PASS lan "bridge $net $lan_prefix.0/24, stand-in site DHCP and DNS at .2 
 usb_args=""
 if [ "$mode" = netboot ]; then
   docker run -d --name "$srv" --network "$net" --ip "$lan_prefix.10" --cap-add NET_ADMIN \
-    -v "$work/config:/config:ro" -v "$cache:/cache:ro" -v "$work/state:/state" site-installer:lab serve >/dev/null \
+    -v "$work/config:/config:ro" -v "$cache:/cache:ro" -v "$work/state:/state" site-installer:"$itag" serve >/dev/null \
     || die installer "installer container did not start"
   docker run -d --name "$cap" --network "container:$srv" --cap-add NET_ADMIN --cap-add NET_RAW -v "$work/out:/cap" \
-    --entrypoint tcpdump site-installer-lab-tools:lab -i eth0 -n -s0 -w /cap/dhcp.pcap 'udp port 67 or udp port 68 or udp port 4011' >/dev/null
+    --entrypoint tcpdump site-installer-lab-tools:"$itag" -i eth0 -n -s0 -w /cap/dhcp.pcap 'udp port 67 or udp port 68 or udp port 4011' >/dev/null
   sleep 3
   docker logs "$srv" 2>&1 | grep -q 'site-installer: serving' || die installer "installer did not start serving: $(docker logs "$srv" 2>&1 | tail -2 | tr '\n' ' ')"
   result PASS installer "serving on eth0 $lan_prefix.10 for $host ($mac) only"
 else
   docker run --rm -v "$work/config:/config:ro" -v "$cache:/cache:ro" -v "$work/state:/state" -v "$work/out:/usbout" \
-    site-installer:lab make-usb --hostname "$host" --output /usbout/stick.img > "$work/make-usb.log" 2>&1 \
+    site-installer:"$itag" make-usb --hostname "$host" --output /usbout/stick.img > "$work/make-usb.log" 2>&1 \
     || { cp "$work/make-usb.log" "$rec/"; die usb-image "make-usb failed"; }
   result PASS usb-image "$(tail -1 "$work/make-usb.log") ($(du -h "$work/out/stick.img" | cut -f1))"
   usb_args="-device qemu-xhci -drive if=none,id=stick,format=raw,readonly=on,file=/usbout/stick.img -device usb-storage,drive=stick"
 fi
 # The installer's state files are root's, mode 0600: read the one-time value through it.
-docker run --rm -v "$work/state:/state:ro" --entrypoint cat site-installer:lab "/state/$host.install-pass" > "$work/secrets/one-time-value" \
+docker run --rm -v "$work/state:/state:ro" --entrypoint cat site-installer:"$itag" "/state/$host.install-pass" > "$work/secrets/one-time-value" \
   && [ -s "$work/secrets/one-time-value" ] || die one-time-value "the installer wrote no one-time passphrase for $host"
 chmod 600 "$work/secrets/one-time-value"
 
 # ---- the blank VM
 docker run -d --name "$vm" --network "$net" --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN \
-  -v "$work/out:/usbout:ro" -e MAC="$mac" -e USB_ARGS="$usb_args" site-installer-lab-vm:lab >/dev/null \
+  -v "$work/out:/usbout:ro" -e MAC="$mac" -e USB_ARGS="$usb_args" site-installer-lab-vm:"$itag" >/dev/null \
   || die vm "VM container did not start"
 result PASS vm "blank UEFI VM: OVMF, empty 20G disk, no boot media$( [ "$mode" = usb ] && echo ', virtual USB stick attached'), MAC $mac"
 
