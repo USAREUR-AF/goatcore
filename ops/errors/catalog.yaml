@@ -1,6 +1,7 @@
 # The error catalog: every error goat and goatbuilder can print, and every
 # error the tools they call can hand back through them, with what it means
-# and what to do. One home (ADR 1199, docs/design/error-interpretation.md).
+# and what to do. One catalog (ADR 1199, docs/design/error-interpretation.md):
+# this file and one file per code under ops/errors/catalog.d/ (ADR 1281).
 #
 # Compiled into both binaries at build time (crates/goat-errors), so
 # `goat explain` and `goatbuilder explain` work offline. The CI gate
@@ -28,8 +29,11 @@
 #            explain must still answer for it. A retired entry stays, and only it may
 #            change its title (ops/ci/check-error-codes-kept.py, gate row A5).
 #
-# Adding an entry is a YAML block here and nothing else, unless a binary should
-# emit the code itself (then cite it in the Rust and the gate checks it exists).
+# Adding an entry: a NEW code is its own file, ops/errors/catalog.d/<CODE>.yaml,
+# holding the one entry as a mapping with the fields above (ADR 1281); see
+# ops/errors/catalog.d/README.md. Entries below stay here and are edited here.
+# If a binary should emit the code itself, cite it in the Rust too; the gate
+# checks it exists.
 
 schema: goat-errors/v1
 
