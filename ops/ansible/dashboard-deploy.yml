@@ -176,6 +176,9 @@
             ./cert-sign --eku serverAuth \
               --cn dashboard.{{ site_id }}.{{ site_dns_zone }} \
               --san dashboard.{{ site_id }}.{{ site_dns_zone }} \
+          {% if netbird_dashboard_read_only | default(false) | bool %}
+              --san mgmt-read.{{ site_id }}.{{ site_dns_zone }} \
+          {% endif %}
           {% if netbird_dashboard_split_enabled | default(false) | bool %}
               --san admin-dashboard.{{ site_id }}.{{ site_dns_zone }} \
               --san mgmt-read.{{ site_id }}.{{ site_dns_zone }} \
@@ -303,6 +306,20 @@
         - netbird_user_count is defined
         - (netbird_user_count | int) > 0
         - (netbird_admin_count | int) == 0
+        # A role promotion is a class 5 write made only at the hub
+        # (island-mode-write-inventory.md N8); a read-only dashboard runs at a
+        # site that is not the hub.
+        - not (netbird_dashboard_read_only | default(false) | bool)
+
+    - name: first-admin | No promotion at a read-only dashboard's site
+      ansible.builtin.debug:
+        msg: >-
+          first-admin: {{ inventory_hostname }} runs the read-only dashboard
+          (netbird_dashboard_read_only), so no NetBird role is changed here: a
+          promotion is made only at the goatnet's hub, and the
+          netbird-admin-reconcile timer there promotes each identity holding
+          {{ netbird_mgmt_admin_groups | default(['PLATFORM-ADMIN']) }}.
+      when: netbird_dashboard_read_only | default(false) | bool
 
     # ===================================================================
     # F-129 — Kratos `groups` → netbird-mgmt `role` reconciler.
@@ -374,4 +391,6 @@
            netbird-admin-reconcile timer — see
            `ansible-playbook netbird-admin-reconcile.yml -e target=<site>_hosts`)
           {% endif %}
-      when: site_admins | default([]) | length > 0
+      when:
+        - site_admins | default([]) | length > 0
+        - not (netbird_dashboard_read_only | default(false) | bool)

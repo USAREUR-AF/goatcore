@@ -79,6 +79,24 @@ use is what that session does.
 - **Why both.** The role alone would leave the three writers writing from the
   everyday address; the address alone would leave any admin token writing
   through `mgmt.<site>`. Each closes a path the other cannot.
+- **A site that is not the hub.** `netbird_dashboard_read_only: true` runs the
+  everyday address alone, on `mgmt-read.<site>`, with no admin address: on a
+  goatnet whose sites each write ([island-mode-multi-writer.md](island-mode-multi-writer.md)
+  §9.2), the dashboard has no write-class gate of its own, and from it a person
+  could create or delete groups, policies and DNS settings, which only the hub
+  makes, whatever `island_write_classes` holds. Both Traefik surfaces render
+  the `mgmt-read` route for the flag (the internet one, `mgmt-dynamic.yml.j2`,
+  and the LAN one, `lan-mgmt-dynamic.yml.j2`); the role refuses it together
+  with `netbird_dashboard_split_enabled`; `dashboard-deploy.yml` makes no
+  first-admin promotion there (a role change, made at the hub). The dashboard's
+  audience (`netbird_dashboard_oidc_audience`, default the client id) is the
+  one its client whitelists, and must equal the site's `auth_audience`; with
+  `netbird_dashboard_oidc_client_at_hub` the role writes no client at the
+  site's Hydra. **Built**, tested in
+  `ops/ansible/tests/dashboard-read-only/test_dashboard_read_only.py` (both
+  templates rendered, with and without the flag) and
+  `roles/netbird-dashboard/tests/test-structure.py`; the client at the hub and
+  the join-node step are **not built**; **not measured** on a joined site.
 - All three names (`admin-dashboard`, `mgmt-read`, and `mgmt-admin` where
   membership is governed) are mesh-only: an `isitup_services` row each (the mesh
   zone is generated from those rows), a SAN on the site-CA dashboard

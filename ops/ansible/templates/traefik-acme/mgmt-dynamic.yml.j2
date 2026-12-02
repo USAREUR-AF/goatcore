@@ -378,9 +378,10 @@ http:
         trustForwardHeader: false
 {% endif %}
 
-{% if netbird_dashboard_split_enabled | default(false) | bool %}
-    # Mesh change control (docs/design/mesh-change-control.md §2, ADR 1189):
-    # the catch-all refusal for mgmt-read.<site>, and for group writes and
+{% if (netbird_dashboard_split_enabled | default(false) | bool) or (netbird_dashboard_read_only | default(false) | bool) %}
+    # Mesh change control (docs/design/mesh-change-control.md §2, ADR 1189),
+    # and the read-only dashboard at a site that is not the hub
+    # (netbird_dashboard_read_only): the catch-all refusal for mgmt-read.<site>, and for group writes and
     # non-/api/ paths on mgmt-admin.<site>. No request can come from
     # 255.255.255.255, so every request this middleware sees gets 403.
     mgmt-read-refuse:
@@ -639,6 +640,9 @@ http:
 {%   endif %}
 {% endfor %}
 {# Mesh change control's two dashboard names (mesh-change-control.md §2). #}
+{% if netbird_dashboard_read_only | default(false) | bool %}
+{%   set _mesh.names = _mesh.names + ['mgmt-read.' ~ _site_zone] %}
+{% endif %}
 {% if netbird_dashboard_split_enabled | default(false) | bool %}
 {%   set _mesh.names = _mesh.names + ['admin-dashboard.' ~ _site_zone, 'mgmt-read.' ~ _site_zone] %}
 {%   if warrant_membership_enabled | default(false) | bool %}
@@ -783,11 +787,13 @@ http:
         - mesh-source-allowlist
       tls:
         certResolver: le
-{% if netbird_dashboard_split_enabled | default(false) | bool %}
+{% if (netbird_dashboard_split_enabled | default(false) | bool) or (netbird_dashboard_read_only | default(false) | bool) %}
 
     # Mesh change control — two dashboard addresses (docs/design/
     # mesh-change-control.md §2, ADR 1189). Rendered only where
-    # netbird_dashboard_split_enabled.
+    # netbird_dashboard_split_enabled; mgmt-read alone also where
+    # netbird_dashboard_read_only (a site that is not the hub, whose dashboard
+    # only reads).
     #
     # mgmt-read — the everyday dashboard's API endpoint. Reads of the
     # management API only: GET/HEAD/OPTIONS under /api/, forwarded to the same
@@ -819,6 +825,8 @@ http:
         - mgmt-read-refuse
       tls:
         certResolver: le
+{% endif %}
+{% if netbird_dashboard_split_enabled | default(false) | bool %}
 
 {%   if warrant_membership_enabled | default(false) | bool %}
     # mgmt-admin — the admin dashboard's API endpoint on a goatnet where

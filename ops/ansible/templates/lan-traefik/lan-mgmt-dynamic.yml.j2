@@ -66,6 +66,17 @@ http:
           - "{{ mgmt_docker_network_subnet }}"
 {% endif %}
 
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # The read-only dashboard at a site that is not the hub
+    # (netbird_dashboard_read_only, docs/design/island-mode-multi-writer.md
+    # §9.2): the catch-all refusal for mgmt-read.<site>. No request comes from
+    # 255.255.255.255, so every request this middleware sees gets 403.
+    lan-mgmt-read-refuse:
+      ipAllowList:
+        sourceRange:
+          - "255.255.255.255/32"
+
+{% endif %}
     dashboard-root-to-access-control:
       redirectRegex:
         # Single-quoted: backslash escapes are literal in single-quoted YAML;
@@ -136,6 +147,34 @@ http:
         - lan-mesh-allowlist
       tls: {}
 
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # mgmt-read.<site>: the read-only dashboard's API endpoint. Reads of the
+    # management API only, GET/HEAD/OPTIONS under /api/ (OPTIONS is the
+    # browser's CORS preflight), to the same management service mgmt.<site>
+    # uses. Everything else on this name is answered 403 below, so nothing done
+    # from dashboard.<site> at this site can write.
+    lan-mgmt-read:
+      priority: 60
+      rule: "Host(`mgmt-read.{{ site_id }}.{{ site_dns_zone }}`) && PathPrefix(`/api/`) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"
+      entryPoints:
+        - websecure
+      service: lan-mgmt
+      middlewares:
+        - lan-mesh-allowlist
+        - goat-ratelimit
+      tls: {}
+
+    lan-mgmt-read-refuse:
+      priority: 1
+      rule: "Host(`mgmt-read.{{ site_id }}.{{ site_dns_zone }}`)"
+      entryPoints:
+        - websecure
+      service: noop@internal
+      middlewares:
+        - lan-mgmt-read-refuse
+      tls: {}
+
+{% endif %}
     lan-dashboard:
       priority: 50
       rule: "Host(`dashboard.{{ site_id }}.{{ site_dns_zone }}`)"
