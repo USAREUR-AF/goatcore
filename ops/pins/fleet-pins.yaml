@@ -551,6 +551,7 @@ components:
     owns_state: false
     rollback: pin-revert
     var: billie_kid_weather_station_bite_release
+    deploy_playbook: billie-kid-deploy.yml   # one play for every kid; it reads the kid from the component's name
     artifact_type: release
     fleet: "USAREUR-AF/open-billie@v0.3.0@sha256:4fd47e3eceb575abea7c5cad2359bd56e56a630060d718ae0b04417fe703ac23"
     release:
