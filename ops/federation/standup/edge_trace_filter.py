@@ -44,9 +44,15 @@ import tempfile
 SCHEMA_IDS = "goatbuilder.acceptance-ids/v1"
 SCHEMA_EDGE = "goatbuilder.phase14-edge/v1"
 WIDEN = datetime.timedelta(minutes=5)
-# An id is a run id or a zenoh session id: letters, digits, dot, underscore, hyphen.
-# Shorter than 8 characters, an id would match lines by accident.
-ID = re.compile(r"[A-Za-z0-9._-]{8,128}")
+# An id is acceptance.sh's run id (acc-<UTC time>-<pid>-<8 hex>) or a zenoh session
+# id (8 to 32 lower-case hex digits: shorter, it would match lines by accident). No
+# other shape is taken, so no ids file can name a word every line of the log carries.
+RUN = re.compile(r"acc-\d{8}T\d{6}Z-\d{1,10}-[0-9a-f]{8}")
+ZID = re.compile(r"[0-9a-f]{8,32}")
+ID = re.compile(r"%s|%s" % (RUN.pattern, ZID.pattern))
+# The longest window taken: an acceptance run fires its probes in minutes, so a longer
+# one is not a run's and would read hours of every session's lines.
+LONGEST = datetime.timedelta(hours=12)
 WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Only at the start of a line, after colour codes and blanks: `docker logs -t` puts
@@ -88,9 +94,13 @@ def line_time(line):
 def parse_ids(text):
     ids = [i for i in (text or "").split(",")]
     if not ids or any(not ID.fullmatch(i) for i in ids):
-        raise Refused("--ids takes ids of 8 to 128 letters, digits, '.', '_' or '-', separated by commas: %r" % text)
+        raise Refused("--ids takes one run id (acc-<time>-<pid>-<8 hex>) and zenoh session ids "
+                      "(8 to 32 lower-case hex digits), separated by commas: %r" % text)
     if len(set(ids)) != len(ids):
         raise Refused("--ids names an id twice: %r" % text)
+    if sum(1 for i in ids if RUN.fullmatch(i)) != 1:
+        raise Refused("--ids names %s run ids; a run fires under exactly one: %r"
+                      % (sum(1 for i in ids if RUN.fullmatch(i)), text))
     return ids
 
 
@@ -101,6 +111,9 @@ def parse_window(text):
         raise Refused("--window takes START/END, two RFC 3339 times with a zone: %r" % text)
     if e < s:
         raise Refused("--window ends before it starts: %r" % text)
+    if e - s > LONGEST:
+        raise Refused("--window is longer than %d hours, longer than any run fires its probes in: %r"
+                      % (LONGEST.total_seconds() // 3600, text))
     return {"start": start.strip(), "end": end.strip()}, s, e
 
 
@@ -164,8 +177,9 @@ def verify(trace_path, ids_path):
     if not isinstance(got, dict) or got.get("schema") != SCHEMA_EDGE:
         raise Refused("%s is not %s" % (trace_path, SCHEMA_EDGE))
     ids = want.get("ids")
-    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and ID.fullmatch(i) for i in ids):
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise Refused("%s holds no well-formed ids" % ids_path)
+    ids = parse_ids(",".join(ids))
     gids = got.get("ids")
     if not isinstance(gids, list) or sorted(gids) != sorted(ids) or len(set(gids)) != len(gids):
         raise Refused("the edge's file answers other ids than this run fired: it names %r, %s names %r"

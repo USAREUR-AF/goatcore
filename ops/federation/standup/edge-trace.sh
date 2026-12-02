@@ -21,9 +21,10 @@
 # Nothing else of the log leaves the edge. A log that cannot be read writes no file,
 # so an unread log never reads as an edge that saw nothing.
 #
-# FED_SSH_KNOWN_HOSTS verifies the edge host's key, as in acceptance.sh.
+# FED_SSH_KNOWN_HOSTS, a known_hosts file holding the edge host's key, is required
+# when the log is read over ssh: the key is checked, never taken on first sight.
 # Exit status: 0 written, 2 refused (bad arguments, an ids file that is not one, a
-# log that cannot be derived or read).
+# log that cannot be derived or read, no FED_SSH_KNOWN_HOSTS for an ssh read).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,15 +57,23 @@ if [ -z "${FED_EDGE_LOG_OURS:-}" ]; then
   [ -n "$EDGE_GROUP" ] && set -- "$@" --edge-group "$EDGE_GROUP"
   [ -n "$REPO" ] && set -- "$@" --repo "$REPO"
   surfaces="$(python3 "$HERE/acceptance_surfaces.py" "$@")" || exit 2
-  # Only the two assignments this half needs, each a shell-quoted value.
-  while IFS= read -r line; do
-    case "$line" in
-      FED_EDGE_LOG_OURS=*|EDGE_LOG_VIA=*) eval "$line" ;;
-    esac
-  done <<EOF
-$surfaces
-EOF
+  # Its output is assignments, each value shell-quoted as one word, so it is read
+  # whole: read line by line, a quoted value spanning lines would be cut, and its
+  # tail run. The surfaces this half does not use stay local to the read.
+  read_surfaces() {
+    # shellcheck disable=SC2034 # assigned by the eval, kept from this shell
+    local FED_SSH_OURS FED_OURS_REST FED_SPIRE_OURS SPIRE_VIA
+    eval "$1"
+  }
+  read_surfaces "$surfaces"
 fi
+nl='
+'
+case "${FED_EDGE_LOG_OURS:-}${EDGE_LOG_VIA}" in
+  *"$nl"*)
+    echo "edge-trace: the derived log command or edge host spans lines; no log was read. Set FED_EDGE_LOG_OURS to the command that prints our edge router's log, then run the same command again" >&2
+    exit 2 ;;
+esac
 if [ -z "${FED_EDGE_LOG_OURS:-}" ]; then
   echo "edge-trace: our edge router's log could not be derived from the declarations (above): set FED_EDGE_LOG_OURS to the command that prints it, then run the same command again" >&2
   exit 2
@@ -72,29 +81,34 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
-RAW="$(mktemp "$(dirname "$OUT")/.edge-log.XXXXXX")"
+# Only the filtered lines are written here; the log itself goes from the read
+# straight into the filter and is never written to disk.
 TMP="$(mktemp "$(dirname "$OUT")/.edge-trace.XXXXXX")"
-trap 'rm -f "$RAW" "$TMP"' EXIT
+trap 'rm -f "$TMP"' EXIT
 
-if [ -n "${FED_SSH_KNOWN_HOSTS:-}" ]; then
-  OPTS=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$FED_SSH_KNOWN_HOSTS")
-else
-  OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-fi
-# A router that logs to stderr: `docker logs` gives both streams, and both are read.
-rc=0
 if [ -n "$EDGE_LOG_VIA" ]; then
-  timeout 120 ssh "${OPTS[@]}" "$EDGE_LOG_VIA" "$FED_EDGE_LOG_OURS" > "$RAW" 2>&1 || rc=$?
+  # The edge host's key is checked against a known_hosts file, never taken on first
+  # sight: the lines read here decide phase 14.
+  if [ -z "${FED_SSH_KNOWN_HOSTS:-}" ]; then
+    echo "edge-trace: FED_SSH_KNOWN_HOSTS is not set, so the edge host's ssh key cannot be checked; no log was read. Set it to a known_hosts file that holds $EDGE_LOG_VIA's key, then run the same command again" >&2
+    exit 2
+  fi
+  read_log() { timeout 120 ssh -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$FED_SSH_KNOWN_HOSTS" "$EDGE_LOG_VIA" "$FED_EDGE_LOG_OURS" 2>&1; }
   where="on $EDGE_LOG_VIA"
 else
-  timeout 120 bash -c "$FED_EDGE_LOG_OURS" > "$RAW" 2>&1 || rc=$?
+  read_log() { timeout 120 bash -c "$FED_EDGE_LOG_OURS" 2>&1; }
   where="here"
 fi
-if [ "$rc" -ne 0 ]; then
-  echo "edge-trace: our edge router's log could not be read $where: '$FED_EDGE_LOG_OURS' exited $rc. No file was written" >&2
+# A router that logs to stderr: `docker logs` gives both streams, and both are read.
+set +e
+read_log | python3 "$HERE/edge_trace_filter.py" --from-ids "$IDS" > "$TMP"
+st=("${PIPESTATUS[@]}")
+set -e
+if [ "${st[0]}" -ne 0 ]; then
+  echo "edge-trace: our edge router's log could not be read $where: '$FED_EDGE_LOG_OURS' exited ${st[0]}. No file was written" >&2
   exit 2
 fi
-python3 "$HERE/edge_trace_filter.py" --from-ids "$IDS" < "$RAW" > "$TMP" || exit 2
+[ "${st[1]}" -eq 0 ] || exit 2
 mv "$TMP" "$OUT"
 kept="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["lines"]))' "$OUT")"
 echo "edge-trace: $kept line(s) of our edge router's log carry this run's ids; written to $OUT"
