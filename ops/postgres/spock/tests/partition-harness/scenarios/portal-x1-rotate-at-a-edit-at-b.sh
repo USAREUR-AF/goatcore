@@ -9,10 +9,9 @@
 # behind POST /api/orgs/{vendor}/rotate) at A, and UpdateVendorDisplayName at B
 # (ops/goat-zenoh-portal/internal/registry/registry.go). The portal's own
 # handlers are not exercised. A key is accepted when an org's api_key_sha256 is
-# its digest, as resolvePrincipal looks it up. Spock replicates B's whole row,
-# so B's later rename carries the old digest to both sites. The design's
-# insert-only vendor_api_keys table (rule X1) is not built; when it is, this
-# scenario moves to it.
+# its digest, as resolvePrincipal looks it up. The design's insert-only
+# vendor_api_keys table (rule X1) is not built; when it is, this scenario moves
+# to it.
 
 V="h$(xid | cut -c1-9)"
 OLD="$(xid)$(xid)"

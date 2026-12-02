@@ -9,10 +9,8 @@
 # Driven by: SQL in the shape of the registry's SetNetworkAdmin at A and
 # SetMachineQuota at B (ops/goat-zenoh-portal/internal/registry/machines.go),
 # the writes behind POST /api/machines/grant. The portal's own handler is not
-# exercised. B's upsert sets only quota, granted_by and updated_at, but Spock
-# replicates its whole row, network_admin = 1 included. With the design's
-# ledger in portal_registry (goat_revoke, ledger kind portal.network_admin),
-# the removal also writes its ledger row.
+# exercised. With the design's ledger in portal_registry (goat_revoke, ledger
+# kind portal.network_admin), the removal also writes its ledger row.
 
 C="h$(xid | cut -c1-9)"
 # Only B logs the conflict: A applies B's later row as it arrives.
