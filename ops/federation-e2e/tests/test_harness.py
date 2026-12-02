@@ -1188,6 +1188,10 @@ def twodriver_end_state_checks():
             check(r.returncode != 0, "td_sync_checkout: passes when the controller's checkout gave no bundle")
             r = sync(STUB_CHECKOUT_RC=1)
             check(r.returncode != 0, "td_sync_checkout: passes when the edge's checkout of the commit failed")
+    # docker cp reaches beneath a tmpfs: systemd mounts one at /tmp inside each host, so a file
+    # docker cp writes or reads there is not the one a process in the host sees.
+    for ln in u1.splitlines():
+        check(not ("docker cp" in ln and re.search(r'-(ops|edrv|edge|core)[^ ]*:/tmp/', ln)), f"twodrivers.sh: docker cp to or from /tmp in a host: {ln.strip()}")
     # The unit records the end state from these judges, and no step is a fixed failure.
     u = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
