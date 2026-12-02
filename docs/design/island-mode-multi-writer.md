@@ -349,7 +349,7 @@ registry joins a replication set.
   hub writes each declared range it does not hold and refuses one that overlaps a held
   range or a list that leaves a held range out; any other site writes none and starts
   only when its declared list is the one the hub wrote, so a site whose registry has not
-  received the hub's ranges does not start (`Registry.ApplySlotRanges`). Version 5's
+  received the hub's ranges does not start (`Registry.ApplySlotRanges`). A range is added by declaring it at the hub; one is removed with `slot-range-remove` at the hub, now the site the server names. Version 5's
   overlap trigger takes a transaction lock, so two local writes made at once are checked
   one after the other. There is no exclusion constraint: a constraint is also checked
   when Spock applies a row, where a refusal would drop the whole remote transaction; an
