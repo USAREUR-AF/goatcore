@@ -9,7 +9,7 @@
 | Supersedes | — |
 | Superseded by | — |
 | Amends | [ADR 1114](1114-breakglass-node-class-and-two-path-reach.md) and [ADR 1183](1183-rescue-nodes-are-part-of-the-site-baseline.md) (the break-glass node is built first, before the site's core, where each places it in standup phase 14) |
-| Related | [ADR 1257](1257-every-machine-kind-is-a-goatbuilder-build-target-type-declared-as-data.md) (build targets), [ADR 1141](1141-four-node-host-site-baseline.md) (the four-node site), ADR 1282 (machine names and labels, Proposed in its own change); design [site-installer.md](../design/site-installer.md); procedure [bare-metal-install.md](../operations/bare-metal-install.md) |
+| Related | [ADR 1257](1257-every-machine-kind-is-a-goatbuilder-build-target-type-declared-as-data.md) (build targets), [ADR 1141](1141-four-node-host-site-baseline.md) (the four-node site), [ADR 1282](1282-machine-names-and-labels.md) (machine names and labels); design [site-installer.md](../design/site-installer.md); procedure [bare-metal-install.md](../operations/bare-metal-install.md) |
 
 ## TL;DR (for a layperson)
 
@@ -29,7 +29,7 @@ A network install needs a server on the machine's LAN that answers its UEFI netw
 
 1. **Every site declares one site installer.** It is a machine of the site, named in the site's declaration (`site_installer: <machine>` in the site's group_vars; the field name is proposed and is set by the build). By default it is the site's break-glass node. A site with no break-glass node, or one whose break-glass node cannot serve its LAN, declares another of its machines, such as a goatnet host already at the site. The installer is the same software on whichever machine runs it.
 
-2. **The installer is built first.** For a new site, the installer machine is installed and joined at our bench (bare-metal-install.md sections 1 to 6; `join-node --class breakglass` where it is the break-glass node), labelled by the standard of ADR 1282, shipped, and cabled and powered on by the person at the site. It reaches the operators over the mesh where the goatnet's control plane already runs (a joining site), or over its second path (ADR 1114 §3) at a new goatnet's first site, whose control plane does not run yet. Every other machine of the site is installed by it.
+2. **The installer is built first.** For a new site, the installer machine is installed and joined at our bench (bare-metal-install.md sections 1 to 6; `join-node --class breakglass` where it is the break-glass node), labelled by the standard of [ADR 1282](1282-machine-names-and-labels.md), shipped, and cabled and powered on by the person at the site. It reaches the operators over the mesh where the goatnet's control plane already runs (a joining site), or over its second path (ADR 1114 §3) at a new goatnet's first site, whose control plane does not run yet. Every other machine of the site is installed by it.
 
 3. **Standup phase 14 changes.** The break-glass node is no longer first built in phase 14. Phase 14 reads the installer machine as already built: it runs `ops/ansible/breakglass-nodes.yml` on it again (a converged machine is unchanged) and its acceptance rows, then the network-jump host and the relay-health boxes as today. What phase 14 needed from the core becomes:
    - **mesh enrolment into the site's BREAKGLASS group:** at a joining site the goatnet's control plane is up before the site's core, so the bench join enrols the machine; at a goatnet's first site the control plane exists only from phase 5 and the mesh from phase 8, so the enrolment stays in phase 14 for that case;
@@ -52,7 +52,7 @@ A network install needs a server on the machine's LAN that answers its UEFI netw
 
 7. **The USB stick is the declared fallback.** Where a machine cannot boot from the network (a firmware without UEFI network boot, a switch port that blocks it), the installer writes the stick and the person at the site boots the machine from it. The unlock and the passphrase change are the same; with no installer to report to, the machine's host keys are taken on first use on the site LAN.
 
-8. **Names and labels** follow ADR 1282. The installer serves a machine only by the MAC and name recorded for it in the site's declaration.
+8. **Names and labels** follow [ADR 1282](1282-machine-names-and-labels.md): a machine's name is `<role>-<slot>-<env>-<site>-<hw>`, so a prod site's installer is, for example, `breakglass-01-prod-north-karbon`, and the MAC the installer serves is the one on the machine's label, of its persistent wired port (Karbon: case port 1, `enp5s0`). The installer serves a machine only by the MAC and name recorded for it in the site's declaration. A machine powered on before its MAC is recorded is not served: the installer's log shows its network boot as ignored, with its MAC, which is the boot log ADR 1282 §8 matches the MAC to the name from. Once the MAC is recorded, the next install window serves the machine.
 
 ## Alternatives considered
 

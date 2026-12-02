@@ -5,13 +5,13 @@
 | Status | **Designed.** Every part below is designed; none is built on `main` |
 | Decision | [ADR 1283](../adr/1283-every-site-has-one-site-installer-that-installs-its-other-machines-over-the-lan.md) (Proposed) |
 | Procedure | [bare-metal-install.md](../operations/bare-metal-install.md) |
-| Related | [goatbuilder-build-targets.md](goatbuilder-build-targets.md) §3.1 (platform families), [ADR 1114](../adr/1114-breakglass-node-class-and-two-path-reach.md) (break-glass), ADR 1282 (machine names and labels, Proposed in its own change) |
+| Related | [goatbuilder-build-targets.md](goatbuilder-build-targets.md) §3.1 (platform families), [ADR 1114](../adr/1114-breakglass-node-class-and-two-path-reach.md) (break-glass), [ADR 1282](../adr/1282-machine-names-and-labels.md) (machine names and labels) |
 
 ## 1. What it is for
 
 A new machine at a site is installed by the site's installer, a machine already at that site, over the site's own LAN. The person at the site racks, cables and powers the machine on and sets its boot order once; the operators do the rest from a distance, and the machine comes up with an encrypted disk, key-only SSH and the name it was given.
 
-The examples use the synthetic goatnet `zagros`: site LAN `192.0.2.0/24`, installer at `192.0.2.10`, machines `zagros-core-a` and `zagros-obs-a`, MACs from the documentation range 00-00-5E-00-53-00 to 00-00-5E-00-53-FF (RFC 7042).
+The examples use the synthetic goatnet `zagros`: site LAN `192.0.2.0/24`, the installer `breakglass-01-prod-north-karbon` at `192.0.2.10`, machines `core-a-prod-north-karbon` and `obs-a-prod-north-karbon` (names per [ADR 1282](../adr/1282-machine-names-and-labels.md)), MACs from the documentation range 00-00-5E-00-53-00 to 00-00-5E-00-53-FF (RFC 7042).
 
 ## 2. The two cases
 
@@ -24,9 +24,9 @@ The mechanism is the same in both; only the machine the site declares differs (`
 
 ## 3. Order of a new site
 
-1. **Bench.** The installer machine is installed (bare-metal-install.md sections 1 to 6), joined (`join-node --class breakglass` for a break-glass node), labelled (ADR 1282) and checked (`doctor --target breakglass`). Each later machine's disk passphrase is put in the team store, and its name, cabled-port MAC and label sheet are recorded in the site's declaration and inventory.
+1. **Bench.** The installer machine is installed (bare-metal-install.md sections 1 to 6), joined (`join-node --class breakglass` for a break-glass node), labelled ([ADR 1282](../adr/1282-machine-names-and-labels.md)) and checked (`doctor --target breakglass`). Each later machine's disk passphrase is put in the team store, and its name and label sheet are recorded in the site's declaration and inventory, with its cabled-port MAC where it is already known.
 2. **Site.** The person at the site cables and powers on the installer. The operators reach it.
-3. **Each machine.** The person racks, cables and powers it on and sets its firmware (section 5). `goatbuilder install` installs it (section 6).
+3. **Each machine.** The person racks, cables and powers it on and sets its firmware (section 5). A machine whose MAC is not yet recorded is not served: the installer's log shows its boot as `PXE(<interface>) <mac> proxy-ignored` (measured in the lab), and the operator matches that MAC to the machine's name and label ([ADR 1282](../adr/1282-machine-names-and-labels.md) §8) and records it. `goatbuilder install` installs it (section 6).
 4. **Standup.** `goatbuilder standup <env> --site <site>` from phase 1, as today. Phase 14 reads the installer as built (ADR 1283 decision 3).
 
 ## 4. The installer
@@ -55,7 +55,7 @@ Set once by the person at the site, in firmware setup (`Del` or `F2` at power-on
 
 | Step | What | How it is told it worked |
 |---|---|---|
-| 1. Plan | reads each named machine's MAC and name from the site's declaration and the site's installer; refuses a machine with no recorded MAC, a name outside ADR 1282, or an installer the run cannot reach | the plan names each machine, its MAC and the installer |
+| 1. Plan | reads each named machine's MAC and name from the site's declaration and the site's installer; refuses a machine with no recorded MAC, a name outside [ADR 1282](../adr/1282-machine-names-and-labels.md) (the same rules as `ops/ci/check-machine-names.py`), or an installer the run cannot reach | the plan names each machine, its MAC and the installer |
 | 2. Start | writes the box file with the named machines alone, starts the container on the installer over SSH, records its container id | the installer's log says it serves those machines |
 | 3. Install | waits for each machine's network boot, answer-file fetch and host-key report in the installer's log | each machine's report is taken; any refusal stops the run |
 | 4. Unlock | connects to the machine's initramfs on port 2222 with the reported key and sends the one-time passphrase | the machine's sshd answers with its reported key |
