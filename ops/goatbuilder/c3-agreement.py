@@ -16,9 +16,10 @@
 # A component with no ledger coverage (ledger_component: null) records nothing to
 # compare: it is named on a line of its own and left out. So is a cell status and diff
 # both report as a declared gap ("GAP: declared, not yet built at this site"): a
-# service a site declares that this build does not build there. Nothing was deployed,
-# so verify reads no ledger there; a gap only one of status and diff reports is a
-# disagreement.
+# service a site declares that this build does not build there, where verify has no
+# reading (no row, or no ledger on the machine). Where verify read a ledger there, the
+# machine has something the other two say is not built: a disagreement. So is a gap
+# only one of status and diff reports.
 # Exit 0 when the three verbs name the same machines and the same verdict for
 # every (machine, component); exit 3 with each disagreement printed otherwise;
 # exit 2 when a report has a row this script cannot grade, or a verify report
@@ -79,6 +80,16 @@ def from_rows(report):
     return out
 
 
+def no_reading(report, component):
+    """(machine, component) cells where verify found no ledger on the machine at all."""
+    out = set()
+    for c in report.get("checks", []):
+        parts = c["name"].split("/")
+        if len(parts) == 2 and c["detail"].startswith("NOT converged") and c["detail"].rstrip().endswith("NO_LEDGER"):
+            out.add((parts[1], component))
+    return out
+
+
 def from_verify(report, component):
     out = {}
     for c in report.get("checks", []):
@@ -108,8 +119,10 @@ def main():
         status = from_rows(load(a.status))
         diff = from_rows(load(a.diff))
         verify = {}
+        unread = set()
         for spec in a.verify:
             comp, _, path = spec.partition("=")
+            unread |= no_reading(load(path), comp)
             got = from_verify(load(path), comp)
             if not got:
                 # verify ran and read no machine (its transport or inventory read
@@ -128,8 +141,11 @@ def main():
     verify = {k: v for k, v in verify.items() if k[1] not in skip}
     comps = {c for (_, c) in verify}
     # verify is read per component: compare only the components it was run for.
-    # A declared gap that status and diff both report is outside C3: named, not compared.
-    gaps = sorted(k for k, v in status.items() if v == GAP and diff.get(k) == GAP)
+    # A declared gap that status and diff both report, where verify has no reading, is
+    # outside C3: named, not compared. Where verify read a ledger, it is compared, and
+    # "gap" against what verify read is a disagreement.
+    gaps = sorted(k for k, v in status.items()
+                  if v == GAP and diff.get(k) == GAP and (k not in verify or k in unread))
     for k in gaps:
         status.pop(k); diff.pop(k); verify.pop(k, None)
     status_v = {k: v for k, v in status.items() if k[1] in comps}

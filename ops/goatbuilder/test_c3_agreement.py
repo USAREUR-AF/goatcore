@@ -127,7 +127,8 @@ class C3DeclaredGap(unittest.TestCase):
 
     run_c3 = C3Agreement.run_c3
 
-    def gap_case(self, diff_detail=GAP_LINE):
+    def gap_case(self, diff_detail=GAP_LINE,
+                 beta_verify="NOT converged — ledger tail: beta-core-1 | CHANGED | rc=0 | (stdout) NO_LEDGER"):
         status = rows(*[(c["name"], c["detail"]) for c in STATUS["checks"]],
                       ("zagros/core-a/spire", "converged on spire:1.11.2@sha256:0ca000000000"),
                       ("zagros/beta-core-1/spire", GAP_LINE))
@@ -137,7 +138,7 @@ class C3DeclaredGap(unittest.TestCase):
         spire = rows(
             ("zagros/transport", "groups [zagros_hosts beta_hosts] via direct (mgmt-hosts.ini)"),
             ("zagros/core-a", "converged on sha256:0ca000000000"),
-            ("zagros/beta-core-1", "NOT converged — ledger tail: beta-core-1 | CHANGED | rc=0 | (stdout) NO_LEDGER"),
+            ("zagros/beta-core-1", beta_verify),
             ("zagros/spire", "spire on zagros: NOT converged everywhere (see above)"),
         )
         return self.run_c3(status, diff, [("portal", VERIFY), ("spire", spire)])
@@ -149,6 +150,18 @@ class C3DeclaredGap(unittest.TestCase):
         self.assertNotIn("DISAGREE", out)
         self.assertIn("c3: declared gap, not compared: beta-core-1/spire", out)
         self.assertIn("agree on 2 machine(s), 2 component(s): 2 healthy, 1 drifted", out)
+
+    def test_a_gap_where_verify_read_an_installed_release_is_a_disagreement(self):
+        # status and diff say the site does not build it; the machine's ledger says it is there.
+        rc, out = self.gap_case(beta_verify="converged on sha256:0ca000000000 — ledger row ts 2026-12-01T00:00:00Z")
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("declared gap, not compared", out)
+        self.assertIn("c3: DISAGREE beta-core-1/spire: status gap, verify healthy, diff gap", out)
+
+    def test_a_gap_where_verify_read_a_ledger_behind_is_a_disagreement(self):
+        rc, out = self.gap_case(beta_verify="NOT converged — ledger tail: beta-core-1 | ok | spire:1.11.1")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("c3: DISAGREE beta-core-1/spire: status gap, verify drifted, diff gap", out)
 
     def test_a_gap_only_status_reports_is_a_disagreement(self):
         rc, out = self.gap_case(diff_detail="DRIFT: running nothing, declared spire:1.11.2")
