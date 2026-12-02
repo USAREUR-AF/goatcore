@@ -61,11 +61,24 @@ open(dst, "wb").write(data)
 PY
 }
 
+# Stop the capture (tcpdump is the capture container's first process, so stopping the
+# container flushes the file) and read it from a fresh container.
+captured=0
+read_capture() {
+  [ "$captured" -eq 1 ] && return 0
+  captured=1
+  : > "$work/dhcp-packets.txt"
+  docker stop -t 5 "$cap" >/dev/null 2>&1
+  [ -f "$work/out/dhcp.pcap" ] || return 0
+  docker run --rm -v "$work/out:/cap:ro" --entrypoint tcpdump site-installer-lab-tools:"$itag" \
+    -n -v -r /cap/dhcp.pcap > "$work/dhcp-packets.txt" 2>/dev/null
+}
+
 finish() {
   rc="$1"
   docker logs "$site" > "$work/site-dhcp.log" 2>&1
   docker logs "$srv" > "$work/installer.log" 2>&1
-  docker exec "$cap" sh -c 'pkill tcpdump; sleep 1; tcpdump -n -v -r /cap/dhcp.pcap 2>/dev/null' > "$work/dhcp-packets.txt" 2>/dev/null
+  read_capture
   docker cp "$vm:/out/serial.log" "$work/serial.log" >/dev/null 2>&1
   for f in site-dhcp.log installer.log dhcp-packets.txt serial.log; do screen_copy "$work/$f" "$rec/$f"; done
   docker exec "$site" cat /tmp/leases > "$rec/site-leases.txt" 2>/dev/null
@@ -296,7 +309,7 @@ if [ "$mode" = netboot ]; then
   docker logs "$srv" > "$work/installer.log" 2>&1
   offers=$(grep -cE 'DHCP(OFFER|ACK)\(eth0\) [0-9]' "$work/installer.log")
   proxied=$(grep -ciE "PXE\\(eth0\\) $mac proxy|proxy.*$mac|$mac.*proxy" "$work/installer.log")
-  docker exec "$cap" sh -c 'pkill tcpdump; sleep 1; tcpdump -n -v -r /cap/dhcp.pcap 2>/dev/null' > "$work/dhcp-packets.txt" 2>/dev/null
+  read_capture
   from_srv=$(grep -c "^[^ ]* IP .*$lan_prefix\\.10\\.67 >\\|^ *$lan_prefix\\.10\\.67 >\\|^ *$lan_prefix\\.10\\.4011 >" "$work/dhcp-packets.txt")
   yiaddr=$(awk -v s="$lan_prefix.10." '/^ *[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ >/{src=(index($1,s)==1)} src && /Your-IP/' "$work/dhcp-packets.txt" | wc -l | tr -d ' ')
   if [ "$offers" -eq 0 ] && [ "$proxied" -gt 0 ] && [ "$from_srv" -gt 0 ] && [ "$yiaddr" -eq 0 ]; then
