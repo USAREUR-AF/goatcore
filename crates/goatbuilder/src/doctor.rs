@@ -2440,7 +2440,13 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             Ok(crate::release_deploy::Pinned::No(why)) => Some(why),
             _ => None,
         };
+        let hosts = crate::standup::inventory_hosts(repo, &[&group], false);
         for m in &machines {
+            // Nothing runs as root on a name that is not one host of the group.
+            if let Err(why) = crate::billie_machine::one_host(m, &group, &hosts) {
+                checks.push(Check { name: format!("billie {m}"), ok: false, detail: format!("refused: {why}"), fix: Some(format!("name one machine of inventory group [{group}] with --node, or leave --node out")) });
+                continue;
+            }
             let declared = crate::sensors::declared(repo, m).map(|(s, _)| s.into_iter().map(|s| s.kid).collect()).map_err(|e| format!("{e:#}"));
             checks.extend(crate::billie_machine::rows(repo, &inv, m, declared, unpinned.as_deref()));
         }

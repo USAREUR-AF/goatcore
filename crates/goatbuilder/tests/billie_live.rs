@@ -151,3 +151,20 @@ fn with_no_platform_pin_a_machine_without_billie_is_not_checked_for_its_verifica
     let r = row(&pinned, "billie verify b-2");
     assert!(!r.1 && r.2.contains("not installed"), "{r:?}");
 }
+
+#[test]
+fn a_node_that_is_not_one_host_of_the_group_is_refused_and_nothing_runs_on_it() {
+    let t = checkout();
+    pin(t.path());
+    // An Ansible pattern would run the root read on every host it matches; a
+    // name outside the group is not a Billie node.
+    for node in ["all", "*", "b-1,b-2", "b-1:b-2", "!b-1", "zagros_billie_hosts", "mgmt-zagros-01-a", "../b-1"] {
+        let (rc, out) = run(t.path(), &["doctor", "--target", "billie", "--site", "zagros", "--node", node, "--live"]);
+        assert_ne!(rc, 0, "{node}: {out}");
+        let r = row(&rows(&out), &format!("billie {node}")).clone();
+        assert!(!r.1 && r.2.starts_with("refused:") && r.2.contains("[zagros_billie_hosts]"), "{node}: {r:?}");
+        assert!(rows(&out).iter().all(|r| !r.0.starts_with("billie kids") && !r.0.starts_with("billie verify")), "{node}: {out}");
+    }
+    let calls = std::fs::read_to_string(t.path().join("calls")).unwrap_or_default();
+    assert!(!calls.contains(" -b -m shell"), "nothing is read as root: {calls}");
+}

@@ -38,6 +38,17 @@ const READ: &str = concat!(
     "else echo \"GBBI verify absent\"; fi; true"
 );
 
+/// Whether `node` is one host of `group`, as the inventory lists it, by a plain
+/// name: what is passed to Ansible as its host pattern, and the root read runs
+/// on every host a pattern matches (`all`, `*`, `a,b`, `a:b`, `!a`, a group).
+pub(crate) fn one_host(node: &str, group: &str, hosts: &[String]) -> Result<(), String> {
+    let plain = !node.is_empty() && node.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !node.starts_with(['.', '-']);
+    if plain && hosts.iter().any(|h| h == node) {
+        return Ok(());
+    }
+    Err(format!("{node:?} is not one host of inventory group [{group}], so nothing is read on it"))
+}
+
 /// The facts one machine printed, or why there are none.
 fn read(repo: &Path, inv: &[String], node: &str) -> Result<String, String> {
     let mut args = inv.to_vec();
@@ -190,6 +201,15 @@ mod tests {
         let facts = "GBBI unitsrc 0\nGBBI units billie-health.service=active billie-kid-a.service=active billie-kid-a.socket=active \n";
         let (ok, d) = judge_kids(facts, &set(&["a"])).unwrap();
         assert!(ok && !d.contains("warning"), "{d}");
+    }
+
+    #[test]
+    fn only_one_plain_host_of_the_group_is_read() {
+        let hosts = vec!["b-1".to_string(), "b.2".to_string()];
+        assert!(one_host("b-1", "g", &hosts).is_ok() && one_host("b.2", "g", &hosts).is_ok());
+        for n in ["", "all", "*", "b-*", "b-1,b.2", "b-1:b.2", "!b-1", "b-1&b.2", "~b", "b[0]", "../b-1", "-b", "b-9"] {
+            assert!(one_host(n, "g", &hosts).is_err(), "{n}");
+        }
     }
 
     #[test]
