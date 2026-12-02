@@ -8,8 +8,6 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1118 variables, 149 of them secret-bearing by name.
-#
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
 # Legacy *.envrc values load only during the references-only migration.
@@ -26,7 +24,6 @@
 #
 # Every line here is credential material. Blast radius and rotation cost p
 # er class: docs/design/credential-inventory.md.
-# 149 variables.
 # ==========================================================================
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
@@ -104,7 +101,7 @@ export DEADMAN_ROUTING_KEY=""  # SECRET
 # ops/deadman-watch/deadman-receive.py
 export DEADMAN_TOKEN=""  # SECRET
 
-# ops/ansible/deadman-watch-deploy.yml, ops/ansible/roles/deadman-watch/defaults/main.yml
+# ops/ansible/deadman-watch-deploy.yml, ops/ansible/roles/deadman-watch/defaults/main.yml …
 export DEADMAN_WATCH_TOKEN=""  # SECRET
 
 # ops/scripts/kanidm-door-audit.sh
@@ -137,7 +134,7 @@ export FED_CA_KEY_AGE=""  # SECRET
 # ops/federation/standup/mint-peering-leaves.sh
 export FED_CA_KEY_FROM_AGE=""  # SECRET
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CA_KEY_TMP=""  # SECRET
 
 # ops/federation/standup/mint-peering-leaves.sh
@@ -164,7 +161,7 @@ export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
 
-# ops/scripts/ansible-preflight.sh
+# ops/ci/ansible-collections.sh, ops/scripts/ansible-preflight.sh
 export GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
@@ -280,6 +277,9 @@ export LOGSHIP_S3_ACCESS_KEY_ID=""  # SECRET
 
 # ops/ansible/roles/goat-logship/tasks/deploy.yml, ops/ansible/roles/goat-logship/templates/env.j2
 export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
+
+# ops/rpi-base-image/04-bind-tang.sh
+export LUKS_KEY_FILE=""  # SECRET
 
 # ops/ci/check-membership-reconcile.py
 export MEMBERSHIP_UNUSED_KEY_DAYS=""  # SECRET
@@ -467,6 +467,12 @@ export WG_PEER_KEY=""  # SECRET
 # ops/scripts/test_standup_required_inputs.py
 export X_PASS=""  # SECRET
 
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
+
 # ops/ci/check-netbird-service-identities.py
 export ZAGROS_NB_API_TOKEN=""  # SECRET
 
@@ -481,7 +487,6 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 969 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -543,6 +548,9 @@ export AMTOOL=""
 
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
+
+# ops/ci/ansible-collections.sh
+export ANSIBLE_COLLECTIONS_PULL_WAIT=""
 
 # ops/ci/check-playbooks-parse.sh
 export ANSIBLE_DIR=""
@@ -702,6 +710,9 @@ export CHECK_ROOT=""
 
 # ops/scripts/render-doc-pdf.sh, ops/scripts/render-netbird-groups-reference.sh
 export CHROME=""
+
+# ops/postgres/spock/ci-image.sh
+export CI_IMAGE_PULL_WAIT=""
 
 # ops/e2e/vm/founder.sh
 export CLASS=""
@@ -1111,7 +1122,7 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
 # ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/preflight.py
@@ -1237,11 +1248,26 @@ export FED_PL_TEMPLATE=""
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_WAIT_STEP=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AGREEMENT=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AS=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_CORE_CONFIG=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_FAR_CA=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_REST=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_ZID=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_GROUP_VARS=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_REST=""
@@ -1249,11 +1275,29 @@ export FED_PROBE_IMPERSONATE_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_ZID=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_ISSUED_RECORD=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER_OURS=""
+
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_PROBE_OUR_NAMES=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PARTNER_CORE_CN=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PKI=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PL=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_SHM=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_REST=""
@@ -1261,8 +1305,11 @@ export FED_PROBE_THEIRS_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_ZID=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/mint-peering-leaves.sh
 export FED_PROBE_TTL=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_US=""
 
 # ops/federation-e2e/live-host.sh
 export FED_REPUBLISHER_IMAGE=""
@@ -1423,7 +1470,7 @@ export GHCR_ORG=""
 # ops/scripts/external-service-finish.py, ops/scripts/repo-slug.sh
 export GH_REPO=""
 
-# .github/actions/apt-failover/action.yml
+# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh
 export GITHUB_ACTOR=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
@@ -2218,6 +2265,9 @@ export MINIO_USER=""
 # ops/netbird/netbird-boot-selfheal.sh
 export MIN_PEERS=""
 
+# ops/e2e/vm/founder.sh
+export MODE=""
+
 # ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
@@ -2647,7 +2697,7 @@ export PROVENANCE_ENFORCE=""
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
 
-# .github/commit-identity/check.py
+# .github/commit-identity/check.py, .github/workflows/leak-gate.yml
 export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
@@ -2839,7 +2889,7 @@ export ROLE_MAP=""
 # ops/ci/test-rpi-flash-linux.sh
 export ROOT_DISK=""
 
-# ops/rpi-base-image/04-enroll-yubikey.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh
 export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
@@ -3067,6 +3117,12 @@ export STATE_DIR=""
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
 
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_SLEEP=""
+
 # ops/relay/update-stun-config.sh
 export STUN_IPS=""
 
@@ -3087,6 +3143,15 @@ export T2_BASE_URL=""
 
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
+
+# ops/rpi-base-image/04-bind-tang.sh
+export TANG_THP=""
+
+# ops/rpi-base-image/04-bind-tang.sh
+export TANG_URL=""
+
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
 
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
@@ -3236,6 +3301,9 @@ export VM_PORT=""
 export VM_PREPARED=""
 
 # ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
+
+# ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
 
 # ops/e2e/vm/vm.sh
@@ -3312,6 +3380,9 @@ export WRITE_STARTED=""
 
 # ops/vm-image/zero-saas/laptop-provision.sh
 export YQ_VERSION=""
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_USER=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export ZBIN_DIR=""

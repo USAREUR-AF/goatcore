@@ -76,8 +76,12 @@ both avenues and as `goatbuilder doctor --site <s>`.
 
 GB-063 is a note at phase 1, where a new site may have no hosts in the
 inventory yet. The plays that run on the founder alone (SPIRE, the LAN service
-surface, the LAN TLS routes, the dashboard, the portal, grant-keyd) are limited
-with `-l 'mgmt-<site>-01*'`, the declared naming rule. When the play runs,
+surface, the LAN TLS routes, the dashboard, the NetBird admin reconcile, the
+NetBird account baseline, the portal, grant-keyd) are limited with
+`-l 'mgmt-<site>-01*'`, the declared naming rule. The account baseline writes
+the NetBird store, which only the founder holds: limited to the site's group,
+it also ran on a node join-node had added to that group, and a rerun of phase
+12 failed there (`standup::tests::the_account_baseline_reaches_the_founder_alone`). When the play runs,
 its own command checks first that a host of `<site>_hosts` in
 `inventory/mgmt-hosts.ini` and `inventory/mgmt-hosts-mesh.ini` matches the
 limit (`ops/scripts/inventory-hosts.py --match <limit> --require GB-355`). It
@@ -112,12 +116,27 @@ step the run skips counts as met.
 
 | Wave | Steps |
 |---|---|
-| 1 | ACL groups |
-| 2 | ACL policies, service-identity mint, account baseline |
-| 3 | ACL enforce, service-identity gate, mesh DNS |
-| 4 | ACL gate |
-| 5 | portal |
-| 6 | pub/sub mirror, intake, runner, grant-keyd, synthetic publishers |
+| 1 | declared ACL, dead-man watcher, acceptance probe identity |
+| 2 | enrolment of the site's own hosts, ACL gate |
+| 3 | INFRA peers |
+| 4 | service-identity mint |
+| 5 | service-identity gate |
+| 6 | account baseline, alone |
+| 7 | portal, mesh DNS |
+| 8 | pub/sub mirror, intake, runner, grant-keyd, synthetic publishers |
+
+The steps that write the site's NetBird account (the declared ACL, the
+enrolment, the INFRA peers, the service-identity mint and the account
+baseline) each declare `writes: [netbird:site]` and run one wave after another,
+in the plan's order; `standup-dag.py --check` refuses two of them the waves
+could run together.
+
+The account baseline reloads NetBird management
+(`ops/ansible/goat-netbird-account-init.yml`), and a call to the management API
+during the reload fails. It declares `restarts: [netbird-management]` and runs
+alone in its wave, after the service-identity gate and before the portal;
+`standup-dag.py --check` refuses a step that restarts a service sharing its wave
+with any other step.
 
 The dry run prints each step's `needs:` in both avenues, and the standup parity
 gate compares them. Under `--mode sequential` the run is serial as before. Under `--mode max-speed`,

@@ -2326,6 +2326,9 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
         checks.push(ok("machines", format!("not checked: no machine in inventory group [{group}] yet")));
     }
     for m in &machines {
+        // This machine's NetBird client, where it would make every ssh to the
+        // machine open a bare connection first: a warning (joinnode.rs).
+        checks.extend(crate::joinnode::operator_ssh_warning(m, &[]));
         let name = format!("family {m}");
         checks.push(match targets.declared_family(repo, t, site, m) {
             Ok(None) => ok(&name, format!("not checked: {m} declares no platform_family (host_vars, its inventory line, or its group's vars)")),
@@ -2399,6 +2402,16 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
     } else if updates {
         checks.push(ok("automatic security updates", format!("not checked: {type_name} requires them; --live reads each machine")));
     }
+    let boundary = t.checks.iter().any(|c| c == crate::simple_bn_machine::KEY);
+    if live && boundary {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        for m in &machines {
+            checks.push(crate::simple_bn_machine::row(repo, &inv, m));
+        }
+    } else if boundary {
+        checks.push(ok("simple boundary", format!("not checked: --live reads on each machine of {type_name} its sender, its monitor and its tunnel")));
+    }
     if transport.is_some() && !small.is_empty() {
         let model = crate::small_computer::model(targets.models(crate::small_computer::FAMILY));
         for m in &small {
@@ -2409,7 +2422,7 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             checks.extend(rows);
         }
     }
-    if live && !is_tap && !updates && small.is_empty() {
+    if live && !is_tap && !updates && !boundary && small.is_empty() {
         checks.push(ok("live", format!("not checked: {type_name} declares nothing this reads on a machine, and no machine of it declares the {} family", crate::small_computer::FAMILY)));
     }
     let unread = machines.is_empty() || machines.iter().any(|m| !read_roots.contains(m));
@@ -2424,14 +2437,19 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             fix: None,
         });
     }
-    let plays: Vec<&crate::targets::Play> = converged.phases.iter().flat_map(|e| &e.plays).collect();
+    // Only the steps this site runs, as join-node picks them: a joining site skips
+    // the steps a type keeps for a founder (obs's utility leg), so their plays are
+    // never asked of it.
+    let joiner = crate::joinnode::site_is_joiner(repo, site);
+    let plays: Vec<&crate::targets::Play> = converged.phases.iter().filter(|e| e.applies(joiner)).flat_map(|e| &e.plays).collect();
+    let whose = if joiner { format!(" ({site} joins a goatnet: the plays a joining site runs)") } else { String::new() };
     checks.push(match crate::targets::missing_play_refusal(repo, &t.name, plays.iter().copied(), "") {
         Some(e) => refused("plays", format!("{e:#}"), "run from a tree that has the play, as the message says"),
         None => {
             let from_source = plays.iter().filter(|p| p.is_from_source()).count();
             match &converged.source {
                 Some(s) if from_source > 0 => ok("plays", format!("{} of the type's plays are in this tree; {from_source} are in {} at {}, which a run fetches with this person's access and holds the copy to (doctor does not fetch)", plays.len() - from_source, s.repository, s.shown())),
-                _ => ok("plays", format!("all {} of the type's plays are in this tree", plays.len())),
+                _ => ok("plays", format!("all {} of the type's plays are in this tree{whose}", plays.len())),
             }
         }
     });

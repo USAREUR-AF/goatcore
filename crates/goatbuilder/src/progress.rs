@@ -85,9 +85,149 @@ pub fn set_level_in_test(l: Option<Level>) {
     LEVEL_IN_TEST.with(|c| c.set(l));
 }
 
-/// Whether a line of level `at` prints on stderr at the level in force.
+/// Whether a line of level `at` prints on stderr at the level in force. Under
+/// `--progress json` no human line does: stderr is the events.
 pub fn shows(at: Level) -> bool {
-    level() >= at
+    !json() && level() >= at
+}
+
+// ------------------------------------------------------------ --progress json
+
+/// The schema every `--progress json` event carries.
+pub const PROGRESS_SCHEMA: &str = "goatbuilder.progress/v1";
+
+static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static JSON_IN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `--progress json`: stderr carries one event per line instead of the human
+/// lines, and the tools' output goes to the logs only.
+pub fn set_json(on: bool) {
+    JSON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn json() -> bool {
+    #[cfg(test)]
+    if let Some(v) = JSON_IN_TEST.with(|c| c.get()) {
+        return v;
+    }
+    JSON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub fn set_json_in_test(on: Option<bool>) {
+    JSON_IN_TEST.with(|c| c.set(on));
+}
+
+/// Whether the command line asks for `--progress json`, read before clap
+/// parses it, so a line clap refuses still ends as an event.
+pub fn preparse_json<I: IntoIterator<Item = String>>(args: I) -> bool {
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            return false;
+        }
+        if a == "--progress=json" || (a == "--progress" && it.next().as_deref() == Some("json")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A line for a person, printed outside the runner: on stderr, or under
+/// `--progress json` in the run's log only, so every stderr line is an event.
+pub fn human(line: &str) {
+    if json() {
+        log(line);
+    } else {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+}
+
+/// A refusal before or outside a verb's report: under `--progress json` it ends
+/// the run as a `run-finish` event with its text and code, and exits; otherwise
+/// it returns, and the caller prints its human lines.
+pub fn refuse_if_json(exit: i32, text: &str, code: Option<&str>) {
+    if json() {
+        log(&format!("goatbuilder: {text}"));
+        run_finish_error(exit, text, code);
+        std::process::exit(exit);
+    }
+}
+
+/// An event as one line: `schema`, `event`, `at`, then the event's own fields.
+pub fn event_line(event: &str, fields: serde_json::Value) -> String {
+    let mut m = serde_json::Map::new();
+    m.insert("schema".into(), PROGRESS_SCHEMA.into());
+    m.insert("event".into(), event.into());
+    m.insert(
+        "at".into(),
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true).into(),
+    );
+    if let serde_json::Value::Object(f) = fields {
+        for (k, v) in f {
+            if !v.is_null() {
+                m.insert(k, v);
+            }
+        }
+    }
+    serde_json::Value::Object(m).to_string()
+}
+
+static STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// The run began: under `--progress json`, the `run-start` event.
+pub fn run_start(verb: &str) {
+    *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    if !json() {
+        return;
+    }
+    let run = run_dir().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let line = event_line(
+        "run-start",
+        serde_json::json!({"run": run, "verb": verb, "log": log_path().map(|p| p.display().to_string())}),
+    );
+    log(&line);
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// The run ended with `exit`: under `--progress json`, the `run-finish` event,
+/// naming the step that stopped it when one did.
+pub fn run_finish(exit: i32, stopped_at: Option<&str>) {
+    if !json() {
+        return;
+    }
+    let secs = STARTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|t| (t.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+    let line = event_line(
+        "run-finish",
+        serde_json::json!({"exit": exit, "secs": secs, "step": stopped_at}),
+    );
+    log(&line);
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// The run ended on an error: under `--progress json`, the `run-finish` event
+/// with the error's text and its catalog code.
+pub fn run_finish_error(exit: i32, error: &str, code: Option<&str>) {
+    if !json() {
+        return;
+    }
+    let secs = STARTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|t| (t.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+    let line = event_line(
+        "run-finish",
+        serde_json::json!({"exit": exit, "secs": secs, "error": error, "code": code}),
+    );
+    log(&line);
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// How many log-only run directories (no `run.json`) each verb keeps.
@@ -246,6 +386,115 @@ pub fn setting(name: &str, source: &str) {
     }
 }
 
+// ------------------------------------------------------------ the running line
+
+/// After how many seconds a step gets a running line, and how often a new one
+/// prints when stderr is not a terminal. A unit test shortens both.
+static RUNNING_AFTER_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30);
+static RUNNING_EVERY_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30);
+
+pub fn running_after() -> u64 {
+    RUNNING_AFTER_SECS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn running_every() -> u64 {
+    RUNNING_EVERY_SECS.load(std::sync::atomic::Ordering::Relaxed).max(1)
+}
+
+#[cfg(test)]
+pub fn set_running_secs(after: u64, every: u64) {
+    RUNNING_AFTER_SECS.store(after, std::sync::atomic::Ordering::Relaxed);
+    RUNNING_EVERY_SECS.store(every, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A duration as a person reads it: `41s`, `7m50s`, `1h05m`.
+pub fn human_secs(secs: u64) -> String {
+    match secs {
+        0..=119 => format!("{secs}s"),
+        120..=3599 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
+    }
+}
+
+/// The current task a line of a step's output names, from the markers a runner
+/// can trust only (goatbuilder-output-levels.md, "The current task"): ansible's
+/// `PLAY [..]` and `TASK [..]` headings, and a line a goatcore script prints on
+/// purpose, `goatbuilder-task: <text>`. Any other line names none, so a value
+/// a tool prints never reaches the running line.
+pub fn task_marker(line: &str) -> Option<String> {
+    let l = line.trim_end();
+    if let Some(t) = l.strip_prefix("goatbuilder-task: ") {
+        let t = t.trim();
+        return (!t.is_empty()).then(|| t.chars().take(120).collect());
+    }
+    for head in ["TASK [", "PLAY ["] {
+        if let Some(rest) = l.strip_prefix(head) {
+            let inner = rest.split_once(']')?.0;
+            return Some(format!("{head}{}]", inner.chars().take(110).collect::<String>()));
+        }
+    }
+    None
+}
+
+/// The running line: elapsed time, the usual time when known, `longer than
+/// usual` past one and a half times it, and the current task, cut to 80
+/// columns from the task's end, never the time.
+pub fn running_line(elapsed: u64, usual: Option<u64>, task: Option<&str>) -> String {
+    let mut head = format!("  running {}", human_secs(elapsed));
+    if let Some(u) = usual {
+        head.push_str(&format!(" of usually {}", human_secs(u)));
+        if elapsed * 2 > u * 3 {
+            head.push_str(", longer than usual");
+        }
+    }
+    match task {
+        Some(t) => {
+            let room = 80usize.saturating_sub(head.chars().count() + 3);
+            let t: String = if t.chars().count() > room { t.chars().take(room.saturating_sub(1)).chain(std::iter::once('\u{2026}')).collect() } else { t.to_string() };
+            if room < 8 {
+                head
+            } else {
+                format!("{head} \u{b7} {t}")
+            }
+        }
+        None => head,
+    }
+}
+
+/// The usual time of a step: the median duration, in seconds, of the same verb's
+/// same step (id and name) in the newest five run records under `runs` whose step
+/// passed. `None` with no such record.
+pub fn usual_secs(runs: &Path, verb: &str, id: &str, name: &str) -> Option<u64> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(runs).ok()?.flatten().map(|e| e.path()).filter(|p| p.join("run.json").is_file()).collect();
+    dirs.sort();
+    let mut took: Vec<u64> = Vec::new();
+    for d in dirs.iter().rev() {
+        if took.len() == 5 {
+            break;
+        }
+        let Ok(text) = std::fs::read_to_string(d.join("run.json")) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if v["verb"].as_str() != Some(verb) {
+            continue;
+        }
+        let phases = v["phases"].as_array().cloned().unwrap_or_default();
+        let hit = phases.iter().rev().find(|p| p["id"].as_str() == Some(id) && p["name"].as_str() == Some(name) && p["exit"].as_i64() == Some(0));
+        let secs = hit.and_then(|p| {
+            let a = chrono::DateTime::parse_from_rfc3339(p["started"].as_str()?).ok()?;
+            let b = chrono::DateTime::parse_from_rfc3339(p["ended"].as_str()?).ok()?;
+            u64::try_from((b - a).num_seconds()).ok()
+        });
+        if let Some(s) = secs {
+            took.push(s);
+        }
+    }
+    if took.is_empty() {
+        return None;
+    }
+    took.sort_unstable();
+    Some(took[took.len() / 2])
+}
+
 /// How recently a log may have been written and still be pruned: a run that
 /// wrote its log within the hour may still be going.
 const PRUNE_QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -355,6 +604,26 @@ pub fn failure_block(
     out
 }
 
+/// A failed step's facts for its `step-finish` event: why (as the failure block
+/// shows it), the matched catalog codes, and the first entry's first fix.
+pub fn failure_parts(step_log: Option<&Path>, captured: bool) -> (Vec<String>, Vec<String>, Option<String>) {
+    let text = step_log
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let why = if captured { catalogued_lines(&text) } else { why_lines(&text) };
+    let i = goat_errors::interpret(&text);
+    let (codes, fix) = if i.unrecognised {
+        (Vec::new(), None)
+    } else {
+        (
+            i.hits.iter().map(|h| h.code.clone()).collect(),
+            i.hits.first().and_then(|h| h.entry.fixes.first().cloned()),
+        )
+    };
+    (why, codes, fix)
+}
+
 /// The lines that say why a step failed: each line a catalog pattern matched,
 /// in the order they appear, at most 10; with no match, the last 15 lines.
 pub fn why_lines(text: &str) -> Vec<String> {
@@ -403,6 +672,18 @@ pub fn catalogued_lines(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// `--progress json` is read before clap parses the line, in both spellings,
+    /// and not from a value after `--`.
+    #[test]
+    fn preparse_json_reads_both_spellings() {
+        let v = |a: &[&str]| preparse_json(a.iter().map(|s| s.to_string()));
+        assert!(v(&["goatbuilder", "--progress", "json", "standup"]));
+        assert!(v(&["goatbuilder", "standup", "--progress=json"]));
+        assert!(!v(&["goatbuilder", "--progress", "text", "standup"]));
+        assert!(!v(&["goatbuilder", "secrets", "exec", "--", "x", "--progress", "json"]));
+        assert!(!v(&["goatbuilder", "--progress"]));
+    }
+
     #[test]
     fn the_flags_choose_the_level() {
         assert_eq!(Level::from_flags(false, 0), Level::Normal);
@@ -426,6 +707,50 @@ mod tests {
         assert!(Level::resolve(false, 0, Some("loud"))
             .unwrap_err()
             .contains("quiet, normal, verbose or debug"));
+    }
+
+    #[test]
+    fn only_trusted_markers_name_the_current_task() {
+        assert_eq!(task_marker("TASK [goat-baseline : install base packages] ****"), Some("TASK [goat-baseline : install base packages]".into()));
+        assert_eq!(task_marker("PLAY [site-bootstrap] ***"), Some("PLAY [site-bootstrap]".into()));
+        assert_eq!(task_marker("goatbuilder-task: waiting for the schema"), Some("waiting for the schema".into()));
+        assert_eq!(task_marker("setup key: ABCD-1234"), None);
+        assert_eq!(task_marker("ok: [alpha-core-a]"), None);
+    }
+
+    #[test]
+    fn the_running_line_names_the_time_the_usual_time_and_the_task() {
+        assert_eq!(running_line(270, Some(470), Some("TASK [x]")), "  running 4m30s of usually 7m50s \u{b7} TASK [x]");
+        assert_eq!(running_line(45, None, None), "  running 45s");
+        assert_eq!(running_line(800, Some(470), None), "  running 13m20s of usually 7m50s, longer than usual");
+        let long = "TASK [".to_string() + &"y".repeat(200) + "]";
+        let l = running_line(270, Some(470), Some(&long));
+        assert!(l.chars().count() <= 80 && l.starts_with("  running 4m30s of usually 7m50s \u{b7} TASK [y"), "{l}");
+    }
+
+    #[test]
+    fn the_usual_time_is_the_median_of_the_newest_five_passes() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = |n: u32, verb: &str, secs: i64, exit: i64| {
+            let dir = d.path().join(format!("202611{n:02}T000000Z-{verb}-1"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let start = chrono::DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z").unwrap();
+            let end = start + chrono::Duration::seconds(secs);
+            let v = serde_json::json!({"verb": verb, "phases": [{"id": "2", "name": "baseline", "started": start.to_rfc3339(), "ended": end.to_rfc3339(), "exit": exit}]});
+            std::fs::write(dir.join("run.json"), v.to_string()).unwrap();
+        };
+        assert_eq!(usual_secs(d.path(), "standup", "2", "baseline"), None);
+        rec(1, "standup", 1000, 0); // the sixth newest: left out
+        rec(2, "standup", 400, 0);
+        rec(3, "standup", 470, 0);
+        rec(4, "standup", 9999, 2); // failed: left out
+        rec(5, "standup", 500, 0);
+        rec(6, "join-node", 5, 0); // another verb: left out
+        rec(7, "standup", 450, 0);
+        rec(8, "standup", 480, 0);
+        rec(9, "standup", 460, 0);
+        assert_eq!(usual_secs(d.path(), "standup", "2", "baseline"), Some(470));
+        assert_eq!(usual_secs(d.path(), "standup", "2", "other"), None);
     }
 
     #[test]

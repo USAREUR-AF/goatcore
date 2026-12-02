@@ -18,8 +18,8 @@
 # Alertmanager + Grafana, plus Forgejo — the pub/sub state-of-record primary) is
 # part of THIS path, not a prod-only extra: when the site declares one and it is
 # identified + prepped (see "The obs leg" below) the driver builds it in
-# PARALLEL with the core host under --mode max-speed (in line under --mode
-# sequential, the default for now). A SECOND HOST SITE joining an
+# PARALLEL with the core host under --mode max-speed, the default (in line
+# under --mode sequential). A SECOND HOST SITE joining an
 # existing goatnet (goatnet_founder:false, ADR 1084) IS part of this path: when
 # the site's group_vars declare it a joiner the driver runs the three-pass Spock
 # join (pass 1 bootstrap without Spock, pass 2 seed-from-peer, pass 3 bootstrap)
@@ -137,7 +137,7 @@ if [ -f "$_keep_awake" ]; then . "$_keep_awake"; goat_keep_awake; fi
 
 SITE="${1:-}"; [ -n "$SITE" ] || { echo "usage: goat-standup.sh <site-id> [--plan] [--from N] [--to N]"; exit 1; }
 shift || true
-PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0; MODE=""
+PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0; MODE=""; BUNDLE=""
 while [ $# -gt 0 ]; do case "$1" in
   --plan) PLAN=1; shift ;;
   --profile) PROFILE_OVERRIDE="$2"; shift 2 ;;
@@ -145,8 +145,9 @@ while [ $# -gt 0 ]; do case "$1" in
   --to)   TO="$2"; shift 2 ;;
   --skip-obs) SKIP_OBS=1; shift ;;
   --obs-only) OBS_ONLY=1; shift ;;
-  --mode) MODE="${2:-}"; shift 2 ;;   # sequential (the default) | max-speed (docs/design/goatbuilder-run-graph.md)
+  --mode) MODE="${2:-}"; shift 2 ;;   # max-speed (the default) | sequential (docs/design/goatbuilder-run-graph.md)
   --parallel) PARALLEL=1; shift ;;   # kept for one release: --mode max-speed
+  --bundle) BUNDLE="${2:-}"; shift 2 ;;   # a site bundle (goatbuilder bundle): its images loaded before the pull
   --check) CHECK=1; shift ;;         # a goatlite runs phase 13 (acceptance) only when asked
   --offline) export GOAT_DEPLOY_OFFLINE=1; shift ;;   # an islanded site: judged against the cached trunk (C3)
   *) echo "unknown arg: $1"; exit 1 ;;
@@ -161,9 +162,34 @@ case "$MODE" in
   max-speed) PARALLEL=1 ;;
   *) echo "goat-standup: --mode is sequential or max-speed, not '$MODE'"; exit 1 ;;
 esac
+# --bundle: refused before phase 1 when it is not this site's bundle (GB-458),
+# as the binary refuses it.
+BUNDLE_ARG=""
+if [ -n "$BUNDLE" ]; then
+  why=$(python3 - "$BUNDLE" "$SITE" <<'PYB'
+import json, os, sys
+d, site = sys.argv[1], sys.argv[2]
+try:
+    m = json.load(open(os.path.join(d, "manifest.json")))
+except OSError as e:
+    print(f"its manifest.json cannot be read ({e.strerror})"); sys.exit()
+except ValueError:
+    print("its manifest.json is not JSON"); sys.exit()
+if m.get("schema") != "goatbuilder.site-bundle/v1":
+    print("it is not a site bundle (manifest schema goatbuilder.site-bundle/v1)")
+elif m.get("site") != site:
+    print(f"it was built for {m.get('env', '?')}/{m.get('site', '?')}, and this run is for site {site}")
+elif not os.path.isfile(os.path.join(d, "images", "index.json")):
+    print("it holds no image layout (images/index.json)")
+PYB
+)
+  [ -z "$why" ] || { echo "GB-458: --bundle $BUNDLE: $why. Nothing was changed." >&2; exit 1; }
+  BUNDLE_ARG=" -e standup_bundle=$(printf '%q' "$BUNDLE")"
+fi
 if [ "$PARALLEL" = 1 ] && [ "$MODE" != max-speed ]; then
   echo "goat-standup: --parallel is --mode max-speed, and is kept for one release; use --mode max-speed" >&2
 fi
+[ -n "$MODE" ] || PARALLEL=1   # max-speed is the default; --mode sequential runs one step at a time
 
 # Phases are 1..14, whole numbers. A lettered id (6b, 7b, 12m, ...) is from the
 # numbering previously : refuse it and name the phase it became.
@@ -900,7 +926,7 @@ fi
 # Every pinned image, pulled on the box in parallel with phases 3 and 4; joined
 # before phase 5. The binary's lines are the same (parity gate).
 pull_start "every pinned image for $GROUP, pulled on its hosts in parallel (joined before phase 5)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} standup-image-pull.yml -e target=$GROUP"
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} standup-image-pull.yml -e target=$GROUP$BUNDLE_ARG"
 
 # Phase 3. Per-instance secrets (operator machine; idempotent; store values + local references).
 step 3 T "generate per-instance secrets" \
@@ -1396,10 +1422,12 @@ fi
 #     account, replicated, and this play writes rows into it: the
 #     play would put an enabled All->All into the live founder account. The play
 #     itself also refuses a joiner. Like Ory it is
-#     `hosts: all` and reads no `target` — narrow it with `--limit`.
+#     `hosts: all` and reads no `target`, so it is narrowed to the founder host,
+#     the one holding the NetBird store (postgres-a): a node join-node added to
+#     this site's own group has none, and a rerun of phase 12 failed on it.
 if [ "$JOINER" = 0 ]; then
 step 12 A "netbird account baseline (mesh-DNS nameserver group; no policy)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit $GROUP"
+  "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit '$FOUNDER_LIMIT'"
 fi
 
 # Phase 12. [internet] Mesh CoreDNS, after the account baseline created the mesh-DNS

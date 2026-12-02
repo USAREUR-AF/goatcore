@@ -20,6 +20,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 | `--color <COLOR>` | Color the table's ok/FAIL glyph and verdict (auto\|always\|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored | `auto` |
 | `--verbose, -v` | Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json\|yaml stays a clean document at every level. RUST_LOG still sets the trace filter |  |
 | `--quiet, -q` | Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level |  |
+| `--progress <PROGRESS>` | How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way | `text` |
 | `--timeout <TIMEOUT>` | Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT |  |
 
 **Subcommands**
@@ -241,9 +242,10 @@ A site from nothing to verified: the standup's phases in the doctrine's order wi
 | `--skip-obs` | Build no observability host even when the site declares one |  |
 | `--obs-only` | Run only the observability legs, in the foreground |  |
 | `--dry-run` | Print every phase and command; run nothing |  |
-| `--mode <MODE>` | How the steps run: sequential, one step at a time (the default until the founder VM harness passes three runs in a row in max-speed), or max-speed, everything the graph allows side by side: the observability legs and the image pull beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml) |  |
+| `--mode <MODE>` | How the steps run: max-speed (the default), everything the graph allows side by side: the observability legs and the image pull beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml); or sequential, one step at a time |  |
 | `--parallel` | Kept for one release: --mode max-speed |  |
 | `--graph <GRAPH>` | The view of the run's graph drawn before its first step: main (one node per phase, the legs and their joins; a run's default) or detailed (every step, and which run together; --dry-run's default) |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the hosts before the pre-pull, which then fetches only what the bundle lacked and names each one. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--check` | Run the acceptance phase (13) on a goatlite, where it is off by default; `goatbuilder assay <site>` runs it on its own. Every other goatnet runs it always |  |
 | `--show-setup-key` | Show the single-use setup key phase 6 makes, once, at the end of the run, to this terminal only. Without it the key is never shown; no log ever holds it. Refused when stderr is not a terminal (GB-434) |  |
 
@@ -287,6 +289,7 @@ One more machine of a class at a live site, declared → converged → verified:
 | `--class <CLASS>` | The machine class: core \| obs \| breakglass \| network-jump \| phone |  |
 | `--address <ADDRESS>` | The node's LAN address (required to run; phase 1 says how to find it). Not taken with `--via usb` |  |
 | `--and <AND>` | Another machine of the same site and class, joined in the same run: <node>=<address>. Repeat for each. --mode sequential joins them one after another; --mode max-speed joins them side by side, each its own leg and log, the phases that write the mesh account (10) and a core machine's replication set (13) one machine at a time |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the node first in phase 13, whose plays then pull only what the bundle lacked. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--pass-var <PASS_VAR>` | The env var holding the node's first-login password (default <SITE>_NODE_PASS) |  |
 | `--via <VIA>` | How this machine reaches the goatnet's hosts: `mesh` (this machine is on its mesh) or `door` (through its env door; the plan opens it first). `usb`, with `--class phone`: the node over the Android debug bridge until it is enrolled, the goatnet's other hosts over the mesh | `mesh` |
 | `--from <FROM>` | Resume from this phase | `1` |

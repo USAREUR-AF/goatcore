@@ -121,9 +121,9 @@ goatbuilder standup <env> --site <founder-site> --dry-run
 
 `--dry-run` prints every phase and the exact command it will run, and touches
 nothing. It starts with the run's graph: every step, and which run side by side.
-A real run takes `--mode sequential` (the default: one step at a time, easiest to
-follow) or `--mode max-speed` (the observability host and the image pull beside
-the phases, phase 12 in waves). That printout is the command reference; there is no second list to
+A real run takes `--mode max-speed` (the default: the observability host and the
+image pull beside the phases, phase 12 in waves) or `--mode sequential` (one step
+at a time, easiest to follow). That printout is the command reference; there is no second list to
 drift. When it reads right:
 
 ```text
@@ -156,7 +156,9 @@ goatbuilder standup <env> --site <founder-site> --from 9 --ack "<your name>" --y
 ```
 
 The run first prints the path of its log, then two lines per phase: its heading
-and `ok in <time>`. That is the default output level. Add `-q` for failures
+and `ok in <time>`. A phase that runs past 30 seconds also shows how long it has
+run against its usual time, and the task Ansible is on. That is the default
+output level. Add `-q` for failures
 only, `-v` to see the full output of Ansible and the scripts, or `-vv` to see
 every command as well; the log always holds everything
 ([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).

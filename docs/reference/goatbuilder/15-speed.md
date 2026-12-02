@@ -44,17 +44,18 @@ administrator's browser login.
 
 ## Sequential and maximum speed
 
-`goatbuilder standup --mode sequential` runs one step at a time; `--mode max-speed`
-runs the observability host and the image pull beside the phases and phase 12 in
-waves. A run draws its graph before its first step, so the two modes look different
-before anything runs. Sequential is the default until the founder VM harness passes
-three runs in a row in maximum speed; then a one-line change makes maximum speed the
-default. `--parallel` is kept for one release as `--mode max-speed`.
+`goatbuilder standup --mode max-speed`, the default, runs the observability host and
+the image pull beside the phases and phase 12 in waves; `--mode sequential` runs one
+step at a time. A run draws its graph before its first step, so the two modes look
+different before anything runs. `--parallel` is kept for one release as
+`--mode max-speed`.
 
 ## Measuring a run
 
 Both avenues print the time each phase took: at the default output level each
-phase ends with `ok in <time>`, and `-q` still keeps the times in the run's log
+phase starts with its usual time on this machine, the median of its last five
+passes in the run records, shows a running line against it while it runs, and
+ends with `ok in <time>`, and `-q` still keeps the times in the run's log
 (`output.log`; [chapter 10](10-sites.md#what-a-run-shows)). On a fixture, `standup --mock`
 reports declared-to-verified time for the whole rehearsal.
 
