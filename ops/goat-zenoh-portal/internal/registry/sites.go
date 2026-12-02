@@ -247,3 +247,28 @@ func (r *Registry) ValueCollisions(ctx context.Context) ([]ValueCollision, error
 		   FROM value_collisions ORDER BY table_name, value`)
 	return out, err
 }
+
+// LockSlotCollection holds a lock on one slot's collection until the
+// returned function is called: the check that the slot is not collected,
+// the key rotation, the mint and the collection stamp run as one step, so two
+// requests at one site never both rotate the slot's key. It is a session
+// advisory lock on its own connection, so it holds across processes sharing
+// this registry.
+func (r *Registry) LockSlotCollection(ctx context.Context, slotID string) (func(), error) {
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("lock slot collection: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("lock slot collection: %w", err)
+	}
+	return func() {
+		// A fresh context: the request's may be done, and the lock must go.
+		uctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// On an error, closing the connection ends the session, which releases it.
+		_, _ = conn.ExecContext(uctx, `SELECT pg_advisory_unlock(hashtextextended('portal-collect:' || $1, 0))`, slotID)
+		_ = conn.Close()
+	}, nil
+}

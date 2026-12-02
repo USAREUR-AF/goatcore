@@ -114,6 +114,21 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	anchor := slot.SlotID
+	// One collection of this slot at a time: the checks below, the key
+	// rotation, the mint and the stamp run under the slot's lock, and the
+	// slot is read again once the lock is held.
+	unlock, err := s.reg.LockSlotCollection(r.Context(), anchor)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
+	defer unlock()
+	slot, err = s.reg.SlotForIdentity(r.Context(), identityID)
+	if err != nil || slot.SlotID != anchor {
+		writeError(w, http.StatusConflict, "slot_changed_hands",
+			"the slot linked to this identity changed while the collection waited; nothing was handed out, collect again")
+		return
+	}
 	handle := ""
 	if slot.AssignedTo != nil {
 		handle = *slot.AssignedTo
@@ -222,6 +237,9 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "update_key", err.Error())
 		return
 	}
+	if testHookCollectRotated != nil {
+		testHookCollectRotated()
+	}
 
 	res, err := s.mintSlotLeaf(r.Context(), anchor, apiKey, gen, false, identityID)
 	if err != nil {
@@ -314,3 +332,8 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 			"rotation re-issues in place and invalidates whatever you already hold.",
 	})
 }
+
+// Test hooks: nil outside tests (export_test.go sets them).
+var (
+	testHookCollectRotated func()
+)
