@@ -15,6 +15,13 @@ writes {"schema": "goatbuilder.phase14-edge/v1", "ids": [...], "window": {"start
 "end"}, "lines": [...]}, with the ids and window exactly as given, so the controller
 can tell the file answers its own ids.json. Nothing else from the log is written.
 
+The edge driver gives it the controller's ids.json instead (edge-trace.sh):
+
+    edge_trace_filter.py --from-ids IDS.json < edge.log > out.json
+
+takes the ids and the window from that file, refusing one that is not
+goatbuilder.acceptance-ids/v1 with exactly its ids and window.
+
 acceptance.sh also calls two helpers here, so the file's shape lives in one place:
 
     edge_trace_filter.py --write-ids OUT --ids ID,ID,... --window START/END
@@ -132,6 +139,22 @@ def load(path, what):
         raise Refused("%s %s cannot be read: %s" % (what, path, e))
 
 
+def from_ids(ids_path):
+    """The ids and window of an ids.json, as --ids and --window would give them."""
+    want = load(ids_path, "the ids file")
+    if not isinstance(want, dict) or want.get("schema") != SCHEMA_IDS:
+        raise Refused("%s is not %s" % (ids_path, SCHEMA_IDS))
+    if set(want) != {"schema", "ids", "window"}:
+        raise Refused("%s holds other members than schema, ids and window" % ids_path)
+    ids = want.get("ids")
+    window = want.get("window")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise Refused("%s holds no list of ids" % ids_path)
+    if not isinstance(window, dict) or set(window) != {"start", "end"}:
+        raise Refused("%s holds no window of a start and an end" % ids_path)
+    return parse_ids(",".join(ids)), parse_window("%s/%s" % (window["start"], window["end"]))
+
+
 def verify(trace_path, ids_path):
     """The lines of a returned edge file, once it is shown to answer ids.json."""
     want = load(ids_path, "the ids file")
@@ -169,6 +192,7 @@ def main(argv=None):
     ap.add_argument("--ids")
     ap.add_argument("--window")
     ap.add_argument("--write-ids", metavar="OUT")
+    ap.add_argument("--from-ids", metavar="IDS")
     ap.add_argument("--verify", metavar="TRACE")
     ap.add_argument("--against", metavar="IDS")
     a = ap.parse_args(argv)
@@ -179,8 +203,13 @@ def main(argv=None):
             for line in verify(a.verify, a.against):
                 sys.stdout.write(line + "\n")
             return 0
-        ids = parse_ids(a.ids)
-        window, start, end = parse_window(a.window)
+        if a.from_ids:
+            if a.ids or a.window or a.write_ids:
+                raise Refused("--from-ids takes the ids and the window from its file: give neither --ids nor --window")
+            ids, (window, start, end) = from_ids(a.from_ids)
+        else:
+            ids = parse_ids(a.ids)
+            window, start, end = parse_window(a.window)
         if a.write_ids:
             write_json(a.write_ids, {"schema": SCHEMA_IDS, "ids": ids, "window": window})
             return 0
