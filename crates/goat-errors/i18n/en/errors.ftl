@@ -1869,3 +1869,9 @@ gb-463-what = join-node deploys the site services a joining site declares on its
 gb-463-cause-1 = the checkout is an older or partial tree that does not carry the service's play
 gb-463-cause-2 = the leaf manifest was written before the audit subscriber was declared at the site
 gb-463-cause-3 = the site declares a service present that it does not mean to run
+gb-469-title = a vendor bridge's configuration is not supplied
+gb-469-what = ops/ansible/vendor-bridge-deploy.yml installs one vendor bridge on a vendor gateway (a release component, gate J19; ADR 1255) by the bridge's own install.sh, and what it bridges is the goatnet's: goatcore holds no default. The vendor gateway's group sets vendor_bridges.<bridge> with gateway (its destinations and mappings, as a mapping), fabric (the Zenoh client configuration, JSON5 text) and keys (the fabric key expressions it subscribes to), and may set env (variables the vendor's SDK reads). The play refuses before the release file is put in place, so nothing is installed.
+gb-469-cause-1 = the group's group_vars do not set vendor_bridges, or set no entry for this bridge
+gb-469-cause-2 = gateway is missing or empty, fabric is missing or empty, or keys is missing, empty or not a list
+gb-469-cause-3 = a key expression holds a character other than letters, digits and _/*$@.:=-
+gb-469-cause-4 = env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS, or holds a control character, quote or backslash
