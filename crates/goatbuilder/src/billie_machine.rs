@@ -150,7 +150,7 @@ pub(crate) fn rows(repo: &Path, inv: &[String], node: &str, declared: Result<BTr
         (_, Err(why)) => Check { name: kids.clone(), ok: false, detail: format!("not judged: the machine's sensors are not read: {why}"), fix: Some("correct billie_sensors in the machine's host_vars, as the sensors row says".into()) },
         (Err(why), _) => unknown(&kids, why),
         (Ok(f), Ok(d)) => match judge_kids(f, d) {
-            Ok((ok, detail)) => Check { name: kids.clone(), ok, detail, fix: (!ok).then(|| "run join-node phase 13 for the machine again (billie-kid-deploy.yml); `billie kid status <kid>` and `billie kid logs <kid>` on the machine say why a kid stopped".into()) },
+            Ok((ok, detail)) => Check { name: kids.clone(), ok, detail, fix: (!ok).then(|| "start a declared sensor's kid on the machine with `billie kid install`, `billie kid configure` and `billie kid activate <kid>`: join-node phase 13 puts its bundle in place and does not run them (designed, not built); `billie kid status <kid>` and `billie kid logs <kid>` say why a kid stopped".into()) },
             Err(why) => unknown(&kids, &why),
         },
     };
@@ -158,7 +158,7 @@ pub(crate) fn rows(repo: &Path, inv: &[String], node: &str, declared: Result<BTr
         (Ok(f), Some(why)) if line(f, "verify").as_deref() == Some("absent") => Check { name: verify, ok: true, detail: format!("not checked: the platform is not installed, as declared: {why}"), fix: None },
         (Err(why), _) => unknown(&verify, why),
         (Ok(f), _) => match judge_verify(f) {
-            Ok((ok, detail)) => Check { name: verify, ok, detail, fix: (!ok).then(|| "run join-node phase 13 for the machine again (billie-platform-deploy.yml); `billie verify` on the machine names the failing step".into()) },
+            Ok((ok, detail)) => Check { name: verify, ok, detail, fix: (!ok).then(|| "run join-node phase 13 for the machine again: billie-platform-deploy.yml runs `billie apply`, then `billie verify`; `billie verify` on the machine names the failing step".into()) },
             Err(why) => unknown(&verify, &why),
         },
     };

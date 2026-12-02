@@ -88,6 +88,12 @@ fn rows(out: &str) -> Vec<Row> {
     v["checks"].as_array().unwrap().iter().map(|c| (c["name"].as_str().unwrap().to_string(), c["ok"] == true, c["detail"].as_str().unwrap().to_string())).collect()
 }
 
+/// A row's fix, or "" when it has none.
+fn fix(out: &str, name: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(out).unwrap();
+    v["checks"].as_array().unwrap().iter().find(|c| c["name"] == name).and_then(|c| c["fix"].as_str()).unwrap_or("").to_string()
+}
+
 fn row<'a>(rows: &'a [Row], name: &str) -> &'a Row {
     rows.iter().find(|r| r.0 == name).unwrap_or_else(|| panic!("no row {name}: {rows:#?}"))
 }
@@ -109,6 +115,12 @@ fn each_machine_runs_exactly_its_declared_kids_and_its_verification_passes() {
     assert!(!r.1 && r.2.contains("billie-kid-weather-station-bite.service is failed"), "{r:?}");
     let r = row(&rows, "billie verify b-3");
     assert!(!r.1 && r.2.contains("exit 2") && r.2.contains("health timer inactive"), "{r:?}");
+    // Each fix names a step that exists: phase 13 runs the platform's play,
+    // which ends with billie verify; it does not start a kid, the billie commands do.
+    let f = fix(&out, "billie kids b-3");
+    assert!(f.contains("billie kid activate <kid>") && !f.contains("phase 13 for the machine again") && !f.contains("billie-kid-deploy.yml"), "{f}");
+    let f = fix(&out, "billie verify b-3");
+    assert!(f.contains("phase 13") && f.contains("billie-platform-deploy.yml") && f.contains("billie apply"), "{f}");
     // A machine that did not answer is unknown, never a pass.
     for name in ["billie kids b-4", "billie verify b-4"] {
         let r = row(&rows, name);
