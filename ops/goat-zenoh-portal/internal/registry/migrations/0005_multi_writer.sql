@@ -81,7 +81,8 @@ CREATE TABLE portal_hub_views (
 CREATE FUNCTION portal_hub_views_own_row() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  -- The hub may remove another site's row: a site that is retired or severed
+  -- A site configured as its own hub (portal_site.hub, whether or not the
+  -- other sites agree) may remove another site's row: one that is retired or severed
   -- keeps its last row, which would leave portal_hub() NULL at every site
   -- (Registry.ForgetHubView, `goat-zenoh-portal hub-view-forget`).
   IF TG_OP = 'DELETE' AND portal_site() <> ''

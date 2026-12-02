@@ -402,8 +402,10 @@ func discardConn(conn *sql.Conn, slotID string) {
 	}
 }
 
-// ForgetHubView removes another site's row of portal_hub_views. Only the
-// site this portal records as the hub may do it: the recovery when a retired
+// ForgetHubView removes another site's row of portal_hub_views. It is
+// refused at a site whose configured hub (portal_site.hub) is another site; a
+// site configured as its own hub may do it, whether or not the other sites
+// agree: the recovery when a retired
 // or severed site's last row names a different hub, which leaves every record
 // with no owner unwritable at every site.
 func (r *Registry) ForgetHubView(ctx context.Context, site string) error {

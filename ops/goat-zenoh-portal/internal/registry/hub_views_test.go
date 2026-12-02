@@ -280,3 +280,31 @@ func TestTheHubRemovesAnOverlappingRange(t *testing.T) {
 		t.Fatalf("removing it again: %v, want ErrNotFound", err)
 	}
 }
+
+// While the sites record different hubs, no site removes a slot range, not
+// even the one configured as the hub.
+func TestNoSiteRemovesARangeWhileTheHubsDiffer(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	ranges, err := registry.ParseSlotRanges("site_a:0-1,site_b:2-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, ranges); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	putView(t, r, "site_b", "site_b")
+	if err := r.RemoveSlotRange(ctx, ranges[1]); !errors.Is(err, registry.ErrNotOwnerSite) {
+		t.Fatalf("site_a removing a range while site_b names itself the hub: %v, want ErrNotOwnerSite", err)
+	}
+	putView(t, r, "site_b", "site_a")
+	if err := r.RemoveSlotRange(ctx, ranges[1]); err != nil {
+		t.Fatalf("the hub once every site agrees: %v", err)
+	}
+}
