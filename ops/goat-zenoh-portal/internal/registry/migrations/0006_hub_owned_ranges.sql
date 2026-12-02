@@ -12,9 +12,12 @@
 -- slot_ranges decides which site owns a slot, so it is written only at the
 -- hub: a local write at any other site is refused (GP001). Spock's apply runs
 -- as a replica and fires no ordinary trigger, so the hub's rows still arrive
--- at every site. No two ranges overlap, whichever sites hold them: version 5's
--- trigger names the clash, and the exclusion constraint below also holds
--- between two writes made at once.
+-- at every site. No two ranges written here overlap: version 5's trigger
+-- names the clash, and now takes a transaction lock first, so two writes made
+-- at once are checked one after the other. No constraint holds it, since a
+-- constraint is also checked at apply, where a refusal would drop the whole
+-- remote transaction; a slot that two arriving ranges both hold is the hub's
+-- (version 5, portal_slot_owner).
 --
 -- Every site reaches this version before the registry joins a replication set
 -- (spock-mesh-peering refuses a join below spock_mesh_schema_floor).
@@ -49,21 +52,18 @@ END $$;
 CREATE TRIGGER slot_ranges_hub_only BEFORE INSERT OR UPDATE OR DELETE ON slot_ranges
   FOR EACH ROW EXECUTE FUNCTION portal_slot_ranges_hub_only();
 
--- Ranges written before version 5's trigger may already overlap (each portal
--- used to insert its own configuration). Name them and stop, rather than let
--- the constraint below fail with no hint of what to change.
-DO $$
-DECLARE
-  clash text;
+CREATE OR REPLACE FUNCTION portal_slot_ranges_disjoint() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE o slot_ranges%ROWTYPE;
 BEGIN
-  SELECT string_agg(format('%s:%s-%s and %s:%s-%s', x.site, x.lo, x.hi, y.site, y.lo, y.hi), ', ')
-    INTO clash
-    FROM slot_ranges x JOIN slot_ranges y
-      ON (x.site, x.lo) < (y.site, y.lo) AND x.lo <= y.hi AND y.lo <= x.hi;
-  IF clash IS NOT NULL THEN
-    RAISE EXCEPTION 'slot_ranges holds overlapping ranges (%): remove all but one of each at the hub, then start the portal again', clash;
+  -- One local range write at a time: the check below then sees every range
+  -- committed before it.
+  PERFORM pg_advisory_xact_lock(hashtextextended('portal-slot-ranges', 0));
+  SELECT * INTO o FROM slot_ranges
+   WHERE NEW.lo <= hi AND lo <= NEW.hi AND NOT (site = NEW.site AND lo = NEW.lo) LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'check_violation',
+      MESSAGE = format('slot range %s:%s-%s overlaps %s:%s-%s', NEW.site, NEW.lo, NEW.hi, o.site, o.lo, o.hi);
   END IF;
+  RETURN NEW;
 END $$;
-
-ALTER TABLE slot_ranges ADD CONSTRAINT slot_ranges_no_overlap
-  EXCLUDE USING gist (int8range(lo, hi, '[]') WITH &&);

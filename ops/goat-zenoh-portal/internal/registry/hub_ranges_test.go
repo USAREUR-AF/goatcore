@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -213,8 +212,8 @@ func TestASingleSitePortalKeepsItsRanges(t *testing.T) {
 }
 
 // Two overlapping ranges written at once, neither yet committed, are not both
-// kept: the second waits for the first and is refused (the exclusion
-// constraint; version 5's trigger alone sees neither row).
+// kept: the second waits for the first and is refused (version 5's trigger,
+// which takes a transaction lock from version 6 on, so it sees the first row).
 func TestTwoOverlappingRangesWrittenAtOnce(t *testing.T) {
 	_, dsn := openWithHub(t, "")
 	ctx := t.Context()
@@ -242,8 +241,8 @@ func TestTwoOverlappingRangesWrittenAtOnce(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if !isPgCode(err, "23P01") {
-			t.Fatalf("second overlapping range: %v, want exclusion violation 23P01", err)
+		if !isPgCode(err, "23514") {
+			t.Fatalf("second overlapping range: %v, want check_violation 23514", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the second write never returned")
@@ -260,7 +259,3 @@ func openDSN(t *testing.T, dsn string) *sql.DB {
 	return db
 }
 
-func isPgCode(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
-}
