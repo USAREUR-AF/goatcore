@@ -97,8 +97,8 @@ def load_box_file(path):
         if not keys:
             problems.append(f"authorized_keys_file {keys_file} holds no key")
         for k in keys:
-            if "PRIVATE KEY" in k or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+|sk-\S+) \S+", k):
-                problems.append("authorized_keys_file must hold public keys only, one per line")
+            if "PRIVATE KEY" in k or "'" in k or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+|sk-\S+) \S+", k):
+                problems.append("authorized_keys_file must hold public keys only, one per line, with no single quote")
                 break
     boxes = cfg.get("boxes")
     if not isinstance(boxes, list) or not boxes:
@@ -178,6 +178,15 @@ def answer_file(template_path, hostname, keys, passphrase, console_hash, report_
     ai["identity"]["password"] = console_hash
     ai["ssh"]["authorized-keys"] = list(keys)
     ai["storage"]["layout"]["password"] = passphrase
+    restricted = "\n".join(
+        'command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ' + k
+        for k in keys)
+    write_keys = ("printf '%s\\n' '" + restricted.replace("\n", "' '")
+                  + "' > /target/etc/dropbear/initramfs/authorized_keys")
+    late = ai["late-commands"]
+    if late.count("<WRITE_DROPBEAR_AUTHORIZED_KEYS>") != 1:
+        fail("X-INSTALLER-002", f"{template_path} has no single <WRITE_DROPBEAR_AUTHORIZED_KEYS> late-command")
+    late[late.index("<WRITE_DROPBEAR_AUTHORIZED_KEYS>")] = write_keys
     return "#cloud-config\n" + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
 
 
@@ -375,8 +384,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/octet-stream")
         self.end_headers()
         if not head_only:
-            with open(path, "rb") as fh:
-                shutil.copyfileobj(fh, self.wfile, 1 << 20)
+            try:
+                with open(path, "rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError):
+                print(f"site-installer http: {self.client_address[0]} closed the connection during {self.path}", flush=True)
 
     def do_POST(self):  # noqa: N802
         """A listed machine reports its host keys once, at the end of its install."""

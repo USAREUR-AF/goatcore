@@ -148,7 +148,7 @@ firmware boot order once.
 | 7. Replace the passphrase | operator | `ops/bootstrap/site-installer/change-install-passphrase.sh goat@<address> <one-time file> <stored file>`: it changes the key slot to the stored value and fails unless the one-time value no longer opens the disk. Delete `<hostname>.install-pass`. |
 | 8. Stop the installer | operator | `docker rm -f <container id>` once every listed machine is installed. Then section 4 for each machine. |
 
-**When network boot does not work** (a firmware without UEFI PXE, a port that blocks it):
+**When network boot does not work** (a firmware without UEFI PXE, a port that blocks it, or a machine with less than 16 GB of RAM, which cannot hold the ISO in memory):
 the installer writes the same answer file into a copy of the ISO for one machine,
 `site-installer make-usb --hostname <hostname> --output <file>`; write the file whole to
 a USB stick (section 2) and boot the machine from it. Steps 6 to 8 are the same. With no

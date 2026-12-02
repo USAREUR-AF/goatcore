@@ -121,7 +121,8 @@ def test_answer_file_keeps_the_luks_layout_and_adds_ssh_unlock(tmp_path):
     assert "dropbear-initramfs" in doc["packages"]
     late = "\n".join(doc["late-commands"])
     assert 'command="/usr/bin/cryptroot-unlock"' in late
-    assert "-p 2222" in late and 'GRUB_CMDLINE_LINUX="ip=dhcp"' in late and "update-initramfs -u" in late
+    assert "-p 2222" in late and "ip=dhcp" in late and "update-initramfs -u" in late
+    assert "<WRITE_DROPBEAR_AUTHORIZED_KEYS>" not in late
 
 
 @needs_openssl
@@ -226,3 +227,19 @@ def test_served_answer_file_reports_host_keys_and_the_usb_one_does_not(tmp_path)
     assert "dropbear_ed25519_host_key" in last and "ssh_host_ed25519_key.pub" in last
     usb = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY], "x" * 32, "$6$x"))
     assert not any("host-keys" in c for c in usb["autoinstall"]["late-commands"])
+
+
+def test_the_dropbear_keys_and_grub_commands_do_what_they_say(tmp_path):
+    second = PUBKEY.replace("zagros-operator", "zagros-operator-2")
+    doc = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY, second], "x" * 32, "$6$x"))
+    late = doc["autoinstall"]["late-commands"]
+    target = tmp_path / "target"
+    (target / "etc" / "default").mkdir(parents=True)
+    (target / "etc" / "default" / "grub").write_text('GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX=""\n')
+    for cmd in late:
+        if "dropbear/initramfs" in cmd or "etc/default/grub" in cmd:
+            subprocess.run(["sh", "-c", cmd.replace("/target", str(target))], check=True)
+    keys = (target / "etc" / "dropbear" / "initramfs" / "authorized_keys").read_text().splitlines()
+    prefix = 'command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding '
+    assert keys == [prefix + PUBKEY, prefix + second]
+    assert 'GRUB_CMDLINE_LINUX=" ip=dhcp"' in (target / "etc" / "default" / "grub").read_text()

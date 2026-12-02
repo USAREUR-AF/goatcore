@@ -200,6 +200,9 @@ progress() {
   docker cp "$vm:/out/serial.log" "$work/serial.now" >/dev/null 2>&1 || return 0
   screen_copy "$work/serial.now" "$work/serial.screened"
   log "waiting: $(wc -l < "$work/serial.screened" | tr -d ' ') console lines; last: $(tr -d '\r' < "$work/serial.screened" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-150)"
+  # The installer has stopped for good: say where, and stop waiting.
+  stop_line=$(grep -m1 -E 'An error occurred\. Press enter|Unable to find a live file system|No space left on device|Kernel panic' "$work/serial.screened")
+  if [ -n "$stop_line" ]; then die install-and-unlock "the installer stopped: $(echo "$stop_line" | tr -d '\r' | cut -c1-200)"; fi
 }
 unlock_with() {
   # The dropbear key may run cryptroot-unlock only. Without a terminal it takes its whole

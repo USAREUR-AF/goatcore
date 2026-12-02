@@ -43,12 +43,15 @@ autoinstall:
   late-commands:
     - echo 'goat ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/goat
     - chmod 0440 /target/etc/sudoers.d/goat
-    # The operator keys may run cryptroot-unlock in the initramfs and nothing else.
+    # The operator keys may run cryptroot-unlock in the initramfs and nothing else. The
+    # installer writes them here from its box file (cloud-init installs the account's own
+    # keys only at first boot, after these commands).
     - install -d -m 0700 /target/etc/dropbear/initramfs
-    - sed 's|^|command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding |' /target/home/goat/.ssh/authorized_keys > /target/etc/dropbear/initramfs/authorized_keys
+    - <WRITE_DROPBEAR_AUTHORIZED_KEYS>
     - chmod 0600 /target/etc/dropbear/initramfs/authorized_keys
     - echo 'DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 600"' > /target/etc/dropbear/initramfs/dropbear.conf
-    - sed -i 's/^GRUB_CMDLINE_LINUX=""/GRUB_CMDLINE_LINUX="ip=dhcp"/' /target/etc/default/grub
+    - sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"$/GRUB_CMDLINE_LINUX="\1 ip=dhcp"/' /target/etc/default/grub
+    - grep -q '^GRUB_CMDLINE_LINUX=".*ip=dhcp' /target/etc/default/grub
     - curtin in-target --target=/target -- update-grub
     - curtin in-target --target=/target -- update-initramfs -u -k all
   shutdown: reboot

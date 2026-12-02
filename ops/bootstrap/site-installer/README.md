@@ -33,6 +33,10 @@ docker run -d --name site-installer --network host --cap-add NET_ADMIN \
 docker rm -f site-installer     # when the listed machines are installed
 ```
 
+A machine installed over the network holds the whole ISO in memory while it installs: it
+needs 16 GB of RAM (8 GB was measured too little for the 24.04.5 ISO). A machine with less
+installs from the USB image.
+
 `--network host` puts the proxy on the site LAN; it binds the box file's `interface` only.
 It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface. The one-time
 passphrases are in the state directory, one file per hostname, mode 0600.
