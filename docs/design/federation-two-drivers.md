@@ -442,7 +442,24 @@ The controller's `--from 14`, after the import, matches each returned line to
 the probe that fired it by id, uses the window only as an outer bound, and fires
 nothing again (acceptance.sh with `FED_EDGE_TRACE_FILE`). A controller half
 that fails is phase 14 failed, and one that writes no ids file gives no hand-off
-(GB-344).
+(GB-344); an ids file an earlier run left is removed before the half fires, so
+the stop carries only this run's. The ids file names exactly one run id and
+zenoh session ids (hex), in a window of at most 12 hours, so no ids file can
+select every session's lines. The edge driver's `--from 14` needs the ids file
+named with `--expect` and checks it under its `<work>`, where `edge-trace.sh`
+reads it (GB-278), and `edge-trace.sh` reads the log over ssh only with the
+edge host's key checked against `FED_SSH_KNOWN_HOSTS`, piping it straight into
+the filter, so the log is never written to disk.
+
+**What the controller trusts in the edge's lines.** The import checks that the
+returned file answers this run's ids and window and holds only lines the filter
+keeps (GB-277), and the confirm code binds the file the edge driver wrote. It
+cannot check that the lines are the edge router's own: a line made up or left
+out between the router and the file is not detected. Phase 14's edge checks
+therefore trust the edge driver and the edge host as far as the operator who
+runs the edge driver is trusted with that host, the same trust phase 11 puts in
+the interface the edge driver reports. Binding the lines to the router itself
+(a signed log) is not built.
 
 The split run is for a drill's probes, the ones this gate row is proven with. Each side's own
 probes in a session (`FED_PROBE_LAUNCHER_OURS`, federation-acceptance.md §6.4) are judged by

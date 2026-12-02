@@ -18,5 +18,6 @@ those ids, inside the window the probes fired in. On the controller,
 file for other ids, another window or with a line the filter would not keep
 (GB-277), and `goatbuilder federate <peering> --from 14` decides the pending
 checks from it, firing nothing again. A half that wrote no ids file gives
-no hand-off (GB-344). Phases 12 and 13 of a two-driver peering are still
+no hand-off (GB-344). The edge driver needs `FED_SSH_KNOWN_HOSTS`, a
+known_hosts file holding the edge host's key, to read the log over ssh. Phases 12 and 13 of a two-driver peering are still
 refused as not built (GB-267).
