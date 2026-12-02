@@ -527,7 +527,7 @@ components:
   # archive per architecture, carrying the bridge, its gateway and every dependency, listed
   # in one SHA256SUMS keyless-signed by vendor-bridges' bridge-release.yml at the tag.
   # Opt-in: only a goatnet whose row lists it under `opt_in:` runs it, and that goatnet sets
-  # vendor_bridge_config (ops/ansible/vendor-bridge-deploy.yml).
+  # vendor_bridges.picogrid-ecn (ops/ansible/vendor-bridge-deploy.yml).
   vendor-bridge-picogrid-ecn:
     opt_in: true
     owns_state: false

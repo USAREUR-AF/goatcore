@@ -7,8 +7,8 @@ directories (nothing outside them is written, nothing is installed):
 
   - a goatnet that supplies no configuration for the bridge, one missing a field, keys
     that are not plain key expressions, or an env that could add a line or a variable
-    to the service's environment file, is refused at its first tasks with GB-469, and
-    the release-file role never runs;
+    to the service's environment file or set a dynamic-loader (LD_) variable, is
+    refused at its first tasks with GB-469, and the release-file role never runs;
   - a file that `current` names is unpacked only when it is a verified archive of this
     bridge, in the directory named for its own SHA-256, and neither it nor a directory
     above it can be changed by anyone but its owner.
@@ -92,6 +92,8 @@ class BridgePlay(unittest.TestCase):
                    {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "keys": ["tracks/** --config /tmp/x"]}}},
                    {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"lower": "x"}}}},
                    {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"VENDOR_BRIDGES_KEYS": "--key a"}}}},
+                   {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"LD_PRELOAD": "/tmp/x.so"}}}},
+                   {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"LD_LIBRARY_PATH": "/tmp"}}}},
                    {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"TOKEN": "a\nExecStartPre=/bin/true"}}}},
                    {"vendor_bridges": {"picogrid-ecn": {**BRIDGE, "env": {"TOKEN": 'a" B="c'}}}}):
             with self.subTest(gv):

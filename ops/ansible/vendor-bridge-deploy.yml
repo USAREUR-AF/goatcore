@@ -26,7 +26,7 @@
 #                               destinations and `mappings:`, as a mapping
 #       fabric: "..."           the Zenoh client configuration (fabric.json5), JSON5 text
 #       keys: [<key expr>, ...] the fabric key expressions it subscribes to
-#       env: {NAME: value}      optional: variables the vendor's SDK reads
+#       env: {NAME: value}      optional: variables the vendor's SDK reads (no LD_ name)
 #   A credential belongs in `fabric` or `env`, both written 0640 and read only by the
 #   service's group; never in `keys`, which is the service's command line.
 #
@@ -67,6 +67,7 @@
           - _vb_c.env | default({}) is mapping
           - _vb_c.env | default({}) | dict2items | rejectattr('key', 'match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
           - _vb_c.env | default({}) | dict2items | map(attribute='key') | select('equalto', 'VENDOR_BRIDGES_KEYS') | list | length == 0
+          - _vb_c.env | default({}) | dict2items | map(attribute='key') | select('match', '^LD_') | list | length == 0
           - _vb_c.env | default({}) | dict2items | map(attribute='value') | map('string') | select('search', '[\\x00-\\x1f"\\\\]') | list | length == 0
         fail_msg: >-
           GB-469 the vendor bridge {{ _vb_bridge }}'s configuration is not supplied: set
@@ -75,7 +76,8 @@
           configuration, JSON5 text) and keys (the key expressions it subscribes to:
           letters, digits and _/*$@.:=- only), and env, when set, a mapping of upper-case
           names to values with no control character, quote or backslash, other than
-          VENDOR_BRIDGES_KEYS. Nothing was installed.
+          VENDOR_BRIDGES_KEYS or a name starting LD_ (the dynamic loader's). Nothing was
+          installed.
         quiet: true
 
     - name: vendor bridge | 1 the verified archive is in place (release-file)

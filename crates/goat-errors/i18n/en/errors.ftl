@@ -1874,4 +1874,4 @@ gb-469-what = ops/ansible/vendor-bridge-deploy.yml installs one vendor bridge on
 gb-469-cause-1 = the group's group_vars do not set vendor_bridges, or set no entry for this bridge
 gb-469-cause-2 = gateway is missing or empty, fabric is missing or empty, or keys is missing, empty or not a list
 gb-469-cause-3 = a key expression holds a character other than letters, digits and _/*$@.:=-
-gb-469-cause-4 = env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS, or holds a control character, quote or backslash
+gb-469-cause-4 = env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS or a variable starting LD_ (the dynamic loader reads those), or holds a control character, quote or backslash

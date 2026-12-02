@@ -6685,7 +6685,7 @@ entries:
       - "the group's group_vars do not set vendor_bridges, or set no entry for this bridge"
       - "gateway is missing or empty, fabric is missing or empty, or keys is missing, empty or not a list"
       - "a key expression holds a character other than letters, digits and _/*$@.:=-"
-      - "env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS, or holds a control character, quote or backslash"
+      - "env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS or a variable starting LD_ (the dynamic loader reads those), or holds a control character, quote or backslash"
     fixes:
       - "write vendor_bridges.<bridge> in ops/ansible/group_vars/<group>/, as the play's header shows"
       - "packaging/INSTALL.md in the vendor-bridges repository, and the archive's share/gateway.example.yml, show the gateway configuration"
