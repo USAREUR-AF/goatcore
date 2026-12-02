@@ -60,6 +60,10 @@ autoinstall:
     - install -d -m 0700 /target/etc/dropbear/initramfs
     - <WRITE_DROPBEAR_AUTHORIZED_KEYS>
     - chmod 0600 /target/etc/dropbear/initramfs/authorized_keys
+    # The installed system keeps the SSH host keys it was installed with: they are the ones
+    # reported to the installer. cloud-init would otherwise replace them at first boot.
+    - mkdir -p /target/etc/cloud/cloud.cfg.d
+    - "printf 'ssh_deletekeys: false\\nssh_genkeytypes: []\\n' > /target/etc/cloud/cloud.cfg.d/99-keep-install-ssh-keys.cfg"
     - echo 'DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 600"' > /target/etc/dropbear/initramfs/dropbear.conf
     - sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"$/GRUB_CMDLINE_LINUX="\1 ip=dhcp"/' /target/etc/default/grub
     - grep -q '^GRUB_CMDLINE_LINUX=".*ip=dhcp' /target/etc/default/grub

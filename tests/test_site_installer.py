@@ -349,12 +349,14 @@ def test_the_dropbear_keys_and_grub_commands_do_what_they_say(tmp_path):
     (target / "etc" / "default").mkdir(parents=True)
     (target / "etc" / "default" / "grub").write_text('GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX=""\n')
     for cmd in late:
-        if "dropbear/initramfs" in cmd or "etc/default/grub" in cmd:
+        if "dropbear/initramfs" in cmd or "etc/default/grub" in cmd or "cloud.cfg.d" in cmd:
             subprocess.run(["sh", "-c", cmd.replace("/target", str(target))], check=True)
     keys = (target / "etc" / "dropbear" / "initramfs" / "authorized_keys").read_text().splitlines()
     prefix = 'command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding '
     assert keys == [prefix + PUBKEY, prefix + second]
     assert 'GRUB_CMDLINE_LINUX=" ip=dhcp"' in (target / "etc" / "default" / "grub").read_text()
+    keep = yaml.safe_load((target / "etc" / "cloud" / "cloud.cfg.d" / "99-keep-install-ssh-keys.cfg").read_text())
+    assert keep == {"ssh_deletekeys": False, "ssh_genkeytypes": []}
 
 
 CHANGE = os.path.join(ROOT, "ops", "bootstrap", "site-installer", "change-install-passphrase.sh")
