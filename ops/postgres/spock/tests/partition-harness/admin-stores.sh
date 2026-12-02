@@ -121,12 +121,33 @@ reg_topic() { # reg_topic <site> <org> <key pattern>  -> the new topic's id, or 
   fi
 }
 
+reg_owned() { # reg_owned <site> <table>  -> the design's owner filter for a class 2 write at that site
+  # Design §3.1 class 2: a write to an owned row carries AND owner_site = <this
+  # site>, so a site that does not own the row changes nothing. A table without
+  # owner_site (the portal registry today) gets no filter: the write is made as
+  # the portal makes it now, and a scenario that expects the refusal fails.
+  if [[ "$(reg "$1" "SELECT count(*) FROM information_schema.columns WHERE table_name = '$2' AND column_name = 'owner_site';")" == 1 ]]; then
+    echo " AND $2.owner_site = 'site_$1'"
+  fi
+}
+reg_rows() { # reg_rows <site> <write ... RETURNING 1>  -> the number of rows the write changed
+  reg "$1" "WITH w AS ($2) SELECT count(*) FROM w;"
+}
+
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
   local port="CONSOLE_PORT_$1"
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
     -H 'Content-Type: application/json' ${4:+-d "$4"}
 }
-con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+con_status() { # con_status <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # For a write the scenario expects may be refused: con fails on any 4xx.
+  local port="CONSOLE_PORT_$1" out code
+  out="$(curl -sS -o "$SCRATCH/con_status.body" -w '%{http_code}' -X "$2" "http://127.0.0.1:${!port}$3" \
+    -H "Authorization: Bearer $CONSOLE_TOKEN" -H 'Content-Type: application/json' ${4:+-d "$4"})"
+  code="$(jq -r '.error.code // "-"' "$SCRATCH/con_status.body" 2>/dev/null || echo -)"
+  echo "$out $code"
+}
+con_intake() { # con_intake <site> <handle> <email>  -> the id of a new proposal filed at that site, not yet decided
   local body id
   body="$(jq -cn --arg h "$2" --arg e "$3" --arg env "$CONSOLE_ENV" '{env: $env, manifest: {
     identity: {handle: $h, email: $e, name: $h, status: "active", added_by: "admin@example.org"},
@@ -136,10 +157,24 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
     ory_idp: {enabled: false, sites: [], groups: [], fido2_required: false},
     zenoh: {enabled: false}}}')"
   id="$(con "$1" POST /api/onboard/intake "$body" | jq -r .id)"
-  [[ -n "$id" && "$id" != null ]] || { echo "con_admit: the console at site $1 returned no proposal id" >&2; return 1; }
+  [[ -n "$id" && "$id" != null ]] || { echo "con_intake: the console at site $1 returned no proposal id" >&2; return 1; }
+  echo "$id"
+}
+con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+  local id
+  id="$(con_intake "$1" "$2" "$3")"
   con "$1" POST "/api/onboard/proposals/$id/sponsor-approve" '{}' >/dev/null
   con "$1" POST "/api/onboard/proposals/$id/approve" '{}' >/dev/null
   echo "$id"
+}
+
+queue_entries() { # queue_entries <site> <db> <table> <value>  -> resolution-queue entries for that value (design §3.1 class 4)
+  # The queue reads the value_collisions view of the store's database; a store
+  # without one has no queue, and the answer says so.
+  if [[ "$(q "$1" "$2" "SELECT to_regclass('value_collisions') IS NOT NULL;")" != t ]]; then
+    echo "no queue: $2 has no value_collisions view"; return 0
+  fi
+  q "$1" "$2" "SELECT count(*) FROM value_collisions WHERE table_name = '$3' AND value = '$4';"
 }
 
 runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, then its mints are written there
