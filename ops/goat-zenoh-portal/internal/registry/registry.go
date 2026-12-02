@@ -230,7 +230,6 @@ var ReplicatedTables = []string{
 	"topics",
 	"topic_schemas",
 	"topic_code_examples",
-	"vendor_topic_activity",
 	"slots",
 	"machine_grants",
 	"envelopes",
@@ -251,7 +250,8 @@ var ReplicatedTables = []string{
 
 // LocalTables hold one site's own state and are never replicated (design
 // §3.2): the site's name, the API-key digests a site learns on first use,
-// the audit log and its cursor, progress counters and trashgoat specs.
+// the audit log and its cursor, progress counters, trashgoat specs, and
+// vendor_topic_activity, which nothing writes.
 var LocalTables = []string{
 	"portal_site",
 	"vendor_api_key_digests",
@@ -259,11 +259,13 @@ var LocalTables = []string{
 	"audit_replay_cursor",
 	"vendor_progress",
 	"trashgoat_specs",
+	"vendor_topic_activity",
 }
 
 // Tables are every table at the current version that has a multi-writer
-// class. TablesSince1 (versions 2 to 4) are not classed yet and are in neither
-// list: no replication set carries them.
+// class. TablesSince1 (versions 2 to 4: slot leaves and carriage) have no
+// multi-writer class yet; spock-mesh-peering's list replicates them as
+// written at version 4 (ops/ci/check-admin-repset-tables.py).
 var Tables = append(append([]string{}, ReplicatedTables...), LocalTables...)
 
 // Open connects to the Postgres database named by dsn (a libpq URL or keyword
