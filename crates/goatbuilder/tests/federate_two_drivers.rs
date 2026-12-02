@@ -222,7 +222,7 @@ fn side_edge_is_offered_and_refused_after_phase_1() {
         String::from_utf8_lossy(&help.stdout)
     );
     two_drivers(&w);
-    // Phases 1, 2, 3 and 11's edge runs are built; phase 12's is not.
+    // Phases 1, 2, 3, 11, 13 and 14's edge runs are built; phase 12's is not.
     let (out, _) = w.run(&["hello-ally", "--side", "edge", "--from", "12", "--to", "12"]);
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("not built"), "{}", says(&out));
@@ -290,15 +290,13 @@ fn phase_2_stops_with_the_contracts_hand_off_object() {
     );
 }
 
-/// At phases 12 and 13 the hand-off is not built (they carry files), so a
-/// two-driver run there is refused before acting, and no object is printed.
-/// Phase 11's and phase 14's hand-offs are built (below).
+/// At phase 12 the hand-off is not built (it carries files), so a two-driver
+/// run there is refused before acting, and no object is printed. Phases 11,
+/// 13 and 14's hand-offs are built (below).
 #[test]
-fn a_two_driver_run_at_12_or_13_is_refused_with_no_object() {
-    for (from, acted) in [
-        ("12", "play peering-zenoh-edge.yml"),
-        ("13", "play peering-spire.yml"),
-    ] {
+fn a_two_driver_run_at_12_is_refused_with_no_object() {
+    let (from, acted) = ("12", "play peering-zenoh-edge.yml");
+    {
         let w = world();
         two_drivers(&w);
         let (out, v) = w.run(&["hello-ally", "--from", from, "--to", from]);
@@ -965,8 +963,8 @@ fn the_edge_driver_refuses_a_checkout_or_carried_file_not_the_controllers() {
     assert!(edge_work.join("handoff/1/edge.json").exists());
 }
 
-/// The edge driver's run is built for phases 1 to 3 only, one phase at a
-/// time, and only on a peering declared with two drivers.
+/// The edge driver's run is built for phases 1 to 3, 11, 13 and 14, one
+/// phase at a time, and only on a peering declared with two drivers.
 #[test]
 fn the_edge_driver_runs_phase_1_alone_and_only_for_two_drivers() {
     let w = world();
@@ -2723,4 +2721,225 @@ fn the_edge_drivers_phase_14_reads_only_the_ids_file_it_was_handed() {
         assert!(!w.log().contains("edge-trace"), "{why}: the edge's log was read: {}", w.log());
         assert!(!edge_work.join("handoff/14/edge.json").exists(), "{why}: a result was written");
     }
+}
+
+/// The sha256 of a file in the controller's work directory, as a hand-off
+/// object names it.
+fn work_sha(w: &World, f: &str) -> String {
+    sha256_hex(&std::fs::read(w.work.join(f)).unwrap()).trim_start_matches("sha256:").to_string()
+}
+
+/// Phase 13's edge result as the SPIRE play's edge half writes it on the
+/// driver: whether SPIRE is on, the address the edge listens on for our SPIRE
+/// server, and each forward's socket, where it listens and whether it is
+/// active.
+fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> String {
+    serde_json::json!({
+        "schema": "goatbuilder.phase13-edge/v1",
+        "peering": peering,
+        "side": side,
+        "enabled": true,
+        "partner": "xab",
+        "outbound_listen": listen,
+        "forwards": {
+            "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.20.0:8443", "active": active},
+            "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "active": active},
+        },
+    })
+    .to_string()
+}
+
+/// Stand-in plays that log their arguments; the one given
+/// `peering_spire_result=<file>` writes `body` there, as phase 13's edge half
+/// does.
+fn plays_writing_phase_13(w: &World, body: &str) {
+    let r = w.root.path();
+    federate_world::write(&r.join("phase13.json"), body);
+    federate_world::exe(
+        &w.repo.join("ops/scripts/ansible-preflight.sh"),
+        &format!(
+            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_spire_result=*) f=${{a#peering_spire_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; esac; done\nexit 0\n",
+            log = w.log.display(),
+            body = r.join("phase13.json").display(),
+        ),
+    );
+}
+
+/// A two-driver world at phase 13's stop: rendered files, the stand-in
+/// plays, the checkout committed. Returns the stop's object.
+fn at_phase_13(w: &World, body: &str) -> serde_json::Value {
+    rendered_for_the_edge(w);
+    plays_writing_phase_13(w, body);
+    two_drivers(w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    assert!(out.status.success(), "{}", says(&out));
+    v["handoff"].clone()
+}
+
+/// Phase 13's object: the SPIRE play's edge half on the edge, carrying by
+/// sha256 what phase 9 rendered for the edge group, and nothing else: the
+/// bundle files are read only by the tasks on our SPIRE server host, which
+/// run here. `then` is `--from 13`, its core half. Nothing ran here.
+#[test]
+fn phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads() {
+    let w = world();
+    let h = at_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    assert_eq!(h["phase"], 13, "{h}");
+    assert_eq!(h["run_on"], "edge");
+    assert_eq!(h["result"], "handoff/13/edge.json");
+    assert_eq!(h["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "13", "--edge-group", "hello-ally_edge"]));
+    assert_eq!(h["import"], strings(&["goatbuilder", "federate", "import", "hello-ally", "13", "{result}", "--sha256", "{code}", "--edge-group", "hello-ally_edge"]));
+    let g = "applied/ops/ansible/group_vars/hello-ally_edge";
+    let carried: Vec<(String, String)> = h["carry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["file"].as_str().unwrap().to_string(), c["sha256"].as_str().unwrap().to_string()))
+        .collect();
+    let want: Vec<String> = vec![format!("{g}/federation-xab-transport.yml"), format!("{g}/federation-xab.yml")];
+    assert_eq!(carried.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), want, "{h}");
+    assert!(!h.to_string().contains("spiffe-bundle"), "a bundle file is carried: {h}");
+    let command: Vec<String> = argv_of(&h, "command", "", "");
+    for (file, sha) in &carried {
+        assert_eq!(*sha, work_sha(&w, file), "{file}");
+        assert!(command.windows(2).any(|p| p[0] == "--expect" && p[1] == format!("{file}={sha}")), "{command:?}");
+    }
+    assert!(!w.log().contains("play "), "the controller ran a play: {}", w.log());
+    let st = w.state();
+    assert_eq!(st["phases"]["13"]["outcome"], "stopped", "{st}");
+    assert!(st["phases"]["13"]["detail"].as_str().unwrap().starts_with("GB-265"), "{st}");
+}
+
+/// The edge driver runs phase 13's edge half alone (the forwards on the
+/// edge), writing its result; the controller imports it, and `--from 13`
+/// runs the core half alone (the tasks on our SPIRE server host), told where
+/// the edge listens for our server, which passes phase 13.
+#[test]
+fn the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks() {
+    let w = world();
+    let h = at_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    w.clear_log();
+    let (out, v) = run_edge_command(&w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let written = edge_work.join("handoff/13/edge.json");
+    let log = w.log();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    assert_eq!(plays.len(), 1, "the edge driver ran one play: {log}");
+    assert!(
+        plays[0].starts_with("play peering-spire.yml")
+            && plays[0].contains("peering_spire_half=edge")
+            && plays[0].contains(&format!("peering_spire_result={}", written.display()))
+            && plays[0].contains("peering_spire_peering=hello-ally")
+            && plays[0].contains(&format!("fed_work={}", edge_work.display())),
+        "{log}"
+    );
+    let back = &v["handoff"];
+    assert_eq!(back["run_on"], "controller", "{}", says(&out));
+    assert_eq!(back["phase"], 13);
+    assert_eq!(back["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "13", "--edge-group", "hello-ally_edge"]));
+    let bytes = std::fs::read(&written).expect("the edge driver wrote its result");
+    let code = confirm_code(&bytes);
+    assert_eq!(back["confirm_code"], code.as_str());
+
+    let carried = w.root.path().join("carried-13.json");
+    std::fs::copy(&written, &carried).unwrap();
+    let a = argv_of(&h, "import", carried.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, v) = w.run(&rest);
+    assert!(out.status.success(), "the import: {}", says(&out));
+    assert_eq!(v["exit"], 0, "{}", says(&out));
+    assert_eq!(std::fs::read(w.work.join("handoff/13/edge.json")).unwrap(), bytes);
+    assert_ne!(w.state()["phases"]["13"]["outcome"], "passed", "phase 13 passed before its core half: {}", w.state());
+
+    w.clear_log();
+    let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
+    assert!(out.status.success(), "then: {}", says(&out));
+    let log = w.log();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    assert_eq!(plays.len(), 1, "the controller ran one play for phase 13: {log}");
+    assert!(
+        plays[0].starts_with("play peering-spire.yml")
+            && plays[0].contains("peering_spire_half=core")
+            && plays[0].contains("peering_spire_outbound_listen=192.0.2.10")
+            && !plays[0].contains("peering_spire_result"),
+        "{log}"
+    );
+    assert_eq!(w.state()["phases"]["13"]["outcome"], "passed", "{}", w.state());
+}
+
+/// What phase 13's import refuses, each with GB-277 and nothing placed or
+/// recorded: another peering's result, the core side's, a forward that is
+/// not active, a listen address that is not an IP address (it is passed to
+/// the core half's play), and another phase's result.
+#[test]
+fn a_phase_13_edge_result_that_does_not_hold_is_not_imported() {
+    let w = world();
+    at_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    let journal = w.state();
+    for (why, body) in [
+        ("another peering", phase_13_result("hello-other", "edge", "192.0.2.10", true)),
+        ("the core side", phase_13_result("hello-ally", "core", "192.0.2.10", true)),
+        ("not active", phase_13_result("hello-ally", "edge", "192.0.2.10", false)),
+        ("not an address", phase_13_result("hello-ally", "edge", "192.0.2.10 -e x=y", true)),
+        ("no address", phase_13_result("hello-ally", "edge", "", true)),
+        ("phase 11's result", phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY])),
+    ] {
+        let f = w.root.path().join("bad-13.json");
+        std::fs::write(&f, &body).unwrap();
+        let code = confirm_code(body.as_bytes());
+        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &code]);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    }
+}
+
+/// An edge with SPIRE off writes that it is off, and nothing else: the
+/// import takes it, and the core half runs with no listen address, so our
+/// side's own setting decides (the role says NOT DONE when it is off).
+#[test]
+fn a_phase_13_edge_with_spire_off_imports_and_the_core_half_names_no_address() {
+    let w = world();
+    let off = serde_json::json!({
+        "schema": "goatbuilder.phase13-edge/v1",
+        "peering": "hello-ally",
+        "side": "edge",
+        "enabled": false,
+    })
+    .to_string();
+    let h = at_phase_13(&w, &off);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    let (out, v) = run_edge_command(&w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let written = edge_work.join("handoff/13/edge.json");
+    let code = v["handoff"]["confirm_code"].as_str().unwrap().to_string();
+    let a = argv_of(&h, "import", written.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, _) = w.run(&rest);
+    assert!(out.status.success(), "the import: {}", says(&out));
+    w.clear_log();
+    let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
+    assert!(out.status.success(), "then: {}", says(&out));
+    let log = w.log();
+    assert!(log.contains("peering_spire_half=core") && !log.contains("peering_spire_outbound_listen"), "{log}");
+}
+
+/// With nothing phase 9 rendered for the edge group, the controller has
+/// nothing to carry for phase 13: no object, and it says what is missing.
+#[test]
+fn phase_13_with_nothing_rendered_hands_off_nothing() {
+    let w = world();
+    plays_writing_phase_13(&w, "{}");
+    two_drivers(&w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(v["handoff"].is_null(), "{all}");
+    assert!(all.contains("GB-344") && all.contains("phase 13"), "{all}");
+    assert!(!w.log().contains("play "), "{}", w.log());
 }

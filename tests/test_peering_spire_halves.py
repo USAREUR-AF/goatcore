@@ -1,0 +1,179 @@
+"""Phase 13's two halves for a two-driver peering (ops/ansible/peering-spire.yml).
+
+peering_spire_half=edge (the edge driver) runs the forwards on the edge and nothing on
+our SPIRE server host, and with `peering_spire_result` writes what the forwards hold to
+that file on the driver, as `goatbuilder.phase13-edge/v1`. peering_spire_half=core (the
+controller) runs only the tasks delegated to our SPIRE server host and never reaches
+the edge host: it gathers no facts there, and it is told where the edge listens for our
+server (`peering_spire_outbound_listen`, from the edge result). Unset, the play runs
+both, as with one driver (docs/design/federation-two-drivers.md).
+
+The real play and role run. The host each half must not reach is an address nothing
+answers on (RFC 5737), so a task that reached it would fail the play. `docker`,
+`systemctl` and `ip` are stand-ins on PATH. The edge half runs in check mode, so no unit
+file is written and nothing needs root.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+PLAY = REPO / "ops/ansible/peering-spire.yml"
+BUNDLE = '{"keys":[{"use":"x509-svid","kty":"EC","crv":"P-256","x":"QUJD","y":"QUJD"}]}'
+
+
+def require_ansible_playbook(case):
+    """Skip without ansible-playbook, unless GOAT_TEST_REQUIRE_ANSIBLE=1 (CI sets
+    it), where its absence fails the test instead of skipping it quietly."""
+    if shutil.which("ansible-playbook"):
+        return
+    if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+        case.fail("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is not on PATH")
+    case.skipTest("ansible-playbook is required")
+
+
+class SpireHalves(unittest.TestCase):
+    def setUp(self):
+        require_ansible_playbook(self)
+        self.tmp = Path(tempfile.mkdtemp(prefix="peering-spire-halves-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.calls = self.tmp / "calls"
+        held = self.tmp / "held"
+        # docker exec [-i] <container> <bin> bundle|federation ...
+        self.stand_in("docker", f"""
+case "$*" in
+  *"bundle list"*"-format pem"*) [ -f '{held}' ] && {{ echo '-----BEGIN CERTIFICATE-----'; exit 0; }}; exit 1 ;;
+  *"bundle list"*) [ -f '{held}' ] && {{ cat '{held}'; exit 0; }}; echo 'no such bundle' >&2; exit 1 ;;
+  *"bundle set"*) cat > '{held}'; exit 0 ;;
+  *"federation show"*) exit 1 ;;
+  *"federation create"*|*"federation update"*) exit 0 ;;
+esac""")
+        self.stand_in("systemctl", """
+case "$1" in
+  is-active) echo active; exit 0 ;;
+  show) for a; do u=$a; done
+        printf 'Id=%s\\nLoadState=loaded\\nActiveState=active\\nSubState=listening\\nUnitFileState=enabled\\n' "$u"; exit 0 ;;
+  *) exit 0 ;;
+esac""")
+        self.stand_in("ip", "exit 1")
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        (self.work / "theirs.spiffe-bundle").write_text(BUNDLE)
+        here = self.tmp / "play"
+        here.mkdir()
+        for d in ("tasks", "roles"):
+            (here / d).symlink_to(REPO / "ops/ansible" / d)
+        shutil.copy(PLAY, here / PLAY.name)
+        self.play_path = here / PLAY.name
+
+    def stand_in(self, name, body):
+        p = self.bin / name
+        p.write_text(f"#!/bin/sh\necho \"{name} $*\" >> '{self.calls}'\n{body}\n"
+                     f"echo \"{name}: nothing answers $*\" >&2; exit 1\n")
+        p.chmod(0o755)
+
+    def play(self, half, extra=None, check=False, edge_local=True):
+        # The edge is this machine for the edge half; for the core half it is an
+        # address nothing answers on, and our SPIRE server host is this machine.
+        inv = self.tmp / "inventory.ini"
+        edge = ("edge-1 ansible_connection=local" if edge_local else
+                "edge-1 ansible_host=192.0.2.1 ansible_connection=ssh "
+                "ansible_ssh_common_args='-o ConnectTimeout=2 -o BatchMode=yes'")
+        spire = ("spire-1 ansible_host=192.0.2.2 ansible_connection=ssh "
+                 "ansible_ssh_common_args='-o ConnectTimeout=2 -o BatchMode=yes'" if edge_local else
+                 "spire-1 ansible_connection=local")
+        inv.write_text(f"[peering_edges]\n{edge}\n[spire]\n{spire}\n")
+        v = {
+            "peering_spire_enabled": True,
+            "peering_spire_server_host": "spire-1",
+            "peering_spire_server_addr": "198.51.100.5",
+            "peering_spire_partner_trust_domain": "spiffe://xab.example.org",
+            "peering_spire_local_link_ip": "169.254.20.0",
+            "peering_spire_remote_link_ip": "169.254.20.1",
+            "peering_spire_partner_id": "xab",
+            "peering_wg_extra_ports": [8443],
+            "fed_work": str(self.work),
+            "ansible_become": False,
+            "ansible_python_interpreter": shutil.which("python3"),
+        }
+        if half:
+            v["peering_spire_half"] = half
+        v.update(extra or {})
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_RETRY_FILES_ENABLED="0", ANSIBLE_LOCALHOST_WARNING="0", ANSIBLE_BECOME="0",
+                   ANSIBLE_HOST_KEY_CHECKING="0")
+        argv = ["ansible-playbook", "-i", str(inv), str(self.play_path), "-e", json.dumps(v)]
+        if check:
+            argv.append("--check")
+        return subprocess.run(argv, cwd=self.play_path.parent, env=env, capture_output=True,
+                              text=True, timeout=300)
+
+    def calls_of(self, name):
+        if not self.calls.exists():
+            return []
+        return [c for c in self.calls.read_text().splitlines() if c.startswith(name + " ")]
+
+    def test_the_core_half_runs_on_our_spire_server_host_alone(self):
+        r = self.play("core", {"peering_spire_outbound_listen": "192.0.2.10"}, edge_local=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("UNREACHABLE", r.stdout, "the core half reached the edge host")
+        docker = "\n".join(self.calls_of("docker"))
+        self.assertIn("bundle set", docker)
+        self.assertIn("federation create", docker)
+        self.assertIn("-bundleEndpointURL https://192.0.2.10:18443", docker)
+        self.assertEqual(self.calls_of("systemctl"), [], "the core half touched a forward")
+
+    def test_the_core_half_needs_the_address_the_edge_listens_on(self):
+        r = self.play("core", edge_local=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("peering_spire_outbound_listen", r.stdout + r.stderr)
+        self.assertNotIn("UNREACHABLE", r.stdout, "the core half reached the edge host")
+        self.assertEqual(self.calls_of("docker"), [], "the core half acted before refusing")
+
+    def test_the_edge_half_runs_the_forwards_and_writes_its_result(self):
+        result = self.tmp / "driver" / "handoff/13/edge.json"
+        r = self.play("edge", {"peering_spire_outbound_listen": "192.0.2.10",
+                               "peering_spire_result": str(result),
+                               "peering_spire_peering": "hello-ally"}, check=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("UNREACHABLE", r.stdout, "the edge half reached our SPIRE server host")
+        self.assertEqual(self.calls_of("docker"), [], "the edge half ran a SPIRE server task")
+        self.assertIn("forward units", r.stdout)
+        doc = json.loads(result.read_text())
+        self.assertEqual(doc, {
+            "schema": "goatbuilder.phase13-edge/v1",
+            "peering": "hello-ally",
+            "side": "edge",
+            "enabled": True,
+            "partner": "xab",
+            "outbound_listen": "192.0.2.10",
+            "forwards": {
+                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.20.0:8443", "active": True},
+                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": "192.0.2.10:18443", "active": True},
+            },
+        })
+
+    def test_an_edge_with_spire_off_writes_that_it_is_off(self):
+        result = self.tmp / "driver" / "handoff/13/edge.json"
+        r = self.play("edge", {"peering_spire_enabled": False, "peering_spire_result": str(result),
+                               "peering_spire_peering": "hello-ally"}, check=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(result.read_text()), {
+            "schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": False,
+        })
+
+    def test_a_half_that_is_neither_is_refused(self):
+        r = self.play("both-ish", {"peering_spire_outbound_listen": "192.0.2.10"})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("peering_spire_half", r.stdout + r.stderr)
+        self.assertEqual(self.calls_of("docker"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
