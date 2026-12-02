@@ -409,8 +409,16 @@ Status: built in code; no goatnet sets the list.
     enrollment watcher, the stale-invite and stale-claim sweeps) run away from the hub
     only while class 2 is open.
   - The onboard-runner reads and states the list; it writes through the console.
-  - The portal refuses every write away from the hub, whatever the list holds: none of
-    its write classes is built for two writers (§9.3), and it has no route table yet.
+  - The portal refuses every request that is not a read (GET, HEAD, OPTIONS) away from
+    the hub, whatever the list holds: none of its write classes is built for two writers
+    (§9.3), and it has no route table yet. Two reads still write the registry at any
+    site: a bundle download stamps its count and time on `vendors`
+    (`RecordBundleDownload`) and a carriage pull its time and generation on
+    `carriage_pods` (`RecordCarriagePull`). The registry is in no replication set, so
+    each lands only in that site's registry. They are the download counters of §3.2,
+    which move to the per-site `portal_local` before the registry joins a replication
+    set (§9.1 P3); until then a row they touch would replicate whole and could replace
+    another site's edit of that vendor or pod on heal.
 - **Paths the inventory marks with a shape rather than a class**, and the class the
   console gates them under until their own rule is built: an installer's report on an
   ssh key (X9) as class 2; a key reissue request and a parent edge (X3) as class 4; a
