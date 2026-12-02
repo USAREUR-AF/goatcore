@@ -786,11 +786,11 @@ impl Converge<'_> {
     /// design island-mode-multi-writer.md §9.2). Their plays' admin-write
     /// guard then installs them on a node that declares its site, and each
     /// surface away from the hub refuses every write whose class is not open.
-    /// So the run refuses (GB-469) before any phase when the goatnet opens no
+    /// So the run refuses (GB-470) before any phase when the goatnet opens no
     /// class, the node declares no `goatnet_site` or the goatnet no
     /// `goatnet_hub_site`: the guard would skip or refuse the node, and the
     /// surface would not be built. Each credential their plays read is
-    /// required in phase 3 (GB-470).
+    /// required in phase 3 (GB-471).
     fn admin_surfaces(&self, ev: &mut Vec<Phase>) -> Result<()> {
         let Converge { repo, site_group, pre, inv, .. } = *self;
         let (site, node) = (self.o.site, self.o.node);
@@ -818,13 +818,13 @@ impl Converge<'_> {
             missing.push("the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string());
         }
         if !missing.is_empty() {
-            return Err(goat_errors::coded("GB-469", format!("the end-state model marks {names} present at {site}, and an admin surface is built at a joining site only where the admin-write guard installs it: {node} lacks {}. Declare {}, or declare the surface absent at {site} (its switch false in group_vars/{site_group}/, or a deviation in ops/pins/fleet-pins.yaml) with its reason. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
+            return Err(goat_errors::coded("GB-470", format!("the end-state model marks {names} present at {site}, and an admin surface is built at a joining site only where the admin-write guard installs it: {node} lacks {}. Declare {}, or declare the surface absent at {site} (its switch false in group_vars/{site_group}/, or a deviation in ops/pins/fleet-pins.yaml) with its reason. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
         }
         let absent: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
         if !absent.is_empty() {
             return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
         }
-        self.require_credentials(ev, &present, &admin_ledger, "GB-470", "the site's admin surfaces", "[admin surfaces]")?;
+        self.require_credentials(ev, &present, &admin_ledger, "GB-471", "the site's admin surfaces", "[admin surfaces]")?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
         }
@@ -3362,8 +3362,8 @@ mod tests {
     /// model marks the portal, the id console and the onboard-runner present
     /// at a joining site with no gap, and its core node gets each one in
     /// phase 13, in that order, limited to the node, each credential its play
-    /// reads required in phase 3 (GB-470); none is then named as a service no
-    /// step builds. The run is refused before any phase (GB-469) when the
+    /// reads required in phase 3 (GB-471); none is then named as a service no
+    /// step builds. The run is refused before any phase (GB-470) when the
     /// goatnet opens no class, the node declares no site or the goatnet no
     /// hub, since the admin-write guard would then skip or refuse the node; a
     /// missing play is GB-463. While the model names them as gaps, no step.
@@ -3393,15 +3393,15 @@ mod tests {
         assert!(portal < console && console < runner, "portal, then the console, then the runner");
         assert_eq!(ph[console].kind, "A");
         assert!(ph[console].label.starts_with("[admin surfaces] id-admin-console (id-admin-console-deploy.yml)"), "{}", ph[console].label);
-        let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("require-secret.sh' GB-470 ZAGROS_B_KRATOS_ADMIN_TOKEN ")).unwrap_or_else(|| panic!("no GB-470 gate: {:#?}", ph.iter().filter(|p| p.kind == "GATE").map(|p| &p.cmd).collect::<Vec<_>>()));
+        let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("require-secret.sh' GB-471 ZAGROS_B_KRATOS_ADMIN_TOKEN ")).unwrap_or_else(|| panic!("no GB-471 gate: {:#?}", ph.iter().filter(|p| p.kind == "GATE").map(|p| &p.cmd).collect::<Vec<_>>()));
         assert_eq!(g.n, 3);
         assert!(g.label.starts_with("[admin surfaces] ZAGROS_B_KRATOS_ADMIN_TOKEN"), "{}", g.label);
         let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
         assert!(!rows.iter().any(|d| d.starts_with("portal ") || d.starts_with("id-admin-console ") || d.starts_with("onboard-runner ")), "{rows:#?}");
-        // Each missing piece the guard needs: refused before any phase (GB-469).
+        // Each missing piece the guard needs: refused before any phase (GB-470).
         let refused = |why: &str| {
             let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().unwrap_or_else(|| panic!("{why}: not refused"));
-            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-469"), "{why}: {e}");
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-470"), "{why}: {e}");
             e.to_string()
         };
         std::fs::write(a.join("host_vars/node-x.yml"), "router_role: B\n").unwrap();
