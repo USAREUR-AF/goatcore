@@ -19,7 +19,7 @@ answer file below; the Raspberry Pi path differs and is called out where it does
 ## What you need
 
 - The target machine, its power supply, and a wired Ethernet drop on the build LAN.
-- A USB stick (8 GB+).
+- A USB stick (8 GB+), or a site installer on the machine's LAN (section 7).
 - The Ubuntu 24.04.x **Live Server** ISO — amd64 for an x86 host. The Pi 5 has two
   routes (see §Pi): the current Imager flash, or the arm64 Live Server ISO under
   EDK2 UEFI (the superseded COA C reference procedure). For COA C you also need
@@ -124,6 +124,33 @@ A site's nodes travel as one set, arrive as one set, and come up one at a time a
 | **Borrowing a node** | A node taken for another use is recorded in the store (who, where, what changed) and is rebuilt before it rejoins its site. |
 | **On arrival** | Cable and power one node at a time; match each to the manifest by MAC and label before the next. Report each node as it comes up. |
 | **Unbuilt machines** | Do not image a machine on arrival. Imaging follows the documented build, on a plan agreed by the platform admins, once the site's assigned nodes are up. |
+
+## 7. Network install from a site installer
+
+A machine at a site can install itself over the site LAN, with no USB stick, keyboard or
+monitor at it, from a host already at that site running
+[`ops/bootstrap/site-installer/`](../../ops/bootstrap/site-installer/README.md). The
+installer answers the network boot of the machines listed in its box file and of no other
+machine, and never hands out an address: the site's DHCP server keeps addressing. Each
+machine gets the answer file above with its own hostname, a one-time disk passphrase, and
+an SSH unlock at first boot. The person at the site only cables, powers on, and sets the
+firmware boot order once.
+
+| Step | Who | What |
+|---|---|---|
+| 1. Store the passphrase | operator | For each machine, the disk passphrase goes into the team store **before** the install (section 5). The install itself uses a one-time passphrase; step 7 replaces it with the stored one. |
+| 2. Write the box file | operator | On the installer host: the site-LAN `interface`, the host's `address` with prefix, the operators' public keys, and each new machine's `mac` (the cabled port) and `hostname` ([example](../../ops/bootstrap/site-installer/site-installer.example.yaml)). List only the machines being installed now. |
+| 3. Start the installer | operator | `fetch` once, then `serve` ([README](../../ops/bootstrap/site-installer/README.md#run)). Record the container id. |
+| 4. Firmware | at the site | Power on and enter firmware setup (`Del` or `F2`). Turn on the UEFI network stack and IPv4 PXE; boot order: the NVMe first, then UEFI PXE IPv4 on the cabled port. TPM/PTT on and restore on AC power loss set to Power On (section 1). Save and exit. A blank disk has no boot entry, so the machine falls through to the network; after the install its own disk boots first. |
+| 5. Install | nobody | The installer's log shows the machine's PXE request (`PXE(<interface>) <mac> proxy`) and the ISO and answer-file downloads. The install takes 10 to 20 minutes and reboots. |
+| 6. Unlock over SSH | operator | Find the machine's address in the site DHCP leases by its MAC, then `ssh -p 2222 root@<address>` and type the one-time passphrase from the installer's state directory (`<hostname>.install-pass`). The key may run `cryptroot-unlock` only. The machine then boots and `ssh goat@<address>` answers. |
+| 7. Replace the passphrase | operator | `ops/bootstrap/site-installer/change-install-passphrase.sh goat@<address> <one-time file> <stored file>`: it changes the key slot to the stored value and fails unless the one-time value no longer opens the disk. Delete `<hostname>.install-pass`. |
+| 8. Stop the installer | operator | `docker rm -f <container id>` once every listed machine is installed. Then section 4 for each machine. |
+
+**When network boot does not work** (a firmware without UEFI PXE, a port that blocks it):
+the installer writes the same answer file into a copy of the ISO for one machine,
+`site-installer make-usb --hostname <hostname> --output <file>`; write the file whole to
+a USB stick (section 2) and boot the machine from it. Steps 6 to 8 are the same.
 
 ## Raspberry Pi (arm64, no TPM)
 

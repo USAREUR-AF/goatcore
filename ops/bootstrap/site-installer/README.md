@@ -1,0 +1,46 @@
+# site-installer
+
+Installs Ubuntu 24.04 on a site's new machines over the site LAN, from one host already at
+the site. It runs in a container and answers UEFI network boot requests from the machines
+listed in its box file, and from no other machine, as a proxy-DHCP server: it never hands
+out an address, and the site's DHCP server keeps addressing. Each listed machine gets the
+Ubuntu 24.04 live-server installer and its own answer file: its hostname, full-disk LUKS on
+LVM with a one-time passphrase, and dropbear in the initramfs so the first-boot unlock is
+done over SSH. The same answer file can be written into a copy of the ISO for a USB stick.
+
+Status: built; the lab proof (`lab/run-proof.sh`) is the measurement. The procedure is
+[bare-metal-install.md, "Network install from a site installer"](../../../docs/operations/bare-metal-install.md#network-install-from-a-site-installer).
+
+| File | What |
+|---|---|
+| `site-installer.py` | `fetch`, `render`, `serve`, `make-usb` |
+| `Dockerfile` | the image: dnsmasq, Python, xorriso, Ubuntu's signed shim and network GRUB |
+| `site-installer.example.yaml` | the box file's fields, with synthetic values |
+| `change-install-passphrase.sh` | after the first unlock, replaces the one-time passphrase with the stored value and proves the old one no longer opens the disk |
+| `../autoinstall/user-data-netboot.yaml` | the answer-file template |
+| `lab/run-proof.sh` | the lab proof: a blank UEFI VM installs from it, by network or virtual USB stick |
+
+## Run
+
+```bash
+docker build -f ops/bootstrap/site-installer/Dockerfile -t site-installer .
+docker run --rm -v /var/lib/site-installer/cache:/cache site-installer fetch
+docker run -d --name site-installer --network host --cap-add NET_ADMIN \
+  -v /etc/site-installer/site-installer.yaml:/config/site-installer.yaml:ro \
+  -v /etc/site-installer/authorized_keys:/config/authorized_keys:ro \
+  -v /var/lib/site-installer/cache:/cache:ro -v /var/lib/site-installer/state:/state \
+  site-installer serve
+docker rm -f site-installer     # when the listed machines are installed
+```
+
+`--network host` puts the proxy on the site LAN; it binds the box file's `interface` only.
+It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface. The one-time
+passphrases are in the state directory, one file per hostname, mode 0600.
+
+## Errors
+
+| Code | Means |
+|---|---|
+| X-INSTALLER-001 | the box file is missing, or a field in it is wrong (each is named) |
+| X-INSTALLER-002 | no fetched release in the cache: run `fetch` |
+| X-INSTALLER-003 | the release's signature or checksum did not verify |

@@ -6741,3 +6741,46 @@ entries:
       - "installs no such kid"
       - "GB-471: .* declares sensors whose kid has no release pin"
     exit: 2
+
+  # ------------------------------------------------- site-installer (X-INSTALLER-*)
+
+  - code: X-INSTALLER-001
+    tool: site-installer
+    title: "the site installer's box file is missing or wrong"
+    what: "the site installer reads every value about a site (the LAN interface, its address, the operators' public keys, each machine's MAC and hostname) from a box file mounted at run time; that file is absent, or a field in it is missing or malformed, and the message names each one."
+    causes:
+      - the container was started without the box file mounted at /config/site-installer.yaml
+      - a field is missing or malformed (each is named in the message)
+      - the authorized keys file is not mounted, is empty, or holds a private key
+    fixes:
+      - "docker run ... -v <box file>:/config/site-installer.yaml:ro -v <keys>:/config/authorized_keys:ro ..."
+      - "start from ops/bootstrap/site-installer/site-installer.example.yaml"
+    read: ops/bootstrap/site-installer/README.md
+    matches:
+      - "^site-installer: X-INSTALLER-001: "
+
+  - code: X-INSTALLER-002
+    tool: site-installer
+    title: "the site installer has no fetched release to serve"
+    what: "serve and make-usb need the Ubuntu ISO with its kernel and initrd in the cache, and the image's signed boot loaders; the cache holds no verified release, or a file it names is gone."
+    causes:
+      - fetch has not been run with this cache mounted
+      - the cache was mounted at another path, or files were removed from it
+    fixes:
+      - "docker run ... -v <cache>:/cache site-installer fetch"
+    read: ops/bootstrap/site-installer/README.md
+    matches:
+      - "^site-installer: X-INSTALLER-002: "
+
+  - code: X-INSTALLER-003
+    tool: site-installer
+    title: "the Ubuntu release did not verify"
+    what: "fetch checks the release's SHA256SUMS against its signature with the Ubuntu archive keyring, then the ISO against SHA256SUMS; one of the two did not hold, or the release lists no 24.04 live-server ISO."
+    causes:
+      - the download was cut short or altered on the way
+      - --base-url points at a mirror that serves another release, or no signature
+    fixes:
+      - "run fetch again; if it fails again, fetch from https://releases.ubuntu.com/24.04/"
+    read: ops/bootstrap/site-installer/README.md
+    matches:
+      - "^site-installer: X-INSTALLER-003: "

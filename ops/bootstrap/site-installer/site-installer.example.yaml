@@ -1,0 +1,22 @@
+# The box file: every value the site installer needs about one site, mounted at run
+# time as /config/site-installer.yaml. Never committed for a real site. Names and
+# addresses here are the synthetic goatnet zagros and RFC 5737 documentation addresses.
+schema: site-installer/v1
+# The site-LAN interface on the installer host (a VLAN interface if the LAN is tagged).
+# The proxy answers on this interface only.
+interface: enp1s0
+# This host's address on that LAN, with its prefix. The proxy-DHCP range is its network.
+address: 192.0.2.10/24
+http_port: 8080
+# Public keys of the operators: installed for the goat account and, restricted to
+# cryptroot-unlock, in the initramfs for the first-boot unlock.
+authorized_keys_file: /config/authorized_keys
+# Only these machines get a network-boot answer. Every other machine on the LAN is
+# ignored and boots as it would without the installer.
+boxes:
+  - mac: "00:00:5e:00:53:01"  # opsec-allow: RFC 7042 documentation MAC
+    hostname: zagros-core-a
+  - mac: "00:00:5e:00:53:02"  # opsec-allow: RFC 7042 documentation MAC
+    hostname: zagros-obs-a
+# Optional: extra kernel arguments for the installer, e.g. a serial console.
+# kernel_args: console=ttyS0,115200

@@ -1,0 +1,54 @@
+#cloud-config
+# Ubuntu 24.04 Server autoinstall answer file for a NETWORK or USB install with the
+# disk unlocked over SSH at first boot. Template: ops/bootstrap/netboot/netboot.py
+# fills the <PLACEHOLDERS> per box from the box file mounted at run time
+# (docs/operations/bare-metal-install.md, "Network install"). Never fill it by hand
+# into a committed file.
+#
+# Same install as user-data.yaml (full-disk LUKS-on-LVM, key-only SSH), plus:
+# - dropbear in the initramfs on port 2222 with ip=dhcp, so the first-boot unlock is
+#   `ssh -p 2222 root@<address>`, which runs cryptroot-unlock and nothing else;
+# - the LUKS passphrase here is a ONE-TIME install passphrase. After the first
+#   unlock, change-install-passphrase.sh replaces it with the box's value from the
+#   team store, and the one-time value stops opening the disk.
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard: {layout: us}
+  network:
+    version: 2
+    ethernets:
+      any-nic:
+        match: {name: "en*"}
+        dhcp4: true
+  identity:
+    hostname: <HOSTNAME>
+    username: goat
+    password: "<MKPASSWD_SHA512_HASH>"
+  ssh:
+    install-server: true
+    allow-pw: false
+    authorized-keys:
+      - "<OPERATOR_SSH_PUBKEY>"
+  storage:
+    layout:
+      name: lvm
+      password: "<LUKS_PASSPHRASE>"
+    swap: {size: 0}
+  # The installed system boots its own disk next time. curtin's default on a network
+  # boot puts the network entry first (BootCurrent), which would install again.
+  grub:
+    reorder_uefi: false
+  packages: [openssh-server, cryptsetup, lvm2, tpm2-tools, dropbear-initramfs]
+  late-commands:
+    - echo 'goat ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/goat
+    - chmod 0440 /target/etc/sudoers.d/goat
+    # The operator keys may run cryptroot-unlock in the initramfs and nothing else.
+    - install -d -m 0700 /target/etc/dropbear/initramfs
+    - sed 's|^|command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding |' /target/home/goat/.ssh/authorized_keys > /target/etc/dropbear/initramfs/authorized_keys
+    - chmod 0600 /target/etc/dropbear/initramfs/authorized_keys
+    - echo 'DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 600"' > /target/etc/dropbear/initramfs/dropbear.conf
+    - sed -i 's/^GRUB_CMDLINE_LINUX=""/GRUB_CMDLINE_LINUX="ip=dhcp"/' /target/etc/default/grub
+    - curtin in-target --target=/target -- update-grub
+    - curtin in-target --target=/target -- update-initramfs -u -k all
+  shutdown: reboot
