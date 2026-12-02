@@ -66,11 +66,26 @@ func mapSiteError(err error) error {
 	return err
 }
 
+// ErrSiteNameCleared refuses a start with no site name at a registry that
+// records one: every owner check would pass, at every site.
+var ErrSiteNameCleared = errors.New("this registry records a site name and none was given")
+
 // SetSite records the name of the site this portal runs at (design §9.1 P5),
 // read from GOAT_SITE at start. The name is local to this site's database.
-// An empty name is a portal at one site only: every owner check passes.
+// An empty name is a portal at one site only: every owner check passes. A
+// name once recorded is never cleared: an empty name at such a registry is
+// ErrSiteNameCleared.
 func (r *Registry) SetSite(ctx context.Context, site string) error {
 	site = strings.TrimSpace(site)
+	if site == "" {
+		cur, err := r.Site(ctx)
+		if err != nil {
+			return fmt.Errorf("read site name: %w", err)
+		}
+		if cur != "" {
+			return fmt.Errorf("%w: it is %q; set GOAT_SITE=%s and GOAT_HUB_SITE again", ErrSiteNameCleared, cur, cur)
+		}
+	}
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO portal_site (singleton, site, set_at) VALUES (true, $1, $2)
 		 ON CONFLICT (singleton) DO UPDATE SET site = EXCLUDED.site, set_at = EXCLUDED.set_at
@@ -78,6 +93,29 @@ func (r *Registry) SetSite(ctx context.Context, site string) error {
 		site, time.Now().Unix())
 	if err != nil {
 		return fmt.Errorf("record site name: %w", err)
+	}
+	return nil
+}
+
+// SetHub records the goatnet's hub (GOAT_HUB_SITE): the site that owns a
+// record no site owns. Local to this site's database.
+func (r *Registry) SetHub(ctx context.Context, hub string) error {
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO portal_site (singleton, hub) VALUES (true, $1)
+		 ON CONFLICT (singleton) DO UPDATE SET hub = EXCLUDED.hub`, strings.TrimSpace(hub))
+	if err != nil {
+		return fmt.Errorf("record hub: %w", err)
+	}
+	return nil
+}
+
+// RequireRangesForSite refuses a portal that has a site name and no slot
+// ranges: with no ranges every site would claim and collect from the same
+// pool while cut off (design §3 class 2).
+func RequireRangesForSite(site string, ranges []SlotRange) error {
+	if strings.TrimSpace(site) != "" && len(ranges) == 0 {
+		return fmt.Errorf("GOAT_SITE is %q and PORTAL_SLOT_RANGES is empty: a portal at one site of several needs "+
+			"the goatnet's slot ranges (site:lo-hi,...), the same list at every site", site)
 	}
 	return nil
 }

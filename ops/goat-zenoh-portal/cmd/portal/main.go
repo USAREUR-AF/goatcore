@@ -159,7 +159,13 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return fmt.Errorf("PORTAL_SLOT_RANGES: %w", err)
 	}
+	if err := registry.RequireRangesForSite(site.Site, ranges); err != nil {
+		return err
+	}
 	if err := reg.SetSite(context.Background(), site.Site); err != nil {
+		return err
+	}
+	if err := reg.SetHub(context.Background(), site.Hub); err != nil {
 		return err
 	}
 	if err := reg.EnsureSlotRanges(context.Background(), ranges); err != nil {

@@ -44,13 +44,16 @@
 -- ADR 0413: raw SQL, no ORM.
 
 -- ---------------------------------------------------------------- the site
--- This site's name (design §9.1 P5), written by the portal at start from
--- GOAT_SITE. Local: every site holds its own. Empty means the portal runs
--- at one site only and every owner check passes, as in version 1.
+-- This site's name and the goatnet's hub (design §9.1 P5), written by the
+-- portal at start from GOAT_SITE and GOAT_HUB_SITE. Local: every site holds
+-- its own. An empty site means the portal runs at one site only and every
+-- owner check passes, as in version 1. Once set, the site name is never
+-- cleared (the portal refuses to start without it).
 CREATE TABLE portal_site (
     singleton  BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
     site       TEXT COLLATE "C" NOT NULL DEFAULT '',
-    set_at     BIGINT NOT NULL DEFAULT 0
+    set_at     BIGINT NOT NULL DEFAULT 0,
+    hub        TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 CREATE FUNCTION portal_site() RETURNS text
@@ -58,17 +61,24 @@ LANGUAGE sql STABLE AS $$
   SELECT coalesce((SELECT site FROM portal_site), '')
 $$;
 
--- Refuse a write to a record another site owns. An empty owner (a row made
--- before this version, or at a portal with no site name) and an empty
--- portal_site() both pass.
+CREATE FUNCTION portal_hub() RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce((SELECT hub FROM portal_site), '')
+$$;
+
+-- Refuse a write to a record another site owns. A record with no owner (a
+-- row made before this version, a slot outside every range) belongs to the
+-- hub, so at most one site changes it while the sites are cut off. An empty
+-- portal_site() passes everything.
 CREATE FUNCTION portal_require_owner(p_owner text, p_what text) RETURNS void
 LANGUAGE plpgsql STABLE AS $$
+DECLARE v_owner text := coalesce(nullif(p_owner, ''), portal_hub());
 BEGIN
-  IF portal_site() <> '' AND coalesce(p_owner, '') <> '' AND p_owner <> portal_site() THEN
+  IF portal_site() <> '' AND v_owner <> portal_site() THEN
     RAISE EXCEPTION USING
       ERRCODE = 'GP001',
-      MESSAGE = format('%s belongs to site %s, and this is site %s', p_what, p_owner, portal_site()),
-      HINT    = format('make this change at site %s; while that site is cut off, it waits until the link returns', p_owner);
+      MESSAGE = format('%s belongs to site %s, and this is site %s', p_what, nullif(v_owner, ''), portal_site()),
+      HINT    = format('make this change at site %s; while that site is cut off, it waits until the link returns', nullif(v_owner, ''));
   END IF;
 END $$;
 
@@ -421,9 +431,9 @@ END $$;
 
 -- ---------------------------------------------------------------- slots: ranges, assignments, collection (P1, P7)
 -- The pool is cut into per-site ranges before any site is cut off. A slot is
--- owned by the site whose range holds its idx; a slot in no range, or any
--- slot while no range is declared, belongs to no site and every site may
--- claim it, as in version 1.
+-- owned by the site whose range holds its idx; a slot in no range belongs to
+-- the hub (portal_require_owner), and no site claims it. A portal with a site
+-- name refuses to start without ranges.
 CREATE TABLE slot_ranges (
     site  TEXT COLLATE "C" NOT NULL,
     lo    BIGINT NOT NULL,

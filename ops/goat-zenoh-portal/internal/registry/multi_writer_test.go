@@ -340,7 +340,7 @@ func TestValueCollisionsWithoutSpock(t *testing.T) {
 func TestSiteNameIsLocalState(t *testing.T) {
 	r := open(t)
 	ctx := t.Context()
-	for _, site := range []string{"site_a", "site_a", "", "site_b"} {
+	for _, site := range []string{"", "site_a", "site_a", "site_b"} {
 		if err := r.SetSite(ctx, site); err != nil {
 			t.Fatal(err)
 		}
@@ -348,6 +348,14 @@ func TestSiteNameIsLocalState(t *testing.T) {
 		if err != nil || got != site {
 			t.Fatalf("site after SetSite(%q) = %q, %v", site, got, err)
 		}
+	}
+	// A recorded name is never cleared: a restart without GOAT_SITE would
+	// make every owner check pass at this site.
+	if err := r.SetSite(ctx, ""); !errors.Is(err, registry.ErrSiteNameCleared) {
+		t.Fatalf("clearing the site name: %v, want ErrSiteNameCleared", err)
+	}
+	if got, err := r.Site(ctx); err != nil || got != "site_b" {
+		t.Fatalf("site after a refused clear = %q, %v; want site_b", got, err)
 	}
 	for _, tb := range registry.LocalTables {
 		for _, rep := range registry.ReplicatedTables {
