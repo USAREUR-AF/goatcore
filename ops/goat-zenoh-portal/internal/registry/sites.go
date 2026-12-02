@@ -171,7 +171,8 @@ func (r *Registry) HubViews(ctx context.Context) (map[string]string, error) {
 func RequireRangesForSite(site string, ranges []SlotRange) error {
 	if strings.TrimSpace(site) != "" && len(ranges) == 0 {
 		return fmt.Errorf("GOAT_SITE is %q and PORTAL_SLOT_RANGES is empty: a portal at one site of several needs "+
-			"the goatnet's slot ranges (site:lo-hi,...), the same list at every site", site)
+			"the goatnet's slot ranges (site:lo-hi,...), the same list at every site; at a goatnet of one site, "+
+			"unset GOAT_SITE and GOAT_HUB_SITE to run single-site, or declare its one range", site)
 	}
 	return nil
 }
