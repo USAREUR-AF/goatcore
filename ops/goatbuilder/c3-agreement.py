@@ -14,7 +14,11 @@
 #   drifted      the machine was read and is not at the declared ref, for any reason
 #   unreachable  the machine was not read: unreachable, or silent where the inventory names it
 # A component with no ledger coverage (ledger_component: null) records nothing to
-# compare: it is named on a line of its own and left out.
+# compare: it is named on a line of its own and left out. So is a cell status and diff
+# both report as a declared gap ("GAP: declared, not yet built at this site"): a
+# service a site declares that this build does not build there. Nothing was deployed,
+# so verify reads no ledger there; a gap only one of status and diff reports is a
+# disagreement.
 # Exit 0 when the three verbs name the same machines and the same verdict for
 # every (machine, component); exit 3 with each disagreement printed otherwise;
 # exit 2 when a report has a row this script cannot grade, or a verify report
@@ -28,7 +32,7 @@ import argparse
 import json
 import sys
 
-HEALTHY, DRIFTED, UNREACHABLE = "healthy", "drifted", "unreachable"
+HEALTHY, DRIFTED, UNREACHABLE, GAP = "healthy", "drifted", "unreachable", "gap"
 
 
 def load(path):
@@ -41,6 +45,8 @@ def grade_row(detail):
     d = detail
     if d.startswith("same: ") or d.startswith("converged on "):
         return HEALTHY
+    if d.startswith("GAP: declared, not yet built at this site"):
+        return GAP
     if d.startswith("unknown: host unreachable") or d.startswith("unknown: no answer") \
             or d.endswith(": host unreachable") or ": no answer from this host" in d:
         return UNREACHABLE
@@ -122,6 +128,10 @@ def main():
     verify = {k: v for k, v in verify.items() if k[1] not in skip}
     comps = {c for (_, c) in verify}
     # verify is read per component: compare only the components it was run for.
+    # A declared gap that status and diff both report is outside C3: named, not compared.
+    gaps = sorted(k for k, v in status.items() if v == GAP and diff.get(k) == GAP)
+    for k in gaps:
+        status.pop(k); diff.pop(k); verify.pop(k, None)
     status_v = {k: v for k, v in status.items() if k[1] in comps}
     diff_v = {k: v for k, v in diff.items() if k[1] in comps}
     missing = sorted({c for (_, c) in status} - comps)
@@ -133,6 +143,8 @@ def main():
     machines = sorted({h for (h, _) in status_v})
     if skip:
         print(f"c3: no ledger coverage, not compared: {' '.join(skip)}")
+    if gaps:
+        print(f"c3: declared gap, not compared: {' '.join(f'{h}/{c}' for h, c in gaps)}")
     if missing:
         print(f"c3: status names component(s) verify was not run for: {' '.join(missing)}")
     for (h, c), (s, v, d) in bad:
