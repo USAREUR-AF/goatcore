@@ -124,11 +124,14 @@ td_edge() {
 # fetched and checked out on the edge driver (the lab's origin is read-only to both).
 td_sync_checkout() { # $1 us, $2 commit
   local s="$1" c="$2" b="$WORK/$1/td-checkout.bundle"
-  docker exec "$HP-$s-ops" git -C /opt/goat bundle create /tmp/td.bundle --all >/dev/null 2>&1
-  docker cp -q "$HP-$s-ops:/tmp/td.bundle" "$b"
-  docker exec "$HP-$s-edrv" sh -c "[ -d /opt/goat/.git ] || git clone -q /srv/goat.git /opt/goat"
-  docker cp -q "$b" "$HP-$s-edrv:/tmp/td.bundle"
-  docker exec "$HP-$s-edrv" sh -c "cd /opt/goat && git fetch -q /tmp/td.bundle '+refs/*:refs/remotes/td/*' && git checkout -q --detach '$c' && git status --porcelain | grep -q . && exit 1 || exit 0"
+  # Every step's error stays in the step's log, and the first that fails ends the step.
+  docker exec "$HP-$s-ops" git -C /opt/goat bundle create /tmp/td.bundle --all || { echo "the controller's checkout gave no bundle"; return 1; }
+  docker cp -q "$HP-$s-ops:/tmp/td.bundle" "$b" || return 1
+  docker exec "$HP-$s-edrv" sh -c "[ -d /opt/goat/.git ] || git clone -q /srv/goat.git /opt/goat" || return 1
+  docker cp -q "$b" "$HP-$s-edrv:/tmp/td.bundle" || return 1
+  docker exec "$HP-$s-edrv" sh -c "cd /opt/goat && git fetch -q /tmp/td.bundle '+refs/*:refs/remotes/td/*' && git checkout -q --detach '$c' && test -z \"\$(git status --porcelain)\" && test \"\$(git rev-parse HEAD)\" = '$c'" \
+    || { echo "the edge driver's checkout is not clean at $c"; return 1; }
+  echo "the edge driver's checkout is at $c, clean"
 }
 
 # One side, from phase 1 to the end, following every hand-off the command gives.
@@ -149,7 +152,9 @@ td_follow() { # $1 us, $2 them
     commit="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["commit"])' "$nx")"
     # The controller's tree is clean before a hand-off: the command emits none otherwise.
     rec "td-$s-handoff-$i-controller-clean" -- docker exec "$HP-$s-ops" sh -c "cd /opt/goat && test -z \"\$(git status --porcelain)\" && git rev-parse HEAD | grep -qx '$commit'"
+    f0="$FAILS"
     rec "td-$s-handoff-$i-edge-at-the-commit" -- bash -c "td_sync_checkout '$s' '$commit'"
+    [ "$FAILS" = "$f0" ] || return 0
     : > "$RECORD/td-$s-carry-mismatch.txt"
     # Each carried work file, copied to the same path under the edge driver's <work> and checked.
     python3 -c 'import json,sys; [print(c["file"], c["sha256"]) for c in json.loads(sys.argv[1])["carry"] if c["in"] == "work"]' "$nx" | while read -r f h; do
