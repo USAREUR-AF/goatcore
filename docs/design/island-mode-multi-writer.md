@@ -107,7 +107,8 @@ Status that changes on a read or a timer (invite expiry, lease reaping) is compu
 read, and reapers act only at the owner site. Routine runtime writes on admin rows (API-key
 digest backfill, ssh installer reports) move to per-site tables.
 
-Built of class 2, in the console's onboarding store (`internal/onboardstore/owner.go`):
+Built of class 2, in the console's two stores (`internal/onboardstore/owner.go`,
+`internal/orgstore/owner.go`):
 
 - `owner_site` on `onboard_proposals`, `onboard_invites` and `onboard_actions`, and
   `claim_site` on `onboard_proposals`, as schema version 2. A console applies it only when
@@ -131,11 +132,17 @@ Built of class 2, in the console's onboarding store (`internal/onboardstore/owne
   another site made to that row while cut off.
 - The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
 
-Not built: `owner_site` on the other class 2 records; the owner check on proposal
-decisions and invite edits, and on consuming an invite and queuing an action, so that one
-invite or one action request made at two sites while cut off yields one mint; a check that
-`GOAT_SITE` names this database's Spock node (with the replication sets, P3); slot ranges;
-and `ownership_takeovers`.
+- Every other proposal and invite write is made only at the owner site, and answers 409
+  `not_owner` elsewhere: decisions, results, invite edits, archive, restore, retry, field,
+  GitHub and repo-access edits, drafts, and the re-entry to approved. The offboard leg,
+  which any site may run, is the exception. An invite is consumed, and an action queued,
+  only at the owner site, so one link or one request used at two sites while cut off
+  yields one mint.
+- A console refuses a database whose schema version is above the highest it reads.
+
+Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
+database's Spock node (with the replication sets, P3); slot ranges; and
+`ownership_takeovers`.
 
 ### 3.2 Data that stays local and never replicates
 
@@ -259,12 +266,14 @@ is the way back.
 6. Rollback inside 28 days: `export`, then pin the blue image
    (`ops/ansible/id-console-postgres-rollback.yml`). `export` copies schema version 1
    only. A console that has been given a site (§9.1 P5) has its onboarding store at
-   version 2, and its way back is point-in-time restore.
+   version 2, and its way back is to restore the backup taken before the site was set
+   (§3.1).
 
 **Step B — schema, on Postgres**
 
 1. Versioned migration table in both modules; version 1 is the step A schema. The
-   onboarding store has a version 2 (`owner_site`, §3.1), applied only by a console that
+   onboarding store has versions 2 and 3 and the org registry a version 2 (`owner_site`,
+   §3.1), applied only by a console that
    has a site.
 2. Migrations for §3.1 and §3.2, each expand-then-contract.
 3. Invite store and peerview hold records into Postgres.

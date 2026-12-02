@@ -3,9 +3,10 @@
 # run.sh cannot run because nothing there can enrol a machine (gates J1 and J3;
 # ops/e2e/vm/README.md).
 #
-#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass]]]
+#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|goat-processors]]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
 #   founder.sh ... --phase-11-self [--joiner-site NAME]
+#   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
 #
 # DIR/laptop.qcow2 is `ops/vm-image/zero-saas/lab.sh prepare-laptop --work DIR`;
 # the image is ops/vm-image/build.sh's. Three VMs on one private segment, which is the
@@ -30,6 +31,13 @@
 # the harness declares it as a person adds one (has_obs_host, its [<site>_obs_hosts]
 # group, the core as its scrape target), and it runs join-node --class obs phase by
 # phase, then doctor --target obs.
+# With --class phone --node-image debian-13 (and --joiner-site) the node is a phone's
+# Linux VM, as gate row J2's CI tier: a Debian 13 cloud VM pinned by its SHA-512 stands
+# in for the Debian VM a phone's Terminal app runs, and a stand-in for the Android debug
+# bridge on the laptop carries SSH to it, so join-node runs --class phone --via usb.
+# Phase 2 (preparing that VM over the debug bridge) is not run: it is the phone's own,
+# measured on hardware in gate rows H7 and H8. The arm64 kernel facts are measured there
+# too; this tier proves the core joiner set converging on Debian.
 # With --then breakglass a fifth VM (10.88.0.5) is a break-glass machine (ADR 1114) that
 # joins the founder's site once the node has passed doctor: its second interface is an
 # out-of-band link with its own way out (198.51.100.0/24, a higher route metric), and
@@ -38,6 +46,14 @@
 # join-node --class breakglass phase by phase, into the BREAKGLASS group the goatlite's
 # ACL carries, through the acceptance rows of phase 15 (the mesh row and ADR 1114
 # section 5's dual-homing rows), then doctor --target breakglass.
+# With --then goat-processors the fourth VM is a goat-processors machine (gate J11)
+# that joins the joining site as the obs machine does: the harness grows the goatnet's
+# ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN reaches on SSH (ADR
+# 1275 2d), declares the machine and lists the goat-processors-runner release
+# component for the goatnet, and the machine runs join-node --class goat-processors
+# phase by phase and doctor --target, then the row's acceptance: the conformance vectors
+# the installed package carries are the engines' repository's at the release's commit,
+# byte for byte, and the runner replays every one and matches each.
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
@@ -70,7 +86,7 @@
 # not; 2: usage or environment.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; THEN=""; SELF11=0; MODE=""
+WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK="$2"; shift 2 ;;
@@ -81,11 +97,13 @@ while [ $# -gt 0 ]; do
     --phase-11-self) SELF11=1; shift ;;
     --joiner-site) JSITE="$2"; shift 2 ;;
     --then) THEN="${2:-}"; shift 2 ;;
+    --class) CLASS="${2:-}"; shift 2 ;;
+    --node-image) NODE_IMAGE="${2:-}"; shift 2 ;;
     --avenue) AVENUE="${2:-}"; shift 2 ;;
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,66p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,78p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -126,6 +144,18 @@ if [ -n "$JSITE" ]; then
 else
   NODE_SITE="$NET"
 fi
+# --class phone --node-image debian-13: gate row J2's stand-in for a phone's Linux VM.
+case "$CLASS:$NODE_IMAGE" in
+  core:) ;;
+  phone:debian-13) [ -n "$JSITE" ] || die "--class phone needs --joiner-site: a phone converges as the first core machine of a joining site" ;;
+  *) die "--class takes core, or phone with --node-image debian-13 (the stand-in for a phone's Linux VM, gate row J2)" ;;
+esac
+# A phone's line carries no LAN address (group_vars/class_phone.yml): join-node reaches it
+# over the debug bridge until it has a mesh address.
+# and its machine class's values reach it through the [class_phone] section, as a person
+# declares a phone node (the config preflight refuses it otherwise, GB-301).
+NODE_AT="ansible_host=$NODE_ADDR "; CLASS_SECTION=""
+[ "$CLASS" != phone ] || { NODE_AT=""; CLASS_SECTION="\\n[class_phone]\\n$NODE\\n"; }
 # --then obs: an observability machine at the joining site, after its core.
 OBS_N=4; OBS_ADDR="10.88.0.$OBS_N"; OBS_MEM="${FOUNDER_OBS_MB:-3072}"; HOSTS="2 3"
 # --then breakglass: a break-glass machine at the founder's site, after the node.
@@ -138,13 +168,30 @@ case "$THEN" in
   breakglass)
     [ -n "$JSITE" ] || die "--then breakglass needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
     HOSTS="2 3 $BG_N" ;;
-  *) die "--then takes obs or breakglass" ;;
+  goat-processors)
+    [ -n "$JSITE" ] || die "--then goat-processors needs --joiner-site: the machine joins the joining site, after its core"
+    HOSTS="2 3 $OBS_N" ;;
+  *) die "--then takes obs, breakglass or goat-processors" ;;
 esac
 R="$WORK/founder"; rm -rf "$R"; mkdir -p "$R"
 export VM_WORK="$R" VM_ARCH=amd64 VM_UBUNTU=24.04 VM_IMAGES="${VM_IMAGES:-$HOME/.cache/goat-vm-images}"
 # shellcheck source=ops/e2e/vm/vm.sh
 . "$HERE/vm.sh"
 vm_image || die "the node's cloud image"
+# The phone's stand-in: Debian 13's cloud image, held to the SHA-512 Debian published for
+# this build (cloud.debian.org), as the phone's Terminal app runs Debian 13.
+NODE_BASE="$VM_IMAGE"; NODE_BASE_DIGEST="$VM_IMAGE_SHA256"
+if [ "$NODE_IMAGE" = debian-13 ]; then
+  DEB_BUILD=20261123-2671; DEB_FILE="debian-13-genericcloud-amd64-$DEB_BUILD.qcow2"
+  DEB_SHA512=76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03
+  NODE_BASE="$VM_IMAGES/debian-13/$DEB_FILE"; mkdir -p "$VM_IMAGES/debian-13"
+  if [ "$( [ -f "$NODE_BASE" ] && sha512sum "$NODE_BASE" | cut -d' ' -f1)" != "$DEB_SHA512" ]; then
+    curl -fsSL --retry 3 -o "$NODE_BASE.$$.partial" "https://cloud.debian.org/images/cloud/trixie/$DEB_BUILD/$DEB_FILE" || die "cannot fetch $DEB_FILE"
+    [ "$(sha512sum "$NODE_BASE.$$.partial" | cut -d' ' -f1)" = "$DEB_SHA512" ] || die "$DEB_FILE is not the build its SHA-512 names"
+    mv "$NODE_BASE.$$.partial" "$NODE_BASE"
+  fi
+  NODE_BASE_DIGEST="sha512:$DEB_SHA512"
+fi
 SSH_O=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=30)
 on_laptop() { ssh "${SSH_O[@]}" -i "$WORK/laptop-key" -p "$PORT" lab@127.0.0.1 "$@"; }
 PIDS=()
@@ -153,6 +200,10 @@ finish() {
   local rc=$?
   # A throwaway goatnet's keys open nothing outside the run, but the record is read by others.
   for f in "$RECORD"/*.log; do [ ! -f "$f" ] || mask "$f"; done
+  # The dead-man token of an obs run is the run's own; no log should hold it, and none keeps it.
+  if [ -s "$WORK/deadman-token" ]; then
+    for f in "$RECORD"/*; do [ ! -f "$f" ] || sed -i "s/$(cat "$WORK/deadman-token")/<token-masked>/g" "$f"; done
+  fi
   if [ "$KEEP" = 1 ]; then echo "kept: ssh -i $WORK/laptop-key -p $PORT lab@127.0.0.1 (pids ${PIDS[*]:-none})"
   else
     for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
@@ -187,9 +238,10 @@ boot() { # boot <name> <disk> <n> <memory> <cpus> <the way out, or nothing>
 }
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2"
-qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/node.qcow2" 30G
+qemu-img create -q -f qcow2 -F qcow2 -b "$NODE_BASE" "$R/node.qcow2" 30G
 seed box ubuntu 2; seed node ubuntu "$NODE_N"
 if [ "$THEN" = obs ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/obs.qcow2" 30G; seed obs ubuntu "$OBS_N"; fi
+if [ "$THEN" = goat-processors ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/gp.qcow2" 30G; seed gp ubuntu "$OBS_N"; fi
 if [ "$THEN" = breakglass ]; then
   # Its second interface is the out-of-band link, a bearer with its own way out: QEMU's
   # user network on 198.51.100.0/24, its default route above the LAN's (ADR 1114 §5).
@@ -206,6 +258,7 @@ boot laptop "$R/laptop.qcow2" 1 "$LAPTOP_MEM" 2 "hostfwd=tcp:127.0.0.1:$PORT-:22
 boot box "$R/box.qcow2" 2 "$BOX_MEM" 4 ""
 boot node "$R/node.qcow2" 3 "$NODE_MEM" 2 ""
 [ "$THEN" != obs ] || boot obs "$R/obs.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
+[ "$THEN" != goat-processors ] || boot gp "$R/gp.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != breakglass ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
 wait_for() { local _i; for _i in $(seq 1 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; die "not after 10 minutes: $*"; }
 wait_for on_laptop true
@@ -221,6 +274,36 @@ step() {
   on_laptop "bash -lc 'cd ~/goatcore && timeout ${FOUNDER_STEP_TIMEOUT:-3600} $2'" > "$RECORD/$1.log" 2>&1 </dev/null || rc=$?
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
+}
+# host_step <name> <command and its arguments>: as step, for a check this host runs
+# itself (one that reads a public source the laptop need not reach).
+host_step() {
+  local rc=0 t0 name="$1"; t0=$(date +%s); shift
+  "$@" > "$RECORD/$name.log" 2>&1 </dev/null || rc=$?
+  python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$name" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
+  if [ "$rc" = 0 ]; then echo "PASS $name ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $name: exit $rc"; mask "$RECORD/$name.log"; tail -25 "$RECORD/$name.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
+}
+# The goat-processors machine's conformance (gate J11's acceptance): the vectors the
+# installed package carries are byte for byte the engines' repository's at the release's
+# own commit, and the installed runner replays every one of them and matches each.
+# runner-v0.8.1, the version the public pins hold, is this commit of that repository.
+GP_VERSION=0.8.1
+GP_COMMIT=4a7ed49b6873b31de0145ebbaac421a24bd91b56
+on_gp() { on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR '$1'"; }
+gp_vectors_same() {
+  local d="$R/gp-src"
+  mkdir -p "$d"
+  curl -fsSL --retry 3 "https://codeload.github.com/USAREUR-AF/goat-processors/tar.gz/$GP_COMMIT" | tar -xz -C "$d" --strip-components=1 --wildcards '*/packs/*/vectors/*.json' || return 1
+  (cd "$d" && find packs -path '*/vectors/*.json' -type f | LC_ALL=C sort | xargs sha256sum) > "$R/gp-repo.sha256"
+  echo "repository vectors at $GP_COMMIT: $(wc -l < "$R/gp-repo.sha256")"
+  on_gp 'cd /usr/share/goat-processors && find packs -path "*/vectors/*.json" -type f | LC_ALL=C sort | xargs sha256sum' > "$R/gp-host.sha256" || return 1
+  echo "installed vectors: $(wc -l < "$R/gp-host.sha256")"
+  [ -s "$R/gp-repo.sha256" ] && diff "$R/gp-repo.sha256" "$R/gp-host.sha256" && echo "the same vectors"
+}
+gp_replay() {
+  on_gp 'goat-processors selftest -o json' > "$R/gp-selftest.json"
+  cat "$R/gp-selftest.json"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); n=int(sys.argv[2]); ok=n > 0 and r["failed"]==[] and r["vectors"]==n and r["passed"]==n; print("selftest: %s of %s vectors, failed %s, the repository has %s" % (r["passed"], r["vectors"], r["failed"], n)); sys.exit(0 if ok else 1)' "$R/gp-selftest.json" "$(wc -l < "$R/gp-repo.sha256")"
 }
 # node_diag <step>: from phase 13 on the node runs the site's data plane, so a failed
 # phase there keeps what the node looked like (its router's state, log and REST
@@ -330,7 +413,7 @@ EOF
     DECLS+=("goatbuilder.yaml names both sites")
     # Its line, in the management group (Spock finds peers there), with the facts a
     # management host's line carries. No mesh line: phase 12 writes it.
-    on_laptop "cd ~/goatcore && sed -i '/^\[mgmt_hosts:children\]/a $JG' ops/ansible/inventory/mgmt-hosts.ini && printf '\n[$JG]\n$NODE ansible_host=$NODE_ADDR ansible_user=ubuntu site_name=$JSITE-a router_role=A signal_uri=netbird.$zone:443\n' >> ops/ansible/inventory/mgmt-hosts.ini"
+    on_laptop "cd ~/goatcore && sed -i '/^\[mgmt_hosts:children\]/a $JG' ops/ansible/inventory/mgmt-hosts.ini && printf '\n[$JG]\n$NODE ${NODE_AT}ansible_user=ubuntu site_name=$JSITE-a router_role=A signal_uri=netbird.$zone:443\n${CLASS_SECTION}' >> ops/ansible/inventory/mgmt-hosts.ini"
     DECLS+=("the node's inventory line, its group a child of [mgmt_hosts]")
     # The site's group_vars: the founder's, with what a joining site says differently.
     # join-node reads a site's facts from the top level of its vars.yml.
@@ -492,8 +575,28 @@ SQL
   # join-node reads the founder's owner from the environment, where standup reads
   # goatlite.yaml's admin: a person declares it.
   LAST=12; [ "$ANSWER11" = 0 ] || LAST=15
+  REACH="--address $NODE_ADDR"
+  if [ "$CLASS" = phone ] && [ -z "$STOPPED" ]; then
+    # LAB STAND-IN for the phone's USB debug bridge: an adb on the laptop that answers
+    # what ops/scripts/phone-node-ssh.sh asks (the device, the VM's address on the
+    # phone's VM link, and a connection to its port 22) with the stand-in VM's.
+    on_laptop "sudo tee /usr/local/bin/adb >/dev/null && sudo chmod 755 /usr/local/bin/adb" <<EOF || STOPPED="the debug bridge stand-in"
+#!/bin/sh
+# LAB STAND-IN (ops/e2e/vm/founder.sh --class phone): the phone's debug bridge.
+case "\$*" in
+  get-state) echo device ;;
+  "shell -n ip neigh show dev avf_tap_fixed") echo "$NODE_ADDR dev avf_tap_fixed lladdr $(mac "$NODE_N" 2) REACHABLE" ;;
+  "shell nc $NODE_ADDR 22") exec nc $NODE_ADDR 22 ;;
+  *) echo "adb stand-in: not answered: \$*" >&2; exit 1 ;;
+esac
+EOF
+    STAND_INS+=("the phone: a Debian 13 cloud VM ($DEB_FILE, sha512 ${DEB_SHA512:0:16}...) for its Linux VM, and /usr/local/bin/adb on the laptop for its USB debug bridge, answering get-state, the VM's address and a connection to its port 22 with the VM's")
+    NOT_RUN+=("join-node phase 2: preparing the phone's Linux VM over the debug bridge (Debian's kernel with its boot settings, the integrity checks) is the phone's own; gate rows H7 and H8 measure it on hardware")
+    REACH="--via usb"
+  fi
   [ -n "$STOPPED" ] || for n in $(seq 1 "$LAST"); do
-    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NODE_SITE --node $NODE --class $CLASS --address $NODE_ADDR --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
+    [ "$CLASS:$n" != phone:2 ] || continue
+    step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NODE_SITE --node $NODE --class $CLASS $REACH --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
   done
   [ -n "$STOPPED" ] || [ "$ANSWER11" = 0 ] || step doctor-target "goatbuilder -v --offline doctor --target $CLASS --site $NODE_SITE --node $NODE --all --live" || STOPPED="doctor --target $CLASS"
   # --then obs: an observability machine joins the site once its core has, declared as a
@@ -541,12 +644,44 @@ obs_data_root: "/var/lib/goat-observability"
 # The role's rule list names mesh-liveness.yml, which this tree does not carry; the
 # lab has no mesh-health meter for it to read, so the machine declares it excluded.
 obs_rule_files_exclude: [mesh-liveness.yml]
+# Where its Alertmanager sends the always-firing Watchdog: the dead-man watcher on
+# the founder's machine, a different site from this one, so the heartbeat leaves the
+# site (deadman-receiver-is-off-site). The lab's placement: a goatnet puts its watcher
+# on its relay-health box (standup phase 12), which the lab does not have. The token
+# is the run's own, read from the environment, never written here.
+deadman_webhook_url: "http://10.88.0.2:9099/{{ inventory_hostname }}"
+deadman_webhook_token: "{{ lookup('env', 'DEADMAN_WATCH_TOKEN') }}"
 EOF
+    # The site runs the obs stack it now has: Prometheus, Alertmanager and Grafana are
+    # on at the site, so phase 15 grades the observability rows (prometheus-scrape-
+    # targets-up and the rest) instead of reading them N/A as services the site turned off.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf 'prometheus_enabled: true\nalertmanager_enabled: true\ngrafana_enabled: true\n' >> group_vars/$JG/zz-vm-obs.yml" || STOPPED="turning on the site's obs services"
+    # The dead-man watcher: the founder's machine, declared off this site, judging the
+    # obs machine by name, deployed by the play the core type runs for it, before the obs
+    # machine's phase 13 points its Alertmanager there. The token is a per-run random
+    # value, copied to the laptop with mode 600 and read there by each command; the
+    # record never holds it (finish masks it as well).
+    if [ -z "$STOPPED" ]; then
+      ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/deadman-token" )
+      on_laptop "umask 077 && cat > ~/.vm-deadman-token" < "$WORK/deadman-token" || STOPPED="the dead-man token on the laptop"
+    fi
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf 'deadman_watch_enabled: true\ndeadman_watch_off_site: true\ndeadman_watch_expected_sources: [$OBS]\n' > group_vars/${NET}_hosts/zz-vm-deadman.yml" || STOPPED="declaring the dead-man watcher"
+    [ -n "$STOPPED" ] || step deadman-watch "env DEADMAN_WATCH_TOKEN=\$(cat ~/.vm-deadman-token) env -C ops/ansible GOAT_AWS_MODE=none ../scripts/with-aws default -- ansible-playbook -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini deadman-watch-deploy.yml -e target=${NET}_hosts" || STOPPED="the dead-man watcher on the founder's machine"
+    DECLS+=("Prometheus, Alertmanager and Grafana on at $JSITE (prometheus_enabled, alertmanager_enabled, grafana_enabled), so phase 15 grades the observability rows")
+    DECLS+=("the dead-man watcher for $JSITE's obs machine on the founder's machine mgmt-$NET-01, a different site (deadman_watch_enabled, deadman_watch_off_site, deadman_watch_expected_sources [$OBS] for ${NET}_hosts; deadman-watch-deploy.yml), with $OBS's deadman_webhook_url at http://10.88.0.2:9099/$OBS and a per-run token: the lab's placement, where a goatnet uses its relay-health box (standup phase 12); it pages nobody, as no paging key is set")
     DECLS+=("the obs machine $OBS: the obs class at $JSITE in goatbuilder.yaml, has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at its mesh address $CORE_MESH:9100 (its exporter is bound there by join-node), no LUKS volume and Docker data at /var/lib/docker, as the goatlite declares its own, and the site facts its plays read (site_id, join_founder_site, site_dns_zone, site_enrollment_dns, mesh_enrollment_url, netbird_version, luks_passphrase_envvar; the emmc storage tier)")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
-      step "obs-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OBS --class obs --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class obs phase $n"; break; }
+      step "obs-join-$n" "env OWNER_EMAIL=admin@example.org DEADMAN_WATCH_TOKEN=\$(cat ~/.vm-deadman-token) goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OBS --class obs --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class obs phase $n"; break; }
     done
     [ -n "$STOPPED" ] || step obs-doctor-target "goatbuilder -v --offline doctor --target obs --site $JSITE --node $OBS --all --live" || STOPPED="doctor --target obs"
+    # The dead-man token reached no log: neither the record nor the laptop's run state holds it.
+    if [ -s "$WORK/deadman-token" ]; then
+      # grep exits 1 when no file holds the token, the passing case; under pipefail and
+      # set -e that would end the run here, so each grep's no-match is taken as an answer.
+      dmhits="$( { grep -rlF -f "$WORK/deadman-token" "$RECORD" 2>/dev/null || true; on_laptop "grep -rlF -f ~/.vm-deadman-token ~/.goat/state 2>/dev/null || true" 2>/dev/null; } | wc -l | tr -d ' ')"
+      python3 -c 'import json,sys; print(json.dumps({"step": "deadman-token-in-no-log", "ok": sys.argv[1] == "0", "files_holding_the_token": sys.argv[1]}))' "$dmhits" >> "$STEPS"
+      if [ "$dmhits" = 0 ]; then echo "PASS deadman-token-in-no-log"; else echo "FAIL deadman-token-in-no-log: $dmhits file(s)"; FAILS=$((FAILS + 1)); [ -n "$STOPPED" ] || STOPPED="the dead-man token is in $dmhits file(s)"; fi
+    fi
   fi
   # --then breakglass: a break-glass machine joins the founder's site, declared as a person
   # adds one (ADR 1183): the site says it has one, the class at the site, the machine's
@@ -567,6 +702,111 @@ EOF
     [ -n "$STOPPED" ] || step bg-doctor-target "goatbuilder -v --offline doctor --target breakglass --site $NET --node $BG --all > /tmp/bg-doctor.txt 2>&1; cat /tmp/bg-doctor.txt; [ \"\$(grep -c ^FAIL /tmp/bg-doctor.txt)\" = 1 ] && grep -q \"^FAIL  *encryption  *UNKNOWN\" /tmp/bg-doctor.txt" || STOPPED="doctor --target breakglass"
     [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: the lab VM has no encrypted root, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
   fi
+  # --then goat-processors (gate J11): a goat-processors machine joins the site once its
+  # core has. Its type's NetBird group is FUSION (ADR 1275 2d), and join-node mints its
+  # key only where the goatnet's taxonomy has FUSION and its rule intents let
+  # PLATFORM-ADMIN reach FUSION on SSH (GB-431). A goatlite declares neither, so the
+  # harness grows both as a person would, and standup phase 12 applies them again.
+  # Then the machine is declared: the class at its site, its own group, the site facts
+  # its plays read, and the runner's release component listed for the goatnet.
+  if [ -z "$STOPPED" ] && [ "$THEN" = goat-processors ]; then
+    GP="$JSITE-goat-processors-1"; GPG="$(printf '%s' "$JSITE" | tr '-' '_')_goat_processors_hosts"
+    on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the goatnet's ACL with FUSION"
+import sys
+taxonomy, intents, net = sys.argv[1:4]
+def block(lines, end):
+    # The block that takes effect: the last one for this goatnet before `end`.
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+t = open(taxonomy).read().split("\n")
+start = block(t, len(t))
+at = next(i for i in range(start + 1, len(t)) if t[i] == "    groups:")
+if not any(l == "    - suffix: FUSION" for l in t[start:]):
+    t[at + 1:at + 1] = [
+        "    - suffix: FUSION",
+        "      description: \"A goat-processors machine (ADR 1275 2d): publishes derived data; reached by the administrator on SSH.\"",
+    ]
+open(taxonomy, "w").write("\n".join(t))
+r = open(intents).read().split("\n")
+end = r.index("netbird_acl_tests:") if "netbird_acl_tests:" in r else len(r)
+start = block(r, end)
+at = next(i for i in range(start + 1, end) if r[i] == "    rules:")
+if not any("admin → fusion" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"admin → fusion (SSH, ADR 1275 2d)\"",
+        "        description: \"The administrator reaches a goat-processors machine on SSH, as join-node and a person need.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        "        destinations: [FUSION]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(r))
+PY
+    [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
+    DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, goat-processors: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, goat-processors: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the goat-processors class at $JSITE"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [goat-processors-runner]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml" || STOPPED="listing goat-processors-runner for $NET"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$GPG]\n$GP ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$GPG && cat > group_vars/$GPG/vars.yml" <<EOF || STOPPED="declaring the goat-processors machine"
+platform_family: host-class
+# The site's facts this machine's own plays read, which its group does not take from
+# the site's core group (it is not a child of it).
+site_id: $JSITE
+join_founder_site: $NET
+site_dns_zone: $zone
+site_enrollment_dns: netbird.$zone
+mesh_enrollment_url: "https://netbird.$zone:443"
+netbird_version: "$NB_VERSION"
+# The runner's whole configuration (GB-395: goatcore holds no default). It has no
+# fabric section and no fabric output: its acceptance is the engines on recorded data
+# against their conformance vectors, which reads no fabric, and the runner's doctor
+# fails a fabric output that is connected to no router, which the deploy play's health
+# step refuses.
+goat_processors_runner_config:
+  name: $GP
+  site: $JSITE
+  tick_ms: 500
+  inputs:
+    udp:
+      - listen: 127.0.0.1:7600
+  pipeline:
+    - {function: correlate, pack: correlate-assign-time}
+    - {function: quality, pack: quality-feed}
+  api: {audit_max_mb: 64, audit_keep: 9}
+EOF
+    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: no fabric section and no fabric output, with the correlate and quality packs")
+    # Phase 13 installs a release component only on a member group of the goatnet that
+    # pins it, so the machine's group joins the goatnet's members in the goatlite's pin
+    # sidecar, as the joining site's core group does. `goatbuilder pins` then renders the
+    # group's pins.yml (the runner's pin with it) and the goatnet's intent, and the
+    # goatnet's CA signs that intent again, as the goatlite render signs it: phase 3 and
+    # phase 13 run deploy, which verifies it (GB-383).
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '      - $GPG' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $GPG/}}' ops/pins/lite-pins.yaml; } && grep -qx '      - $GPG' ops/pins/lite-pins.yaml" || STOPPED="making $GPG a member of $NET"
+    [ -n "$STOPPED" ] || on_laptop "cat > ~/gp-sign-intent.py" <<'PY' || STOPPED="the intent signer for $NET"
+# The goatnet's intent, signed again with the goatnet's CA, by the goatlite render's own step.
+import importlib.util, json, sys
+net = sys.argv[1]
+spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+f = m.facts(m.load_config(m.REPO / "goatlite.yaml", net))
+f["ca_id"] = json.loads((m.REPO / "ops/consistency/intent" / f["name_us"] / "intent.json").read_text())["ca_id"]
+rep = m.Report()
+m.sign_intent(f, rep)
+for row in rep.rows:
+    print(*row)
+PY
+    [ -n "$STOPPED" ] || step gp-pins "goatbuilder -v --offline pins --yes && python3 ~/gp-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^goat_processors_runner_release: ops/ansible/group_vars/$GPG/pins.yml" || STOPPED="the pins and the signed intent with $GPG"
+    DECLS+=("the goat-processors machine's group $GPG a member of the goatnet $NET in lite-pins.yaml, its pins.yml (goat_processors_runner_release) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA by the goatlite render's own signing step")
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
+      step "gp-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $GP --class goat-processors --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class goat-processors phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step gp-doctor-target "goatbuilder -v --offline doctor --target goat-processors --site $JSITE --node $GP --all --live" || STOPPED="doctor --target goat-processors"
+    [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
+    [ -n "$STOPPED" ] || host_step gp-conformance-vectors gp_vectors_same || STOPPED="the runner's conformance vectors"
+    [ -n "$STOPPED" ] || host_step gp-conformance-replay gp_replay || STOPPED="the runner's replay of its conformance vectors"
+  fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
   NOT_RUN+=("join-node phase 13: a core machine at the founder's site runs the site's bootstrap again, which needs the administrator of standup phase 11")
@@ -574,7 +814,7 @@ if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
   NOT_RUN+=("join-node phase 15: its rows read a whole site, and this one stops before standup phase 11")
 fi
 HARNESS="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"; git -C "$HERE" diff --quiet HEAD -- . 2>/dev/null || HARNESS="$HARNESS+changes"
-MODE="$MODE" AVENUE="$AVENUE" CLASS="$CLASS" NODE_SITE="$NODE_SITE" ANSWER11="$ANSWER11" SELF11="$SELF11" HARNESS="$HARNESS" THEN="$THEN" python3 - "$RECORD" "$STOPPED" "$VM_IMAGE_SHA256" "$(sha256sum "$IMAGE" | cut -d' ' -f1)" "$(cat "$WORK/laptop-commit")" "$(printf '%s\n' ${STAND_INS[@]+"${STAND_INS[@]}"})" "$(printf '%s\n' ${DECLS[@]+"${DECLS[@]}"})" ${NOT_RUN[@]+"${NOT_RUN[@]}"} <<'PY'
+MODE="$MODE" AVENUE="$AVENUE" CLASS="$CLASS" NODE_SITE="$NODE_SITE" ANSWER11="$ANSWER11" SELF11="$SELF11" HARNESS="$HARNESS" THEN="$THEN" python3 - "$RECORD" "$STOPPED" "$NODE_BASE_DIGEST" "$(sha256sum "$IMAGE" | cut -d' ' -f1)" "$(cat "$WORK/laptop-commit")" "$(printf '%s\n' ${STAND_INS[@]+"${STAND_INS[@]}"})" "$(printf '%s\n' ${DECLS[@]+"${DECLS[@]}"})" ${NOT_RUN[@]+"${NOT_RUN[@]}"} <<'PY'
 import json, os, sys
 rec, stopped, node, box, commit, stand, decls = sys.argv[1:8]
 steps = [json.loads(l) for l in open(os.path.join(rec, "steps.jsonl"))]
