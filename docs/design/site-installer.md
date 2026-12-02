@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Designed.** Every part below is designed; none is built on `main` |
+| Status | **Built:** the installer (section 4), in `ops/bootstrap/site-installer/`, with its unit tests (section 8). The lab proof (section 8) is built. `goatbuilder install` (section 6), phase 14's change (section 7) and the hardware proof are designed, not built |
 | Decision | [ADR 1283](../adr/1283-every-site-has-one-site-installer-that-installs-its-other-machines-over-the-lan.md) (Proposed) |
 | Procedure | [bare-metal-install.md](../operations/bare-metal-install.md) |
 | Related | [goatbuilder-build-targets.md](goatbuilder-build-targets.md) §3.1 (platform families), [ADR 1114](../adr/1114-breakglass-node-class-and-two-path-reach.md) (break-glass), [ADR 1282](../adr/1282-machine-names-and-labels.md) (machine names and labels) |
@@ -35,13 +35,13 @@ A container, one image for every site: every value about a site comes from a box
 
 | Part | What it does | Status |
 |---|---|---|
-| Proxy-DHCP | dnsmasq with `dhcp-range=<network>,proxy`, `dhcp-host=<mac>,set:known` for each named machine and `dhcp-ignore=tag:!known`: it answers the UEFI x86-64 network boot of the named machines and of no other, and never offers an address. Bound to the box file's interface | designed |
-| TFTP | Ubuntu's signed shim and network GRUB (from the `shim-signed` and `grub-efi-amd64-signed` packages), the ISO's own kernel and initrd, and a GRUB entry per named MAC | designed |
-| HTTP | serves exactly the ISO and each named machine's answer file, nothing else; a machine's answer file only to an address whose MAC in the installer's neighbour table is that machine's, until the machine reports; bound to the installer's LAN address | designed |
-| Release | `fetch` takes the newest 24.04 live-server ISO from the Ubuntu release directory, checks the release's `SHA256SUMS` signature with the Ubuntu archive keyring and the ISO against it | designed |
-| Answer file | `user-data.yaml`'s LUKS-on-LVM layout with a one-time passphrase per machine and per install window, the machine's hostname, the operators' keys, dropbear in the initramfs on port 2222 with `ip=dhcp` and a key that may run `cryptroot-unlock` only, `grub: reorder_uefi: false` so the installed disk boots next | designed |
-| Host-key report | at the end of its install the machine posts its sshd and initramfs ed25519 host keys to a path with a per-window token written only into its answer file; the installer serves the answer file and takes the report only from an address whose MAC in its neighbour table is that machine's (the live installer may take a new lease after the fetch, but keeps its MAC), keeps the first report, logs each fingerprint and refuses and logs anything else | designed |
-| USB image | `make-usb` writes one machine's answer file into a copy of the ISO for a stick | designed |
+| Proxy-DHCP | dnsmasq with `dhcp-range=<network>,proxy`, `dhcp-host=<mac>,set:known` for each named machine and `dhcp-ignore=tag:!known`: it answers the UEFI x86-64 network boot of the named machines and of no other, and never offers an address. Bound to the box file's interface | built |
+| TFTP | Ubuntu's signed shim and network GRUB (from the `shim-signed` and `grub-efi-amd64-signed` packages), the ISO's own kernel and initrd, and a GRUB entry per named MAC | built |
+| HTTP | serves exactly the ISO and each named machine's answer file, nothing else; a machine's answer file only to an address whose MAC in the installer's neighbour table is that machine's, until the machine reports; bound to the installer's LAN address | built |
+| Release | `fetch` takes the newest 24.04 live-server ISO from the Ubuntu release directory, checks the release's `SHA256SUMS` signature with the Ubuntu archive keyring and the ISO against it | built |
+| Answer file | `user-data.yaml`'s LUKS-on-LVM layout with a one-time passphrase per machine and per install window, the machine's hostname, the operators' keys, dropbear in the initramfs on port 2222 with `ip=dhcp` and a key that may run `cryptroot-unlock` only, `grub: reorder_uefi: false` so the installed disk boots next | built |
+| Host-key report | at the end of its install the machine posts its sshd and initramfs ed25519 host keys to a path with a per-window token written only into its answer file; the installer serves the answer file and takes the report only from an address whose MAC in its neighbour table is that machine's (the live installer may take a new lease after the fetch, but keeps its MAC), keeps the first report, logs each fingerprint and refuses and logs anything else | built |
+| USB image | `make-usb` writes one machine's answer file into a copy of the ISO for a stick | built |
 
 **What stays open.** The answer file, the ISO, the kernel and the initrd travel unencrypted and unsigned on the site LAN, and no part of the installer can prove which machine is asking. Proxy-DHCP answers the listed MACs only and HTTP checks the requester's MAC in the installer's neighbour table, so a host on the LAN that takes a listed machine's MAC passes both; TFTP checks nothing and serves every listed machine's GRUB entry (its hostname and its answer file's address) to any host. While a machine's one-time passphrase is in use (until section 6, step 5):
 
@@ -80,8 +80,8 @@ Phase 14, `rescue-and-cross-goatnet`, today first builds the break-glass node af
 
 | Tier | What | Status |
 |---|---|---|
-| Unit | the box file and what the installer renders: proxy-only DHCP, named MACs only, the answer file's layout, the one-time passphrase per machine, the host-key report's refusals | designed |
-| Lab | a blank UEFI VM (OVMF, an empty disk, no boot media) on a bridge with a stand-in site DHCP server boots from the installer, installs unattended, reboots, is unlocked over SSH with its reported host key, has its passphrase replaced (the one-time value then refused at boot, the stored value accepted), and is reached over SSH; the capture shows no packet from the installer offers an address; the same by a virtual USB stick | designed |
+| Unit | `tests/test_site_installer.py`: the box file and what the installer renders: proxy-only DHCP, named MACs only, the answer file's layout, the one-time passphrase per machine and per window, the MAC check, the host-key report's refusals, the withdrawal, the answer file retired after the report and at the end of the window, the passphrase change against stand-ins | built |
+| Lab | `ops/bootstrap/site-installer/lab/run-proof.sh`: a blank UEFI VM (OVMF, an empty disk, no boot media) on a bridge with a stand-in site DHCP server boots from the installer, installs unattended, reboots, is unlocked over SSH with its reported host key, has its passphrase replaced (the one-time value then refused at boot, the stored value accepted), and is reached over SSH; the capture shows no packet from the installer offers an address; the same by a virtual USB stick | built |
 | Hardware | one host-class machine at a site installed by its installer | designed |
 
 ## 9. Not covered

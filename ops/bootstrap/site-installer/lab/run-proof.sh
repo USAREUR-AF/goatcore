@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-proof.sh — lab proof of the site installer (docs/design/site-installer.md §Proof).
+# run-proof.sh — lab proof of the site installer (docs/design/site-installer.md, section 8).
 #
 #   run-proof.sh netboot|usb <record-dir>
 #
