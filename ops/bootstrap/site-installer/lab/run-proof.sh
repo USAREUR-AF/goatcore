@@ -180,8 +180,20 @@ known_hosts() {
   [ "$mode" = usb ] && return 0
   kf="$work/state/$host.host-keys"
   [ -s "$kf" ] || return 1
-  awk -v ip="$ip" '$1=="initramfs"{print "[" ip "]:2222", $2, $3} $1=="sshd"{print ip, $2, $3}' "$kf" > "$work/secrets/known_hosts"
-  [ "$(wc -l < "$work/secrets/known_hosts")" -eq 2 ]
+  [ "$(awk '$1=="initramfs" || $1=="sshd"' "$kf" | wc -l)" -eq 2 ] || return 1
+  # Every address leased to the MAC, since each boot stage may hold its own lease.
+  : > "$work/secrets/known_hosts"
+  for a in $(docker exec "$site" awk -v m="$mac" '$2==m{print $3}' /tmp/leases 2>/dev/null) "$ip"; do
+    awk -v ip="$a" '$1=="initramfs"{print "[" ip "]:2222", $2, $3} $1=="sshd"{print ip, $2, $3}' "$kf" >> "$work/secrets/known_hosts"
+  done
+}
+# The initramfs, the live installer and the installed system may each hold a lease for the
+# MAC (each with its own DHCP client id): find the leased address that has the port open.
+open_at() {
+  for a in $(docker exec "$site" awk -v m="$mac" '$2==m{print $3}' /tmp/leases 2>/dev/null); do
+    if port_open "$a" "$1"; then ip="$a"; return 0; fi
+  done
+  return 1
 }
 # Every two minutes of waiting: the VM's last console line, screened like the record.
 progress() {
@@ -194,15 +206,14 @@ unlock_with() {
   # standard input as the passphrase, so the files hold the value with no newline.
   n=0
   for _ in $(seq 1 "$((wait_min * 6))"); do
-    ip=$(docker exec "$site" awk -v m="$mac" '$2==m{print $3}' /tmp/leases 2>/dev/null | head -1)
-    port_open "$ip" 2222 && break; sleep 10
+    open_at 2222 && break; sleep 10
     n=$((n + 1))
     if [ $((n % 12)) -eq 0 ]; then progress; fi
   done
-  port_open "$ip" 2222 || return 1
+  open_at 2222 || return 1
   known_hosts || return 3
   docker exec -i "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes $hk_opts -o LogLevel=ERROR root@$ip < /secrets/$1" > "$work/unlock-$1.log" 2>&1
-  for _ in $(seq 1 36); do port_open "$ip" 22 && return 0; sleep 5; done
+  for _ in $(seq 1 36); do open_at 22 && { known_hosts; return 0; }; sleep 5; done
   return 2
 }
 unlock_with one-time-value; rc=$?
@@ -252,7 +263,7 @@ unlock_with one-time-value; rc=$?
 if [ "$rc" -eq 0 ]; then die reboot "the one-time value still unlocked the disk at boot"; fi
 result PASS one-time-refused "after reboot, the one-time value sent over SSH did not unlock the disk"
 docker exec "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes $hk_opts -o LogLevel=ERROR root@$ip < /secrets/stored-value" > "$work/unlock-stored.log" 2>&1
-ok=1; for _ in $(seq 1 36); do port_open "$ip" 22 && { ok=0; break; }; sleep 5; done
+ok=1; for _ in $(seq 1 36); do open_at 22 && { known_hosts; ok=0; break; }; sleep 5; done
 [ "$ok" -eq 0 ] || die reboot "the stored value did not unlock the disk at boot"
 got=$(opssh "goat@$ip" hostname 2>&1)
 [ "$got" = "$host" ] || die reboot "after unlock with the stored value, hostname read $got"
