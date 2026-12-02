@@ -129,6 +129,10 @@ components:
   component that some type declares lands only in the groups of a type that
   lists it, so a goatnet that opts in to it does not put it on its core groups.
   An opt-in component no type declares keeps the goatnet-wide placement above.
+  A group name can fit several types' group templates (core's
+  `{site_us}_hosts` also fits `beta_goat_processors_hosts`); the template with
+  the most literal text decides, and types that share it (core and phone) share
+  the group and its components.
   `goatbuilder diff`, `verify`, `status` and `deploy` read which groups carry a
   component from these files, so each expects the type's components on its
   machines and nothing else. Both avenues render the same bytes

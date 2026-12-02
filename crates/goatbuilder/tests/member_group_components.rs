@@ -143,3 +143,44 @@ fn both_avenues_render_the_same_pins_for_a_typed_member_group() {
         assert_eq!(pins(&rust, g), pins(&py, g), "{g}");
     }
 }
+
+/// Core's group template `{site_us}_hosts` also fits `beta_goat_processors_hosts`.
+/// With core declaring a service, the goat-processors group still carries the
+/// runner alone (the template with the most literal text decides), and the core
+/// groups carry core's service alone, on both avenues.
+#[test]
+fn a_core_type_with_a_service_does_not_claim_the_goat_processors_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rust, py) = (dir.path().join("rust"), dir.path().join("py"));
+    for root in [&rust, &py] {
+        tree(root);
+        let core = root.join("ops/goatbuilder/targets/core.yaml");
+        let text = std::fs::read_to_string(&core).unwrap();
+        std::fs::write(&core, format!("{text}services: [app]\n")).unwrap();
+    }
+    run(Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
+        .current_dir(&rust)
+        .args(["pins", "--yes"]));
+    run(Command::new("python3")
+        .current_dir(&py)
+        .arg("ops/pins/generate-pins.py"));
+    for root in [&rust, &py] {
+        assert_eq!(
+            vars(&pins(root, "beta_goat_processors_hosts")),
+            ["goat_processors_runner_release"],
+            "{}",
+            root.display()
+        );
+        for core in ["zagros_hosts", "beta_hosts"] {
+            assert_eq!(
+                vars(&pins(root, core)),
+                ["app_image"],
+                "{core} in {}",
+                root.display()
+            );
+        }
+    }
+    for g in GROUPS {
+        assert_eq!(pins(&rust, g), pins(&py, g), "{g}");
+    }
+}

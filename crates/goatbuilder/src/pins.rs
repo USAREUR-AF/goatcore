@@ -240,24 +240,33 @@ pub struct Table {
 /// component of its goatnet, as before.
 #[derive(Debug, Clone, Default)]
 pub struct Placement {
-    /// (the type's group template, with `{site_us}` or `{site}`; its components)
-    typed: Vec<(String, BTreeSet<String>)>,
+    /// (each type's group template, with `{site_us}` or `{site}`; its
+    /// components, empty for a type that declares none)
+    types: Vec<(String, BTreeSet<String>)>,
     /// Every component some type declares.
     declared: BTreeSet<String>,
 }
 
 impl Placement {
-    /// From each type's group template and the components it declares; a type
-    /// that declares none places nothing.
+    /// From every type's group template and the components it declares.
     pub fn new(types: impl IntoIterator<Item = (String, BTreeSet<String>)>) -> Self {
-        let typed: Vec<(String, BTreeSet<String>)> = types.into_iter().filter(|(_, c)| !c.is_empty()).collect();
-        let declared = typed.iter().flat_map(|(_, c)| c.iter().cloned()).collect();
-        Placement { typed, declared }
+        let types: Vec<(String, BTreeSet<String>)> = types.into_iter().collect();
+        let declared = types.iter().flat_map(|(_, c)| c.iter().cloned()).collect();
+        Placement { types, declared }
     }
 
-    /// The components a member group carries when it is a typed group.
-    pub fn group_components(&self, member: &str) -> Option<&BTreeSet<String>> {
-        self.typed.iter().find(|(template, _)| template_matches(template, member)).map(|(_, c)| c)
+    /// The components a member group carries when it is a typed group. A group
+    /// name can fit several templates (core's `{site_us}_hosts` fits
+    /// `beta_goat_processors_hosts`), so the templates with the most literal
+    /// text decide. Types that share that template (core and phone share
+    /// `{site_us}_hosts`) share the group, which carries the components of all
+    /// of them; a group whose types declare none is not a typed group.
+    pub fn group_components(&self, member: &str) -> Option<BTreeSet<String>> {
+        let literal = |t: &str| t.replace("{site_us}", "").replace("{site}", "").len();
+        let fits: Vec<&(String, BTreeSet<String>)> = self.types.iter().filter(|(t, _)| template_matches(t, member)).collect();
+        let best = fits.iter().map(|(t, _)| literal(t)).max()?;
+        let comps: BTreeSet<String> = fits.iter().filter(|(t, _)| literal(t) == best).flat_map(|(_, c)| c.iter().cloned()).collect();
+        if comps.is_empty() { None } else { Some(comps) }
     }
 
     /// Whether `member` carries `cname` (an opt-in component the goatnet did

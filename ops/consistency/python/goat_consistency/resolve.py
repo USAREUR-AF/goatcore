@@ -92,18 +92,17 @@ TYPES_DIRS = ("ops/goatbuilder/targets", "ops/goatbuilder/overlay/targets")
 
 
 def load_placement(repo_root):
-    """[(group template, set of components)] for every type that declares any."""
-    typed = []
-    for d in TYPES_DIRS:
-        for path in sorted(glob.glob(os.path.join(repo_root, d, "*.yaml"))):
-            with open(path) as f:
-                t = yaml.safe_load(f) or {}
-            comps = set(t.get("services") or [])
-            comps.update(e["component"] for e in (t.get("phases") or []) if isinstance(e, dict) and e.get("component"))
-            if comps:
-                name_us = str(t["type"]).replace("-", "_")
-                typed.append((t.get("group") or "{site_us}_%s_hosts" % name_us, comps))
-    return typed
+    """[(group template, set of components)] for every type (empty set: declares none)."""
+    types = []
+    paths = [p for d in TYPES_DIRS for p in glob.glob(os.path.join(repo_root, d, "*.yaml"))]
+    for path in sorted(paths, key=os.path.basename):
+        with open(path) as f:
+            t = yaml.safe_load(f) or {}
+        comps = set(t.get("services") or [])
+        comps.update(e["component"] for e in (t.get("phases") or []) if isinstance(e, dict) and e.get("component"))
+        name_us = str(t["type"]).replace("-", "_")
+        types.append((t.get("group") or "{site_us}_%s_hosts" % name_us, comps))
+    return types
 
 
 def _template_matches(template, group):
@@ -115,10 +114,16 @@ def _template_matches(template, group):
 
 
 def group_components(placement, member):
-    for template, comps in placement:
-        if _template_matches(template, member):
-            return comps
-    return None
+    # A group name can fit several templates (core's {site_us}_hosts fits
+    # beta_goat_processors_hosts): the templates with the most literal text
+    # decide. Types that share that template (core and phone) share the group,
+    # which carries all their components; none declared: not a typed group.
+    fits = [(len(t.replace("{site_us}", "").replace("{site}", "")), comps) for t, comps in placement if _template_matches(t, member)]
+    if not fits:
+        return None
+    best = max(n for n, _ in fits)
+    comps = set().union(*(c for n, c in fits if n == best))
+    return comps or None
 
 
 def carries(placement, cname, spec, member):
