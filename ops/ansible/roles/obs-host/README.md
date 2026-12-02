@@ -46,6 +46,9 @@ phase 15's `prometheus-scrape-targets-up`) would count those as not up. The wait
 judges only `unknown`: a target that is down passes it and is the gate's to judge.
 A target still unscraped after `obs_first_scrape_retries` x `obs_first_scrape_delay`
 seconds (90 by default) fails the run by its scrape URL.
+Because the role runs its handlers before its end, its rollback ledger row is
+`rollback_promote_mode: explicit`: the row is promoted by the role's last task, after
+the wait, so a run that fails the wait leaves the row pending.
 
 ## Why a separate role from `observability/`
 

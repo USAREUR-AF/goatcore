@@ -774,3 +774,14 @@
 
 - name: obs-host | every active target has had its first scrape
   ansible.builtin.import_tasks: wait-first-scrape.yml
+
+# This role runs `meta: flush_handlers` above, so it is rollback_promote_mode:
+# explicit (meta/main.yml): the pending ledger row is promoted here, as the LAST
+# deploy step, only once the gates above and the first-scrape wait have passed.
+- name: obs-host | record deploy convergence in the ledger after the first-scrape wait
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    tasks_from: promote
+  vars:
+    rollback_component: "obs-host"
+    rollback_ref: "{{ prometheus_image }}"

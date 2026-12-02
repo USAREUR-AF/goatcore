@@ -109,9 +109,11 @@ class RoleOrder(unittest.TestCase):
     def test_the_wait_is_last_after_the_handlers_and_the_late_recreate(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [t.get("name", "") for t in tasks]
-        self.assertEqual(tasks[-2].get("ansible.builtin.meta"), "flush_handlers")
-        self.assertEqual(tasks[-1].get("ansible.builtin.import_tasks"), "wait-first-scrape.yml")
-        self.assertLess(names.index("obs-host | recreate containers whose mounted config drifted"), len(tasks) - 2)
+        self.assertEqual(tasks[-3].get("ansible.builtin.meta"), "flush_handlers")
+        self.assertEqual(tasks[-2].get("ansible.builtin.import_tasks"), "wait-first-scrape.yml")
+        # The ledger row is promoted only after the wait (rollback_promote_mode: explicit).
+        self.assertEqual(tasks[-1].get("ansible.builtin.include_role", {}).get("tasks_from"), "promote")
+        self.assertLess(names.index("obs-host | recreate containers whose mounted config drifted"), len(tasks) - 3)
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         self.assertGreater(defaults["obs_first_scrape_retries"] * defaults["obs_first_scrape_delay"], 15,
                            "the bound outlasts one 15 s scrape interval")
