@@ -85,7 +85,7 @@ func (r *Registry) ReissueWouldEnd(ctx context.Context, c ReissueCandidate) (Rei
 		{&e.MachineGrants, `SELECT COUNT(*) FROM machine_grants WHERE ` + reissueMachineGrantsWhere},
 		{&e.Custody, `SELECT COUNT(*) FROM slots WHERE ` + reissueCustodyWhere},
 		{&e.TopicBudgets, `SELECT COUNT(*) FROM topic_budgets WHERE ` + reissueBudgetsWhere},
-		{&e.DataGrants, `SELECT COUNT(*) FROM grants WHERE ` + reissueGrantsWhere},
+		{&e.DataGrants, `SELECT COUNT(*) FROM grants_effective WHERE ` + reissueGrantsWhere},
 	} {
 		if err := r.reader().GetContext(ctx, q.dst, q.sql, c.SlotID, c.Cutoff); err != nil {
 			return e, fmt.Errorf("reissue would end: %w", err)
@@ -360,7 +360,8 @@ func (r *Registry) ApplyReissue(ctx context.Context, actor string, c ReissueCand
 	path := c.Path()
 	if path == ReissueRecollect {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE slots SET cert_minted_at = NULL, bundle_token = NULL, bundle_path = NULL, bundle_minted_at = NULL, collected_at = NULL
+			`UPDATE slots SET cert_minted_at = NULL, bundle_token = NULL, bundle_path = NULL, bundle_minted_at = NULL, collected_at = NULL,
+			    collect_round = collect_round + 1
 			  WHERE slot_id = $1`, c.SlotID); err != nil {
 			return false, fmt.Errorf("apply reissue: clear collection: %w", err)
 		}

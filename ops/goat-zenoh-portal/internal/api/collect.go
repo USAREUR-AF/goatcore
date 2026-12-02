@@ -131,6 +131,20 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Collection happens at the site whose slot range holds the slot (island
+	// mode, design §3 class 2). Another site refuses before minting anything:
+	// two cut-off sites each handing out the one collection is the failure
+	// this check exists to stop.
+	if err := s.reg.RequireSlotOwner(r.Context(), anchor); err != nil {
+		if errors.Is(err, registry.ErrNotOwnerSite) {
+			writeError(w, http.StatusConflict, "not_owner_site",
+				"this identity's fabric credential is collected at the site that holds its slot, not here: "+err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
+
 	// Minted-but-not-collected: the pre-mint-on-collect state, where onboarding
 	// minted the fabric leg FOR the person and delivered it out-of-band. Minting
 	// again would invalidate that copy without their asking. Refuse for the same
@@ -247,7 +261,20 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 	// leaves collected_at NULL and the person can collect again; stamping first
 	// would burn their one collection on a mint that never produced a bundle.
 	if err := s.reg.StampSlotCollectedAt(r.Context(), anchor, gen, identityID); err != nil {
-		writeError(w, http.StatusConflict, "slot_changed_hands", err.Error()+"; nothing was handed out, collect again")
+		switch {
+		case errors.Is(err, registry.ErrAlreadyDone):
+			// Another request collected this assignment between the check
+			// above and now. The bundle this request minted is not handed out.
+			writeError(w, http.StatusConflict, "already_collected",
+				"this identity's fabric credential was collected by another request a moment ago; "+
+					"if that was not the holder, an operator re-issues in place with POST /api/orgs/{anchor}/rotate.")
+		case errors.Is(err, registry.ErrNotOwnerSite):
+			writeError(w, http.StatusConflict, "not_owner_site", err.Error())
+		case errors.Is(err, registry.ErrStaleGeneration), errors.Is(err, registry.ErrNotFound):
+			writeError(w, http.StatusConflict, "slot_changed_hands", err.Error()+"; nothing was handed out, collect again")
+		default:
+			writeError(w, http.StatusInternalServerError, "stamp_collected", err.Error())
+		}
 		return
 	}
 	collected, err := s.reg.SlotForIdentity(r.Context(), identityID)

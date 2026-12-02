@@ -247,8 +247,11 @@ func TestTopicCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-create after delete: %v", err)
 	}
-	if newID == id {
-		t.Errorf("expected new topic id, got same id %d", newID)
+	// The id is derived from (org, key pattern) (schema version 5, class 1), so
+	// the re-created topic takes the same id, as a second site registering it
+	// would.
+	if newID != id {
+		t.Errorf("re-created topic id = %d, want the derived id %d again", newID, id)
 	}
 	// DeleteTopic on a vanished row returns ErrNotFound.
 	if err := r.DeleteTopic(ctx, 99999); err != registry.ErrNotFound {

@@ -135,8 +135,9 @@ func cmdServe(args []string) error {
 		return err
 	}
 	// Which site of the goatnet this portal serves, and the goatnet's hub
-	// (design island-mode-multi-writer.md §9.1 P5). Stated once at start;
-	// nothing in the portal acts on it yet.
+	// (design island-mode-multi-writer.md §9.1 P5). Stated once at start; the
+	// registry refuses, at this site, a change to a record another site owns
+	// (schema version 5). Empty runs the portal at one site only.
 	site, err := siteid.FromEnv()
 	if err != nil {
 		return err
@@ -151,6 +152,20 @@ func cmdServe(args []string) error {
 	// GHSA-qc75: a tarball no row names any more (rotated, deleted, cleared)
 	// holds an old private key; the registry removes it from this directory.
 	reg.SetBundleDir(cfg.VendorBundleDir)
+
+	// Island mode (ADR 1165 step B): the site this portal runs at and each
+	// site's share of the slot pool. Both empty is a portal at one site.
+	ranges, err := registry.ParseSlotRanges(cfg.SlotRanges)
+	if err != nil {
+		return fmt.Errorf("PORTAL_SLOT_RANGES: %w", err)
+	}
+	if err := reg.SetSite(context.Background(), site.Site); err != nil {
+		return err
+	}
+	if err := reg.EnsureSlotRanges(context.Background(), ranges); err != nil {
+		return err
+	}
+	slog.Info("registry site", "site", site.Site, "slot_ranges", cfg.SlotRanges)
 
 	// Per-uuid slot-pool mode (ADR 1025): bake the deterministic slot pool into
 	// the registry once. Idempotent (no-op once populated). The salt + size MUST
