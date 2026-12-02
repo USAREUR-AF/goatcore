@@ -43,7 +43,7 @@ SH
   cp "$REPO_ROOT/ops/ci/ansible-collections.sh" "$REPO_ROOT/ops/ci/ansible-galaxy-install.sh" "$repo/ops/ci/"
   cp "$REPO_ROOT/ops/ci/ansible-collections/Dockerfile" "$repo/ops/ci/ansible-collections/"
   # The repository's pin.txt with its values cleared: no image recorded.
-  sed 's/^\(image\|revision\|inputs\)=.*/\1=/' "$REPO_ROOT/ops/ci/ansible-collections/pin.txt" >"$repo/ops/ci/ansible-collections/pin.txt"
+  sed -E 's/^(image|revision|inputs)=.*/\1=/' "$REPO_ROOT/ops/ci/ansible-collections/pin.txt" >"$repo/ops/ci/ansible-collections/pin.txt"
   printf 'collections:\n  - name: ansible.posix\n    version: ">=1.5.0"\n' >"$repo/ops/ansible/requirements.yml"
   git -C "$repo" init -q
   commit "the image's commit"
