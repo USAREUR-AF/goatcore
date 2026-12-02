@@ -5,11 +5,21 @@
 //! `peerings:` entry; absent, or `one`, one machine drives every phase.
 //!
 //! Built here: each phase's side, and the controller's stop at phases 1, 2,
-//! 3, 11 and 14, with the hand-off object in the run's `-o json` report
+//! 3, 11, 13 and 14, with the hand-off object in the run's `-o json` report
 //! (member `handoff`) and the same argvs in its text. Phase 3's result is the
 //! edge half (`handoff/3/edge-half.json`, `init --over-ssh --side edge`). A
-//! two-driver run that would reach phase 12 or 13 is refused before acting
-//! (GB-267), because their objects carry files and are not built.
+//! two-driver run that would reach phase 12 is refused before acting
+//! (GB-267), because its object carries the edge router's certificates and
+//! is not built.
+//!
+//! Built for phase 13, the SPIRE forwards: the controller's stop carries what
+//! phase 9 rendered for the edge group ([`phase_13_carry`]), never a bundle
+//! file; the edge driver runs `peering-spire.yml` with
+//! `peering_spire_half=edge` ([`phase_13_half`]), the forwards alone, which
+//! writes where the edge listens for our SPIRE server; `import` checks both
+//! forwards are active and that address ([`phase_13_edge_result`]); and
+//! `--from 13` runs `peering_spire_half=core` with that address, the tasks on
+//! our SPIRE server host alone.
 //!
 //! Built for phase 14, which binds by id, not by time: the controller's half
 //! runs first, acceptance.sh with FED_ACCEPTANCE_TRACE=deferred, which fires
@@ -75,11 +85,12 @@ pub const NOT_BUILT: &str = "GB-267";
 
 /// Whether the controller's stop at phase `n` gives the contract's object:
 /// phases 1, 2 and 3, where nothing is carried and the result is the edge's
-/// file ([`result_of`]), and phase 11, which carries what its play reads
-/// ([`phase_11_carry`]), and phase 14, which carries the ids its own half
-/// fired ([`phase_14_carry`]).
+/// file ([`result_of`]), phase 11, which carries what its play reads
+/// ([`phase_11_carry`]), phase 13, which carries what the SPIRE play's edge
+/// half reads ([`phase_13_carry`]), and phase 14, which carries the ids its
+/// own half fired ([`phase_14_carry`]).
 pub fn hands_off(n: u32) -> bool {
-    matches!(n, 1..=3 | 11 | 14)
+    matches!(n, 1..=3 | 11 | 13 | 14)
 }
 
 const ONE_DRIVER: &str = "run the peering with one driver for now: remove drivers: two from its peerings: entry, from a machine that reaches both the edge host and the core host";
@@ -101,7 +112,7 @@ pub fn refused_before_running(runs: impl Fn(u32) -> bool) -> Option<anyhow::Erro
     Some(
         goat_errors::coded(
             NOT_BUILT,
-            format!("phase {n} needs the edge, and its hand-off is not built yet: a two-driver peering (drivers: two) hands off only at phases 1, 2, 3, 11 and 14 (docs/design/federation-two-drivers.md). Refused before this run acted: nothing of phase {n} ran, and no phase before it in this run. {ONE_DRIVER}"),
+            format!("phase {n} needs the edge, and its hand-off is not built yet: a two-driver peering (drivers: two) hands off only at phases 1, 2, 3, 11, 13 and 14 (docs/design/federation-two-drivers.md). Refused before this run acted: nothing of phase {n} ran, and no phase before it in this run. {ONE_DRIVER}"),
         )
         .into(),
     )
@@ -130,7 +141,7 @@ pub fn later_phase_not_built(n: u32) -> Check {
     Check {
         name: "handoff".into(),
         ok: false,
-        detail: format!("{NOT_BUILT}: phase {n} needs the edge, and its hand-off is not built yet: a two-driver peering (drivers: two) hands off only at phases 1, 2, 3, 11 and 14 (docs/design/federation-two-drivers.md). Nothing of phase {n} ran; the phases of this run before it did (the rows above)"),
+        detail: format!("{NOT_BUILT}: phase {n} needs the edge, and its hand-off is not built yet: a two-driver peering (drivers: two) hands off only at phases 1, 2, 3, 11, 13 and 14 (docs/design/federation-two-drivers.md). Nothing of phase {n} ran; the phases of this run before it did (the rows above)"),
         fix: Some(ONE_DRIVER.into()),
     }
 }
@@ -185,7 +196,7 @@ pub const NOT_THE_CONTROLLERS: &str = "GB-278";
 
 /// The phases whose edge driver's run is built.
 pub fn edge_half_built(n: u32) -> bool {
-    matches!(n, 1..=3 | 11 | 14)
+    matches!(n, 1..=3 | 11 | 13 | 14)
 }
 
 /// What the edge driver's run carries into the phase loop: the commit its
@@ -253,7 +264,7 @@ pub fn edge_run(
         return Err(goat_errors::coded("GB-189", format!("--side edge runs one phase, as a hand-off names it: --from N --to N (given --from {from} --to {to})")).into());
     }
     if !edge_half_built(from) {
-        return Err(goat_errors::coded(NOT_BUILT, format!("--side edge: the edge driver's run of phase {from} is not built yet; only phases 1, 2, 3, 11 and 14's are (docs/design/federation-two-drivers.md); run the peering with one driver for now")).into());
+        return Err(goat_errors::coded(NOT_BUILT, format!("--side edge: the edge driver's run of phase {from} is not built yet; only phases 1, 2, 3, 11, 13 and 14's are (docs/design/federation-two-drivers.md); run the peering with one driver for now")).into());
     }
     let Some(expect) = a.expect_commit.as_deref() else {
         return Err(not_the_controllers("--side edge needs --expect-commit <commit>, the commit the controller's hand-off names: without it the edge driver cannot know its checkout is the controller's".into()));
@@ -421,7 +432,7 @@ pub fn way_back(with: &str, n: u32, e: &EdgeRun) -> anyhow::Result<Stop> {
 }
 
 /// `goatbuilder federate import <partner> <phase> <result> --sha256 <code>`:
-/// the hand-off object's `import`. Built for phases 1, 2, 3, 11 and 14 ([`import`]);
+/// the hand-off object's `import`. Built for phases 1, 2, 3, 11, 13 and 14 ([`import`]);
 /// another phase's import is refused as not built (GB-267).
 #[derive(clap::Args, Debug, Clone)]
 pub struct ImportArgs {
@@ -449,7 +460,7 @@ pub const UNIMPORTABLE: &str = "GB-277";
 
 /// The phases whose import and core half are built.
 pub fn core_half_built(n: u32) -> bool {
-    matches!(n, 1..=3 | 14)
+    matches!(n, 1..=3 | 13 | 14)
 }
 
 /// The phases whose import is built: those with a core half, and phase 11,
@@ -712,6 +723,17 @@ pub fn phase_11_carry(work: &Path, edge_group: &str, partner: &Path) -> Result<V
         detail: format!("{NOTHING_TO_CARRY}: phase 11's play on the edge driver reads {why}, so no hand-off is given; nothing of phase 11 ran"),
         fix: Some("run phase 9 (apply) again on this machine, or put the partner's package back, then run the same command again".into()),
     };
+    let mut out = applied_carry(work, edge_group, refuse)?;
+    let bytes = std::fs::read(work.join("agreement.json")).map_err(|e| refuse(format!("the agreement, to choose phase 11's play, and {} cannot be read ({e})", work.join("agreement.json").display())))?;
+    out.push(Carry { file: "agreement.json".into(), r#in: "work", sha256: hex_sha256(&bytes) });
+    let bytes = std::fs::read(partner).map_err(|e| refuse(format!("the partner's package, and {} cannot be read ({e})", partner.display())))?;
+    out.push(Carry { file: "theirs.canonical.json".into(), r#in: "work", sha256: hex_sha256(&bytes) });
+    Ok(out)
+}
+
+/// Each file phase 9 rendered for the edge group under `<work>`, by sha256, in
+/// name order; none, or one that cannot be read, is `refuse`d.
+fn applied_carry(work: &Path, edge_group: &str, refuse: impl Fn(String) -> Check) -> Result<Vec<Carry>, Check> {
     let rel = format!("applied/ops/ansible/group_vars/{edge_group}");
     let dir = work.join(&rel);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -733,11 +755,107 @@ pub fn phase_11_carry(work: &Path, edge_group: &str, partner: &Path) -> Result<V
         let bytes = std::fs::read(work.join(&file)).map_err(|e| refuse(format!("{file}, which cannot be read here ({e})")))?;
         out.push(Carry { file, r#in: "work", sha256: hex_sha256(&bytes) });
     }
-    let bytes = std::fs::read(work.join("agreement.json")).map_err(|e| refuse(format!("the agreement, to choose phase 11's play, and {} cannot be read ({e})", work.join("agreement.json").display())))?;
-    out.push(Carry { file: "agreement.json".into(), r#in: "work", sha256: hex_sha256(&bytes) });
-    let bytes = std::fs::read(partner).map_err(|e| refuse(format!("the partner's package, and {} cannot be read ({e})", partner.display())))?;
-    out.push(Carry { file: "theirs.canonical.json".into(), r#in: "work", sha256: hex_sha256(&bytes) });
     Ok(out)
+}
+
+/// Phase 13's edge result: what the SPIRE play's edge half left on the edge
+/// (`peering-spire.yml` with `peering_spire_half=edge` and `peering_spire_result`).
+pub const PHASE_13_SCHEMA: &str = "goatbuilder.phase13-edge/v1";
+
+/// Every file phase 13's edge half reads from the controller's `<work>`: what
+/// phase 9 rendered for the edge group, which names the partner, its trust
+/// domain and the link addresses the forwards use. The bundle files are not
+/// carried: only the tasks on our SPIRE server host read them, and those are
+/// the core half, which runs here. A missing file is GB-344, and no object.
+pub fn phase_13_carry(work: &Path, edge_group: &str) -> Result<Vec<Carry>, Check> {
+    applied_carry(work, edge_group, |why: String| Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{NOTHING_TO_CARRY}: phase 13's play on the edge driver reads {why}, so no hand-off is given; nothing of phase 13 ran"),
+        fix: Some("run phase 9 (apply) again on this machine, then run the same command again".into()),
+    })
+}
+
+/// Which half of phase 13 a command runs.
+pub enum Half13<'a> {
+    /// The forwards on the edge alone, on the edge driver, writing its result
+    /// to the path for the peering.
+    Edge(&'a Path, &'a str),
+    /// The tasks on our SPIRE server host alone, from the controller, told
+    /// where the edge listens for our server; none when SPIRE is off on the
+    /// edge, so this side's own setting decides.
+    Core(Option<std::net::IpAddr>),
+}
+
+/// One half of phase 13's command, its one `peering-spire.yml` run with the
+/// half named. None when phase 13 is not that one play as `plan_verbs`
+/// writes it.
+pub fn phase_13_half(cmd: &str, half: Half13) -> Option<String> {
+    const PLAY: &str = " peering-spire.yml";
+    if !cmd.ends_with(PLAY) || cmd.contains(") && (") {
+        return None;
+    }
+    let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let vars = match half {
+        Half13::Edge(result, with) => format!(
+            " -e peering_spire_half=edge -e peering_spire_result={} -e peering_spire_peering={}",
+            sq(&result.display().to_string()),
+            sq(with)
+        ),
+        Half13::Core(Some(listen)) => format!(" -e peering_spire_half=core -e peering_spire_outbound_listen={}", sq(&listen.to_string())),
+        Half13::Core(None) => " -e peering_spire_half=core".to_string(),
+    };
+    Some(format!("{}{vars}{PLAY}", &cmd[..cmd.len() - PLAY.len()]))
+}
+
+/// The refusal of a two-driver phase 13 whose command is not its one play.
+pub fn phase_13_not_built() -> Check {
+    Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{NOT_BUILT}: phase 13 of a two-driver peering (drivers: two) is built for its one play as the plan writes it, peering-spire.yml, and this run's phase 13 is not that play (docs/design/federation-two-drivers.md). Nothing of phase 13 ran; the phases of this run before it did (the rows above)"),
+        fix: Some(ONE_DRIVER.into()),
+    }
+}
+
+/// Whether `doc` is phase 13's edge result for `with`, and where the edge
+/// listens for our SPIRE server: an IP address, since it is passed to the
+/// core half's play, or none when SPIRE is off on the edge. With SPIRE on,
+/// both forward sockets are active, and the outbound one listens on that
+/// address.
+pub fn phase_13_edge_result(doc: &serde_json::Value, with: &str) -> Result<Option<std::net::IpAddr>, String> {
+    if doc["schema"] != PHASE_13_SCHEMA {
+        return Err(format!("it is not a phase 13 result (schema {}, not {PHASE_13_SCHEMA})", doc["schema"]));
+    }
+    if doc["peering"] != with {
+        return Err(format!("it is peering {}'s result, not {with}'s", doc["peering"]));
+    }
+    if doc["side"] != "edge" {
+        return Err(format!("it is the {} side's result, not the edge's", doc["side"]));
+    }
+    match doc["enabled"].as_bool() {
+        Some(false) => return Ok(None),
+        Some(true) => {}
+        None => return Err(format!("it does not say whether SPIRE is on at the edge (enabled is {})", doc["enabled"])),
+    }
+    let shown = doc["outbound_listen"].as_str().unwrap_or_default();
+    let listen: std::net::IpAddr = shown
+        .parse()
+        .map_err(|_| format!("the address the edge listens on for our SPIRE server, {}, is not an IP address", doc["outbound_listen"]))?;
+    for dir in ["in", "out"] {
+        let f = &doc["forwards"][dir];
+        if f["active"] != true {
+            return Err(format!("the edge's {dir} forward ({}) is not active", f["unit"]));
+        }
+        if f["listen"].as_str().unwrap_or_default().is_empty() {
+            return Err(format!("the edge's {dir} forward names no listen address"));
+        }
+    }
+    let out = doc["forwards"]["out"]["listen"].as_str().unwrap_or_default();
+    if !out.starts_with(&format!("{shown}:")) {
+        return Err(format!("the edge's outbound forward listens on {out}, not on {shown}, the address it names for our SPIRE server"));
+    }
+    Ok(Some(listen))
 }
 
 /// Phase 11's command on the edge driver: its one `peering-wg.yml` run, with
@@ -1323,6 +1441,7 @@ pub fn import(a: &ImportArgs, work: &Path, repo: &Path) -> anyhow::Result<crate:
         // Phase 11's checks read the journal the stop bound, so they run in
         // place(), under the peering's lock, on the journal it reads there.
         11 => Ok(()),
+        13 => phase_13_edge_result(&doc, &a.with).map(|_| ()),
         14 => phase_14_edge_result(&bytes, work, repo),
         _ => phase_1_edge_result(&doc, &a.with),
     };
@@ -1843,7 +1962,7 @@ pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry],
         Check {
             name: "note".into(),
             ok: true,
-            detail: "phases 1, 2, 3, 11 and 14's edge driver's run and import are built, with the core halves of 1, 2, 3 and 14 (11 has none); those of 12 and 13 are not (docs/design/federation-two-drivers.md, What has to be built)".into(),
+            detail: "phases 1, 2, 3, 11, 13 and 14's edge driver's run and import are built, with the core halves of 1, 2, 3, 13 and 14 (11 has none); those of 12 are not (docs/design/federation-two-drivers.md, What has to be built)".into(),
             fix: None,
         },
     ];
@@ -2123,8 +2242,11 @@ mod tests {
         assert!(refused_before_running(range(4, 14)).is_none());
         // Phase 14 alone hands off after its controller half fires.
         assert!(refused_before_running(range(14, 14)).is_none());
-        // At 12 and 13 the hand-off is not built.
-        for (from, to, n) in [(12, 13, 12), (13, 13, 13), (12, 14, 12)] {
+        // From 13, the run stops at 13's hand-off.
+        assert!(refused_before_running(range(13, 13)).is_none());
+        assert!(refused_before_running(range(13, 14)).is_none());
+        // At 12 the hand-off is not built.
+        for (from, to, n) in [(12, 12, 12), (12, 13, 12), (12, 14, 12)] {
             let e = refused_before_running(range(from, to))
                 .expect("refused")
                 .to_string();

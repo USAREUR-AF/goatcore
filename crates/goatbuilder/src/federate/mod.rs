@@ -1003,6 +1003,31 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         checks.push(row("handoff", format!("phase 3's edge half, imported at {bound}: its core half runs here")));
                         half = Some((env.clone(), words));
                     }
+                    // Phase 13's core half: the tasks on our SPIRE server
+                    // host alone, told where the edge listens for our server.
+                    Ok(edge) if ph.n == 13 => {
+                        let refusal = match handoff::phase_13_edge_result(&edge, o.with) {
+                            Err(why) => Some(Check { name: "handoff".into(), ok: false, detail: format!("{}: phase 13's imported edge result, imported at {bound}, does not hold: {why}; phase 13's core half did not run", handoff::WAITING), fix: Some(format!("run the edge driver's phase 13 again: goatbuilder federate {} --from 13", o.with)) }),
+                            Ok(listen) => match handoff::phase_13_half(&ph.cmd, handoff::Half13::Core(listen)) {
+                                Some(c) => {
+                                    let at = listen.map(|l| format!("the edge's forwards listen for our SPIRE server on {l}")).unwrap_or_else(|| "SPIRE is off on the edge".into());
+                                    checks.push(row("handoff", format!("phase 13's edge half, imported at {bound}: {at}; its core half (the tasks on our SPIRE server host) runs here")));
+                                    core_cmd = Some(c);
+                                    None
+                                }
+                                None => Some(handoff::phase_13_not_built()),
+                            },
+                        };
+                        if let Some(refusal) = refusal {
+                            let d = refusal.detail.clone();
+                            checks.push(refusal);
+                            if let Some(r) = run.as_mut() {
+                                r.end(ph, state::Outcome::Failed, &d);
+                            }
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                    }
                     // Phase 14 after the hand-off: decided from the edge's
                     // lines for the ids this machine fired; nothing fires again.
                     Ok(_) if ph.n == 14 => {
@@ -1150,6 +1175,21 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         break;
                     }
                 },
+                // Phase 13: the SPIRE play's edge half alone, the forwards on
+                // the edge, writing what they hold.
+                _ if ph.n == 13 => match handoff::phase_13_half(&ph.cmd, handoff::Half13::Edge(&e.result, o.with)) {
+                    Some(c) => edge_cmd = Some(c),
+                    None => {
+                        let refusal = handoff::phase_13_not_built();
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
                 // Phase 14: our edge router's lines for the ids carried here.
                 _ if ph.n == 14 => edge_cmd = Some(handoff::phase_14_half(repo, o.with, &edge_group, Path::new(&work), &e.result)),
                 _ => edge_cmd = Some(format!("{} --side edge --result '{}'", ph.cmd, e.result.display())),
@@ -1200,8 +1240,31 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 break;
             }
             // Phase 11 carries what its play reads from <work>, and is built
-            // for the wireguard play only.
+            // for the wireguard play only. Phase 13 carries what the SPIRE
+            // play's edge half reads, and is built for that one play.
             let mut carry = Vec::new();
+            if ph.n == 13 {
+                let refusal = if handoff::phase_13_half(&ph.cmd, handoff::Half13::Core(None)).is_none() {
+                    Some(handoff::phase_13_not_built())
+                } else {
+                    match handoff::phase_13_carry(Path::new(&work), &edge_group) {
+                        Ok(c) => {
+                            carry = c;
+                            None
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                };
+                if let Some(refusal) = refusal {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
             if ph.n == 11 {
                 let refusal = if handoff::phase_11_half(&ph.cmd, o.with, None).is_none() {
                     Some(handoff::phase_11_not_built(&ph.cmd))
