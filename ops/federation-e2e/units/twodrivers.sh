@@ -124,12 +124,14 @@ td_edge() {
 # fetched and checked out on the edge driver (the lab's origin is read-only to both).
 td_sync_checkout() { # $1 us, $2 commit
   local s="$1" c="$2" b="$WORK/$1/td-checkout.bundle"
-  # Every step's error stays in the step's log, and the first that fails ends the step.
-  docker exec "$HP-$s-ops" git -C /opt/goat bundle create /tmp/td.bundle --all || { echo "the controller's checkout gave no bundle"; return 1; }
-  docker cp -q "$HP-$s-ops:/tmp/td.bundle" "$b" || return 1
+  # Every step's error stays in the step's log, and the first that fails ends the step. The
+  # files sit under /root, not /tmp: systemd mounts a tmpfs at /tmp inside each host, and
+  # docker cp reaches beneath it.
+  docker exec "$HP-$s-ops" git -C /opt/goat bundle create /root/td.bundle --all || { echo "the controller's checkout gave no bundle"; return 1; }
+  docker cp -q "$HP-$s-ops:/root/td.bundle" "$b" || return 1
   docker exec "$HP-$s-edrv" sh -c "[ -d /opt/goat/.git ] || git clone -q /srv/goat.git /opt/goat" || return 1
-  docker cp -q "$b" "$HP-$s-edrv:/tmp/td.bundle" || return 1
-  docker exec "$HP-$s-edrv" sh -c "cd /opt/goat && git fetch -q /tmp/td.bundle '+refs/*:refs/remotes/td/*' && git checkout -q --detach '$c' && test -z \"\$(git status --porcelain)\" && test \"\$(git rev-parse HEAD)\" = '$c'" \
+  docker cp -q "$b" "$HP-$s-edrv:/root/td.bundle" || return 1
+  docker exec "$HP-$s-edrv" sh -c "cd /opt/goat && git fetch -q /root/td.bundle '+refs/*:refs/remotes/td/*' && git checkout -q --detach '$c' && test -z \"\$(git status --porcelain)\" && test \"\$(git rev-parse HEAD)\" = '$c'" \
     || { echo "the edge driver's checkout is not clean at $c"; return 1; }
   echo "the edge driver's checkout is at $c, clean"
 }
@@ -186,8 +188,8 @@ td_follow() { # $1 us, $2 them
     rp="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result_path"])' "$res")"
     code="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["confirm_code"])' "$res")"
     docker cp -q "$HP-$s-edrv:$rp" "$WORK/$s/td-result-$i"
-    docker cp -q "$WORK/$s/td-result-$i" "$HP-$s-ops:/tmp/td-result-$i"
-    imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/tmp/td-result-$i" --code "$code")"
+    docker cp -q "$WORK/$s/td-result-$i" "$HP-$s-ops:/root/td-result-$i"
+    imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/root/td-result-$i" --code "$code")"
     thn="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["then"]))' "$nx")"
     il="$(python3 "$TD_HANDOFF" run-line "$imp")" && tl="$(python3 "$TD_HANDOFF" run-line "$thn")" \
       || { rec "td-$s-handoff-$i-import-then-read" -- false; return 0; }
