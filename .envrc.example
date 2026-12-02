@@ -1828,6 +1828,9 @@ export GRAFANA_MEMORY=""
 export GRAFANA_MEMORY_RESERVATION=""
 
 # ops/compose/goat-obs/docker-compose.yml
+export GRAFANA_OIDC_CLIENT_ID=""
+
+# ops/compose/goat-obs/docker-compose.yml
 export GRAFANA_SERVER_DOMAIN=""
 
 # ops/grant-crypto/sdk/bindings/python/grant_crypto/_ffi.py

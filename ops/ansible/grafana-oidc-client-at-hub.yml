@@ -1,0 +1,125 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# grafana-oidc-client-at-hub.yml: write a joining site's Grafana OAuth2
+# client at the goatnet's hub.
+#
+# A Hydra client is a class 5 write that only the hub makes
+# (docs/design/island-mode-write-inventory.md, K15): the client is declared
+# once, at the hub, and replicates to every site's Hydra. A joining site that
+# runs Grafana on its core node (obs.yml, a site with no obs host of its own)
+# therefore gets its client here, at the hub, under its own id,
+# `grafana-<site_id>`, with its own redirect URI and its own secret. One id
+# shared by several sites would let each site's write replace the others'
+# redirect URI and secret.
+#
+# `goatbuilder join-node` runs this play in phase 13, before obs.yml runs on
+# the joining site's node with obs_grafana_oidc_client_at_hub=true and
+# obs_grafana_oidc_client_id=grafana-<site_id>.
+#
+#   cd ops/ansible
+#   ansible-playbook -i <inventory> grafana-oidc-client-at-hub.yml \
+#     -e target=<hub site>_hosts -e joining_site_group=<joining site>_hosts
+#
+# The play refuses, before any write, when the inventory holds no host of
+# either group, when the joining site's group declares no site_id or
+# site_dns_zone, when the goatnet names no hub (goatnet_hub_site), and when
+# the target is not the hub: its Spock node name, derived as
+# spock-mesh-peering derives it, must equal goatnet_hub_site.
+#
+# The secret is read from the environment under the joining site's name,
+# <SITE>_GRAFANA_OIDC_CLIENT_SECRET (the joining site's site_id upper-cased,
+# '-' as '_'), the name obs.yml reads at that site.
+
+- name: Check the hub and the joining site before any write
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Both groups have a host in the inventory
+      ansible.builtin.assert:
+        that:
+          - target is defined and (groups[target] | default([]) | length) > 0
+          - joining_site_group is defined and (groups[joining_site_group] | default([]) | length) > 0
+        fail_msg: >-
+          Pass -e target=<the hub's group> and -e joining_site_group=<the joining
+          site's group>, each a group with a host in this inventory. target is
+          {{ target | default('unset') }}, joining_site_group is
+          {{ joining_site_group | default('unset') }}.
+        quiet: true
+
+- name: Write the joining site's Grafana OAuth2 client at the hub's Hydra
+  # `[0]`: the first host of the group is the active mgmt node, the only one
+  # running Hydra (as site-oidc-clients.yml).
+  hosts: "{{ target | mandatory }}[0]"
+  gather_facts: false
+  become: false
+
+  vars:
+    _joining: "{{ hostvars[groups[joining_site_group][0]] }}"
+    _joining_site: "{{ _joining.site_id | default('') }}"
+    _joining_env: "{{ _joining_site | upper | replace('-', '_') }}"
+    _this_node: "{{ (site_id | default('') | replace('-', '_')) ~ ('_a' if (intra_site_pair | default(false) | bool) else '') }}"
+
+    grafana_oidc_hydra_admin: "http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
+    grafana_oidc_client_id: "grafana-{{ _joining_site }}"
+    grafana_oidc_client_name: "Grafana ({{ _joining_site }})"
+    grafana_oidc_issuer_url: "https://oauth2.{{ _joining_site }}.{{ _joining.site_dns_zone | default('') }}"
+    grafana_oidc_redirect_uri: "https://grafana.{{ _joining_site }}.{{ _joining.site_dns_zone | default('') }}/login/generic_oauth"
+    operator_idp_grafana_client_secret: "{{ lookup('env', _joining_env ~ '_GRAFANA_OIDC_CLIENT_SECRET') }}"
+
+  pre_tasks:
+    - name: The joining site declares its name and zone
+      ansible.builtin.assert:
+        that:
+          - (_joining_site | length) > 0
+          - (_joining.site_dns_zone | default('') | length) > 0
+        fail_msg: >-
+          {{ joining_site_group }} declares no site_id or site_dns_zone in its
+          group_vars; the client's id and redirect URI are built from them.
+        quiet: true
+
+    - name: This is the goatnet's hub
+      ansible.builtin.assert:
+        that:
+          - (goatnet_hub_site | default('') | length) > 0
+          - _this_node == goatnet_hub_site
+        fail_msg: >-
+          A Hydra client is written only at the goatnet's hub (ADR 1205; write
+          inventory K15). {{ target }} is Spock node {{ _this_node }}, and the
+          goatnet's hub (goatnet_hub_site) is
+          {{ goatnet_hub_site | default('undeclared') }}.
+        quiet: true
+
+    - name: The joining site is not the hub
+      ansible.builtin.assert:
+        that:
+          - _joining_site | replace('-', '_') != site_id | default('') | replace('-', '_')
+        fail_msg: >-
+          {{ joining_site_group }} is the hub's own site: its Grafana client is
+          written by obs.yml at its own Hydra.
+        quiet: true
+
+    - name: The client secret is present, resolved and long enough
+      ansible.builtin.assert:
+        that:
+          - operator_idp_grafana_client_secret is string
+          - (operator_idp_grafana_client_secret | length) >= 32
+          - not operator_idp_grafana_client_secret.startswith(lookup('env', 'GOAT_SECRET_REF_PREFIX') | default('op://', true))
+        fail_msg: >-
+          {{ _joining_env }}_GRAFANA_OIDC_CLIENT_SECRET needs a resolved value of
+          at least 32 characters. Mint it with ops/scripts/newsite-secrets.sh
+          {{ _joining_site }} and run through the declared secrets posture.
+        quiet: true
+
+    - name: Wait for the Hydra admin API
+      ansible.builtin.uri:
+        url: "{{ grafana_oidc_hydra_admin }}/health/ready"
+        status_code: 200
+      register: _hydra_ready
+      until: _hydra_ready is succeeded
+      retries: 5
+      delay: 2
+
+  roles:
+    - role: grafana-oidc-client
