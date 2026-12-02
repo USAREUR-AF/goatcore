@@ -284,7 +284,7 @@ func TestTheHubRemovesAnOverlappingRange(t *testing.T) {
 // While the sites record different hubs, no site removes a slot range, not
 // even the one configured as the hub.
 func TestNoSiteRemovesARangeWhileTheHubsDiffer(t *testing.T) {
-	r := open(t)
+	r, _ := openWithHub(t, "site_a") // version 6: the server names the hub
 	ctx := t.Context()
 	ranges, err := registry.ParseSlotRanges("site_a:0-1,site_b:2-3")
 	if err != nil {
