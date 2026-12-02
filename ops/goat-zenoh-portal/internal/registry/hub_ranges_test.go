@@ -258,4 +258,3 @@ func openDSN(t *testing.T, dsn string) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
-

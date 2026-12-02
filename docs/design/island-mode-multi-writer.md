@@ -361,6 +361,12 @@ registry joins a replication set.
   after the portal records its site and checks its hub (`Registry.RunStartFills`): only
   at the hub, or at a portal with no site name, only while every site records that hub,
   and each writes a row only when its value is empty or wrong.
+- **Version 8, governance admins removed at the hub.** Each site counted an org's active
+  governance admins against its own rows, so two cut-off sites could each remove one of
+  an org's last two. A removal is now made only at the hub (`portal_remove_govern_admin`;
+  elsewhere the portal answers 409 `not_owner_site`), with the count taken there under a
+  lock on the org's rows. An org left with no active admin anyway (rows from before the
+  rule, or a restore) is listed in `value_collisions` for the operator.
 
 ---
 
