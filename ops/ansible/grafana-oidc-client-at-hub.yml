@@ -161,7 +161,9 @@
         that:
           - operator_idp_grafana_client_secret is string
           - (operator_idp_grafana_client_secret | length) >= 32
-          - not operator_idp_grafana_client_secret.startswith(lookup('env', 'GOAT_SECRET_REF_PREFIX') | default('op://', true))
+          # The references require-secret.sh refuses: op://, bao://, bw:// and
+          # the goatnet's own prefix.
+          - operator_idp_grafana_client_secret is not match('^(' ~ (['op://', 'bao://', 'bw://', lookup('env', 'GOAT_SECRET_REF_PREFIX')] | reject('equalto', '') | map('regex_escape') | join('|')) ~ ')')
         fail_msg: >-
           {{ _joining_env }}_GRAFANA_OIDC_CLIENT_SECRET needs a resolved value of
           at least 32 characters. Mint it with ops/scripts/newsite-secrets.sh

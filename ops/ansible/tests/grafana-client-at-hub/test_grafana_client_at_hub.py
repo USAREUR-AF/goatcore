@@ -84,7 +84,8 @@ class GrafanaClientAtHub(unittest.TestCase):
         Hydra.clients = {}
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
-                 joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None):
+                 joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None, ref_prefix=None,
+                 admin_override=True):
         hub_vars = {"site_id": "zagros", "site_dns_zone": "zagros.example.org"}
         hub_vars.update(hub or {})
         joining_vars = {"site_id": "zagros-b", "site_dns_zone": "zagros.example.org"}
@@ -101,14 +102,20 @@ class GrafanaClientAtHub(unittest.TestCase):
                    ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini",
                    ANSIBLE_ROLES_PATH=str(PLAY.parent / "roles"))
         env.pop("ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET", None)
+        env.pop("GOAT_SECRET_REF_PREFIX", None)
+        if ref_prefix is not None:
+            env["GOAT_SECRET_REF_PREFIX"] = ref_prefix
         if secret is not None:
             env["ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET"] = secret
         with tempfile.TemporaryDirectory() as tmp:
             yml = Path(tmp) / "inventory.yml"
             yml.write_text(json.dumps(inv))
+            # Without the override the play derives Hydra's admin URL from the
+            # hub's hydra_admin_host_port, set here to the stand-in's port.
+            admin = (["-e", f"grafana_oidc_hydra_admin={self.admin}"] if admin_override
+                     else ["-e", f"hydra_admin_host_port={self.server.server_address[1]}"])
             p = subprocess.run(["ansible-playbook", "-i", str(yml), str(PLAY),
-                                "-e", f"target={target}", "-e", f"joining_site_group={joining_group}",
-                                "-e", f"grafana_oidc_hydra_admin={self.admin}"],
+                                "-e", f"target={target}", "-e", f"joining_site_group={joining_group}"] + admin,
                                capture_output=True, text=True, env=env, cwd=PLAY.parent)
         return p.returncode, p.stdout + p.stderr
 
@@ -222,6 +229,22 @@ class GrafanaClientAtHub(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("the hub's own site", out)
         self.assertEqual(Hydra.seen, [])
+
+    def test_the_hydra_admin_url_is_the_hubs_loopback_port(self):
+        rc, out = self.run_play(admin_override=False)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(writes()), 1, out)
+
+    def test_every_store_reference_is_refused(self):
+        for secret, prefix in (("bao://kv/grafana/" + "x" * 32, None), ("bw://item/" + "x" * 32, None),
+                               ("op://vault/item/" + "x" * 32, "vault+ref:"),
+                               ("vault+ref:" + "x" * 32, "vault+ref:")):
+            with self.subTest(secret=secret[:6], prefix=prefix):
+                Hydra.seen = []
+                rc, out = self.run_play(secret=secret, ref_prefix=prefix)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET", out)
+                self.assertEqual(Hydra.seen, [])
 
     def test_a_missing_short_or_unresolved_secret_is_refused(self):
         for secret in (None, "short", "op://vault/item/" + "x" * 32):
