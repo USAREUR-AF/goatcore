@@ -21,6 +21,17 @@ autoinstall:
       any-nic:
         match: {name: "en*"}
         dhcp4: true
+        # The same DHCP client id as the network boot (01:<mac>), so the live installer
+        # keeps the address it booted with instead of taking a new lease mid-install.
+        dhcp-identifier: mac
+  # Install from the Ubuntu archive, and stop rather than install offline: the ISO alone
+  # lacks dropbear-initramfs and tpm2-tools, and an offline install takes no updates.
+  apt:
+    geoip: false
+    fallback: abort
+    mirror-selection:
+      primary:
+        - uri: http://archive.ubuntu.com/ubuntu
   identity:
     hostname: <HOSTNAME>
     username: goat

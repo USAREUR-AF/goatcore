@@ -122,6 +122,8 @@ def test_answer_file_keeps_the_luks_layout_and_adds_ssh_unlock(tmp_path):
     assert doc["identity"]["password"].startswith("$6$")
     assert doc["ssh"] == {"install-server": True, "allow-pw": False, "authorized-keys": [PUBKEY]}
     assert doc["grub"] == {"reorder_uefi": False}
+    assert doc["network"]["ethernets"]["any-nic"]["dhcp-identifier"] == "mac"
+    assert doc["apt"]["fallback"] == "abort" and doc["apt"]["geoip"] is False
     assert "dropbear-initramfs" in doc["packages"]
     late = "\n".join(doc["late-commands"])
     assert 'command="/usr/bin/cryptroot-unlock"' in late
