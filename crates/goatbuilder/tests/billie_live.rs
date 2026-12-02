@@ -115,7 +115,9 @@ fn each_machine_runs_exactly_its_declared_kids_and_its_verification_passes() {
         assert!(!r.1 && r.2.starts_with("UNKNOWN") && r.2.contains("UNREACHABLE"), "{r:?}");
     }
     let calls = std::fs::read_to_string(t.path().join("calls")).unwrap();
-    assert!(calls.contains("ansible -i inventory/mgmt-hosts.ini b-1 -b -m shell -a ") && calls.contains("/usr/local/bin/billie verify"), "{calls}");
+    assert!(calls.contains(" b-1 -b -m shell -a ") && calls.contains("timeout 240 /usr/local/bin/billie verify"), "{calls}");
+    // A host-key or password prompt fails at once, and the connection is bounded.
+    assert!(calls.contains("ansible -i inventory/mgmt-hosts.ini -T 20 --ssh-extra-args=-o BatchMode=yes b-1 "), "{calls}");
 }
 
 #[test]

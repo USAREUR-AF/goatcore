@@ -28,12 +28,12 @@ const BILLIE: &str = "/usr/local/bin/billie";
 /// What is read: one `GBBI <what> <value...>` line per fact. systemctl's own
 /// exit status is read beside its list, so a failed list is never "no kid". The verification's
 /// output is not printed whole: only its exit and, when it fails, its last
-/// failing line, cut to 200 characters. The command always exits 0, so that
-/// Ansible returns what was printed.
+/// failing line, cut to 200 characters; it has 240 s (VERIFY_SECONDS). The
+/// command always exits 0, so that Ansible returns what was printed.
 const READ: &str = concat!(
     "u=$(systemctl list-units --all --plain --no-legend --type=service 'billie-kid-*' 2>/dev/null); echo \"GBBI unitsrc $?\"; ",
     "echo \"GBBI units $(printf '%s\\n' \"$u\" | awk 'NF {print $1\"=\"$3}' | tr '\\n' ' ')\"; ",
-    "if [ -x /usr/local/bin/billie ]; then o=$(/usr/local/bin/billie verify 2>&1); r=$?; echo \"GBBI verify $r\"; ",
+    "if [ -x /usr/local/bin/billie ]; then o=$(timeout 240 /usr/local/bin/billie verify 2>&1); r=$?; echo \"GBBI verify $r\"; ",
     "if [ $r -ne 0 ]; then printf '%s\\n' \"$o\" | grep -E '^(fatal|failed):|\"msg\"|billie:' | tail -1 | cut -c1-200 | sed 's/^/GBBI why /'; fi; ",
     "else echo \"GBBI verify absent\"; fi; true"
 );
@@ -49,12 +49,24 @@ pub(crate) fn one_host(node: &str, group: &str, hosts: &[String]) -> Result<(), 
     Err(format!("{node:?} is not one host of inventory group [{group}], so nothing is read on it"))
 }
 
+/// Seconds `billie verify` may take on the machine (the `timeout 240` in READ),
+/// Ansible may take to connect, and the whole read may take.
+const VERIFY_SECONDS: u64 = 240;
+const CONNECT_SECONDS: u64 = 20;
+const READ_SECONDS: u64 = 300;
+
 /// The facts one machine printed, or why there are none.
 fn read(repo: &Path, inv: &[String], node: &str) -> Result<String, String> {
     let mut args = inv.to_vec();
+    // BatchMode: an unknown host key or a password prompt fails at once
+    // (OpenSSH asks on the terminal, not on stdin); -T bounds the connection.
+    args.extend(["-T".into(), CONNECT_SECONDS.to_string(), "--ssh-extra-args=-o BatchMode=yes".into()]);
     args.extend([node.to_string(), "-b".into(), "-m".into(), "shell".into(), "-a".into(), READ.into()]);
-    let out = push::ansible_cmd(repo, "ansible", &args).output().map_err(|e| format!("could not start ansible: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut c = push::ansible_cmd(repo, "ansible", &args);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let child = c.spawn().map_err(|e| format!("could not start ansible: {e}"))?;
+    let out = crate::small_computer::with_deadline(child, std::time::Duration::from_secs(READ_SECONDS)).map_err(|e| format!("{e} (ansible did not answer within {READ_SECONDS} s)"))?;
+    let text = String::from_utf8_lossy(&out).to_string();
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("ansible answered nothing").trim().to_string();
     if !first.contains("| CHANGED") && !first.contains("| SUCCESS") {
         return Err(first.chars().take(160).collect());
@@ -116,6 +128,7 @@ pub(crate) fn judge_verify(facts: &str) -> Result<(bool, String), String> {
     let v = line(facts, "verify").ok_or("billie verify's result was not read")?;
     match v.as_str() {
         "absent" => Ok((false, format!("{BILLIE} is not on the machine: the platform is not installed"))),
+        "124" => Err(format!("billie verify did not finish within {VERIFY_SECONDS} s")),
         "0" => Ok((true, "billie verify passes (identity, Podman, the health timer, the local Zenoh island and the translator)".into())),
         r if r.parse::<i32>().is_ok() => {
             let why = line(facts, "why").filter(|w| !w.is_empty()).unwrap_or_else(|| "it printed no failing line".into());
@@ -219,6 +232,9 @@ mod tests {
         assert!(!ok && d.contains("exit 2") && d.contains("health timer inactive"), "{d}");
         let (ok, d) = judge_verify("GBBI verify 1\n").unwrap();
         assert!(!ok && d.contains("printed no failing line"), "{d}");
+        // timeout(1) ended it: the verification did not finish, which is not a verdict.
+        assert!(judge_verify("GBBI verify 124\n").unwrap_err().contains("did not finish"));
+        assert!(READ.contains(&format!("timeout {VERIFY_SECONDS} {BILLIE} verify")));
         let (ok, d) = judge_verify("GBBI verify absent\n").unwrap();
         assert!(!ok && d.contains("not installed"), "{d}");
     }
