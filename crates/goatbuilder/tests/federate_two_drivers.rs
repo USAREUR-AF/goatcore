@@ -2667,3 +2667,60 @@ fn a_phase_14_half_that_fails_or_fires_nothing_hands_off_nothing() {
         assert_eq!(w.state()["phases"]["14"]["outcome"], "failed", "rc {rc}");
     }
 }
+
+/// An ids file an earlier run left is removed before phase 14 fires: a half
+/// that writes none this time hands off nothing, and never carries the old.
+#[test]
+fn an_ids_file_an_earlier_run_left_is_never_carried() {
+    let w = world();
+    acceptance_split(&w, 3, &edge_trace_14(RUN_14));
+    federate_world::write(&w.root.path().join("no-ids"), "");
+    federate_world::write(&w.work.join("acceptance/ids.json"), IDS_14);
+    two_drivers(&w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(v["handoff"].is_null(), "an earlier run's ids were carried: {all}");
+    assert!(all.contains("GB-344"), "{all}");
+    assert!(!w.work.join("acceptance/ids.json").exists(), "the earlier run's ids file is still there");
+    assert_eq!(w.state()["phases"]["14"]["outcome"], "failed");
+}
+
+/// The edge driver's phase 14 reads the ids file from its `<work>` alone,
+/// so it needs that file named with --expect and checked there: without
+/// --expect, or with the file only in the checkout, it is refused (GB-278)
+/// and the edge's log is not read.
+#[test]
+fn the_edge_drivers_phase_14_reads_only_the_ids_file_it_was_handed() {
+    let w = world();
+    // A copy in the checkout, committed with it, does not stand in for <work>'s.
+    federate_world::write(&w.repo.join("acceptance/ids.json"), IDS_14);
+    let h = at_phase_14(&w);
+    let edge_work = w.root.path().join("edge-work");
+    let a = argv_of(&h, "command", "", "");
+    let mut bare: Vec<&str> = Vec::new();
+    let mut i = 2;
+    while i < a.len() {
+        if a[i] == "--expect" {
+            i += 2;
+            continue;
+        }
+        bare.push(&a[i]);
+        i += 1;
+    }
+    bare.extend(["--work", edge_work.to_str().unwrap()]);
+    for (why, rest) in [("no --expect", bare.clone()), ("not under <work>", {
+        let mut r: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+        r.extend(["--work", edge_work.to_str().unwrap()]);
+        r
+    })] {
+        w.clear_log();
+        let (out, v) = w.run(&rest);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-278"), "{why}: {all}");
+        assert!(v["handoff"].is_null(), "{why}: {all}");
+        assert!(!w.log().contains("edge-trace"), "{why}: the edge's log was read: {}", w.log());
+        assert!(!edge_work.join("handoff/14/edge.json").exists(), "{why}: a result was written");
+    }
+}

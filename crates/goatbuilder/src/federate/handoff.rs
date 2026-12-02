@@ -268,8 +268,14 @@ pub fn edge_run(
         return Err(not_the_controllers(format!("the edge driver's checkout is at {commit}, and the controller's hand-off names {expect}: check out that commit, then run the same command again")));
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
-    if from == 11 && a.expect.is_empty() {
-        return Err(not_the_controllers("--side edge --from 11 needs every carried file named with --expect <file>=<sha256>, as the hand-off's command names them".into()));
+    // Phases 11 and 14 read what they carry from <work>: every carried file must be
+    // named, and checked there.
+    let from_work = matches!(from, 11 | 14);
+    if from_work && a.expect.is_empty() {
+        return Err(not_the_controllers(format!("--side edge --from {from} needs every carried file named with --expect <file>=<sha256>, as the hand-off's command names them")));
+    }
+    if from == 14 && !a.expect.iter().any(|e| e.split_once('=').is_some_and(|(f, _)| f == PHASE_14_IDS)) {
+        return Err(not_the_controllers(format!("--side edge --from 14 needs --expect {PHASE_14_IDS}=<sha256>, the ids file the hand-off's command names: the edge's lines are kept for those ids alone")));
     }
     for e in &a.expect {
         let Some((file, want)) = e.split_once('=') else {
@@ -289,9 +295,9 @@ pub fn edge_run(
             return Err(not_the_controllers(format!("--expect {file}: a carried file is a path under <work> or the checkout, as the hand-off names it")));
         }
         let want = want.trim().trim_start_matches("sha256:").to_lowercase();
-        // Phase 11's play reads its carried files from <work> alone, so a copy in
-        // the checkout does not stand in for one missing there.
-        let places = if from == 11 { vec![work.join(rel)] } else { vec![work.join(rel), repo.join(rel)] };
+        // Phase 11's play and phase 14's edge-trace.sh read their carried files from
+        // <work> alone, so a copy in the checkout does not stand in for one missing there.
+        let places = if from_work { vec![work.join(rel)] } else { vec![work.join(rel), repo.join(rel)] };
         let at = places.into_iter().find(|p| p.is_file());
         let Some(at) = at else {
             return Err(not_the_controllers(format!("the carried file {file} is neither under {} nor in the checkout: copy it from the controller's <work> to the same path here", work.display())));
@@ -460,6 +466,22 @@ pub const NOTHING_TO_CARRY: &str = "GB-344";
 /// with FED_ACCEPTANCE_TRACE=deferred writes them beside the agreement.
 pub const PHASE_14_IDS: &str = "acceptance/ids.json";
 
+/// Removes an ids file an earlier run left, before phase 14 fires: what the stop
+/// carries is then only ever what this run wrote.
+pub fn clear_phase_14_ids(work: &Path) -> Result<(), Check> {
+    let path = work.join(PHASE_14_IDS);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Check {
+            name: "handoff".into(),
+            ok: false,
+            detail: format!("phase 14 cannot remove the ids file an earlier run left at {} ({e}), so it fires nothing: the stop would carry that run's ids", path.display()),
+            fix: Some(format!("remove {}, then run the same command again", path.display())),
+        }),
+    }
+}
+
 /// Phase 14's carry: the ids file the controller's half wrote. Missing, the
 /// half fired nothing the edge can answer: GB-344, and no object.
 pub fn phase_14_carry(work: &Path) -> Result<Vec<Carry>, Check> {
@@ -500,20 +522,27 @@ pub fn phase_14_core(cmd: &str, edge_file: Option<&Path>) -> String {
 pub const PHASE_14_PENDING: i32 = 3;
 
 /// An edge file for phase 14 holds only lines for the ids the controller
-/// fired, in its window (edge_trace_filter.py `--verify`).
-fn phase_14_edge_result(file: &Path, work: &Path, repo: &Path) -> Result<(), String> {
+/// fired, in its window (edge_trace_filter.py `--verify`). The bytes checked
+/// are the bytes the confirm code bound and that are placed, given on stdin,
+/// not the file read again.
+fn phase_14_edge_result(bytes: &[u8], work: &Path, repo: &Path) -> Result<(), String> {
+    use std::io::Write as _;
     let ids = work.join(PHASE_14_IDS);
     if !ids.is_file() {
         return Err(format!("this machine's phase 14 fired no ids to answer ({} is not there)", ids.display()));
     }
-    let out = super::runenv::command("python3")
+    let mut child = super::runenv::command("python3")
         .arg(repo.join("ops/federation/standup/edge_trace_filter.py"))
-        .args(["--verify"])
-        .arg(file)
-        .arg("--against")
+        .args(["--verify", "-", "--against"])
         .arg(&ids)
-        .output()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("edge_trace_filter.py could not be started ({e})"))?;
+    // A write the filter cut short shows in its exit, read below.
+    let _ = child.stdin.take().map(|mut i| i.write_all(bytes));
+    let out = child.wait_with_output().map_err(|e| format!("edge_trace_filter.py did not finish ({e})"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -1294,7 +1323,7 @@ pub fn import(a: &ImportArgs, work: &Path, repo: &Path) -> anyhow::Result<crate:
         // Phase 11's checks read the journal the stop bound, so they run in
         // place(), under the peering's lock, on the journal it reads there.
         11 => Ok(()),
-        14 => phase_14_edge_result(&a.result, work, repo),
+        14 => phase_14_edge_result(&bytes, work, repo),
         _ => phase_1_edge_result(&doc, &a.with),
     };
     holds.map_err(|why| {

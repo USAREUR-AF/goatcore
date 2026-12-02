@@ -1170,7 +1170,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // checked before anything fires, as at every hand-off.
         let mut deferred_14: Option<String> = None;
         if core_cmd.is_none() && s.edge.is_none() && two_drivers && ph.n == 14 {
-            match handoff::clean_commit(repo) {
+            // An ids file left by an earlier run is removed before this one fires, so
+            // only the ids this run writes are ever carried.
+            match handoff::clean_commit(repo).and_then(|c| handoff::clear_phase_14_ids(Path::new(&work)).map(|()| c)) {
                 Ok(commit) => {
                     core_cmd = Some(handoff::phase_14_core(&ph.cmd, None));
                     deferred_14 = Some(commit);

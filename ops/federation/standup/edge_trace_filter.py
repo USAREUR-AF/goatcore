@@ -27,7 +27,7 @@ acceptance.sh also calls two helpers here, so the file's shape lives in one plac
     edge_trace_filter.py --write-ids OUT --ids ID,ID,... --window START/END
         writes ids.json (schema goatbuilder.acceptance-ids/v1)
     edge_trace_filter.py --verify TRACE.json --against IDS.json
-        refuses (exit 2, the reason on stderr) a file whose schema, ids or window
+        (TRACE.json may be -, read from stdin) refuses (exit 2, the reason on stderr) a file whose schema, ids or window
         differ from ids.json, or that holds a line the filter would not have kept;
         else prints its lines, one per line, for the decisions to read
 
@@ -146,6 +146,8 @@ def write_json(path, doc):
 
 def load(path, what):
     try:
+        if path == "-":
+            return json.load(sys.stdin)
         with open(path) as f:
             return json.load(f)
     except (OSError, ValueError) as e:
