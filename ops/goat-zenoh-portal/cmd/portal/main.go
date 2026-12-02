@@ -633,9 +633,14 @@ func cmdRR3PReissue(args []string) error {
 		fmt.Println("dry run: nothing changed (the bundle leaves were counted in a rolled-back transaction). Re-run with --apply to record them, advance these slots and end the inherited allowances.")
 		return nil
 	}
-	done := 0
+	done, elsewhere := 0, 0
 	for _, c := range cands {
 		ok, err := reg.ApplyReissue(ctx, "rr3p-reissue", c)
+		if errors.Is(err, registry.ErrNotOwnerSite) {
+			fmt.Printf("  skipped %s: %v\n", c.SlotID, err)
+			elsewhere++
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("after %d slot(s): %w", done, err)
 		}
@@ -644,6 +649,9 @@ func cmdRR3PReissue(args []string) error {
 		}
 	}
 	fmt.Printf("applied to %d slot(s); the audit log (action rr3p-reissue) names each anchor and its path\n", done)
+	if elsewhere > 0 {
+		fmt.Printf("%d slot(s) belong to another site and were not changed: run this command at that site\n", elsewhere)
+	}
 	if cfg.ACLConfigPath != "" {
 		res, err := api.SyncSlotFragment(ctx, reg, &acl.Renderer{ConfigPath: cfg.ACLConfigPath, ReloadFake: true}, cfg)
 		if err != nil {
