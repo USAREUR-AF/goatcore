@@ -1,6 +1,6 @@
 -- Schema version 6: the goatnet's hub as the database server names it, and
 -- slot ranges written only at the hub (design
--- docs/design/island-mode-multi-writer.md §9.7).
+-- docs/design/island-mode-multi-writer.md §5.2).
 --
 -- The hub is the server setting goat.hub_site, the hub's Spock node name,
 -- which ory-narrow-repset writes cluster-wide from goatnet_hub_site. The

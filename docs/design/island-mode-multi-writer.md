@@ -336,6 +336,25 @@ govern-admin removal (P8, P12, P30); the X3 invariants other than the API-key on
 console's resolution queue page (§4); schema files and bundles in `bytea` (step B item
 4).
 
+### 5.2 Later registry versions: writes the hub makes
+
+Built, not measured on a goatnet. Each version below is a file in
+`ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
+registry joins a replication set.
+
+- **Version 6, slot ranges at the hub.** The hub is the server setting `goat.hub_site`,
+  which `ory-narrow-repset` writes from `goatnet_hub_site`; a portal whose
+  `GOAT_HUB_SITE` names another hub does not start (`Registry.RequireHub`). `slot_ranges`
+  is written only at the hub: a local write elsewhere is refused (`GP001`). At start the
+  hub writes each declared range it does not hold and refuses one that overlaps a held
+  range or a list that leaves a held range out; any other site writes none and starts
+  only when its declared list is the one the hub wrote, so a site whose registry has not
+  received the hub's ranges does not start (`Registry.ApplySlotRanges`). Version 5's
+  overlap trigger takes a transaction lock, so two local writes made at once are checked
+  one after the other. There is no exclusion constraint: a constraint is also checked
+  when Spock applies a row, where a refusal would drop the whole remote transaction; an
+  overlap that arrives by replication leaves the contested slots to the hub (§5.1).
+
 ---
 
 ## 6. The partition harness

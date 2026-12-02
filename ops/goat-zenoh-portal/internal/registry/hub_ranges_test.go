@@ -1,7 +1,7 @@
 package registry_test
 
 // Slot ranges are written only at the hub (design island-mode-multi-writer.md
-// §9.7, schema version 6): the hub writes them from its configuration; a
+// §5.2, schema version 6): the hub writes them from its configuration; a
 // portal at any other site writes none and refuses to start unless its own
 // declared list is the one the hub wrote; the hub refuses a range that
 // overlaps one it holds, and a restart that leaves a held range out. The hub

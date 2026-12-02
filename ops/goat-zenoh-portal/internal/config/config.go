@@ -97,7 +97,7 @@ type Config struct {
 	// PORTAL_SLOT_RANGES, flag --slot-ranges): comma-separated site:lo-hi, the
 	// same list at every site of the goatnet. The hub writes it; a portal at
 	// any other site writes none and refuses to start unless the list is the
-	// one the hub wrote (design island-mode-multi-writer.md §9.7). With
+	// one the hub wrote (design island-mode-multi-writer.md §5.2). With
 	// GOAT_SITE set, a portal claims slots only inside its own ranges. Empty
 	// declares none, and is refused with GOAT_SITE set.
 	SlotRanges string

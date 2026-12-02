@@ -324,7 +324,7 @@ func rangeList(rs []SlotRange) string {
 }
 
 // ApplySlotRanges records this portal's declared ranges at start. Ranges are
-// written only at the hub (design §9.7):
+// written only at the hub (design island-mode-multi-writer.md §5.2):
 //   - a single-site portal (no site) is EnsureSlotRanges;
 //   - at the hub (site == hub) every range the registry holds must be
 //     declared (ErrSlotRangesChanged otherwise: a range is never removed by a
