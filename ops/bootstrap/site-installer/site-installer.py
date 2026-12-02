@@ -21,6 +21,7 @@ site-installer.example.yaml. Errors name their code in ops/errors/catalog.yaml.
 """
 
 import argparse
+import base64
 import hashlib
 import http.server
 import ipaddress
@@ -161,10 +162,18 @@ def locked_console_hash():
     return out.stdout.strip()
 
 
-def answer_file(template_path, hostname, keys, passphrase, console_hash):
+def answer_file(template_path, hostname, keys, passphrase, console_hash, report_url=None):
     with open(template_path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
     ai = doc["autoinstall"]
+    if report_url:
+        # The installed machine reports its SSH and initramfs host keys to the installer,
+        # so the operator checks them at the first connection instead of trusting it.
+        ai["late-commands"].append(
+            "sh -c '{ sed \"s/^/sshd /\" /target/etc/ssh/ssh_host_ed25519_key.pub;"
+            " chroot /target dropbearkey -y -f /etc/dropbear/initramfs/dropbear_ed25519_host_key"
+            " | grep ^ssh- | sed \"s/^/initramfs /\"; }"
+            f" | curl -fsS -m 30 --data-binary @- {report_url} || true'")
     ai["identity"]["hostname"] = hostname
     ai["identity"]["password"] = console_hash
     ai["ssh"]["authorized-keys"] = list(keys)
@@ -222,7 +231,8 @@ def render(cfg, out_dir, state_dir, iso_name, template_path):
         os.makedirs(seed, exist_ok=True)
         passphrase = one_time_passphrase(state_dir, host)
         with open(os.path.join(seed, "user-data"), "w", encoding="utf-8") as fh:
-            fh.write(answer_file(template_path, host, cfg["keys"], passphrase, console_hash))
+            fh.write(answer_file(template_path, host, cfg["keys"], passphrase, console_hash,
+                                 f"{base}/boxes/{mac_dashed(mac)}/host-keys"))
         with open(os.path.join(seed, "meta-data"), "w", encoding="utf-8") as fh:
             fh.write(f"instance-id: {host}\nlocal-hostname: {host}\n")
         with open(os.path.join(tftp_grub, f"{mac}.cfg"), "w", encoding="utf-8") as fh:
@@ -329,6 +339,7 @@ def netboot_files(cache, rec):
 class Handler(http.server.BaseHTTPRequestHandler):
     """Serves exactly the files in `routes` (URL path -> file) and nothing else."""
     routes = {}
+    reports = {}
 
     def do_GET(self):  # noqa: N802 (http.server's name)
         self._send(head_only=False)
@@ -350,6 +361,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with open(path, "rb") as fh:
                 shutil.copyfileobj(fh, self.wfile, 1 << 20)
 
+    def do_POST(self):  # noqa: N802
+        """A listed machine reports its host keys once, at the end of its install."""
+        target = self.reports.get(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        if not target or not 0 < length <= 8192:
+            self.send_error(404 if not target else 400)
+            return
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        ok = [ln for ln in lines if re.match(r"^(sshd|initramfs) ssh-ed25519 [A-Za-z0-9+/=]{60,80}( .*)?$", ln)]
+        if not ok or len(ok) != len(lines):
+            self.send_error(400)
+            return
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            print(f"site-installer: REFUSED a second host-key report for {self.path} from {self.client_address[0]};"
+                  f" the first one stands in {target}", flush=True)
+            self.send_error(409)
+            return
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(" ".join(ln.split()[:3]) for ln in ok) + "\n")
+        for ln in ok:
+            kind, _typ, blob = ln.split()[:3]
+            fp = base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
+            print(f"site-installer: host key from {self.client_address[0]} for {self.path}: {kind} SHA256:{fp}", flush=True)
+        self.send_response(204)
+        self.end_headers()
+
     def log_message(self, fmt, *args):
         print(f"site-installer http: {self.client_address[0]} {fmt % args}", flush=True)
 
@@ -366,6 +406,12 @@ def serve(cfg, cache, out_dir, state_dir, template_path):
         for f in ("user-data", "meta-data"):
             routes[f"/boxes/{mac_dashed(box['mac'])}/{f}"] = os.path.join(out_dir, "http", "boxes", mac_dashed(box["mac"]), f)
     Handler.routes = routes
+    for b in served:  # a new install window: a report kept from an earlier one is set aside
+        old = os.path.join(state_dir, f"{b['hostname']}.host-keys")
+        if os.path.exists(old):
+            os.replace(old, old + ".previous")
+    Handler.reports = {f"/boxes/{mac_dashed(b['mac'])}/host-keys": os.path.join(state_dir, f"{b['hostname']}.host-keys")
+                       for b in served}
     httpd = http.server.ThreadingHTTPServer((str(cfg["address"].ip), cfg["http_port"]), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"site-installer: serving {rec['iso']} on {cfg['interface']} {cfg['address']} for "

@@ -37,6 +37,12 @@ docker rm -f site-installer     # when the listed machines are installed
 It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface. The one-time
 passphrases are in the state directory, one file per hostname, mode 0600.
 
+At the end of its install each machine posts its sshd and initramfs (dropbear) ed25519 host
+keys to the installer, once: the installer keeps the first report as `<hostname>.host-keys`
+in the state directory, logs each key's SHA256 fingerprint, and refuses and logs a second
+one. Check every connection to the machine against that file (procedure step 5a); never
+accept a new host key at the unlock.
+
 ## Errors
 
 | Code | Means |

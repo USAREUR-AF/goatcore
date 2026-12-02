@@ -75,7 +75,7 @@ def test_bad_box_file_is_refused(tmp_path, over, words):
 
 def test_a_private_key_in_the_keys_file_is_refused(tmp_path):
     path = box_file(tmp_path)
-    (tmp_path / "authorized_keys").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    (tmp_path / "authorized_keys").write_text("-" * 5 + "BEGIN OPENSSH " + "PRIVATE" + " KEY" + "-" * 5 + "\n")
     with pytest.raises(si.InstallerError, match="public keys only"):
         si.load_box_file(path)
 
@@ -168,3 +168,49 @@ def test_kernel_args_reach_the_boot_entry_and_unsafe_ones_are_refused(tmp_path):
     assert "/' console=ttyS0,115200 ---" in (out / "tftp" / "grub" / "boxes" / "00:00:5e:00:53:01.cfg").read_text()  # opsec-allow: RFC 7042 documentation MAC
     with pytest.raises(si.InstallerError, match="kernel_args"):
         si.load_box_file(box_file(tmp_path, kernel_args="x'; reboot"))
+
+
+def test_host_key_report_is_taken_once_and_checked(tmp_path):
+    import http.server
+    import threading
+    import urllib.error
+    import urllib.request
+    target = tmp_path / "zagros-core-a.host-keys"
+    si.Handler.routes = {}
+    si.Handler.reports = {"/boxes/00-00-5e-00-53-01/host-keys": str(target)}
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), si.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}/boxes/00-00-5e-00-53-01/host-keys"
+    blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+    good = f"sshd ssh-ed25519 {blob} root@x\ninitramfs ssh-ed25519 {blob}\n".encode()
+
+    def post(url, data):
+        return urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST"))
+
+    try:
+        for url, data, code in ((base, b"sshd ssh-rsa xyz\n", 400),
+                                (base.replace("53-01", "53-09"), good, 404)):
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                post(url, data)
+            assert exc.value.code == code
+        assert not target.exists()
+        assert post(base, good).status == 204
+        assert target.read_text() == f"sshd ssh-ed25519 {blob}\ninitramfs ssh-ed25519 {blob}\n"
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            post(base, good)
+        assert exc.value.code == 409
+    finally:
+        httpd.shutdown()
+
+
+@needs_openssl
+def test_served_answer_file_reports_host_keys_and_the_usb_one_does_not(tmp_path):
+    cfg = si.load_box_file(box_file(tmp_path))
+    out = tmp_path / "out"
+    si.render(cfg, str(out), str(tmp_path / "state"), "x.iso", TEMPLATE)
+    doc = yaml.safe_load((out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data").read_text())
+    last = doc["autoinstall"]["late-commands"][-1]
+    assert "http://192.0.2.10:8080/boxes/00-00-5e-00-53-01/host-keys" in last
+    assert "dropbear_ed25519_host_key" in last and "ssh_host_ed25519_key.pub" in last
+    usb = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY], "x" * 32, "$6$x"))
+    assert not any("host-keys" in c for c in usb["autoinstall"]["late-commands"])

@@ -142,7 +142,8 @@ firmware boot order once.
 | 2. Write the box file | operator | On the installer host: the site-LAN `interface`, the host's `address` with prefix, the operators' public keys, and each new machine's `mac` (the cabled port) and `hostname` ([example](../../ops/bootstrap/site-installer/site-installer.example.yaml)). List only the machines being installed now. |
 | 3. Start the installer | operator | `fetch` once, then `serve` ([README](../../ops/bootstrap/site-installer/README.md#run)). Record the container id. |
 | 4. Firmware | at the site | Power on and enter firmware setup (`Del` or `F2`). Turn on the UEFI network stack and IPv4 PXE; boot order: the NVMe first, then UEFI PXE IPv4 on the cabled port. TPM/PTT on and restore on AC power loss set to Power On (section 1). Save and exit. A blank disk has no boot entry, so the machine falls through to the network; after the install its own disk boots first. |
-| 5. Install | nobody | The installer's log shows the machine's PXE request (`PXE(<interface>) <mac> proxy`) and the ISO and answer-file downloads. The install takes 10 to 20 minutes and reboots. |
+| 5. Install | nobody | The installer's log shows the machine's PXE request (`PXE(<interface>) <mac> proxy`) and the ISO and answer-file downloads. The install takes 10 to 20 minutes. At its end the machine reports its two SSH host keys to the installer (`host key ... sshd SHA256:...` and `... initramfs SHA256:...` in the log; kept in the state directory as `<hostname>.host-keys`) and reboots. |
+| 5a. Trust only the reported host keys | operator | Before any connection to the machine, add both keys to your `known_hosts`: `[<address>]:2222 <initramfs key>` for the unlock and `<address> <sshd key>` for the login, and connect with `StrictHostKeyChecking=yes`. No report, or a `REFUSED a second host-key report` line for the machine: stop and reinstall it. |
 | 6. Unlock over SSH | operator | Find the machine's address in the site DHCP leases by its MAC, then `ssh -p 2222 root@<address>` and type the one-time passphrase from the installer's state directory (`<hostname>.install-pass`). The key may run `cryptroot-unlock` only. The machine then boots and `ssh goat@<address>` answers. |
 | 7. Replace the passphrase | operator | `ops/bootstrap/site-installer/change-install-passphrase.sh goat@<address> <one-time file> <stored file>`: it changes the key slot to the stored value and fails unless the one-time value no longer opens the disk. Delete `<hostname>.install-pass`. |
 | 8. Stop the installer | operator | `docker rm -f <container id>` once every listed machine is installed. Then section 4 for each machine. |
@@ -150,7 +151,9 @@ firmware boot order once.
 **When network boot does not work** (a firmware without UEFI PXE, a port that blocks it):
 the installer writes the same answer file into a copy of the ISO for one machine,
 `site-installer make-usb --hostname <hostname> --output <file>`; write the file whole to
-a USB stick (section 2) and boot the machine from it. Steps 6 to 8 are the same.
+a USB stick (section 2) and boot the machine from it. Steps 6 to 8 are the same. With no
+installer to report to, the machine's host keys are taken on first use: connect for the
+first time only on the site LAN, from the installer host.
 
 ## Raspberry Pi (arm64, no TPM)
 

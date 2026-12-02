@@ -167,8 +167,20 @@ done
 result PASS address "VM leased $ip from the stand-in site DHCP"
 
 # ---- install, reboot, unlock over SSH
-opssh() { docker exec -i "$op" ssh -i /secrets/lab_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR "$@"; }
+# shellcheck disable=SC2086 # hk_opts is a list of options
+opssh() { docker exec -i "$op" ssh -i /secrets/lab_key -o BatchMode=yes $hk_opts -o ConnectTimeout=10 -o LogLevel=ERROR "$@"; }
 port_open() { docker exec "$op" sh -c "timeout 3 bash -c '</dev/tcp/$1/$2'" >/dev/null 2>&1; }
+# Host keys: on a network install, only those the machine reported to the installer at
+# install time are trusted. A USB install has no installer to report to: first use.
+hk_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/secrets/known_hosts"
+[ "$mode" = usb ] && hk_opts="-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
+known_hosts() {
+  [ "$mode" = usb ] && return 0
+  kf="$work/state/$host.host-keys"
+  [ -s "$kf" ] || return 1
+  awk -v ip="$ip" '$1=="initramfs"{print "[" ip "]:2222", $2, $3} $1=="sshd"{print ip, $2, $3}' "$kf" > "$work/secrets/known_hosts"
+  [ "$(wc -l < "$work/secrets/known_hosts")" -eq 2 ]
+}
 unlock_with() {
   # The dropbear key may run cryptroot-unlock only. Without a terminal it takes its whole
   # standard input as the passphrase, so the files hold the value with no newline.
@@ -177,14 +189,17 @@ unlock_with() {
     port_open "$ip" 2222 && break; sleep 10
   done
   port_open "$ip" 2222 || return 1
-  docker exec -i "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$ip < /secrets/$1" > "$work/unlock-$1.log" 2>&1
+  known_hosts || return 3
+  docker exec -i "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes $hk_opts -o LogLevel=ERROR root@$ip < /secrets/$1" > "$work/unlock-$1.log" 2>&1
   for _ in $(seq 1 36); do port_open "$ip" 22 && return 0; sleep 5; done
   return 2
 }
 unlock_with one-time-value; rc=$?
+[ "$mode" = usb ] || [ "$rc" -eq 3 ] || result PASS host-keys "the machine reported its sshd and initramfs host keys to the installer; every SSH connection below checks them strictly"
 case $rc in
   0) result PASS install-and-unlock "installed unattended, rebooted, dropbear on $ip:2222, cryptroot-unlock over SSH with the one-time value, sshd answered" ;;
   1) die install-and-unlock "no dropbear on :2222 within $wait_min min (serial.log has the install)" ;;
+  3) die host-keys "the machine reported no sshd and initramfs host key to the installer" ;;
   *) screen_copy "$work/unlock-one-time-value.log" "$rec/unlock.log"; die install-and-unlock "unlock sent, sshd did not answer in 3 min" ;;
 esac
 
@@ -197,7 +212,7 @@ opssh "goat@$ip" 'sudo -n cat /etc/dropbear/initramfs/authorized_keys | cut -c1-
 screen_copy "$work/target-state.txt" "$rec/target-state.txt"
 
 # ---- one-time value replaced by the stored value
-docker exec -e CIP_SSH_OPTS="-i /secrets/lab_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" "$op" bash /tool/change-install-passphrase.sh "goat@$ip" /secrets/one-time-value /secrets/stored-value > "$work/change.log" 2>&1
+docker exec -e CIP_SSH_OPTS="-i /secrets/lab_key $hk_opts -o LogLevel=ERROR" "$op" bash /tool/change-install-passphrase.sh "goat@$ip" /secrets/one-time-value /secrets/stored-value > "$work/change.log" 2>&1
 crc=$?
 screen_copy "$work/change.log" "$rec/change-install-passphrase.log"
 if [ "$crc" -eq 0 ] && grep -q 'one-time passphrase opens .*: no' "$work/change.log" && grep -q 'stored passphrase opens .*: yes' "$work/change.log"; then
@@ -212,7 +227,7 @@ sleep 20
 unlock_with one-time-value; rc=$?
 if [ "$rc" -eq 0 ]; then die reboot "the one-time value still unlocked the disk at boot"; fi
 result PASS one-time-refused "after reboot, the one-time value sent over SSH did not unlock the disk"
-docker exec "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$ip < /secrets/stored-value" > "$work/unlock-stored.log" 2>&1
+docker exec "$op" sh -c "ssh -p 2222 -i /secrets/lab_key -o BatchMode=yes $hk_opts -o LogLevel=ERROR root@$ip < /secrets/stored-value" > "$work/unlock-stored.log" 2>&1
 ok=1; for _ in $(seq 1 36); do port_open "$ip" 22 && { ok=0; break; }; sleep 5; done
 [ "$ok" -eq 0 ] || die reboot "the stored value did not unlock the disk at boot"
 got=$(opssh "goat@$ip" hostname 2>&1)
