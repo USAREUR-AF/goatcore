@@ -131,7 +131,10 @@ class ThenSimpleBoundary(unittest.TestCase):
         self.assertEqual(v["site_id"], "zagros", "mesh-enroll-host.yml finds the goatnet's root by it")
         self.assertEqual(v["netbird_version"], "0.75.1", "the host baseline installs the client only where it is declared")
         # The same simple_bn the VM type runs in phase 13, for this machine.
-        vm = yaml.safe_load(re.search(r'^GROUP_VARS="(.*?)"$', TYPE.read_text(), re.S | re.M).group(1).replace("$NODE", "vm-node-1"))["simple_bn"]
+        # The type file builds its stage 0 GROUP_VARS with sbn_vars, so bash reads it.
+        group_vars = subprocess.run(["bash", "-c", 'NODE=vm-node-1; . "$1"; printf "%s" "$GROUP_VARS"', "-", str(TYPE)],
+                                    capture_output=True, text=True, timeout=30, check=True).stdout
+        vm = yaml.safe_load(group_vars)["simple_bn"]
         vm["node"] = "zagros-simple-boundary-1"
         self.assertEqual(v["simple_bn"], vm)
         self.assertIn("ZAGROS_SBN_RECEIVER=127.0.0.1:47001", body.replace("${UPN}", "ZAGROS"))
