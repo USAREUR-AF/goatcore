@@ -1,9 +1,9 @@
 #cloud-config
 # Ubuntu 24.04 Server autoinstall answer file for a NETWORK or USB install with the
-# disk unlocked over SSH at first boot. Template: ops/bootstrap/netboot/netboot.py
+# disk unlocked over SSH at first boot. Template: ops/bootstrap/site-installer/site-installer.py
 # fills the <PLACEHOLDERS> per box from the box file mounted at run time
-# (docs/operations/bare-metal-install.md, "Network install"). Never fill it by hand
-# into a committed file.
+# (docs/operations/bare-metal-install.md, "7. Network install from a site installer").
+# Never fill it by hand into a committed file.
 #
 # Same install as user-data.yaml (full-disk LUKS-on-LVM, key-only SSH), plus:
 # - dropbear in the initramfs on port 2222 with ip=dhcp, so the first-boot unlock is

@@ -9,7 +9,8 @@
 # files hold the bare passphrases (no trailing newline needed); read them from the
 # installer's state directory and from the team store, e.g. through process
 # substitution, so neither is written to disk here. Each value travels over SSH on
-# standard input into a 0600 file under /run (memory) and is removed at once.
+# standard input into a 0600 file under /dev/shm (memory; the login user can write
+# there, where /run is root's) and is removed at once.
 set -euo pipefail
 [ "$#" -eq 3 ] || { echo "usage: $0 <ssh-target> <one-time-passphrase-file> <stored-passphrase-file>" >&2; exit 2; }
 target="$1"; old="$2"; new="$3"
@@ -24,7 +25,7 @@ echo "change-install-passphrase: LUKS device $dev on $target"
 # shellcheck disable=SC2016 # expanded on the remote side
 remote='set -eu
 umask 077
-d=$(mktemp -d /run/cip.XXXXXX)
+d=$(mktemp -d /dev/shm/cip.XXXXXX)
 trap "rm -rf \"$d\"" EXIT
 IFS= read -r old; IFS= read -r new
 printf %s "$old" > "$d/old"; printf %s "$new" > "$d/new"

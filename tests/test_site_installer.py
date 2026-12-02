@@ -65,6 +65,10 @@ def test_every_code_the_tool_prints_is_in_the_catalog():
     ({"boxes": [{"mac": "not-a-mac", "hostname": "a"}]}, "is not a MAC address"),
     ({"address": "192.0.2.10"}, "with its prefix"),
     ({"schema": "other"}, "schema must be"),
+    ({"interface": "enp1s0\ndhcp-range=192.0.2.100,192.0.2.150"}, "one interface name"),
+    ({"interface": "a b"}, "one interface name"),
+    ({"interface": "x" * 16}, "one interface name"),
+    ({"interface": ""}, "one interface name"),
 ])
 def test_bad_box_file_is_refused(tmp_path, over, words):
     with pytest.raises(si.InstallerError) as exc:
@@ -126,7 +130,7 @@ def test_answer_file_keeps_the_luks_layout_and_adds_ssh_unlock(tmp_path):
 
 
 @needs_openssl
-def test_one_time_passphrase_is_per_box_private_and_stable(tmp_path):
+def test_one_time_passphrase_is_per_box_private_and_new_each_window(tmp_path):
     cfg = si.load_box_file(box_file(tmp_path))
     out, state = tmp_path / "out", tmp_path / "state"
     si.render(cfg, str(out), str(state), "x.iso", TEMPLATE)
@@ -134,10 +138,12 @@ def test_one_time_passphrase_is_per_box_private_and_stable(tmp_path):
     b = (state / "obs-a-prod-north-karbon.install-pass").read_text()
     assert len(a) >= 24 and a != b
     assert oct((state / "core-a-prod-north-karbon.install-pass").stat().st_mode & 0o777) == "0o600"
-    seed = yaml.safe_load((out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data").read_text())
-    assert seed["autoinstall"]["storage"]["layout"]["password"] == a
+    seed = out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data"
+    assert yaml.safe_load(seed.read_text())["autoinstall"]["storage"]["layout"]["password"] == a
+    assert oct(seed.stat().st_mode & 0o777) == "0o600"   # the answer file holds the passphrase
     si.render(cfg, str(out), str(state), "x.iso", TEMPLATE)
-    assert (state / "core-a-prod-north-karbon.install-pass").read_text() == a
+    again = (state / "core-a-prod-north-karbon.install-pass").read_text()
+    assert len(again) >= 24 and again != a                 # a new window never reuses a value
 
 
 def test_http_serves_only_its_routes(tmp_path):
@@ -171,46 +177,118 @@ def test_kernel_args_reach_the_boot_entry_and_unsafe_ones_are_refused(tmp_path):
         si.load_box_file(box_file(tmp_path, kernel_args="x'; reboot"))
 
 
-def test_host_key_report_is_taken_once_and_only_from_the_machine_that_fetched_its_answer_file(tmp_path):
-    import http.client
-    import http.server
-    import threading
-    seed = tmp_path / "user-data"
-    seed.write_text("x")
-    target = tmp_path / "core-a-prod-north-karbon.host-keys"
-    seed_url = "/boxes/00-00-5e-00-53-01/user-data"
-    report = "/boxes/00-00-5e-00-53-01/host-keys/t0ken"
-    si.Handler.routes = {seed_url: str(seed)}
-    si.Handler.reports = {report: (seed_url, str(target))}
-    si.Handler.fetched_by = {}
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), si.Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    port = httpd.server_address[1]
-    blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
-    good = f"sshd ssh-ed25519 {blob} root@x\ninitramfs ssh-ed25519 {blob}\n".encode()
+ARP_HEADER = "IP address       HW type     Flags       HW address            Mask     Device\n"
+MAC1 = "00:00:5e:00:53:01"  # opsec-allow: RFC 7042 documentation MAC
+OTHER = "00:00:5e:00:53:99"  # opsec-allow: RFC 7042 documentation MAC
+BLOB = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+GOOD = f"sshd ssh-ed25519 {BLOB} root@x\ninitramfs ssh-ed25519 {BLOB}\n".encode()
+SEED = "/boxes/00-00-5e-00-53-01/user-data"
+META = "/boxes/00-00-5e-00-53-01/meta-data"
 
-    def call(method, path, data=None, source="127.0.0.1"):
-        conn = http.client.HTTPConnection("127.0.0.1", port, source_address=(source, 0), timeout=5)
-        conn.request(method, path, body=data)
+
+class Window:
+    """One install window over render's real output, with a neighbour table in which
+    127.0.0.1 and 127.0.0.3 are the listed machine (two leases, one MAC) and 127.0.0.2
+    is another host."""
+
+    def __init__(self, tmp_path):
+        import http.server
+        import threading
+        cfg = si.load_box_file(box_file(tmp_path))
+        self.out, self.state = tmp_path / "out", tmp_path / "state"
+        served = si.render(cfg, str(self.out), str(self.state), "x.iso", TEMPLATE)
+        arp = tmp_path / "arp"
+        arp.write_text(ARP_HEADER + f"127.0.0.1 0x1 0x2 {MAC1} * lo\n"
+                       f"127.0.0.3 0x1 0x2 {MAC1} * lo\n127.0.0.2 0x1 0x2 {OTHER} * lo\n")
+        si.configure_handler(served, str(self.out), str(self.state), {}, str(arp))
+        token = [b["token"] for b in served if b["mac"] == MAC1][0]
+        self.report = f"/boxes/00-00-5e-00-53-01/host-keys/{token}"
+        self.passfile = self.state / "core-a-prod-north-karbon.install-pass"
+        self.keys = self.state / "core-a-prod-north-karbon.host-keys"
+        self.seedfile = self.out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data"
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), si.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def call(self, method, path, data=None, source="127.0.0.1", headers=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1],
+                                          source_address=(source, 0), timeout=5)
+        conn.request(method, path, body=data, headers=headers or {})
         status = conn.getresponse().status
         conn.close()
         return status
 
+
+@needs_openssl
+def test_answer_file_and_report_are_for_the_listed_mac_and_retired_after_the_report(tmp_path, capsys):
+    w = Window(tmp_path)
     try:
-        assert call("POST", report, good) == 403             # nobody fetched the answer file yet
-        assert call("GET", seed_url) == 200                  # the machine fetches it
-        assert call("GET", seed_url) == 200                  # and may again
-        assert call("GET", seed_url, source="127.0.0.2") == 403  # another address may not
-        assert call("POST", report, good, source="127.0.0.2") == 403
-        assert call("POST", "/boxes/00-00-5e-00-53-01/host-keys", good) == 404  # no token
-        assert call("POST", report + "x", good) == 404       # wrong token
-        assert call("POST", report, b"sshd ssh-rsa xyz\n") == 400
-        assert not target.exists()
-        assert call("POST", report, good) == 204
-        assert target.read_text() == f"sshd ssh-ed25519 {blob}\ninitramfs ssh-ed25519 {blob}\n"
-        assert call("POST", report, good) == 409             # first report stands
+        value = w.passfile.read_text()
+        assert w.call("GET", SEED) == 200
+        assert w.call("GET", META, source="127.0.0.3") == 200    # same MAC, a new lease
+        assert w.call("POST", "/boxes/00-00-5e-00-53-01/host-keys", GOOD) == 404  # no token
+        assert w.call("POST", w.report + "x", GOOD) == 404     # wrong token
+        assert w.call("POST", w.report, b"sshd ssh-rsa xyz\n") == 400
+        assert w.call("POST", w.report, b"x" * 9000) == 400   # too long
+        assert w.call("POST", w.report, GOOD, headers={"Content-Length": "x"}) == 400
+        assert not w.keys.exists()
+        assert w.call("POST", w.report, GOOD, source="127.0.0.3") == 204  # the live installer's lease
+        assert w.keys.read_text() == f"sshd ssh-ed25519 {BLOB}\ninitramfs ssh-ed25519 {BLOB}\n"
+        # Once the report is taken the answer file is no longer served, or kept.
+        assert w.call("GET", SEED) == 404 and w.call("GET", META) == 404
+        assert not w.seedfile.exists()
+        assert w.call("POST", w.report, GOOD) == 409             # the first report stands
+        assert w.call("POST", w.report, GOOD, source="127.0.0.2") == 403
+        assert w.passfile.read_text() == value                 # after the report: logged only
+        log = capsys.readouterr().out
+        assert "REFUSED a host-key report" in log and "127.0.0.2" in log
+        assert w.report.rsplit("/", 1)[1] not in log            # the token is not logged
     finally:
-        httpd.shutdown()
+        w.httpd.shutdown()
+
+
+@needs_openssl
+@pytest.mark.parametrize("method, path_of", [("GET", lambda w: SEED), ("POST", lambda w: w.report)])
+def test_a_refused_request_before_the_report_withdraws_the_machine(tmp_path, capsys, method, path_of):
+    w = Window(tmp_path)
+    try:
+        value = w.passfile.read_text()
+        assert w.call("GET", SEED) == 200
+        assert w.call(method, path_of(w), GOOD if method == "POST" else None, source="127.0.0.2") == 403
+        new = w.passfile.read_text()
+        assert len(new) >= 24 and new != value                 # the exposed value is gone
+        assert oct(w.passfile.stat().st_mode & 0o777) == "0o600"
+        assert not w.seedfile.exists()
+        assert w.call("GET", SEED) == 404                      # not served again this window
+        assert w.call("POST", w.report, GOOD) == 404
+        assert not w.keys.exists()
+        log = capsys.readouterr().out
+        assert "REFUSED" in log and "127.0.0.2" in log and "WITHDRAWN core-a-prod-north-karbon" in log
+    finally:
+        w.httpd.shutdown()
+
+
+@needs_openssl
+def test_the_end_of_the_window_removes_every_answer_file(tmp_path):
+    w = Window(tmp_path)
+    w.httpd.shutdown()
+    si.end_window(str(w.out))
+    assert not (w.out / "http" / "boxes").exists()
+    assert not (w.out / "tftp" / "grub" / "boxes").exists()
+
+
+@pytest.mark.skipif(shutil.which("xorriso") is None, reason="xorriso not installed")
+@needs_openssl
+def test_make_usb_leaves_no_answer_file_when_it_fails(tmp_path):
+    cfg = si.load_box_file(box_file(tmp_path))
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    (cache / "netboot").mkdir(parents=True)
+    (cache / "x.iso").write_bytes(b"not an ISO")
+    (cache / "release.json").write_text('{"iso": "x.iso", "netboot_dir": "netboot"}')
+    with pytest.raises(Exception):
+        si.make_usb(cfg, str(cache), str(out), str(tmp_path / "state"), TEMPLATE,
+                    "core-a-prod-north-karbon", str(tmp_path / "stick.img"))
+    assert not (out / "usb" / "core-a-prod-north-karbon").exists()
 
 
 @needs_openssl
@@ -243,3 +321,37 @@ def test_the_dropbear_keys_and_grub_commands_do_what_they_say(tmp_path):
     prefix = 'command="/usr/bin/cryptroot-unlock",no-port-forwarding,no-agent-forwarding,no-X11-forwarding '
     assert keys == [prefix + PUBKEY, prefix + second]
     assert 'GRUB_CMDLINE_LINUX=" ip=dhcp"' in (target / "etc" / "default" / "grub").read_text()
+
+
+CHANGE = os.path.join(ROOT, "ops", "bootstrap", "site-installer", "change-install-passphrase.sh")
+
+
+def test_change_install_passphrase_runs_as_the_login_user_and_proves_the_change(tmp_path):
+    """The script against stand-ins for ssh, sudo, lsblk and cryptsetup, run as an
+    ordinary user (as goat@ is): the disk's key changes and the old value is refused."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    disk = tmp_path / "disk-key"
+    disk.write_text("one-time-value-0123456789")
+    (stubs / "ssh").write_text('#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift 2; done\nshift\nexec sh -c "$*"\n')
+    (stubs / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+    (stubs / "lsblk").write_text("#!/bin/sh\necho '/dev/vda3 crypto_LUKS'\n")
+    (stubs / "cryptsetup").write_text(f"""#!/bin/sh
+case "$1" in
+  open) cmp -s "$4" {disk} ;;
+  luksChangeKey) cmp -s "$3" {disk} && cp "$5" {disk} ;;
+  *) exit 9 ;;
+esac
+""")
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.write_text("one-time-value-0123456789")
+    new.write_text("stored-value-abcdefghijkl")
+    env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}")
+    res = subprocess.run(["bash", CHANGE, "goat@192.0.2.20", str(old), str(new)],
+                         capture_output=True, text=True, env=env)
+    assert res.returncode == 0, res.stderr
+    assert "stored passphrase opens /dev/vda3: yes" in res.stdout
+    assert "one-time passphrase opens /dev/vda3: no" in res.stdout
+    assert disk.read_text() == "stored-value-abcdefghijkl"

@@ -42,6 +42,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "site-installer/v1"
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+# One network interface name (Linux allows 15 characters): it is written into dnsmasq.conf.
+IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
 DROPBEAR_PORT = 2222
 
 
@@ -72,8 +74,9 @@ def load_box_file(path):
         fail("X-INSTALLER-001", f"box file {path} is not a mapping")
     if cfg.get("schema") != SCHEMA:
         problems.append(f"schema must be {SCHEMA}")
-    if not isinstance(cfg.get("interface"), str) or not cfg.get("interface"):
-        problems.append("interface (the site-LAN interface this host serves on) is missing")
+    if not isinstance(cfg.get("interface"), str) or not IFACE_RE.match(cfg.get("interface")):
+        problems.append("interface must be one interface name (the site-LAN interface this host serves on),"
+                        " at most 15 letters, digits or _ . : -")
     try:
         iface = ipaddress.ip_interface(str(cfg.get("address", "")))
         if iface.version != 4 or iface.network.prefixlen == 32:
@@ -136,21 +139,22 @@ def load_box_file(path):
 
 # ------------------------------------------------------------- answer files
 
-def one_time_passphrase(state_dir, hostname):
-    """The box's one-time install passphrase, kept in the state dir (mode 0600)
-    so a restart serves the same one. It opens the disk until the first unlock,
-    when change-install-passphrase.sh replaces it with the stored value."""
-    os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    path = os.path.join(state_dir, f"{hostname}.install-pass")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            value = fh.read().strip()
-        if len(value) >= 24:
-            return value
-    value = secrets.token_urlsafe(24)
+def write_private(path, text):
+    """Write a file only its owner reads (0600), whatever mode an earlier copy had."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(value)
+        fh.write(text)
+
+
+def new_one_time_passphrase(state_dir, hostname):
+    """A new one-time install passphrase for the box, for this install window only, kept
+    in the state dir (mode 0600) for the first unlock. A value is never reused: a new
+    window, or a refused request for the box, replaces it. After the first unlock
+    change-install-passphrase.sh replaces it on the disk with the stored value."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    value = secrets.token_urlsafe(24)
+    write_private(os.path.join(state_dir, f"{hostname}.install-pass"), value)
     return value
 
 
@@ -238,13 +242,13 @@ def render(cfg, out_dir, state_dir, iso_name, template_path):
         mac, host = box["mac"], box["hostname"]
         seed = os.path.join(out_dir, "http", "boxes", mac_dashed(mac))
         os.makedirs(seed, exist_ok=True)
-        passphrase = one_time_passphrase(state_dir, host)
+        passphrase = new_one_time_passphrase(state_dir, host)
         # The report path carries a token made for this window and written only into this
         # machine's answer file, so a path guessed from a MAC is not enough to report.
         token = secrets.token_urlsafe(18)
-        with open(os.path.join(seed, "user-data"), "w", encoding="utf-8") as fh:
-            fh.write(answer_file(template_path, host, cfg["keys"], passphrase, console_hash,
-                                 f"{base}/boxes/{mac_dashed(mac)}/host-keys/{token}"))
+        write_private(os.path.join(seed, "user-data"),
+                      answer_file(template_path, host, cfg["keys"], passphrase, console_hash,
+                                  f"{base}/boxes/{mac_dashed(mac)}/host-keys/{token}"))
         with open(os.path.join(seed, "meta-data"), "w", encoding="utf-8") as fh:
             fh.write(f"instance-id: {host}\nlocal-hostname: {host}\n")
         with open(os.path.join(tftp_grub, f"{mac}.cfg"), "w", encoding="utf-8") as fh:
@@ -348,11 +352,29 @@ def netboot_files(cache, rec):
 
 # ------------------------------------------------------------------ serving
 
+def mac_of(arp_table, address):
+    """The MAC the installer's neighbour table holds for an address on its LAN, or None.
+    A TCP client on the LAN has an entry: the installer needed it to answer."""
+    try:
+        with open(arp_table, encoding="utf-8") as fh:
+            for line in fh.readlines()[1:]:
+                f = line.split()
+                if len(f) >= 4 and f[0] == address and f[3] != "00:00:00:00:00:00":
+                    return f[3].lower()
+    except OSError:
+        pass
+    return None
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
-    """Serves exactly the files in `routes` (URL path -> file) and nothing else."""
+    """Serves exactly the files in `routes` (URL path -> file) and nothing else. A machine's
+    answer file and its host-key report are taken only from an address whose MAC, in the
+    installer's neighbour table, is that machine's: the live installer may take a new
+    lease after it fetched its answer file, but it keeps its MAC."""
     routes = {}
-    reports = {}      # report path -> (answer-file path, host-keys file)
-    fetched_by = {}   # answer-file path -> the address that fetched it first
+    machines = {}     # answer-file URL -> the machine's record (see configure_handler)
+    reports = {}      # report URL -> answer-file URL
+    arp_table = "/proc/net/arp"
     lock = threading.Lock()
 
     def do_GET(self):  # noqa: N802 (http.server's name)
@@ -361,23 +383,55 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):  # noqa: N802
         self._send(head_only=True)
 
+    def _machine_for(self, url):
+        for seed, m in self.machines.items():
+            if url in (seed, m["meta"]):
+                return m
+        return None
+
+    def _refuse(self, m, what):
+        """Refuse a request from the wrong MAC. Before the machine's report is taken, its
+        answer file and one-time passphrase may be exposed: withdraw it for this window."""
+        client = self.client_address[0]
+        mac = mac_of(self.arp_table, client) or "unknown"
+        print(f"site-installer: REFUSED {what} for {m['hostname']} from {client} (MAC {mac}):"
+              f" only {m['mac']} may ask. Another machine on this LAN is asking: stop and look.", flush=True)
+        if not m["reported"] and not m["withdrawn"]:
+            self.withdraw(m)
+        self.send_error(403)
+
+    @classmethod
+    def retire(cls, m):
+        """Stop serving the machine's answer file and remove it."""
+        with cls.lock:
+            for url in (m["seed"], m["meta"]):
+                cls.routes.pop(url, None)
+            for f in m["files"]:
+                if os.path.exists(f):
+                    os.remove(f)
+
+    @classmethod
+    def withdraw(cls, m):
+        cls.retire(m)
+        with cls.lock:
+            m["withdrawn"] = True
+            for r in [r for r, seed in cls.reports.items() if seed == m["seed"]]:
+                cls.reports.pop(r)
+            new_one_time_passphrase(m["state_dir"], m["hostname"])
+        print(f"site-installer: WITHDRAWN {m['hostname']} for this window: its answer file is no longer"
+              " served and its one-time passphrase is replaced; install it again in a new window", flush=True)
+
     def _send(self, head_only):
         url = self.path.split("?", 1)[0]
-        path = self.routes.get(url)
+        with self.lock:
+            path = self.routes.get(url)
         if not path:
             self.send_error(404)
             return
-        if url.endswith("/user-data"):
-            # The first address to fetch a machine's answer file is the only one that may
-            # fetch it again, and the only one whose host-key report is taken.
-            client = self.client_address[0]
-            with self.lock:
-                first = self.fetched_by.setdefault(url, client)
-            if first != client:
-                print(f"site-installer: REFUSED {url} to {client}: it was fetched first by {first}."
-                      " Another machine on this LAN is asking for this answer file: stop and look.", flush=True)
-                self.send_error(403)
-                return
+        m = self._machine_for(url)
+        if m and mac_of(self.arp_table, self.client_address[0]) != m["mac"]:
+            self._refuse(m, f"its answer file ({url})")
+            return
         size = os.path.getsize(path)
         self.send_response(200)
         self.send_header("Content-Length", str(size))
@@ -388,25 +442,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with open(path, "rb") as fh:
                     shutil.copyfileobj(fh, self.wfile, 1 << 20)
             except (BrokenPipeError, ConnectionResetError):
-                print(f"site-installer http: {self.client_address[0]} closed the connection during {self.path}", flush=True)
+                print(f"site-installer http: {self.client_address[0]} closed the connection during {url}", flush=True)
 
     def do_POST(self):  # noqa: N802
         """A listed machine reports its host keys once, at the end of its install."""
-        entry = self.reports.get(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
-        if not entry:
+        with self.lock:
+            seed = self.reports.get(self.path)
+            m = self.machines.get(seed) if seed else None
+        if not m:
             print(f"site-installer: REFUSED a host-key report to an unknown path from {self.client_address[0]}", flush=True)
             self.send_error(404)
             return
-        seed_url, target = entry
         client = self.client_address[0]
-        with self.lock:
-            fetcher = self.fetched_by.get(seed_url)
-        if fetcher != client:
-            print(f"site-installer: REFUSED a host-key report for {seed_url.rsplit('/', 2)[0]} from {client}:"
-                  f" its answer file was fetched by {fetcher or 'no one'}", flush=True)
-            self.send_error(403)
+        if mac_of(self.arp_table, client) != m["mac"]:
+            self._refuse(m, "a host-key report")
             return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
         if not 0 < length <= 8192:
             self.send_error(400)
             return
@@ -417,10 +471,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            fd = os.open(m["keys"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
-            print(f"site-installer: REFUSED a second host-key report for {seed_url} from {client};"
-                  f" the first one stands in {target}", flush=True)
+            print(f"site-installer: REFUSED a second host-key report for {m['hostname']} from {client};"
+                  f" the first one stands in {m['keys']}", flush=True)
             self.send_error(409)
             return
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -428,12 +482,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for ln in ok:
             kind, _typ, blob = ln.split()[:3]
             fp = base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
-            print(f"site-installer: host key from {client} for {seed_url}: {kind} SHA256:{fp}", flush=True)
+            print(f"site-installer: host key from {client} for {m['hostname']}: {kind} SHA256:{fp}", flush=True)
+        m["reported"] = True
+        self.retire(m)
+        print(f"site-installer: {m['hostname']} reported; its answer file is no longer served", flush=True)
         self.send_response(204)
         self.end_headers()
 
     def log_message(self, fmt, *args):
-        print(f"site-installer http: {self.client_address[0]} {fmt % args}", flush=True)
+        line = re.sub(r"/host-keys/[A-Za-z0-9_-]+", "/host-keys/<token>", fmt % args)
+        print(f"site-installer http: {self.client_address[0]} {line}", flush=True)
+
+
+def configure_handler(served, out_dir, state_dir, routes, arp_table="/proc/net/arp"):
+    """Set the HTTP server up for one install window: `routes` (the ISO) plus each
+    machine's answer file, its report path, and what to do when it reports."""
+    routes = dict(routes)
+    machines, reports = {}, {}
+    for b in served:
+        d = mac_dashed(b["mac"])
+        seed, meta = f"/boxes/{d}/user-data", f"/boxes/{d}/meta-data"
+        files = [os.path.join(out_dir, "http", "boxes", d, f) for f in ("user-data", "meta-data")]
+        routes[seed], routes[meta] = files
+        machines[seed] = {"mac": b["mac"], "hostname": b["hostname"], "seed": seed, "meta": meta,
+                          "files": files, "state_dir": state_dir,
+                          "keys": os.path.join(state_dir, f"{b['hostname']}.host-keys"),
+                          "reported": False, "withdrawn": False}
+        reports[f"/boxes/{d}/host-keys/{b['token']}"] = seed
+    Handler.routes, Handler.machines, Handler.reports, Handler.arp_table = routes, machines, reports, arp_table
+
+
+def end_window(out_dir):
+    """At the end of a window no answer file or GRUB entry is left behind."""
+    for d in (os.path.join(out_dir, "http", "boxes"), os.path.join(out_dir, "tftp", "grub", "boxes")):
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def serve(cfg, cache, out_dir, state_dir, template_path):
@@ -443,19 +525,11 @@ def serve(cfg, cache, out_dir, state_dir, template_path):
     tftp = os.path.join(out_dir, "tftp")
     for name, src in boot.items():
         shutil.copyfile(src, os.path.join(tftp, name))
-    routes = {f"/iso/{rec['iso']}": os.path.join(cache, rec["iso"])}
-    for box in served:
-        for f in ("user-data", "meta-data"):
-            routes[f"/boxes/{mac_dashed(box['mac'])}/{f}"] = os.path.join(out_dir, "http", "boxes", mac_dashed(box["mac"]), f)
-    Handler.routes = routes
     for b in served:  # a new install window: a report kept from an earlier one is set aside
         old = os.path.join(state_dir, f"{b['hostname']}.host-keys")
         if os.path.exists(old):
             os.replace(old, old + ".previous")
-    Handler.reports = {f"/boxes/{mac_dashed(b['mac'])}/host-keys/{b['token']}":
-                       (f"/boxes/{mac_dashed(b['mac'])}/user-data", os.path.join(state_dir, f"{b['hostname']}.host-keys"))
-                       for b in served}
-    Handler.fetched_by = {}
+    configure_handler(served, out_dir, state_dir, {f"/iso/{rec['iso']}": os.path.join(cache, rec["iso"])})
     httpd = http.server.ThreadingHTTPServer((str(cfg["address"].ip), cfg["http_port"]), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"site-installer: serving {rec['iso']} on {cfg['interface']} {cfg['address']} for "
@@ -469,6 +543,7 @@ def serve(cfg, cache, out_dir, state_dir, template_path):
     signal.signal(signal.SIGINT, stop)
     rc = dns.wait()
     httpd.shutdown()
+    end_window(out_dir)
     print(f"site-installer: stopped (dnsmasq exit {rc})", flush=True)
     return 0 if rc in (0, -signal.SIGTERM) else 1
 
@@ -481,33 +556,41 @@ def make_usb(cfg, cache, out_dir, state_dir, template_path, hostname, output):
     work = os.path.join(out_dir, "usb", hostname)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.join(work, "nocloud"))
-    with open(os.path.join(work, "nocloud", "user-data"), "w", encoding="utf-8") as fh:
-        fh.write(answer_file(template_path, hostname, cfg["keys"],
-                             one_time_passphrase(state_dir, hostname), locked_console_hash()))
-    with open(os.path.join(work, "nocloud", "meta-data"), "w", encoding="utf-8") as fh:
-        fh.write(f"instance-id: {hostname}\nlocal-hostname: {hostname}\n")
-    iso = os.path.join(cache, rec["iso"])
-    grub_cfg = os.path.join(work, "grub.cfg")
-    subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/boot/grub/grub.cfg", grub_cfg],
-                   check=True, capture_output=True)
-    os.chmod(grub_cfg, 0o644)
-    with open(grub_cfg, encoding="utf-8") as fh:
-        text = fh.read()
-    text, n = re.subn(r"(linux\s+/casper/vmlinuz)\s+", r"\1 autoinstall 'ds=nocloud;s=/cdrom/nocloud/' " + (cfg["kernel_args"] + " " if cfg["kernel_args"] else ""), text, count=1)
-    if n != 1:
-        fail("X-INSTALLER-002", f"{rec['iso']}'s /boot/grub/grub.cfg has no /casper/vmlinuz entry to add the answer file to")
-    text = re.sub(r"set timeout=\d+", "set timeout=3", text, count=1)
-    with open(grub_cfg, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    if os.path.exists(output):
-        os.remove(output)
-    subprocess.run(["xorriso", "-indev", iso, "-outdev", output,
-                    "-map", os.path.join(work, "nocloud"), "/nocloud",
-                    "-map", grub_cfg, "/boot/grub/grub.cfg",
-                    "-boot_image", "any", "replay"], check=True, capture_output=True)
-    shutil.rmtree(work, ignore_errors=True)
+    try:
+        write_private(os.path.join(work, "nocloud", "user-data"),
+                      answer_file(template_path, hostname, cfg["keys"],
+                                  new_one_time_passphrase(state_dir, hostname), locked_console_hash()))
+        with open(os.path.join(work, "nocloud", "meta-data"), "w", encoding="utf-8") as fh:
+            fh.write(f"instance-id: {hostname}\nlocal-hostname: {hostname}\n")
+        iso = os.path.join(cache, rec["iso"])
+        grub_cfg = os.path.join(work, "grub.cfg")
+        subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/boot/grub/grub.cfg", grub_cfg],
+                       check=True, capture_output=True)
+        os.chmod(grub_cfg, 0o644)
+        with open(grub_cfg, encoding="utf-8") as fh:
+            text = fh.read()
+        text, n = re.subn(r"(linux\s+/casper/vmlinuz)\s+", r"\1 autoinstall 'ds=nocloud;s=/cdrom/nocloud/' " + (cfg["kernel_args"] + " " if cfg["kernel_args"] else ""), text, count=1)
+        if n != 1:
+            fail("X-INSTALLER-002", f"{rec['iso']}'s /boot/grub/grub.cfg has no /casper/vmlinuz entry to add the answer file to")
+        text = re.sub(r"set timeout=\d+", "set timeout=3", text, count=1)
+        with open(grub_cfg, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if os.path.exists(output):
+            os.remove(output)
+        # The image holds the one-time passphrase: only its owner reads it.
+        umask = os.umask(0o077)
+        try:
+            subprocess.run(["xorriso", "-indev", iso, "-outdev", output,
+                            "-map", os.path.join(work, "nocloud"), "/nocloud",
+                            "-map", grub_cfg, "/boot/grub/grub.cfg",
+                            "-boot_image", "any", "replay"], check=True, capture_output=True)
+        finally:
+            os.umask(umask)
+        os.chmod(output, 0o600)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     print(f"site-installer: wrote {output} for {hostname} ({box['mac']}); write it to a USB stick whole "
-          "(dd or an image writer)", flush=True)
+          "(dd or an image writer), then delete it: it holds the one-time passphrase", flush=True)
     return 0
 
 

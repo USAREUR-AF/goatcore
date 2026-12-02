@@ -42,24 +42,50 @@ needs 16 GB of RAM (8 GB was measured too little for the 24.04.5 ISO). A machine
 installs from the USB image.
 
 `--network host` puts the proxy on the site LAN; it binds the box file's `interface` only.
-It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface. The one-time
-passphrases are in the state directory, one file per hostname, mode 0600.
+It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface.
+
+Each start of `serve` is one install window. It makes a new one-time passphrase for each
+listed machine, in the state directory as `<hostname>.install-pass` (mode 0600), and never
+reuses one: a machine installed in an earlier window keeps the value it was given only if
+that window's file was kept, so finish step 7 of the procedure for a machine before a new
+window lists it. Delete `<hostname>.install-pass` at step 7.
 
 At the end of its install each machine posts its sshd and initramfs (dropbear) ed25519 host
 keys to the installer, once, to a path that carries a token made for this install window
-and written only into that machine's answer file. The installer takes the report only from
-the address that fetched that machine's answer file, and the answer file only by the first
-address that fetched it; every other request is refused and logged with its address
-(`REFUSED ...`). It keeps the first report as `<hostname>.host-keys` in the state directory
-and logs each key's SHA256 fingerprint. Check every connection to the machine against that
-file (procedure step 5a); never accept a new host key at the unlock.
+and written only into that machine's answer file. The installer serves a machine's answer
+file, and takes its report, only from an address whose MAC in the installer's neighbour
+table is that machine's: the live installer may take a new lease after it fetched its
+answer file (measured), but it keeps its MAC. It keeps the first report as
+`<hostname>.host-keys` in the state directory and logs each key's SHA256 fingerprint. Check
+every connection to the machine against that file (procedure step 5a); never accept a new
+host key at the unlock.
 
-What this leaves open: the answer file travels over plain HTTP on the site LAN, so a
-machine on that LAN that fetches a listed machine's answer file before the machine does
-gets its one-time passphrase and its report token, and the real machine is then refused.
-The install window is short, the answer files are served only while the installer runs,
-the one-time passphrase stops opening the disk at step 7, and the operator stops at any
-`REFUSED` line in the log.
+Once a machine's report is taken, its answer file is no longer served and is removed; when
+the window ends (`docker rm -f`, or the container stops), every answer file and GRUB entry
+is removed. Every other request for a machine is refused and logged with its address and
+MAC (`REFUSED ...`). A refused request before the machine's report withdraws the machine for
+the window (`WITHDRAWN ...`): its answer file is no longer served and its one-time
+passphrase is replaced, so it is installed again in a new window. A refused request after
+the report is logged and changes nothing.
+
+What this leaves open, while a machine's one-time passphrase is in use:
+
+- The answer file, the ISO and the initrd travel unencrypted and unsigned on the site LAN.
+  TFTP serves every listed machine's GRUB entry (its hostname and its answer file's
+  address) to any host, and the HTTP check is only as good as the neighbour table: a host
+  on the LAN that takes a listed machine's MAC passes it.
+- A host that reads the exchange on the way (ARP spoofing, a mirrored switch port) reads
+  the answer file, with the passphrase and the report token, and with the machine's MAC and
+  address can post its own host keys first; the real report is then refused.
+- A host on the way can change the answer file, the ISO or the initrd as it relays them.
+  Nothing in the window detects that: the site LAN is trusted against hosts on the path
+  while the installer runs.
+
+The operator stops at any `REFUSED` or `WITHDRAWN` line and at a missing report, and the
+one-time passphrase stops opening the disk at step 7.
+
+The USB image (`make-usb`) holds the one-time passphrase: it is written mode 0600. Delete it
+once the stick is written.
 
 ## Errors
 

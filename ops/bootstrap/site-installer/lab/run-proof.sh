@@ -144,6 +144,10 @@ if [ "$mode" = netboot ]; then
   sleep 3
   docker logs "$srv" 2>&1 | grep -q 'site-installer: serving' || die installer "installer did not start serving: $(docker logs "$srv" 2>&1 | tail -2 | tr '\n' ' ')"
   result PASS installer "serving on eth0 $lan_prefix.10 for $host ($mac) only"
+  # The machine's report path (its token is a lab secret: screened out of every record). The
+  # answer file it is read from is removed once the machine reports.
+  docker exec "$srv" sh -c "grep -o 'host-keys/[A-Za-z0-9_-]*' /srv/site-installer/http/boxes/$(echo "$mac" | tr : -)/user-data" \
+    | head -1 > "$work/secrets/report-path"
 else
   docker run --rm -v "$work/config:/config:ro" -v "$cache:/cache:ro" -v "$work/state:/state" -v "$work/out:/usbout" \
     site-installer:"$itag" make-usb --hostname "$host" --output /usbout/stick.img > "$work/make-usb.log" 2>&1 \
@@ -226,12 +230,21 @@ unlock_with one-time-value; rc=$?
 if [ "$mode" = netboot ] && [ "$rc" -ne 3 ]; then
   # Another machine on the LAN (the operator container, .5) posts a host-key report to the
   # machine's real report path, token included: refused, and logged with its address.
-  rpath=$(docker exec "$srv" sh -c "grep -o 'host-keys/[A-Za-z0-9_-]*' /srv/site-installer/http/boxes/$(echo "$mac" | tr : -)/user-data" | head -1)
+  rpath=$(cat "$work/secrets/report-path")
+  mdash=$(echo "$mac" | tr : -)
+  # Once the machine has reported, its answer file is not served to anyone, nor kept.
+  code=$(docker exec "$op" curl -s -o /dev/null -w '%{http_code}' "http://$lan_prefix.10:8080/boxes/$mdash/user-data")
+  if [ "$code" = 404 ] && ! docker exec "$srv" test -e "/srv/site-installer/http/boxes/$mdash/user-data"; then
+    result PASS answer-file-retired "after the machine's report the answer file is gone: HTTP 404, and no file on the installer"
+  else
+    result FAIL answer-file-retired "after the machine's report the answer file still answers HTTP $code or is still on the installer"
+  fi
   fake="sshd ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI$(printf 'A%.0s' $(seq 1 43))"
   code=$(docker exec "$op" curl -s -o /dev/null -w '%{http_code}' --data-binary "$fake" \
-    "http://$lan_prefix.10:8080/boxes/$(echo "$mac" | tr : -)/$rpath")
-  if [ "$code" = 403 ] && docker logs "$srv" 2>&1 | grep -q "REFUSED a host-key report .* from $lan_prefix.5"; then
-    result PASS report-from-elsewhere-refused "a report from $lan_prefix.5 to the machine's report path (token included) got 403 and was logged with its address"
+    "http://$lan_prefix.10:8080/boxes/$mdash/$rpath")
+  if [ "$code" = 403 ] && docker logs "$srv" 2>&1 | grep -q "REFUSED a host-key report .* from $lan_prefix.5 (MAC" \
+     && ! docker logs "$srv" 2>&1 | grep -q WITHDRAWN; then
+    result PASS report-from-elsewhere-refused "a report from $lan_prefix.5 (another MAC) to the machine's report path, token included, got 403 and was logged with its address and MAC; after the machine's own report it withdrew nothing"
   else
     result FAIL report-from-elsewhere-refused "got HTTP $code for a report from $lan_prefix.5"
   fi
@@ -250,6 +263,10 @@ case "$got" in
 esac
 opssh "goat@$ip" 'sudo -n cat /etc/dropbear/initramfs/authorized_keys | cut -c1-60; grep ^GRUB_CMDLINE_LINUX= /etc/default/grub; lsblk -o NAME,FSTYPE,SIZE,TYPE' > "$work/target-state.txt" 2>&1
 screen_copy "$work/target-state.txt" "$rec/target-state.txt"
+# Where the installed system keeps the one-time value (sent on standard input, never on a
+# command line): recorded, not judged; it stops opening the disk at the next step.
+kept=$(opssh "goat@$ip" 'sudo -n grep -rlF -f /dev/stdin /var/log /etc /root 2>/dev/null | tr "\n" " "' < "$work/secrets/one-time-value")
+result INFO one-time-value-on-target "files on the installed system that hold the one-time value: ${kept:-none}"
 
 # ---- one-time value replaced by the stored value
 docker exec -e CIP_SSH_OPTS="-i /secrets/lab_key $hk_opts -o LogLevel=ERROR" "$op" bash /tool/change-install-passphrase.sh "goat@$ip" /secrets/one-time-value /secrets/stored-value > "$work/change.log" 2>&1
