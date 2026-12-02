@@ -104,3 +104,38 @@ func TestARequestWithNoOwnerIsDecidedAtTheHub(t *testing.T) {
 		t.Fatalf("approve an ownerless request at the hub: %v", err)
 	}
 }
+
+// Each slot has one owner: a start whose slot ranges differ from the ranges
+// the registry holds is refused, and no overlapping range row is written.
+func TestSlotRangesAreOneListWithoutOverlap(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	first, err := registry.ParseSlotRanges("site_a:0-9,site_b:10-19")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// The same list in another order starts.
+	same, _ := registry.ParseSlotRanges("site_b:10-19,site_a:0-9")
+	if err := r.EnsureSlotRanges(ctx, same); err != nil {
+		t.Fatalf("same ranges again: %v", err)
+	}
+	for _, decl := range []string{"site_a:0-4,site_b:5-19", "site_a:0-9,site_b:10-19,site_c:20-29", "site_a:0-9"} {
+		other, err := registry.ParseSlotRanges(decl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.EnsureSlotRanges(ctx, other); !errors.Is(err, registry.ErrSlotRangesChanged) {
+			t.Fatalf("start with %q over the held list: %v, want ErrSlotRangesChanged", decl, err)
+		}
+	}
+	if _, err := r.DB().ExecContext(ctx, `INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_c', 15, 25)`); err == nil {
+		t.Fatal("an overlapping range row was written")
+	}
+	got, err := r.SlotRanges(ctx)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("held ranges = %+v, %v; want the first two", got, err)
+	}
+}

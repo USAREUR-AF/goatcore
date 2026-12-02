@@ -442,6 +442,25 @@ CREATE TABLE slot_ranges (
     CHECK (lo >= 0 AND hi >= lo)
 );
 
+-- Two ranges never overlap, so a slot has one owner. Every site starts from
+-- the same declared list and a portal refuses a start whose list differs from
+-- the rows it holds (EnsureSlotRanges); this refuses an overlapping row
+-- written any other way at this site.
+CREATE FUNCTION portal_slot_ranges_disjoint() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE o slot_ranges%ROWTYPE;
+BEGIN
+  SELECT * INTO o FROM slot_ranges
+   WHERE NEW.lo <= hi AND lo <= NEW.hi AND NOT (site = NEW.site AND lo = NEW.lo) LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'check_violation',
+      MESSAGE = format('slot range %s:%s-%s overlaps %s:%s-%s', NEW.site, NEW.lo, NEW.hi, o.site, o.lo, o.hi);
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER slot_ranges_disjoint BEFORE INSERT OR UPDATE ON slot_ranges
+  FOR EACH ROW EXECUTE FUNCTION portal_slot_ranges_disjoint();
+
 CREATE FUNCTION portal_slot_owner(p_idx bigint) RETURNS text
 LANGUAGE sql STABLE AS $$
   SELECT coalesce((SELECT site FROM slot_ranges WHERE p_idx BETWEEN lo AND hi ORDER BY site LIMIT 1), '')

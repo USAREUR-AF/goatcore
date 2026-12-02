@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -168,11 +169,39 @@ func ParseSlotRanges(s string) ([]SlotRange, error) {
 	return out, nil
 }
 
-// EnsureSlotRanges adds every declared range the registry does not hold yet.
-// It never removes or narrows one: every site starts with the same declared
-// list, so the rows are the same everywhere, and taking a range away from a
-// site is a change made at the hub after heal (design §3, class 5).
+// ErrSlotRangesChanged refuses a start whose declared slot ranges differ
+// from the ranges the registry holds.
+var ErrSlotRangesChanged = errors.New("the declared slot ranges differ from the ranges this registry holds")
+
+// EnsureSlotRanges writes the declared ranges into a registry that holds
+// none, and otherwise checks that the declared list is exactly the list the
+// registry holds: every site starts with the same list, so the rows are the
+// same everywhere and each slot has one owner. A different list is
+// ErrSlotRangesChanged; changing the ranges is a change made at the hub after
+// heal (design §3, class 5), never by restarting one site with another list.
+// An empty declared list checks nothing.
 func (r *Registry) EnsureSlotRanges(ctx context.Context, ranges []SlotRange) error {
+	if len(ranges) == 0 {
+		return nil
+	}
+	held, err := r.SlotRanges(ctx)
+	if err != nil {
+		return fmt.Errorf("read slot ranges: %w", err)
+	}
+	if len(held) > 0 {
+		key := func(rs []SlotRange) string {
+			parts := make([]string, 0, len(rs))
+			for _, sr := range rs {
+				parts = append(parts, fmt.Sprintf("%s:%d-%d", sr.Site, sr.Lo, sr.Hi))
+			}
+			sort.Strings(parts)
+			return strings.Join(parts, ",")
+		}
+		if have, want := key(held), key(ranges); have != want {
+			return fmt.Errorf("%w: the registry holds %s and PORTAL_SLOT_RANGES is %s", ErrSlotRangesChanged, have, want)
+		}
+		return nil
+	}
 	for _, sr := range ranges {
 		if _, err := r.db.ExecContext(ctx,
 			`INSERT INTO slot_ranges (site, lo, hi) VALUES ($1, $2, $3) ON CONFLICT (site, lo) DO NOTHING`,
