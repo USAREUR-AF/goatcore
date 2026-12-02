@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -260,15 +261,22 @@ func (r *Registry) LockSlotCollection(ctx context.Context, slotID string) (func(
 		return nil, fmt.Errorf("lock slot collection: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
-		_ = conn.Close()
+		if cerr := conn.Close(); cerr != nil {
+			slog.Warn("lock slot collection: close connection", "slot", slotID, "err", cerr)
+		}
 		return nil, fmt.Errorf("lock slot collection: %w", err)
 	}
+	// The unlock runs after the request may be done, so its context keeps the
+	// request's values but not its cancellation, with a bound of its own.
 	return func() {
-		// A fresh context: the request's may be done, and the lock must go.
-		uctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		// On an error, closing the connection ends the session, which releases it.
-		_, _ = conn.ExecContext(uctx, `SELECT pg_advisory_unlock(hashtextextended('portal-collect:' || $1, 0))`, slotID)
-		_ = conn.Close()
+		if _, err := conn.ExecContext(uctx, `SELECT pg_advisory_unlock(hashtextextended('portal-collect:' || $1, 0))`, slotID); err != nil {
+			// Closing the connection ends the session, which releases the lock.
+			slog.Warn("unlock slot collection", "slot", slotID, "err", err)
+		}
+		if err := conn.Close(); err != nil {
+			slog.Warn("unlock slot collection: close connection", "slot", slotID, "err", err)
+		}
 	}, nil
 }
