@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -106,6 +107,87 @@ func TestPlatformTierApprovalIsRefusedAwayFromTheHub(t *testing.T) {
 		srv.Cfg.Site = d10Hub
 		if derr, _ := srv.grantCeilingVr6w(r, platform, nil, true); derr != nil && strings.Contains(derr.msg, d10Refusal) {
 			t.Errorf("%s at the hub refused for D10", who)
+		}
+	}
+}
+
+// d10Body is the part of the D10 refusal a rendered page or a JSON error
+// carries whatever it escapes.
+const d10Body = "a platform admin is made only at the goatnet"
+
+// d10Sites are the consoles D10 leaves alone: the hub's and a single-site one.
+var d10Sites = map[string]siteid.Identity{"hub": d10Hub, "single site": {}}
+
+// ADR 1205 D10 at user create: away from the hub a new identity with the
+// platform tier is refused naming the hub, before Kratos is asked; at the hub
+// and on a single-site console D10 refuses nothing.
+func TestPlatformAdminUserCreateIsRefusedAwayFromTheHub(t *testing.T) {
+	create := func(site siteid.Identity) (int, string, *tcKratos) {
+		s, rt := tcServer(t)
+		s.Cfg.Site = site
+		rec := tcPost(t, s, tcAsPA, "/users/new?idp=tenant", url.Values{
+			"email": {"new@example.org"}, "name": {"Robin"}, "groups": {"PLATFORM-ADMIN"}})
+		return rec.Code, rec.Body.String(), rt
+	}
+	code, body, rt := create(d10AwaySite)
+	if code != http.StatusForbidden || !strings.Contains(body, d10Body) {
+		t.Fatalf("user create with PLATFORM-ADMIN away from the hub: %d %q, want 403 naming the hub", code, body)
+	}
+	if len(rt.ids) != 4 {
+		t.Fatalf("an identity reached Kratos away from the hub: %d identities", len(rt.ids))
+	}
+	for name, site := range d10Sites {
+		if _, body, _ := create(site); strings.Contains(body, d10Body) {
+			t.Fatalf("%s: user create with PLATFORM-ADMIN refused for D10: %q", name, body)
+		}
+	}
+}
+
+// ADR 1205 D10 at the browser invite form: away from the hub an invite whose
+// preset groups hold the platform tier is refused naming the hub; at the hub
+// and on a single-site console D10 refuses nothing.
+func TestPlatformAdminInviteFormIsRefusedAwayFromTheHub(t *testing.T) {
+	mint := func(site siteid.Identity) (int, string) {
+		s, _ := tcServer(t)
+		s.Cfg.Site = site
+		rec := tcPost(t, s, tcAsPA, "/invites?idp=tenant", url.Values{
+			"preset_groups": {"PLATFORM-ADMIN"}, "ttl_hours": {"24"}})
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := mint(d10AwaySite); code != http.StatusForbidden || !strings.Contains(body, d10Body) {
+		t.Fatalf("invite form at PLATFORM-ADMIN away from the hub: %d %q, want 403 naming the hub", code, body)
+	}
+	for name, site := range d10Sites {
+		if _, body := mint(site); strings.Contains(body, d10Body) {
+			t.Fatalf("%s: invite form at PLATFORM-ADMIN refused for D10: %q", name, body)
+		}
+	}
+}
+
+// ADR 1205 D10 at the machine invite door: an operator key is refused the
+// platform tier everywhere by its own rule (GHSA-7788), so the principal here
+// is a participant whose sponsorship reaches the platform tier. Away from the
+// hub its platform-tier invite is refused naming the hub; at the hub and on a
+// single-site console it is minted.
+func TestPlatformAdminAPIInviteIsRefusedAwayFromTheHub(t *testing.T) {
+	mint := func(site siteid.Identity) *httptest.ResponseRecorder {
+		s, _ := tcServer(t)
+		s.Cfg.Site = site
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/onboard/invite",
+			strings.NewReader(`{"env":"zagros","tier":"platform-admin","ttl_hours":24}`))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(context.WithValue(req.Context(), ctxKeyOnboardPrincipal,
+			onboardPrincipal{Handle: "partner-sponsor", MaxTier: "platform-admin"}))
+		rec := httptest.NewRecorder()
+		s.apiMintInvite(rec, req)
+		return rec
+	}
+	if rec := mint(d10AwaySite); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), d10Body) {
+		t.Fatalf("API invite at platform-admin away from the hub: %d %q, want 403 naming the hub", rec.Code, rec.Body.String())
+	}
+	for name, site := range d10Sites {
+		if rec := mint(site); rec.Code != http.StatusCreated || strings.Contains(rec.Body.String(), d10Body) {
+			t.Fatalf("%s: API invite at platform-admin: %d %q, want 201", name, rec.Code, rec.Body.String())
 		}
 	}
 }
