@@ -21,8 +21,15 @@
 #   ansible-playbook -i <inventory> grafana-oidc-client-at-hub.yml \
 #     -e target=<hub site>_hosts -e joining_site_group=<joining site>_hosts
 #
+# The client is written at the hub's admin writer, the one host of the hub's
+# group that runs Hydra and whose writes Spock replicates: the host whose
+# router_role is admin_write_role (A unless moved), or the group's only host
+# when none declares a router_role (ADR 1084 §D3, tasks/assert-admin-write-host.yml).
+# Never the group's first host by position: a standby listed first would take
+# the client into a Hydra no other site reads.
+#
 # The play refuses, before any write, when the inventory holds no host of
-# either group, when the joining site's group declares no site_id or
+# either group, when the hub's group has no single admin writer, when the joining site's group declares no site_id or
 # site_dns_zone, when the goatnet names no hub (goatnet_hub_site), and when
 # the target is not the hub: its Spock node name, derived as
 # spock-mesh-peering derives it, must equal goatnet_hub_site.
@@ -48,14 +55,45 @@
           {{ joining_site_group | default('unset') }}.
         quiet: true
 
+    - name: Find the hub's admin writer
+      ansible.builtin.set_fact:
+        _hub_writers: >-
+          {%- set declared = groups[target] | select('in', hostvars) | map('extract', hostvars) | selectattr('router_role', 'defined') | list -%}
+          {%- if declared | length == 0 -%}
+          {{ groups[target] if (groups[target] | length) == 1 else [] }}
+          {%- else -%}
+          {%- set w = [] -%}
+          {%- for h in groups[target] -%}
+          {%- if (hostvars[h].router_role | default('') | string) == (hostvars[h].admin_write_role | default('A') | string) -%}{%- set _ = w.append(h) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ w }}
+          {%- endif -%}
+
+    - name: The hub's group has one admin writer
+      ansible.builtin.assert:
+        that:
+          - _hub_writers | length == 1
+        fail_msg: >-
+          {{ target }} has no single admin writer to write the client at: the host
+          whose router_role is its admin_write_role (A unless moved), or the
+          group's only host when none declares a router_role (ADR 1084 §D3).
+          {{ _hub_writers | length }} of {{ groups[target] | join(', ') }} qualify.
+          Declare router_role for each host of the hub's group in the inventory.
+        quiet: true
+
+    - name: Name the hub's admin writer for the write below
+      ansible.builtin.add_host:
+        name: "{{ _hub_writers[0] }}"
+        groups: grafana_oidc_client_hub_writer
+      changed_when: false
+
 - name: Write the joining site's Grafana OAuth2 client at the hub's Hydra
-  # `[0]`: the first host of the group is the active mgmt node, the only one
-  # running Hydra (as site-oidc-clients.yml).
-  hosts: "{{ target | mandatory }}[0]"
+  hosts: grafana_oidc_client_hub_writer
   gather_facts: false
   become: false
 
   vars:
+    admin_write_surface: "a joining site's Grafana OAuth2 client (Hydra, class 5)"
     _joining: "{{ hostvars[groups[joining_site_group][0]] }}"
     _joining_site: "{{ _joining.site_id | default('') }}"
     _joining_env: "{{ _joining_site | upper | replace('-', '_') }}"
@@ -69,6 +107,24 @@
     operator_idp_grafana_client_secret: "{{ lookup('env', _joining_env ~ '_GRAFANA_OIDC_CLIENT_SECRET') }}"
 
   pre_tasks:
+    # A hard failure, never the guard's skip: a skipped host would end this
+    # play with no client written, and obs.yml would then start a Grafana
+    # whose sign-in fails.
+    - name: This host is the hub's admin writer
+      ansible.builtin.assert:
+        that:
+          - >-
+            (router_role is defined and (router_role | string) == (admin_write_role | default('A') | string))
+            or (router_role is not defined and (groups[target] | length) == 1)
+        fail_msg: >-
+          {{ inventory_hostname }} is not the admin writer of {{ target }}
+          (router_role {{ router_role | default('undeclared') }}, admin_write_role
+          {{ admin_write_role | default('A') }}): a Hydra client is written only there.
+        quiet: true
+
+    - name: "Guard — admin writes are single-homed (ADR 1084 §D3)"
+      ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+
     - name: The joining site declares its name and zone
       ansible.builtin.assert:
         that:

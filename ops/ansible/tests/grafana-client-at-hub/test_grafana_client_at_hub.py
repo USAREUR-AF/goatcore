@@ -73,7 +73,7 @@ class GrafanaClientAtHub(unittest.TestCase):
         Hydra.seen = []
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
-                 joining_group="zagros_b_hosts", secret=SECRET):
+                 joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None):
         hub_vars = {"site_id": "zagros", "site_dns_zone": "zagros.example.org"}
         hub_vars.update(hub or {})
         joining_vars = {"site_id": "zagros-b", "site_dns_zone": "zagros.example.org"}
@@ -81,7 +81,8 @@ class GrafanaClientAtHub(unittest.TestCase):
         local = {"ansible_connection": "local", "ansible_python_interpreter": shutil.which("python3")}
         inv = {"all": {"vars": dict({"goatnet_hub_site": "zagros"}, **(all_vars or {})),
                        "children": {
-                           "zagros_hosts": {"hosts": {"hub-1": local}, "vars": hub_vars},
+                           "zagros_hosts": {"hosts": {name: dict(local, **hv) for name, hv in (hub_hosts or {"hub-1": {}}).items()},
+                                            "vars": hub_vars},
                            "zagros_b_hosts": {"hosts": {"joiner-1": local}, "vars": joining_vars}}}}
         if (all_vars or {}).get("goatnet_hub_site") == "":
             del inv["all"]["vars"]["goatnet_hub_site"]
@@ -116,6 +117,35 @@ class GrafanaClientAtHub(unittest.TestCase):
         rc, out = self.run_play(hub={"intra_site_pair": True}, all_vars={"goatnet_hub_site": "zagros_a"})
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(writes()), 1, out)
+
+    def test_the_client_is_written_at_the_hubs_admin_writer_not_its_first_host(self):
+        # The standby (router_role B) is listed first; Hydra runs, and Spock
+        # replicates, only from the admin writer (router_role A).
+        rc, out = self.run_play(hub={"intra_site_pair": True}, all_vars={"goatnet_hub_site": "zagros_a"},
+                                hub_hosts={"hub-b": {"router_role": "B"}, "hub-a": {"router_role": "A"}})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(writes()), 1, out)
+        self.assertRegex(out, r"ok: \[hub-a\]")
+        self.assertNotRegex(out, r"(ok|changed|skipping): \[hub-b\]")
+
+    def test_a_moved_admin_writer_is_followed(self):
+        rc, out = self.run_play(hub={"intra_site_pair": True, "admin_write_role": "B"},
+                                all_vars={"goatnet_hub_site": "zagros_a"},
+                                hub_hosts={"hub-a": {"router_role": "A"}, "hub-b": {"router_role": "B"}})
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"ok: \[hub-b\]")
+        self.assertNotRegex(out, r"(ok|changed|skipping): \[hub-a\]")
+
+    def test_a_hub_group_with_no_single_admin_writer_is_refused_before_any_write(self):
+        for hosts in ({"hub-1": {}, "hub-2": {}},
+                      {"hub-b": {"router_role": "B"}, "hub-c": {"router_role": "C"}},
+                      {"hub-a": {"router_role": "A"}, "hub-a2": {"router_role": "A"}}):
+            with self.subTest(hosts=sorted(hosts)):
+                Hydra.seen = []
+                rc, out = self.run_play(hub_hosts=hosts)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("admin writer", out)
+                self.assertEqual(Hydra.seen, [])
 
     def test_a_target_that_is_not_the_hub_is_refused_before_any_write(self):
         rc, out = self.run_play(all_vars={"goatnet_hub_site": "zagros_c"})
