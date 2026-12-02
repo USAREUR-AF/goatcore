@@ -367,6 +367,11 @@ registry joins a replication set.
   elsewhere the portal answers 409 `not_owner_site`), with the count taken there under a
   lock on the org's rows. An org left with no active admin anyway (rows from before the
   rule, or a restore) is listed in `value_collisions` for the operator.
+- **Version 9, probation holds per site.** A hold is restrictive state, so two sites that
+  hold one entity while cut off keep both holds. Each hold records the site that made it
+  (`held_site`), one open hold is allowed per entity per site, and the entity is on
+  probation while any hold is open. An entity with more than one open hold is listed in
+  `value_collisions`; the operator closes all but one, each with a record.
 
 ---
 
