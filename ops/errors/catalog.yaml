@@ -766,7 +766,7 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
@@ -4402,7 +4402,7 @@ entries:
       - "the edge reused a key: the same key for both leaves, our CA's key, a controller leaf's key, or a key signed for this peering before (the key record outlives the output folder)"
       - "the request file was changed on the way, or holds anything besides one request"
     fixes:
-      - "run phase 2's edge half again on the edge driver, so the edge makes new keys and requests, import its result, then run phase 8 again"
+      - "set peering_prepare_new_edge_keys: true in the edge group's group_vars, run phase 2's edge half again on the edge driver so the edge makes new keys and requests, remove the setting, import its result, then run phase 8 again"
       - "read the refusal: it names the leaf and the rule the request broke"
     read: docs/design/federation-two-drivers.md
     matches:
@@ -4422,6 +4422,24 @@ entries:
     exit: 1
     matches:
       - "has no play to pass .* to \\(no `-e fed_work=` in its command\\)"
+
+  - code: GB-340
+    tool: goatbuilder
+    title: phase 8's edge key record is missing or in the wrong place
+    what: "A two-driver peering's phase 8 keeps a record of every edge key it has signed for the peering, so a reused key is refused even after the working folder is gone. The record lives beside our CA's state (<deploy.state_dir>/<site>-ca/<peering>-edge-leaf-keys.json), or where the peering's edge_key_record: puts it. Once phase 8 has signed, its journal names the record, and so does a marker beside our CA's state (<site>-ca/<peering>-edge-leaf-keys.expected), which outlives the working folder. This phase 8 was refused before it signed anything: the record the journal or the marker expected is missing, the marker cannot be read, or edge_key_record: is not an absolute path or resolves inside the working folder, which holds phase 8's output folder."
+    causes:
+      - "the state folder holding the record was cleaned or restored without it"
+      - "edge_key_record: was changed after phase 8 signed, and the file was not moved with it"
+      - "edge_key_record: names a relative path, or a path inside the peering's working folder (directly or through a link)"
+      - "the marker beside our CA's state was damaged or replaced"
+      - "the record was emptied, edited or replaced since phase 8 last wrote it"
+    fixes:
+      - "put the record back where the refusal names it (it holds only public-key fingerprints, so a copy from a backup of the state folder is fine), then run phase 8 again"
+      - "set edge_key_record: to an absolute path outside the working folder, or remove it to keep the record beside our CA's state"
+    read: docs/design/federation-two-drivers.md
+    matches:
+      - "\\(GB-340\\)"
+    exit: 1
 
   - code: GB-341
     tool: goatbuilder
@@ -6561,6 +6579,7 @@ entries:
     causes:
       - "the run's output goes to a file, a pipe or a harness"
       - "the flag was passed in a script"
+      - "--progress json was passed too: stderr then carries a program's events, not a person's terminal"
     fixes:
       - "run the stand-up at a terminal with --show-setup-key"
       - "or leave the flag out, and make another setup key in the NetBird dashboard under Setup Keys when you need one"
@@ -6626,6 +6645,20 @@ entries:
     exit: 1
     matches:
       - "GB-458: "
+  - code: GB-464
+    tool: goatbuilder
+    title: a joining site would run SPIRE under the founder's trust domain
+    what: "Every site runs its own SPIRE server under its own trust domain, so a site cut off from the others still vouches for its own programs, and the sites recognise each other by SPIRE federation (ADR 1164). The spire role derives a site's name as <site_id>.<site_dns_zone> unless spire_trust_domain is set. For this joining site it resolves to the same name as the founder's: it is set once for the whole goatnet in group_vars/all, or set to the same name in both sites' groups. A second server under that name would mint a second certificate authority inside the founder's trust domain, and the two sites could not federate. join-node refuses before any phase changes the machine."
+    causes:
+      - "spire_trust_domain is set in group_vars/all, so every site takes the founder's name"
+      - "the joining site's group_vars set spire_trust_domain to the founder's name, copied from the founder's group"
+    fixes:
+      - "remove spire_trust_domain from group_vars/all and set it in the founder's own group_vars, so the founder keeps its name"
+      - "set spire_trust_domain in the joining site's group_vars to a name of its own, or leave it unset so the site derives <site_id>.<site_dns_zone>"
+    read: docs/adr/1164-per-site-spire-trust-domains.md
+    exit: 1
+    matches:
+      - "GB-464: "
   - code: GB-460
     tool: goatbuilder
     title: a machine whose class has its own group does not resolve the site facts its enrolment reads
