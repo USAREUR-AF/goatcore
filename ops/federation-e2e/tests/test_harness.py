@@ -95,6 +95,11 @@ def read_yaml(path):
         return yaml.safe_load(fh)
 
 
+def read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def write_text(path, text):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -1137,24 +1142,24 @@ def twodriver_end_state_checks():
         # killed by its process group once its play runs, then run again to its way back.
         bind = os.path.join(d, "bin"); os.mkdir(bind)
         write_text(os.path.join(bind, "docker"), "#!/usr/bin/env bash\n[ \"$1\" = exec ] || exit 99\nshift\nwhile :; do case \"$1\" in -e|-w) shift 2 ;; -i) shift ;; *) break ;; esac; done\nshift\nexec \"$@\"\n")
-        os.chmod(os.path.join(bind, "docker"), 0o755)
+        os.chmod(os.path.join(bind, "docker"), 0o700)
         code = " ".join(("ab" * 32)[i:i + 4] for i in range(0, 32, 4))
         wb = json.dumps({"handoff": {"run_on": "controller", "command": None, "result_path": "/r", "result_sha256": "ab" * 32,
                                      "confirm_code": code, "import": ["i"], "then": ["t"]}})
         fake = os.path.join(d, "fake-edge")
         write_text(fake, "#!/usr/bin/env bash\nm=\"$TD_TEST_DIR/started\"\nif [ -e \"$m\" ]; then printf '%s\\n' '" + wb + "'; exit 0; fi\n: > \"$m\"\nexec python3 -c 'import time; time.sleep(60)' fake-ansible-playbook\n")
-        os.chmod(fake, 0o755)
+        os.chmod(fake, 0o700)
         env = dict(os.environ, PATH=bind + os.pathsep + os.environ["PATH"], TD_TEST_DIR=d, TD_KILL_PIDFILE=os.path.join(d, "pgid"), TD_KILL_WAIT="20")
         lib = os.path.join(ROOT, "lib", "edgekill.sh")
         way = os.path.join(d, "way.json")
         t0 = time.time()
         r = subprocess.run(["bash", "-c", f". '{lib}' && td_kill_resume edrv xab '{way}' fake-ansible-playbook '{fake}'"], env=env, capture_output=True, text=True, timeout=60)
         check(r.returncode == 0 and "killed" in r.stdout and time.time() - t0 < 30, f"edgekill: the edge half is not killed and resumed: {r.returncode} {r.stdout} {r.stderr}")
-        check(os.path.exists(way) and '"run_on": "controller"' in open(way).read(), "edgekill: the resumed run's way back is not where the unit reads it")
+        check(os.path.exists(way) and '"run_on": "controller"' in read_text(way), "edgekill: the resumed run's way back is not where the unit reads it")
         if os.path.exists(os.path.join(d, "started")):
             os.remove(os.path.join(d, "started"))
         write_text(os.path.join(d, "quick"), "#!/usr/bin/env bash\nprintf '%s\\n' '" + wb + "'\n")
-        os.chmod(os.path.join(d, "quick"), 0o755)
+        os.chmod(os.path.join(d, "quick"), 0o700)
         r = subprocess.run(["bash", "-c", f". '{lib}' && td_kill_resume edrv xab '{way}' fake-ansible-playbook '{os.path.join(d, 'quick')}'"], env=env, capture_output=True, text=True, timeout=60)
         check(r.returncode != 0 and "before" in (r.stdout + r.stderr), f"edgekill: an edge half that ended before the kill counts as killed: {r.returncode} {r.stdout} {r.stderr}")
     # run-line: the argv the unit runs, as one shell line, with the operator's --yes after
@@ -1165,18 +1170,18 @@ def twodriver_end_state_checks():
     check(r.returncode == 0 and r.stdout.strip() == "goatbuilder --yes federate import xab 1 '/tmp/a b.json'", f"run-line: --yes doubled or a word unquoted: {r.stdout!r}")
     r = run("run-line", json.dumps(["sh", "-c", "true"]))
     check(r.returncode == 2, "run-line: an argv that is not goatbuilder's is run")
-    u0 = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
+    u0 = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
     check("shlex.join" not in u0 and u0.count('"$TD_HANDOFF" run-line') >= 3, "twodrivers.sh: runs a hand-off argv without handoff.py run-line")
     # td_sync_checkout, against a stand-in docker: it fails when any of its steps fails (the
     # controller's bundle, the copies, the edge's fetch or checkout), and passes when all do.
-    u1 = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
+    u1 = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
     m = re.search(r"^td_sync_checkout\(\) \{.*?^\}$", u1, re.S | re.M)
     check(m is not None, "twodrivers.sh: no td_sync_checkout")
     if m:
         with tempfile.TemporaryDirectory() as d:
             bind = os.path.join(d, "bin"); os.mkdir(bind)
             write_text(os.path.join(bind, "docker"), "#!/usr/bin/env bash\ncase \"$*\" in\n  *'bundle create'*) exit \"${STUB_BUNDLE_RC:-0}\" ;;\n  *'checkout -q --detach'*) exit \"${STUB_CHECKOUT_RC:-0}\" ;;\nesac\nexit 0\n")
-            os.chmod(os.path.join(bind, "docker"), 0o755)
+            os.chmod(os.path.join(bind, "docker"), 0o700)
             fn = os.path.join(d, "fn.sh"); write_text(fn, m.group(0) + "\n")
             def sync(**rc):
                 env = dict(os.environ, PATH=bind + os.pathsep + os.environ["PATH"], HP="fe2e-l1", WORK=d, **{k: str(v) for k, v in rc.items()})
@@ -1193,7 +1198,7 @@ def twodriver_end_state_checks():
     for ln in u1.splitlines():
         check(not ("docker cp" in ln and re.search(r'-(ops|edrv|edge|core)[^ ]*:/tmp/', ln)), f"twodrivers.sh: docker cp to or from /tmp in a host: {ln.strip()}")
     # The unit records the end state from these judges, and no step is a fixed failure.
-    u = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
+    u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
         check(needle in u, f"twodrivers.sh: does not use {needle}")
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
