@@ -19,6 +19,10 @@ inputs:
   - var: simple_bn
     kind: mapping
     why: "simple-bn.yml builds the sender and the boundary monitor from it: declare simple_bn (node, crossing, receiver, encryption, feeds, profiles) in group_vars/<site>_simple_boundary_hosts/vars.yml, as docs/design/simple-boundary-node.md section 7 gives it"
+# What `doctor --target simple-boundary --live` reads on each machine: the
+# sender and the monitor running, the receiver file root's alone, the monitor on
+# the mesh address only, and the declared encryption stage's tunnel up.
+checks: [simple-boundary]
 phases:
   - label: "simple boundary (ADR 1253: the sender and the boundary monitor, from the group's simple_bn declaration)"
     plays:
