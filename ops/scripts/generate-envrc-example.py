@@ -207,7 +207,7 @@ def render(found):
     a("#")
     # No counts in this file. A total in the header changes with every added
     # variable, so every pull request that adds one conflicts with every other
-    # on that line. `--check` prints the count instead.
+    # on that line. `--check` prints the variable count instead.
     a("# THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.")
     a("# .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).")
     a("# Legacy *.envrc values load only during the references-only migration.")
@@ -304,10 +304,7 @@ def main():
                   file=sys.stderr)
             return 1
         n = body.count("\nexport ")
-        secret = sum(1 for ln in body.splitlines()
-                     if ln.startswith("export ") and ln.endswith("# SECRET"))
-        print(f"ok: .envrc.example matches the {n} variables the repo reads "
-              f"({secret} of them secret-bearing by name)")
+        print(f"ok: .envrc.example matches the {n} variables the repo reads")
         return 0
 
     with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
