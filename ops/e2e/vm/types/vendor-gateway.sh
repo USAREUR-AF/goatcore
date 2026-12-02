@@ -81,7 +81,7 @@ for _ in range(12):
     now = time.time()
     record = {"subsystem": "WX", "message_type": "Position", "dictionary": "weather-station",
               "timestamp": {"secs_since_epoch": int(now), "nanos_since_epoch": 0},
-              "message": {"station_id": "WS-7", "latitude": 49.4, "longitude": 7.6, "altitude": 240.0}}
+              "message": {"station_id": "WS-7", "latitude": -40.5, "longitude": -30.25, "altitude": 0.0}}
     session.put("zagros/tracks/wx/WS-7", json.dumps(record))
     try:
         event, _ = listener.recvfrom(65535)
@@ -113,7 +113,7 @@ type_cases() {
   step router 0 -- vg_router
   step phase-13 0 "release verified:" "$VG_FILE ($VM_ARCH) sha256" "vendor-bridge-deploy.yml" "vendor-bridges-picogrid-ecn.service runs picogrid-ecn 0.1.0" "failed=0" "!fatal:" -- join_13
   step installed 0 "/opt/vendor-bridges/picogrid-ecn/0.1.0" "USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:" "/etc/vendor-bridges/fabric.json5 root:vendor-bridges 640" "/etc/vendor-bridges/picogrid-ecn.env root:vendor-bridges 640" "active" "vendor-bridges" -- vg_installed
-  step bridges-a-track 0 'uid="WS-7"' 'type="a-f-G"' '<point lat="49.4" lon="7.6"' -- vg_track
+  step bridges-a-track 0 'uid="WS-7"' 'type="a-f-G"' '<point lat="-40.5" lon="-30.25"' -- vg_track
   step phase-13-again 0 "failed=0" "!fatal:" "the same process" -- vg_again
   step router-gone 0 -- vg_router_gone
 }
