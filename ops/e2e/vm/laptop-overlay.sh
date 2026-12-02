@@ -9,7 +9,10 @@
 #       public key the type file names as its signer, and `other`. The play's
 #       commit is tagged rel/v1, signed by `release`, and by-other, signed by
 #       `other`. The type file, pinned by rel/v1 and its signer, waits in
-#       ~/overlay-staged until public-plans puts it in place.
+#       ~/overlay-staged until public-plans puts it in place. It declares the NetBird
+#       group EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row 2e),
+#       which founder.sh adds to the goatnet's ACL with a one-way SSH rule from
+#       PLATFORM-ADMIN before the first join.
 #   laptop-overlay.sh public-plans <goatnet> <site>
 #       Every public type's join-node plan at <site>, and the standup plan, before
 #       and after the overlay's type file is put in place: the same bytes and the
@@ -21,9 +24,6 @@
 #       missing      a tag the repository does not have     GB-420 (check: fetch)
 #       unpinned     a tag with no signer, which can move   GB-374
 #       wrong-signer a tag that another key signed          GB-420 (check: signer)
-#   laptop-overlay.sh enrol-refused <goatnet> <site> <node> <address>
-#       join-node phase 10 is refused before the node changes (GB-430): this overlay's
-#       type declares no NetBird group of its own (ADR 1275 row 2e), so it cannot enrol.
 #   laptop-overlay.sh read-back <address>
 #       The file the type's play wrote on the machine, as the play wrote it.
 #   laptop-overlay.sh changed-copy <goatnet> <site> <node> <address>
@@ -36,7 +36,7 @@ signer() { cut -d' ' -f1,2 "$KEYS/$1.pub"; }
 git_src() { git -C "$SRC" -c user.name="vm founder" -c user.email=vm@example.org -c gpg.format=ssh "$@"; }
 # type_file <repository> <tag> [signer]
 type_file() {
-  printf 'schema: goatbuilder-target/v1\ntype: example-overlay\nfamilies: [host-class]\nsource:\n  repository: %s\n  tag: %s\n' "$1" "$2"
+  printf 'schema: goatbuilder-target/v1\ntype: example-overlay\nfamilies: [host-class]\nmesh_groups: [EXAMPLE-OVERLAY]\nsource:\n  repository: %s\n  tag: %s\n' "$1" "$2"
   [ -z "${3:-}" ] || printf '  signer: %s\n' "$3"
   printf 'phases:\n  - label: the example overlay role\n    plays:\n      - {play: deploy/example-overlay.yml, args: "-e target={group}", from: source}\n'
 }
@@ -129,9 +129,6 @@ Y
     rc=0; expect "$code" "$words" join "$NET" "$SITE" "$NODE" "$ADDR" 13 || rc=$?
     cp "$HOME/overlay-staged/good.yaml" "$TYPE_FILE"
     exit "$rc"
-    ;;
-  enrol-refused)
-    PHASES=10 expect GB-430 "only once its class declares the NetBird groups its node joins" join "$2" "$3" "$4" "$5" 10
     ;;
   read-back)
     got=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$2" cat /etc/goat-example-overlay)

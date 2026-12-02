@@ -61,10 +61,11 @@
 # run. Every public type's plan and the standup plan are the same bytes with the
 # overlay's type file in place; a source that is not reachable, a missing tag, a tag
 # with no signer and a tag signed by another key are each refused before any phase;
-# it runs join-node phases 1 to 9 and is refused at phase 10 (GB-430: this overlay's
-# type declares no NetBird group of its own, ADR 1275 row 2e); phase 13 runs its play from the
-# fetched copy, the run reads back what it wrote, and a kept copy changed afterwards
-# is refused before its play (GB-420).
+# its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+# 2e), which the harness adds to the goatnet's ACL with PLATFORM-ADMIN reaching it on
+# SSH, one way, as a person would; it runs join-node phases 1 to 15 and doctor
+# --target; phase 13 runs its play from the fetched copy, the run reads back what it
+# wrote, and a kept copy changed afterwards is refused before its play (GB-420).
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
@@ -114,7 +115,7 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,89p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,90p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -832,6 +833,46 @@ PY
     OVL="$JSITE-example-overlay-1"; OVG="$(printf '%s' "$JSITE" | tr '-' '_')_example_overlay_hosts"; OV="$NET $JSITE $OVL $OBS_ADDR"
     scp "${SSH_O[@]}" -q -i "$WORK/laptop-key" -P "$PORT" "$HERE/laptop-overlay.sh" lab@127.0.0.1:/tmp/ || STOPPED="copying the overlay's helper"
     [ -n "$STOPPED" ] || step overlay-source "bash /tmp/laptop-overlay.sh source" || STOPPED="the overlay's repository and signed tag"
+    # Its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+    # 2e), and join-node mints its key only where the goatnet's taxonomy has it and its
+    # rule intents let PLATFORM-ADMIN reach it on SSH, one way (GB-431). A goatlite
+    # declares neither, so the harness grows both as a person would, and standup phase
+    # 12 applies them again.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+import sys
+taxonomy, intents, net = sys.argv[1:4]
+def block(lines, end):
+    # The block that takes effect: the last one for this goatnet before `end`.
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+t = open(taxonomy).read().split("\n")
+start = block(t, len(t))
+at = next(i for i in range(start + 1, len(t)) if t[i] == "    groups:")
+if not any(l == "    - suffix: EXAMPLE-OVERLAY" for l in t[start:]):
+    t[at + 1:at + 1] = [
+        "    - suffix: EXAMPLE-OVERLAY",
+        "      description: \"A private overlay's machine (ADR 1275 row 2e): reached by the administrator on SSH.\"",
+    ]
+open(taxonomy, "w").write("\n".join(t))
+r = open(intents).read().split("\n")
+end = r.index("netbird_acl_tests:") if "netbird_acl_tests:" in r else len(r)
+start = block(r, end)
+at = next(i for i in range(start + 1, end) if r[i] == "    rules:")
+if not any("admin → example-overlay" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"admin → example-overlay (SSH, ADR 1275 row 2e)\"",
+        "        description: \"The administrator reaches a private overlay's machine on SSH, as join-node and a person need.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        "        destinations: [EXAMPLE-OVERLAY]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(r))
+PY
+    [ -n "$STOPPED" ] || step founder-acl-overlay "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+    DECLS+=("the goatnet's ACL: the EXAMPLE-OVERLAY group in its taxonomy and PLATFORM-ADMIN reaching it on tcp 22, not bidirectional (ADR 1275 row 2e), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     DECLS+=("the overlay's play and role in a synthetic repository on the operator machine, tagged rel/v1 and signed with an SSH key made for the run; its type file names that tag and the key as its signer (ops/goatbuilder/overlay/targets/example-overlay.yaml, put in place by the overlay-public-plans step)")
     # The site has the overlay's class too (join-node refuses a class its site does not
     # declare, GB-247), added only here so the core's phases read the site as they did.
@@ -852,18 +893,12 @@ EOF
     for c in unreachable missing unpinned wrong-signer; do
       [ -n "$STOPPED" ] || step "overlay-refused-$c" "bash /tmp/laptop-overlay.sh refused $c $OV" || STOPPED="the overlay's source refused when $c"
     done
-    [ -n "$STOPPED" ] || for n in $(seq 1 9); do
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "overlay-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class example-overlay phase $n"; break; }
     done
-    [ -n "$STOPPED" ] || step overlay-enrol-refused "bash /tmp/laptop-overlay.sh enrol-refused $OV" || STOPPED="join-node --class example-overlay phase 10 not refused as GB-430"
-    # Phase 13 reaches the machine at the address the mesh inventory gives it, which
-    # phase 10 records; with no enrolment, its LAN address stands in.
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OVG]\n$OVL ansible_host=$OBS_ADDR\n' >> inventory/mgmt-hosts-mesh.ini" || STOPPED="the overlay machine's stand-in mesh line"
-    STAND_INS+=("the overlay machine's line in the mesh inventory, at its LAN address $OBS_ADDR, which phase 10 records for an enrolled machine")
-    [ -n "$STOPPED" ] || step overlay-join-13 "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from 13 --to 13" || STOPPED="join-node --class example-overlay phase 13"
+    [ -n "$STOPPED" ] || step overlay-doctor-target "goatbuilder -v --offline doctor --target example-overlay --site $JSITE --node $OVL --all --live" || STOPPED="doctor --target example-overlay"
     [ -n "$STOPPED" ] || step overlay-read-back "bash /tmp/laptop-overlay.sh read-back $OBS_ADDR" || STOPPED="reading back what the overlay's play wrote"
     [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
-    NOT_RUN+=("join-node phases 10 to 12, 14 and 15 and doctor --target for example-overlay: this overlay's type declares no NetBird group of its own (ADR 1275 row 2e), so its machine cannot enrol; the overlay-enrol-refused step records the refusal (GB-430)")
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then

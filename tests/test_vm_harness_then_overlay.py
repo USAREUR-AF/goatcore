@@ -5,16 +5,26 @@ the joining site (gate J26), with ops/e2e/vm/laptop-overlay.sh on the operator m
 The leg's site edits are run here against the line the harness writes, and each
 refusal the helper expects is tied to the words goatbuilder prints, so a change to
 either breaks this test rather than a VM run."""
+import importlib.util
 import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "ops/e2e/vm" / ("found" + "er.sh")
 HELPER = ROOT / "ops/e2e/vm/laptop-overlay.sh"
 SITE_LINE = "    sites:\n      - {name: beta, role: joiner, joins: zagros, classes: {core: {}}}\n"
+
+
+def render():
+    spec = importlib.util.spec_from_file_location("goatlite_render", ROOT / "ops/scripts/goatlite-render.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def run(cmd, cwd):
@@ -88,16 +98,63 @@ class ThenOverlay(unittest.TestCase):
         self.assertIn('is not signed by {}', s)
         self.assertIn('format!("the {kind} key', s)
         self.assertIn("is not the commit's content", s)
-        self.assertIn("GB-430: join-node enrols a --class {} node only once its class declares the NetBird groups its node joins", src["joinnode.rs"])
-        self.assertIn('expect GB-430 "only once its class declares the NetBird groups its node joins"', self.helper)
         self.assertIn('expect GB-420 "is not the commit\'s content"', self.helper)
 
-    def test_the_record_names_what_is_not_run_and_why(self):
+    def growth(self):
         b = self.block()
-        self.assertIn("join-node phases 10 to 12, 14 and 15 and doctor --target for example-overlay", b)
-        self.assertIn("GB-430", b)
-        self.assertIn("STAND_INS+=(\"the overlay machine's line in the mesh inventory", b)
-        self.assertLess(b.index("overlay-enrol-refused"), b.index("overlay-join-13"))
+        start = b.index("<<'PY'")
+        return b[b.index("\n", start) + 1:b.index("\nPY\n", start)]
+
+    def test_the_type_declares_a_group_of_the_sites_own_taxonomy(self):
+        # ADR 1275 row 2e: an overlay's type declares a group of its site's own
+        # taxonomy, never one of goatcore's reserved tiers or a tier of people.
+        line = next(l for l in self.helper.splitlines() if "type: example-overlay" in l and "printf" in l)
+        self.assertIn("mesh_groups: [EXAMPLE-OVERLAY]", line)
+        j = (ROOT / "crates/goatbuilder/src/joinnode.rs").read_text()
+        for const in ("RESERVED_GROUPS", "PERSON_TIERS"):
+            listed = re.search(r"const %s: &\[&str\] = &\[([^\]]*)\];" % const, j).group(1)
+            self.assertNotIn('"EXAMPLE-OVERLAY"', listed, const)
+
+    def test_the_acl_growth_adds_the_group_reached_by_the_administrator_on_ssh(self):
+        m = render()
+        facts = {"name": "zagros", "upper": "ZAGROS"}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "rule-intents").mkdir()
+            (Path(d) / "port-sets.yaml").write_text((ROOT / "ops/warrant/port-sets.yaml").read_text())
+            tax, intents = Path(d) / "taxonomy.yml", Path(d) / "rule-intents/netbird-acl.yaml"
+            tax.write_text("netbird_acl_taxonomy:\n" + m.acl_taxonomy_block(facts) + "\n")
+            intents.write_text("netbird_acl_matrix:\n" + m.acl_intents_block(facts) + "\n")
+            script = Path(d) / "growth.py"
+            script.write_text(self.growth())
+            for _ in range(2):
+                p = subprocess.run(["python3", str(script), str(tax), str(intents), "zagros"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+            groups = yaml.safe_load(tax.read_text())["netbird_acl_taxonomy"]["zagros"]["groups"]
+            self.assertEqual([g["suffix"] for g in groups].count("EXAMPLE-OVERLAY"), 1, "added once, on a second run too")
+            rules = yaml.safe_load(intents.read_text())["netbird_acl_matrix"]["zagros"]["rules"]
+            mine = [r for r in rules if "EXAMPLE-OVERLAY" in r.get("destinations", [])]
+            self.assertEqual(len(mine), 1, rules)
+            r = mine[0]
+            self.assertEqual((r["sources"], r["protocol"], r["port_set"], r["action"], r["bidirectional"]),
+                             (["PLATFORM-ADMIN"], "tcp", "shell", "accept", False))
+            g = subprocess.run(["python3", str(ROOT / "ops/warrant/generate.py"), "--policy-dir", d, "--stdout"],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(g.returncode, 0, g.stderr)
+            out = yaml.safe_load(g.stdout)["netbird_acl_matrix"]["zagros"]["rules"]
+            gen = [x for x in out if "EXAMPLE-OVERLAY" in x.get("destinations", [])]
+            self.assertEqual([(x["protocol"], x["ports"]) for x in gen], [("tcp", ["22"])])
+
+    def test_the_acl_is_applied_before_the_first_join_and_every_phase_runs(self):
+        b = self.block()
+        self.assertLess(b.index("step founder-acl-overlay"), b.index('step "overlay-refused-$c"'))
+        self.assertLess(b.index("step founder-acl-overlay"), b.index('step "overlay-join-$n"'))
+        self.assertIn("for n in $(seq 1 15); do", b)
+        self.assertLess(b.index('step "overlay-join-$n"'), b.index("step overlay-doctor-target"))
+        self.assertLess(b.index("step overlay-doctor-target"), b.index("step overlay-read-back"))
+        self.assertLess(b.index("step overlay-read-back"), b.index("step overlay-changed-copy-refused"))
+        for gone in ("enrol-refused", "stand-in mesh", "NOT_RUN+=", "mgmt-hosts-mesh.ini"):
+            self.assertNotIn(gone, b, gone)
+        self.assertNotIn("enrol-refused", self.helper)
 
 
 if __name__ == "__main__":
