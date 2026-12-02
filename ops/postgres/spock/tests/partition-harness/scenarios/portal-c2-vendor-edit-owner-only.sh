@@ -10,6 +10,11 @@
 # PATCH /api/orgs/{vendor}; sponsorship (P4) and labels (P5) are the same row
 # and the same filter. The design adds vendors.owner_site and the owner filter
 # (reg_owned in ../admin-stores.sh).
+#
+# The scenario drives SQL in the store's shape with the design's filter: once
+# a table has owner_site, B's write here changes nothing whether or not the
+# portal's own handler filters. The portal's handler is not exercised; gate
+# row I1 moves this scenario to the portal API.
 
 V="h$(xid | cut -c1-9)"
 EXPECT=""

@@ -9,6 +9,11 @@
 # PUT /api/budget-grants/{owner}: an upsert on the owner. The design adds
 # topic_budgets.owner_site and the owner filter on the update arm (reg_owned in
 # ../admin-stores.sh).
+#
+# The scenario drives SQL in the store's shape with the design's filter: once
+# a table has owner_site, B's write here changes nothing whether or not the
+# portal's own handler filters. The portal's handler is not exercised; gate
+# row I1 moves this scenario to the portal API.
 
 OWNER="anchor-$(xid | cut -c1-12)"
 EXPECT=""

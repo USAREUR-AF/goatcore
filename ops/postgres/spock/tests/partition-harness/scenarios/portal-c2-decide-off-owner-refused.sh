@@ -11,6 +11,11 @@
 # mints (P25, its id derived from the request's in the design) is not made here.
 # The design adds owner_site to both tables and the owner filter (reg_owned in
 # ../admin-stores.sh).
+#
+# The scenario drives SQL in the store's shape with the design's filter: once
+# a table has owner_site, B's write here changes nothing whether or not the
+# portal's own handler filters. The portal's handler is not exercised; gate
+# row I1 moves this scenario to the portal API.
 
 REQ="dar-$(xid)"
 HOLD="prob-$(xid)"
