@@ -170,3 +170,17 @@ fn a_node_that_is_not_one_host_of_the_group_is_refused_and_nothing_runs_on_it() 
     let calls = std::fs::read_to_string(t.path().join("calls")).unwrap_or_default();
     assert!(!calls.contains(" -b -m shell"), "nothing is read as root: {calls}");
 }
+
+#[test]
+fn a_machine_whose_sensors_are_not_read_is_not_judged_and_fails() {
+    let t = checkout();
+    pin(t.path());
+    write(t.path(), "ops/ansible/host_vars/b-1.yml", "platform_family: host-class\nbillie_sensors: not-a-list\n");
+    let (rc, out) = run(t.path(), &["doctor", "--target", "billie", "--site", "zagros", "--node", "b-1", "--live"]);
+    assert_ne!(rc, 0, "{out}");
+    let rows = rows(&out);
+    let r = row(&rows, "billie kids b-1");
+    assert!(!r.1 && r.2.starts_with("not judged: the machine's sensors are not read"), "{r:?}");
+    // The verification is the machine's own, and is still read.
+    assert!(row(&rows, "billie verify b-1").1, "{rows:#?}");
+}
