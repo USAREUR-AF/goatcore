@@ -19,7 +19,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
 )
 
 // Machine-enrollment domain errors. Callers errors.Is against these.
