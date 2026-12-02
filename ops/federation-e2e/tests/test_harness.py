@@ -1167,6 +1167,27 @@ def twodriver_end_state_checks():
     check(r.returncode == 2, "run-line: an argv that is not goatbuilder's is run")
     u0 = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
     check("shlex.join" not in u0 and u0.count('"$TD_HANDOFF" run-line') >= 3, "twodrivers.sh: runs a hand-off argv without handoff.py run-line")
+    # td_sync_checkout, against a stand-in docker: it fails when any of its steps fails (the
+    # controller's bundle, the copies, the edge's fetch or checkout), and passes when all do.
+    u1 = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
+    m = re.search(r"^td_sync_checkout\(\) \{.*?^\}$", u1, re.S | re.M)
+    check(m is not None, "twodrivers.sh: no td_sync_checkout")
+    if m:
+        with tempfile.TemporaryDirectory() as d:
+            bind = os.path.join(d, "bin"); os.mkdir(bind)
+            write_text(os.path.join(bind, "docker"), "#!/usr/bin/env bash\ncase \"$*\" in\n  *'bundle create'*) exit \"${STUB_BUNDLE_RC:-0}\" ;;\n  *'checkout -q --detach'*) exit \"${STUB_CHECKOUT_RC:-0}\" ;;\nesac\nexit 0\n")
+            os.chmod(os.path.join(bind, "docker"), 0o755)
+            fn = os.path.join(d, "fn.sh"); write_text(fn, m.group(0) + "\n")
+            def sync(**rc):
+                env = dict(os.environ, PATH=bind + os.pathsep + os.environ["PATH"], HP="fe2e-l1", WORK=d, **{k: str(v) for k, v in rc.items()})
+                os.makedirs(os.path.join(d, "xaa"), exist_ok=True)
+                return subprocess.run(["bash", "-c", f". '{fn}' && td_sync_checkout xaa {'c' * 40}"], env=env, capture_output=True, text=True, timeout=30)
+            r = sync()
+            check(r.returncode == 0, f"td_sync_checkout: refused when every step passed: {r.stdout} {r.stderr}")
+            r = sync(STUB_BUNDLE_RC=128)
+            check(r.returncode != 0, "td_sync_checkout: passes when the controller's checkout gave no bundle")
+            r = sync(STUB_CHECKOUT_RC=1)
+            check(r.returncode != 0, "td_sync_checkout: passes when the edge's checkout of the commit failed")
     # The unit records the end state from these judges, and no step is a fixed failure.
     u = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
