@@ -8,6 +8,10 @@ Ubuntu 24.04 live-server installer and its own answer file: its hostname, full-d
 LVM with a one-time passphrase, and dropbear in the initramfs so the first-boot unlock is
 done over SSH. The same answer file can be written into a copy of the ISO for a USB stick.
 
+A machine not in the box file is logged with its MAC (`PXE(<interface>) <mac> proxy-ignored`)
+and gets no answer: that line is how a new machine's MAC is matched to its name and label
+([ADR 1282](../../../docs/adr/1282-machine-names-and-labels.md) §8) before it is added.
+
 Status: built; the lab proof (`lab/run-proof.sh`) is the measurement. The procedure is
 [bare-metal-install.md, "Network install from a site installer"](../../../docs/operations/bare-metal-install.md#network-install-from-a-site-installer).
 

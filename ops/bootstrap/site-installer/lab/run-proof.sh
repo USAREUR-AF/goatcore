@@ -27,7 +27,7 @@ work="${LAB_WORK:-$HOME/work/scratch/site-installer-lab}/$mode-$slot"
 cache="${LAB_CACHE:-$HOME/work/cache/site-installer}"
 wait_min="${LAB_TIMEOUT_MIN:-60}"
 net="si-lab-$slot"; site="si-site-$slot"; srv="si-srv-$slot"; cap="si-cap-$slot"; vm="si-vm-$slot"; op="si-op-$slot"
-mac="00:00:5e:00:53:0$slot"; host="zagros-core-a"
+mac="00:00:5e:00:53:0$slot"; host="core-a-lab-north-vm"
 lan_prefix="${LAB_LAN_PREFIX:-192.0.2}"
 mkdir -p "$rec" "$work" "$cache"
 t0=$(date +%s)

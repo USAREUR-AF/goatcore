@@ -12,11 +12,12 @@ http_port: 8080
 # cryptroot-unlock, in the initramfs for the first-boot unlock.
 authorized_keys_file: /config/authorized_keys
 # Only these machines get a network-boot answer. Every other machine on the LAN is
-# ignored and boots as it would without the installer.
+# ignored and boots as it would without the installer. Each mac is the machine's
+# persistent wired port, from its label; each hostname is its name in the form of ADR 1282.
 boxes:
   - mac: "00:00:5e:00:53:01"  # opsec-allow: RFC 7042 documentation MAC
-    hostname: zagros-core-a
+    hostname: core-a-prod-north-karbon
   - mac: "00:00:5e:00:53:02"  # opsec-allow: RFC 7042 documentation MAC
-    hostname: zagros-obs-a
+    hostname: obs-a-prod-north-karbon
 # Optional: extra kernel arguments for the installer, e.g. a serial console.
 # kernel_args: console=ttyS0,115200

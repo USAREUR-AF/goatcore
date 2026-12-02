@@ -97,7 +97,7 @@ def test_render_is_proxy_only_and_answers_listed_macs_only(tmp_path):
     assert [ln for ln in conf if ln.startswith("pxe-service=")] == [
         'pxe-service=tag:known,x86-64_EFI,"site installer",bootx64.efi']
     entry = (out / "tftp" / "grub" / "boxes" / "00:00:5e:00:53:01.cfg").read_text()  # opsec-allow: RFC 7042 documentation MAC
-    assert "as zagros-core-a" in entry
+    assert "as core-a-prod-north-karbon" in entry
     assert "url=http://192.0.2.10:8080/iso/ubuntu-24.04.5-live-server-amd64.iso" in entry
     assert "'ds=nocloud-net;s=http://192.0.2.10:8080/boxes/00-00-5e-00-53-01/'" in entry
     assert "cloud-config-url=/dev/null" in entry
@@ -114,7 +114,7 @@ def test_answer_file_keeps_the_luks_layout_and_adds_ssh_unlock(tmp_path):
         plain = yaml.safe_load(fh)["autoinstall"]
     assert doc["storage"]["layout"]["name"] == plain["storage"]["layout"]["name"] == "lvm"
     assert doc["storage"]["swap"] == plain["storage"]["swap"]
-    assert doc["identity"]["hostname"] == "zagros-obs-a"
+    assert doc["identity"]["hostname"] == "obs-a-prod-north-karbon"
     assert doc["identity"]["password"].startswith("$6$")
     assert doc["ssh"] == {"install-server": True, "allow-pw": False, "authorized-keys": [PUBKEY]}
     assert doc["grub"] == {"reorder_uefi": False}
@@ -130,14 +130,14 @@ def test_one_time_passphrase_is_per_box_private_and_stable(tmp_path):
     cfg = si.load_box_file(box_file(tmp_path))
     out, state = tmp_path / "out", tmp_path / "state"
     si.render(cfg, str(out), str(state), "x.iso", TEMPLATE)
-    a = (state / "zagros-core-a.install-pass").read_text()
-    b = (state / "zagros-obs-a.install-pass").read_text()
+    a = (state / "core-a-prod-north-karbon.install-pass").read_text()
+    b = (state / "obs-a-prod-north-karbon.install-pass").read_text()
     assert len(a) >= 24 and a != b
-    assert oct((state / "zagros-core-a.install-pass").stat().st_mode & 0o777) == "0o600"
+    assert oct((state / "core-a-prod-north-karbon.install-pass").stat().st_mode & 0o777) == "0o600"
     seed = yaml.safe_load((out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data").read_text())
     assert seed["autoinstall"]["storage"]["layout"]["password"] == a
     si.render(cfg, str(out), str(state), "x.iso", TEMPLATE)
-    assert (state / "zagros-core-a.install-pass").read_text() == a
+    assert (state / "core-a-prod-north-karbon.install-pass").read_text() == a
 
 
 def test_http_serves_only_its_routes(tmp_path):
@@ -177,7 +177,7 @@ def test_host_key_report_is_taken_once_and_only_from_the_machine_that_fetched_it
     import threading
     seed = tmp_path / "user-data"
     seed.write_text("x")
-    target = tmp_path / "zagros-core-a.host-keys"
+    target = tmp_path / "core-a-prod-north-karbon.host-keys"
     seed_url = "/boxes/00-00-5e-00-53-01/user-data"
     report = "/boxes/00-00-5e-00-53-01/host-keys/t0ken"
     si.Handler.routes = {seed_url: str(seed)}
@@ -225,13 +225,13 @@ def test_served_answer_file_reports_host_keys_and_the_usb_one_does_not(tmp_path)
     token = last.split("/host-keys/")[1].split()[0]
     assert len(token) >= 24 and token not in other["autoinstall"]["late-commands"][-1]
     assert "dropbear_ed25519_host_key" in last and "ssh_host_ed25519_key.pub" in last
-    usb = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY], "x" * 32, "$6$x"))
+    usb = yaml.safe_load(si.answer_file(TEMPLATE, "core-a-prod-north-karbon", [PUBKEY], "x" * 32, "$6$x"))
     assert not any("host-keys" in c for c in usb["autoinstall"]["late-commands"])
 
 
 def test_the_dropbear_keys_and_grub_commands_do_what_they_say(tmp_path):
     second = PUBKEY.replace("zagros-operator", "zagros-operator-2")
-    doc = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY, second], "x" * 32, "$6$x"))
+    doc = yaml.safe_load(si.answer_file(TEMPLATE, "core-a-prod-north-karbon", [PUBKEY, second], "x" * 32, "$6$x"))
     late = doc["autoinstall"]["late-commands"]
     target = tmp_path / "target"
     (target / "etc" / "default").mkdir(parents=True)
