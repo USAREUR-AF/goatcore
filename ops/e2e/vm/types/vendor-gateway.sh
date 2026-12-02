@@ -60,13 +60,15 @@ vg_router_gone() { docker rm -fv "$VG_ZENOH"; }
 # archive came from, the configuration's owner and mode, and the service.
 vg_installed() {
   # shellcheck disable=SC2016 # expanded on the VM
-  vm_ssh 'set -e; readlink /opt/vendor-bridges/picogrid-ecn/current; cat "$(dirname "$(readlink -e /opt/goat/releases/vendor-bridge-picogrid-ecn/current)")/.ref"; echo; sudo stat -c "%n %U:%G %a" /etc/vendor-bridges/picogrid-ecn.yml /etc/vendor-bridges/fabric.json5 /etc/vendor-bridges/picogrid-ecn.env; systemctl is-active vendor-bridges-picogrid-ecn.service; systemctl show -p User --value vendor-bridges-picogrid-ecn.service'
+  vm_ssh 'set -e; readlink -f /opt/vendor-bridges/picogrid-ecn/current; cat "$(dirname "$(readlink -e /opt/goat/releases/vendor-bridge-picogrid-ecn/current)")/.ref"; echo; sudo stat -c "%n %U:%G %a" /etc/vendor-bridges/picogrid-ecn.yml /etc/vendor-bridges/fabric.json5 /etc/vendor-bridges/picogrid-ecn.env; systemctl is-active vendor-bridges-picogrid-ecn.service; systemctl show -p User --value vendor-bridges-picogrid-ecn.service'
 }
 
 # One weather-station position record, published on the fabric by a client of the same
 # router (the archive's own Zenoh library), and the CoT event the gateway sends for it.
+# It runs as the service's user, writing no bytecode: the installed tree stays as the
+# archive made it, which install.sh compares it with when phase 13 runs again.
 vg_track() {
-  vm_ssh "sudo /usr/bin/python3 -I - /opt/vendor-bridges/picogrid-ecn/current/lib tcp/10.0.2.2:$VG_ZENOH_PORT $VG_COT_PORT" <<'PY'
+  vm_ssh "sudo -u vendor-bridges /usr/bin/python3 -I -B - /opt/vendor-bridges/picogrid-ecn/current/lib tcp/10.0.2.2:$VG_ZENOH_PORT $VG_COT_PORT" <<'PY'
 import json, socket, sys, time
 sys.path.insert(0, sys.argv[1])
 import zenoh

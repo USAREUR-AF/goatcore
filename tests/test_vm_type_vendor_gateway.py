@@ -10,6 +10,8 @@ Here, without a VM:
     architectures, and the goatnet opts in to it;
   - the configuration the type gives the goatnet passes the play's own holds
     (vendor-bridge-deploy.yml goes on to the release-file role, no GB-469);
+  - the track is published as the service's user, writing no bytecode into the
+    installed tree, which install.sh compares with the archive on a second run;
   - the refusal case takes vendor_bridges out of the group's variables in one pushed
     commit and puts it back in another, leaving the rest as it was.
 
@@ -79,6 +81,13 @@ class VendorGatewayVm(unittest.TestCase):
         out = r.stdout + r.stderr
         self.assertNotIn("GB-469", out)
         self.assertIn("vendor bridge | 1 the verified archive is in place (release-file)", out)
+
+    def test_the_track_is_published_as_the_service_user_writing_no_bytecode(self):
+        # install.sh compares the installed tree with the archive when phase 13 runs
+        # again: root running the archive's Python would write __pycache__ into it.
+        fn = self.src[self.src.index("vg_track() {"):self.src.index("\n}\n", self.src.index("vg_track() {"))]
+        line = next(l for l in fn.splitlines() if "vm_ssh" in l)
+        self.assertIn("sudo -u vendor-bridges /usr/bin/python3 -I -B -", line)
 
     def test_the_refusal_case_takes_the_configuration_out_and_puts_it_back(self):
         _, _, _, group_vars, _ = type_vars("amd64")
