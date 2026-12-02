@@ -237,6 +237,10 @@ pub(crate) struct TargetType {
     pub source: Option<TypeSource>,
     #[serde(default)]
     pub phases: Vec<Entry>,
+    /// Read from a private overlay's directory, not goatcore's: such a type may
+    /// declare a group of its site's own taxonomy (ADR 1275 2e).
+    #[serde(skip)]
+    pub overlay: bool,
 }
 
 impl TargetType {
@@ -435,6 +439,9 @@ pub(crate) enum InputKind {
     /// A YAML list, declared in host_vars or group_vars; an empty one is the
     /// role's default, not a value.
     List,
+    /// A YAML mapping, declared in host_vars or group_vars (a declaration such
+    /// as a simple boundary's `simple_bn`); an empty one is not a value.
+    Mapping,
 }
 
 /// Every type and family this checkout has.
@@ -768,7 +775,8 @@ pub(crate) fn load(repo: &Path) -> Result<Targets> {
     let mut types = BTreeMap::new();
     let mut places = BTreeMap::new();
     for (name, (at, text)) in collect(repo, &from, shipped::<ShippedTypes>(), TYPES_DIR, OVERLAY_TYPES_DIR)? {
-        let t: TargetType = read(&types_schema, &at, &text)?;
+        let mut t: TargetType = read(&types_schema, &at, &text)?;
+        t.overlay = at.starts_with(OVERLAY_TYPES_DIR);
         if format!("{}.yaml", t.name) != name {
             return Err(invalid(&at, format!("it names the type '{}'; the file's name is the type's", t.name)));
         }
@@ -1031,8 +1039,14 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
     let a = if t.name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     let refused = |what: String| -> anyhow::Error { goat_errors::coded("GB-414", format!("{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed", t.name, i.var, i.why)).into() };
     let list = i.kind == InputKind::List;
-    match declared(repo, t, site, node, &i.var, true, list)? {
+    let mapping = i.kind == InputKind::Mapping;
+    match declared(repo, t, site, node, &i.var, true, list || mapping)? {
         None => Err(refused(format!("it is not set (host_vars/{node}, its inventory line, group_vars/{} or group_vars/all)", t.group(site)))),
+        Some((Found::Keys(_), at)) if !mapping => Err(refused(format!("{at} sets it to a mapping, not {}", if list { "a list" } else { "one value" }))),
+        Some((Found::Entries(_), at)) if mapping => Err(refused(format!("{at} sets it to a list, not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
+        Some((Found::Keys(0), at)) => Err(refused(format!("{at} sets it to an empty mapping, not a declaration"))),
+        Some((Found::Keys(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "key" } else { "keys" }), at)),
+        Some((Found::Text(v), at)) if mapping && !v.contains("{{") => Err(refused(format!("{at} sets it to '{v}', which is not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
         Some((Found::Entries(0), at)) => Err(refused(format!("{at} sets it to an empty list, the role's default, not a value"))),
         Some((Found::Entries(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "entry" } else { "entries" }), at)),
         Some((Found::Text(v), at)) if v.contains("{{") => Ok((format!("{}: templated ({v}); the play reads it", i.var), at)),
@@ -1048,6 +1062,8 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
 enum Found {
     Text(String),
     Entries(usize),
+    /// A YAML mapping's number of keys (read only for a mapping input).
+    Keys(usize),
 }
 
 /// Whether anything in the checkout's inventory declares a family: when
@@ -1091,7 +1107,7 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
 fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
     Ok(declared(repo, t, site, node, key, templated, false)?.and_then(|(v, at)| match v {
         Found::Text(v) => Some((v, at)),
-        Found::Entries(_) => None,
+        Found::Entries(_) | Found::Keys(_) => None,
     }))
 }
 
@@ -1178,6 +1194,7 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Res
         match doc.get(key) {
             Some(serde_yaml::Value::String(v)) => hit = Some((Found::Text(v.clone()), at)),
             Some(serde_yaml::Value::Sequence(entries)) if list => hit = Some((Found::Entries(entries.len()), at)),
+            Some(serde_yaml::Value::Mapping(keys)) if list => hit = Some((Found::Keys(keys.len()), at)),
             Some(_) if key == FAMILY_KEY => return Err(unreadable(format!("{FAMILY_KEY} is one word, the name of a platform family"))),
             Some(_) if list => return Err(unreadable(format!("{key} is a list"))),
             Some(_) => return Err(unreadable(format!("{key} is a string"))),
