@@ -44,10 +44,100 @@
 # duplicated into a new variable: a second spelling of "which node is the
 # writer" is the same one-fact-two-homes defect in a new place.
 #
+# ISLAND MODE (ADR 1165; docs/design/island-mode-multi-writer.md §9.2). The
+# goatnet-level list `island_write_classes` (default `[]`, values 1 to 5)
+# names the write classes that are open at every site. While it is empty this
+# file behaves exactly as described above. With a class in it:
+#
+#   host declares `goatnet_site`     -> proceed, whatever its router_role: the
+#       surface there knows its site and the hub, and refuses by itself every
+#       write whose class is not in the list.
+#   host declares no `goatnet_site`  -> the rules above, unchanged: a host
+#       that is not the admin writer is skipped, and several hosts with no
+#       router_role fail. The admin writer itself fails here, because a
+#       surface installed there without a site name would run single-site and
+#       accept every write while other sites write too.
+#
+# The list is refused when it holds anything but 1 to 5, when the goatnet
+# names no hub (`goatnet_hub_site`), and when the hosts of the play do not all
+# carry the same list: two sites that disagree about which classes are open
+# would each accept writes the other refuses to make. Declare it once, in the
+# goatnet's group_vars, never in a site's or a host's vars.
+#
 # USAGE — first pre_task of every admin-mutation play:
 #   pre_tasks:
 #     - name: Guard — admin surfaces are single-homed (ADR 1084 §D3)
 #       ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+
+- name: "admin-write guard | read island_write_classes"
+  ansible.builtin.set_fact:
+    _admin_write_island_classes: "{{ island_write_classes | default([]) }}"
+    # Every distinct list carried by a host of this play, as sorted strings.
+    _admin_write_island_lists: >-
+      {%- set seen = [] -%}
+      {%- for h in ansible_play_hosts_all -%}
+      {%- set _ = seen.append(hostvars[h].island_write_classes | default([]) | map('string') | sort | join(',')) -%}
+      {%- endfor -%}
+      {{ seen | unique | list }}
+
+- name: "admin-write guard | refuse an island_write_classes list that is not well formed"
+  ansible.builtin.fail:
+    msg: >-
+      REFUSING: island_write_classes is {{ _admin_write_island_classes | to_json }} for
+      {{ inventory_hostname }}. It must be a list holding only the write classes
+      1 to 5 (docs/design/island-mode-multi-writer.md §9.2), declared once in the
+      goatnet's group_vars. An empty list keeps the admin surfaces single-homed.
+  when: >-
+    _admin_write_island_classes is string
+    or _admin_write_island_classes is mapping
+    or _admin_write_island_classes is not iterable
+    or (_admin_write_island_classes | map('string') | list | difference(['1', '2', '3', '4', '5']) | length > 0)
+
+- name: "admin-write guard | refuse hosts that disagree about island_write_classes"
+  ansible.builtin.fail:
+    msg: >-
+      REFUSING: the hosts of this play do not carry the same island_write_classes
+      ({{ _admin_write_island_lists | map('regex_replace', '^$', '(empty)') | join(' / ') }}).
+      Two sites that disagree about which write classes are open would each accept
+      writes the other refuses to make. Declare the list once, in the goatnet's
+      group_vars, and remove it from every site's and host's vars.
+  when: _admin_write_island_lists | length > 1
+
+- name: "admin-write guard | island mode needs the goatnet's hub"
+  ansible.builtin.fail:
+    msg: >-
+      REFUSING: island_write_classes is {{ _admin_write_island_classes | to_json }} and
+      goatnet_hub_site is not set. A write class is opened only on a goatnet that
+      names its hub (ADR 1205 D1): the hub is the one site that accepts every write.
+  when:
+    - _admin_write_island_classes | length > 0
+    - goatnet_hub_site | default('') | trim | length == 0
+
+- name: "admin-write guard | island mode needs a site name on the admin writer"
+  ansible.builtin.fail:
+    msg: >-
+      REFUSING: island_write_classes is {{ _admin_write_island_classes | to_json }} and
+      {{ inventory_hostname }}, the admin writer, declares no goatnet_site. A surface
+      installed here without a site name runs single-site and accepts every write
+      while other sites write too. Declare goatnet_site for this host
+      (docs/design/island-mode-multi-writer.md §9.1 P5).
+  when:
+    - _admin_write_island_classes | length > 0
+    - goatnet_site | default('') | trim | length == 0
+    - >-
+      (router_role is defined and router_role == (admin_write_role | default('A')))
+      or (router_role is not defined and ansible_play_hosts_all | length == 1)
+
+- name: "admin-write guard | a site with a name installs the admin surfaces (island mode)"
+  ansible.builtin.debug:
+    msg: >-
+      INSTALLING at {{ inventory_hostname }} (site {{ goatnet_site | trim }}, hub
+      {{ goatnet_hub_site | trim }}): island_write_classes is
+      {{ _admin_write_island_classes | to_json }}. Away from the hub the surface
+      refuses every write whose class is not in that list.
+  when:
+    - _admin_write_island_classes | length > 0
+    - goatnet_site | default('') | trim | length > 0
 
 - name: "admin-write guard | refuse a multi-host admin deploy with no declared writer"
   ansible.builtin.fail:
@@ -63,11 +153,13 @@
   when:
     - router_role is not defined
     - ansible_play_hosts_all | length > 1
+    - not (_admin_write_island_classes | length > 0 and goatnet_site | default('') | trim | length > 0)
 
 - name: "admin-write guard | skip every host that is not the admin writer"
   when:
     - router_role is defined
     - router_role != (admin_write_role | default('A'))
+    - not (_admin_write_island_classes | length > 0 and goatnet_site | default('') | trim | length > 0)
   block:
     - name: "admin-write guard | say which host is being skipped and why"
       ansible.builtin.debug:
