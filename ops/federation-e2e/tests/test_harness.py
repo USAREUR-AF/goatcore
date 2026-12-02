@@ -1157,6 +1157,16 @@ def twodriver_end_state_checks():
         os.chmod(os.path.join(d, "quick"), 0o755)
         r = subprocess.run(["bash", "-c", f". '{lib}' && td_kill_resume edrv xab '{way}' fake-ansible-playbook '{os.path.join(d, 'quick')}'"], env=env, capture_output=True, text=True, timeout=60)
         check(r.returncode != 0 and "before" in (r.stdout + r.stderr), f"edgekill: an edge half that ended before the kill counts as killed: {r.returncode} {r.stdout} {r.stderr}")
+    # run-line: the argv the unit runs, as one shell line, with the operator's --yes after
+    # goatbuilder (no terminal to confirm on: GB-008), each word quoted for the shell.
+    r = run("run-line", json.dumps(["goatbuilder", "federate", "xab", "--side", "edge", "--from", "1", "--to", "1"]))
+    check(r.returncode == 0 and r.stdout.strip() == "goatbuilder --yes federate xab --side edge --from 1 --to 1", f"run-line: no --yes after goatbuilder: {r.stdout!r} {r.stderr.strip()}")
+    r = run("run-line", json.dumps(["goatbuilder", "--yes", "federate", "import", "xab", "1", "/tmp/a b.json"]))
+    check(r.returncode == 0 and r.stdout.strip() == "goatbuilder --yes federate import xab 1 '/tmp/a b.json'", f"run-line: --yes doubled or a word unquoted: {r.stdout!r}")
+    r = run("run-line", json.dumps(["sh", "-c", "true"]))
+    check(r.returncode == 2, "run-line: an argv that is not goatbuilder's is run")
+    u0 = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
+    check("shlex.join" not in u0 and u0.count('"$TD_HANDOFF" run-line') >= 3, "twodrivers.sh: runs a hand-off argv without handoff.py run-line")
     # The unit records the end state from these judges, and no step is a fixed failure.
     u = open(os.path.join(ROOT, "units", "twodrivers.sh"), encoding="utf-8").read()
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
