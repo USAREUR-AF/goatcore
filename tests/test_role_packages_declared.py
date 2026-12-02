@@ -25,6 +25,8 @@ NOT_STATIC = {
         "it follows the running kernel; the bundle resolves it for the image's kernel",
     ("network-tap-machine", "linux-modules-extra-{{ ansible_facts.kernel }}"):
         "only where a declared watchdog module is not on an Ubuntu machine; it follows the running kernel",
+    ("network-tap-machine", "linux-image-extra-virtual{{ item | regex_replace('^linux-image-virtual', '') }}"):
+        "only where a declared watchdog module is not on an Ubuntu machine: the extras meta matching each installed virtual kernel meta, so later kernels carry the module",
 }
 
 

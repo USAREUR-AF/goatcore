@@ -9,8 +9,9 @@
 # - The watchdog device. A machine whose watchdog driver is a module the kernel does not
 #   load by itself declares it in its host_vars, `tap_watchdog_module: <module>` (a QEMU
 #   VM's is i6300esb). The play loads it now and at every boot, and on Ubuntu installs
-#   the kernel's extra modules when the module is not on the machine. Either way the
-#   machine must then have /dev/watchdog0, or the play fails and says what to declare.
+#   the kernel's extra modules when the module is not on the machine, for later
+#   kernels too. Where the pins have goatrope for the machine (goatrope_release), it
+#   must then have /dev/watchdog0, or the play fails and says what to declare.
 #
 # Idempotent: a second run changes nothing.
 #
