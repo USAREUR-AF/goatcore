@@ -149,7 +149,9 @@ else
   result PASS usb-image "$(tail -1 "$work/make-usb.log") ($(du -h "$work/out/stick.img" | cut -f1))"
   usb_args="-device qemu-xhci -drive if=none,id=stick,format=raw,readonly=on,file=/usbout/stick.img -device usb-storage,drive=stick"
 fi
-cp "$work/state/$host.install-pass" "$work/secrets/one-time-value"
+# The installer's state files are root's, mode 0600: read the one-time value through it.
+docker run --rm -v "$work/state:/state:ro" --entrypoint cat site-installer:lab "/state/$host.install-pass" > "$work/secrets/one-time-value" \
+  && [ -s "$work/secrets/one-time-value" ] || die one-time-value "the installer wrote no one-time passphrase for $host"
 chmod 600 "$work/secrets/one-time-value"
 
 # ---- the blank VM
@@ -181,12 +183,21 @@ known_hosts() {
   awk -v ip="$ip" '$1=="initramfs"{print "[" ip "]:2222", $2, $3} $1=="sshd"{print ip, $2, $3}' "$kf" > "$work/secrets/known_hosts"
   [ "$(wc -l < "$work/secrets/known_hosts")" -eq 2 ]
 }
+# Every two minutes of waiting: the VM's last console line, screened like the record.
+progress() {
+  docker cp "$vm:/out/serial.log" "$work/serial.now" >/dev/null 2>&1 || return 0
+  screen_copy "$work/serial.now" "$work/serial.screened"
+  log "waiting: $(wc -l < "$work/serial.screened" | tr -d ' ') console lines; last: $(tr -d '\r' < "$work/serial.screened" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-150)"
+}
 unlock_with() {
   # The dropbear key may run cryptroot-unlock only. Without a terminal it takes its whole
   # standard input as the passphrase, so the files hold the value with no newline.
+  n=0
   for _ in $(seq 1 "$((wait_min * 6))"); do
     ip=$(docker exec "$site" awk -v m="$mac" '$2==m{print $3}' /tmp/leases 2>/dev/null | head -1)
     port_open "$ip" 2222 && break; sleep 10
+    n=$((n + 1))
+    if [ $((n % 12)) -eq 0 ]; then progress; fi
   done
   port_open "$ip" 2222 || return 1
   known_hosts || return 3
@@ -196,6 +207,19 @@ unlock_with() {
 }
 unlock_with one-time-value; rc=$?
 [ "$mode" = usb ] || [ "$rc" -eq 3 ] || result PASS host-keys "the machine reported its sshd and initramfs host keys to the installer; every SSH connection below checks them strictly"
+if [ "$mode" = netboot ] && [ "$rc" -ne 3 ]; then
+  # Another machine on the LAN (the operator container, .5) posts a host-key report to the
+  # machine's real report path, token included: refused, and logged with its address.
+  rpath=$(docker exec "$srv" sh -c "grep -o 'host-keys/[A-Za-z0-9_-]*' /srv/site-installer/http/boxes/$(echo "$mac" | tr : -)/user-data" | head -1)
+  fake="sshd ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI$(printf 'A%.0s' $(seq 1 43))"
+  code=$(docker exec "$op" curl -s -o /dev/null -w '%{http_code}' --data-binary "$fake" \
+    "http://$lan_prefix.10:8080/boxes/$(echo "$mac" | tr : -)/$rpath")
+  if [ "$code" = 403 ] && docker logs "$srv" 2>&1 | grep -q "REFUSED a host-key report .* from $lan_prefix.5"; then
+    result PASS report-from-elsewhere-refused "a report from $lan_prefix.5 to the machine's report path (token included) got 403 and was logged with its address"
+  else
+    result FAIL report-from-elsewhere-refused "got HTTP $code for a report from $lan_prefix.5"
+  fi
+fi
 case $rc in
   0) result PASS install-and-unlock "installed unattended, rebooted, dropbear on $ip:2222, cryptroot-unlock over SSH with the one-time value, sshd answered" ;;
   1) die install-and-unlock "no dropbear on :2222 within $wait_min min (serial.log has the install)" ;;

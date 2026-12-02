@@ -38,10 +38,20 @@ It needs UDP 67, 69 and 4011 and TCP `http_port` (8080) on that interface. The o
 passphrases are in the state directory, one file per hostname, mode 0600.
 
 At the end of its install each machine posts its sshd and initramfs (dropbear) ed25519 host
-keys to the installer, once: the installer keeps the first report as `<hostname>.host-keys`
-in the state directory, logs each key's SHA256 fingerprint, and refuses and logs a second
-one. Check every connection to the machine against that file (procedure step 5a); never
-accept a new host key at the unlock.
+keys to the installer, once, to a path that carries a token made for this install window
+and written only into that machine's answer file. The installer takes the report only from
+the address that fetched that machine's answer file, and the answer file only by the first
+address that fetched it; every other request is refused and logged with its address
+(`REFUSED ...`). It keeps the first report as `<hostname>.host-keys` in the state directory
+and logs each key's SHA256 fingerprint. Check every connection to the machine against that
+file (procedure step 5a); never accept a new host key at the unlock.
+
+What this leaves open: the answer file travels over plain HTTP on the site LAN, so a
+machine on that LAN that fetches a listed machine's answer file before the machine does
+gets its one-time passphrase and its report token, and the real machine is then refused.
+The install window is short, the answer files are served only while the installer runs,
+the one-time passphrase stops opening the disk at step 7, and the operator stops at any
+`REFUSED` line in the log.
 
 ## Errors
 

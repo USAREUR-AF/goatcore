@@ -170,35 +170,44 @@ def test_kernel_args_reach_the_boot_entry_and_unsafe_ones_are_refused(tmp_path):
         si.load_box_file(box_file(tmp_path, kernel_args="x'; reboot"))
 
 
-def test_host_key_report_is_taken_once_and_checked(tmp_path):
+def test_host_key_report_is_taken_once_and_only_from_the_machine_that_fetched_its_answer_file(tmp_path):
+    import http.client
     import http.server
     import threading
-    import urllib.error
-    import urllib.request
+    seed = tmp_path / "user-data"
+    seed.write_text("x")
     target = tmp_path / "zagros-core-a.host-keys"
-    si.Handler.routes = {}
-    si.Handler.reports = {"/boxes/00-00-5e-00-53-01/host-keys": str(target)}
+    seed_url = "/boxes/00-00-5e-00-53-01/user-data"
+    report = "/boxes/00-00-5e-00-53-01/host-keys/t0ken"
+    si.Handler.routes = {seed_url: str(seed)}
+    si.Handler.reports = {report: (seed_url, str(target))}
+    si.Handler.fetched_by = {}
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), si.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{httpd.server_address[1]}/boxes/00-00-5e-00-53-01/host-keys"
+    port = httpd.server_address[1]
     blob = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
     good = f"sshd ssh-ed25519 {blob} root@x\ninitramfs ssh-ed25519 {blob}\n".encode()
 
-    def post(url, data):
-        return urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST"))
+    def call(method, path, data=None, source="127.0.0.1"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, source_address=(source, 0), timeout=5)
+        conn.request(method, path, body=data)
+        status = conn.getresponse().status
+        conn.close()
+        return status
 
     try:
-        for url, data, code in ((base, b"sshd ssh-rsa xyz\n", 400),
-                                (base.replace("53-01", "53-09"), good, 404)):
-            with pytest.raises(urllib.error.HTTPError) as exc:
-                post(url, data)
-            assert exc.value.code == code
+        assert call("POST", report, good) == 403             # nobody fetched the answer file yet
+        assert call("GET", seed_url) == 200                  # the machine fetches it
+        assert call("GET", seed_url) == 200                  # and may again
+        assert call("GET", seed_url, source="127.0.0.2") == 403  # another address may not
+        assert call("POST", report, good, source="127.0.0.2") == 403
+        assert call("POST", "/boxes/00-00-5e-00-53-01/host-keys", good) == 404  # no token
+        assert call("POST", report + "x", good) == 404       # wrong token
+        assert call("POST", report, b"sshd ssh-rsa xyz\n") == 400
         assert not target.exists()
-        assert post(base, good).status == 204
+        assert call("POST", report, good) == 204
         assert target.read_text() == f"sshd ssh-ed25519 {blob}\ninitramfs ssh-ed25519 {blob}\n"
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            post(base, good)
-        assert exc.value.code == 409
+        assert call("POST", report, good) == 409             # first report stands
     finally:
         httpd.shutdown()
 
@@ -210,7 +219,10 @@ def test_served_answer_file_reports_host_keys_and_the_usb_one_does_not(tmp_path)
     si.render(cfg, str(out), str(tmp_path / "state"), "x.iso", TEMPLATE)
     doc = yaml.safe_load((out / "http" / "boxes" / "00-00-5e-00-53-01" / "user-data").read_text())
     last = doc["autoinstall"]["late-commands"][-1]
-    assert "http://192.0.2.10:8080/boxes/00-00-5e-00-53-01/host-keys" in last
+    assert "http://192.0.2.10:8080/boxes/00-00-5e-00-53-01/host-keys/" in last
+    other = yaml.safe_load((out / "http" / "boxes" / "00-00-5e-00-53-02" / "user-data").read_text())
+    token = last.split("/host-keys/")[1].split()[0]
+    assert len(token) >= 24 and token not in other["autoinstall"]["late-commands"][-1]
     assert "dropbear_ed25519_host_key" in last and "ssh_host_ed25519_key.pub" in last
     usb = yaml.safe_load(si.answer_file(TEMPLATE, "zagros-core-a", [PUBKEY], "x" * 32, "$6$x"))
     assert not any("host-keys" in c for c in usb["autoinstall"]["late-commands"])

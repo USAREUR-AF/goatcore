@@ -230,9 +230,12 @@ def render(cfg, out_dir, state_dir, iso_name, template_path):
         seed = os.path.join(out_dir, "http", "boxes", mac_dashed(mac))
         os.makedirs(seed, exist_ok=True)
         passphrase = one_time_passphrase(state_dir, host)
+        # The report path carries a token made for this window and written only into this
+        # machine's answer file, so a path guessed from a MAC is not enough to report.
+        token = secrets.token_urlsafe(18)
         with open(os.path.join(seed, "user-data"), "w", encoding="utf-8") as fh:
             fh.write(answer_file(template_path, host, cfg["keys"], passphrase, console_hash,
-                                 f"{base}/boxes/{mac_dashed(mac)}/host-keys"))
+                                 f"{base}/boxes/{mac_dashed(mac)}/host-keys/{token}"))
         with open(os.path.join(seed, "meta-data"), "w", encoding="utf-8") as fh:
             fh.write(f"instance-id: {host}\nlocal-hostname: {host}\n")
         with open(os.path.join(tftp_grub, f"{mac}.cfg"), "w", encoding="utf-8") as fh:
@@ -242,7 +245,7 @@ def render(cfg, out_dir, state_dir, iso_name, template_path):
                 f"  linux /linux ip=dhcp url={base}/iso/{iso_name} cloud-config-url=/dev/null"
                 f" autoinstall 'ds=nocloud-net;s={base}/boxes/{mac_dashed(mac)}/'{extra} ---\n"
                 "  initrd /initrd\n}\n")
-        served.append({"mac": mac, "hostname": host})
+        served.append({"mac": mac, "hostname": host, "token": token})
     return served
 
 
@@ -339,7 +342,9 @@ def netboot_files(cache, rec):
 class Handler(http.server.BaseHTTPRequestHandler):
     """Serves exactly the files in `routes` (URL path -> file) and nothing else."""
     routes = {}
-    reports = {}
+    reports = {}      # report path -> (answer-file path, host-keys file)
+    fetched_by = {}   # answer-file path -> the address that fetched it first
+    lock = threading.Lock()
 
     def do_GET(self):  # noqa: N802 (http.server's name)
         self._send(head_only=False)
@@ -348,10 +353,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(head_only=True)
 
     def _send(self, head_only):
-        path = self.routes.get(self.path.split("?", 1)[0])
+        url = self.path.split("?", 1)[0]
+        path = self.routes.get(url)
         if not path:
             self.send_error(404)
             return
+        if url.endswith("/user-data"):
+            # The first address to fetch a machine's answer file is the only one that may
+            # fetch it again, and the only one whose host-key report is taken.
+            client = self.client_address[0]
+            with self.lock:
+                first = self.fetched_by.setdefault(url, client)
+            if first != client:
+                print(f"site-installer: REFUSED {url} to {client}: it was fetched first by {first}."
+                      " Another machine on this LAN is asking for this answer file: stop and look.", flush=True)
+                self.send_error(403)
+                return
         size = os.path.getsize(path)
         self.send_response(200)
         self.send_header("Content-Length", str(size))
@@ -363,10 +380,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         """A listed machine reports its host keys once, at the end of its install."""
-        target = self.reports.get(self.path)
+        entry = self.reports.get(self.path)
         length = int(self.headers.get("Content-Length") or 0)
-        if not target or not 0 < length <= 8192:
-            self.send_error(404 if not target else 400)
+        if not entry:
+            print(f"site-installer: REFUSED a host-key report to an unknown path from {self.client_address[0]}", flush=True)
+            self.send_error(404)
+            return
+        seed_url, target = entry
+        client = self.client_address[0]
+        with self.lock:
+            fetcher = self.fetched_by.get(seed_url)
+        if fetcher != client:
+            print(f"site-installer: REFUSED a host-key report for {seed_url.rsplit('/', 2)[0]} from {client}:"
+                  f" its answer file was fetched by {fetcher or 'no one'}", flush=True)
+            self.send_error(403)
+            return
+        if not 0 < length <= 8192:
+            self.send_error(400)
             return
         body = self.rfile.read(length).decode("utf-8", "replace")
         lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
@@ -377,7 +407,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
-            print(f"site-installer: REFUSED a second host-key report for {self.path} from {self.client_address[0]};"
+            print(f"site-installer: REFUSED a second host-key report for {seed_url} from {client};"
                   f" the first one stands in {target}", flush=True)
             self.send_error(409)
             return
@@ -386,7 +416,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for ln in ok:
             kind, _typ, blob = ln.split()[:3]
             fp = base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
-            print(f"site-installer: host key from {self.client_address[0]} for {self.path}: {kind} SHA256:{fp}", flush=True)
+            print(f"site-installer: host key from {client} for {seed_url}: {kind} SHA256:{fp}", flush=True)
         self.send_response(204)
         self.end_headers()
 
@@ -410,8 +440,10 @@ def serve(cfg, cache, out_dir, state_dir, template_path):
         old = os.path.join(state_dir, f"{b['hostname']}.host-keys")
         if os.path.exists(old):
             os.replace(old, old + ".previous")
-    Handler.reports = {f"/boxes/{mac_dashed(b['mac'])}/host-keys": os.path.join(state_dir, f"{b['hostname']}.host-keys")
+    Handler.reports = {f"/boxes/{mac_dashed(b['mac'])}/host-keys/{b['token']}":
+                       (f"/boxes/{mac_dashed(b['mac'])}/user-data", os.path.join(state_dir, f"{b['hostname']}.host-keys"))
                        for b in served}
+    Handler.fetched_by = {}
     httpd = http.server.ThreadingHTTPServer((str(cfg["address"].ip), cfg["http_port"]), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"site-installer: serving {rec['iso']} on {cfg['interface']} {cfg['address']} for "
