@@ -133,7 +133,7 @@ td_sync_checkout() { # $1 us, $2 commit
 
 # One side, from phase 1 to the end, following every hand-off the command gives.
 td_follow() { # $1 us, $2 them
-  local s="$1" them="$2" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase
+  local s="$1" them="$2" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase cl il tl
   out="$RECORD/td-$s-ctl-0.json"
   rec "td-$s-controller-run" -- bash -c "td_ctl '$s' '$them' -o json federate '$them' --as '$s' > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   while [ "$i" -lt 20 ]; do
@@ -160,16 +160,18 @@ td_follow() { # $1 us, $2 them
     done
     rec "td-$s-handoff-$i-carry-matches" -- bash -c "[ ! -s '$RECORD/td-$s-carry-mismatch.txt' ] || { cat '$RECORD/td-$s-carry-mismatch.txt'; exit 1; }"
     way="$RECORD/td-$s-edge-$i.json"
+    # Each argv as the operator types it, with --yes: the harness has no terminal (GB-008).
+    cl="$(python3 "$TD_HANDOFF" run-line "$cmd")" || { rec "td-$s-handoff-$i-command-reads" -- false; return 0; }
     phase="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["phase"])' "$nx")"
     if [ "$s" = "$A" ] && [ "$phase" = "${TD_KILL_PHASE:-11}" ] && [ ! -e "$RECORD/td-kill-tried" ]; then
       # Killed during the edge half, then run again with the same --from on the same machine.
       : > "$RECORD/td-kill-tried"
       rec "td-edge-half-killed-and-resumed" -- bash -c \
-        "td_kill_resume '$HP-$s-edrv' '$them' '$way' '${TD_KILL_MARK:-ansible-playbook}' \$(python3 -c 'import json,shlex,sys; print(shlex.join(json.loads(sys.argv[1])))' '$cmd')"
+        "td_kill_resume '$HP-$s-edrv' '$them' '$way' '${TD_KILL_MARK:-ansible-playbook}' $cl"
       rec "td-$s-handoff-$i-edge-ran" -- test -s "$way"
     else
       rec "td-$s-handoff-$i-edge-ran" -- bash -c \
-        "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-edrv \$(python3 -c 'import json,shlex,sys; print(shlex.join(json.loads(sys.argv[1])))' '$cmd') -o json > '$way'; rc=\$?; tail -c 2000 '$way'; exit \$rc"
+        "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-edrv $cl -o json > '$way'; rc=\$?; tail -c 2000 '$way'; exit \$rc"
     fi
     # The confirm code from the edge run's own output, and nothing else.
     f0="$FAILS"
@@ -182,11 +184,13 @@ td_follow() { # $1 us, $2 them
     docker cp -q "$WORK/$s/td-result-$i" "$HP-$s-ops:/tmp/td-result-$i"
     imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/tmp/td-result-$i" --code "$code")"
     thn="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["then"]))' "$nx")"
+    il="$(python3 "$TD_HANDOFF" run-line "$imp")" && tl="$(python3 "$TD_HANDOFF" run-line "$thn")" \
+      || { rec "td-$s-handoff-$i-import-then-read" -- false; return 0; }
     rec "td-$s-handoff-$i-imported" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-ops \$(python3 -c 'import json,shlex,sys; print(shlex.join(json.loads(sys.argv[1])))' '$imp')"
+      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-ops $il"
     out="$RECORD/td-$s-ctl-$i.json"
     rec "td-$s-handoff-$i-then" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat $HP-$s-ops \$(python3 -c 'import json,shlex,sys; print(shlex.join(json.loads(sys.argv[1])))' '$thn') -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat $HP-$s-ops $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   done
   rec "td-$s-hand-offs-ended" -- bash -c "echo 'more than 20 hand-offs on $s'; exit 1"
 }

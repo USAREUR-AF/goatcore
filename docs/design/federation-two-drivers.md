@@ -528,7 +528,9 @@ phase 14. The scenario passes when:
 The federation test environment reads each condition as follows (`ops/federation-e2e/units/twodrivers.sh`,
 `ops/federation-e2e/lib/handoff.py`, `ops/federation-e2e/lib/edgekill.sh`; built, not measured):
 the text of each stop is the report's own `handoff` row, which must hold each of `command`,
-`import` and `then` as a whole line quoted as goatbuilder quotes it (`handoff.py stop-text`); the
+`import` and `then` as a whole line quoted as goatbuilder quotes it (`handoff.py stop-text`); each argv is run as the operator types it,
+with `--yes` after `goatbuilder`, since the harness has no terminal to confirm on (GB-008;
+`handoff.py run-line`); the
 journal is each controller's `federate status -o json`, in which phases 1 to 14 must have passed at
 their latest line and phases 1, 2, 3, 11, 12, 13 and 14 must each list an imported edge result with
 its sha256, the file still as imported (`handoff.py journal`); phase 14 with its evidence is the same

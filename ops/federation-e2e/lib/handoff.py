@@ -22,6 +22,9 @@
                                      `federate status -o json` of one peering: every phase 1 to 14
                                      passed at its latest line, and each phase N has an imported
                                      edge result with its sha256 that the file still holds
+    handoff.py run-line ARGV_JSON    a goatbuilder argv from a hand-off object as one line for the
+                                     shell, with the operator's --yes after goatbuilder (run with
+                                     no terminal, a mutation refuses without it: GB-008)
     handoff.py at14 STATUS           the same status shows the peering at phase 14 with its
                                      evidence: phase 14 passed, no hand-off waiting, and an
                                      acceptance that passed with nothing failed, blocked or
@@ -243,6 +246,13 @@ def cmd_at14(path):
     print(f"phase 14 passed at {x.get('at')}; acceptance PASS {c} at {a.get('path')}")
 
 
+def cmd_run_line(a):
+    a = argv(json.loads(a), "argv")
+    if a[0] != "goatbuilder":
+        die(f"not a goatbuilder argv: {a[0]!r}")
+    print(shlex.join([a[0]] + ([] if "--yes" in a[1:] else ["--yes"]) + a[1:]))
+
+
 def main(av):
     if len(av) >= 2 and av[0] == "next":
         cmd_next(av[1])
@@ -266,6 +276,9 @@ def main(av):
         except ValueError:
             die(f"--edge is not a list of phases: {av[3]!r}")
         cmd_journal(av[1], edge)
+        return
+    if len(av) == 2 and av[0] == "run-line":
+        cmd_run_line(av[1])
         return
     if len(av) == 2 and av[0] == "at14":
         cmd_at14(av[1])
