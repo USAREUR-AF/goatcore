@@ -134,7 +134,10 @@ func AnchorOfCN(cn string) (anchor string, gen int64, ok bool) {
 }
 
 // slotReusableSQL is the free-pool condition: no leaf recorded for the slot is
-// still valid, except leaves issued for the claimant itself. $n carries the
+// still valid, except leaves issued for the claimant itself. slot_leaves is
+// in no replication set; the condition holds across sites because a slot's
+// leaves are minted (rotate, collect, onboard) only at the site that owns the
+// slot, which is the only site that claims it. $n carries the
 // clock (Unix seconds), $n+1 the claimant's identity UUID (empty = none, which no
 // leaf matches, so an unidentified claim never gets a slot with a live leaf).
 func slotReusableSQL(n int) string {

@@ -35,6 +35,11 @@
 -- Existing rows get ids derived from their own values, so every site that
 -- applies this migration to the same rows writes the same ids.
 --
+-- Every site reaches this version before the registry joins a replication
+-- set: it empties the key columns of every org row (UPDATE vendors SET
+-- api_key_hash = ''), and that write replicated to a site still at version 4
+-- would erase that site's keys.
+--
 -- Applied once, under the advisory lock in internal/pgstore, in one
 -- transaction. Expand only: no column is dropped here. The columns this
 -- version stops writing (vendors.api_key_hash and api_key_sha256,
