@@ -158,6 +158,11 @@ pub(crate) struct Entry {
     /// A release component of the pins, installed at its pin.
     #[serde(default)]
     pub component: Option<String>,
+    /// The kid a component entry installs (a type that `declares: [sensors]`):
+    /// the entry runs only where a declared sensor names it, and is a declared
+    /// skip elsewhere.
+    #[serde(default)]
+    pub sensor_kid: Option<String>,
     #[serde(default)]
     pub skip: Option<String>,
 }
@@ -439,6 +444,9 @@ pub(crate) enum InputKind {
     /// A YAML list, declared in host_vars or group_vars; an empty one is the
     /// role's default, not a value.
     List,
+    /// A YAML mapping, declared in host_vars or group_vars (a declaration such
+    /// as a simple boundary's `simple_bn`); an empty one is not a value.
+    Mapping,
 }
 
 /// Every type and family this checkout has.
@@ -756,6 +764,17 @@ pub(crate) fn ini_address(path: &Path, group: &str, node: &str) -> Option<String
     None
 }
 
+/// Which components each member group carries, from every type's group and
+/// the components it declares (its `services:` and its phases' `component:`),
+/// for `goatbuilder pins` ([`crate::pins::Placement`]).
+pub(crate) fn placement(repo: &Path) -> Result<crate::pins::Placement> {
+    let t = load(repo)?;
+    Ok(crate::pins::Placement::new(t.types.values().map(|ty| {
+        let comps = ty.services.iter().cloned().chain(ty.phases.iter().filter_map(|e| e.component.clone())).collect();
+        (ty.group_template(), comps)
+    })))
+}
+
 pub(crate) fn load(repo: &Path) -> Result<Targets> {
     let (types_schema, families_schema) = (schema(TYPE_SCHEMA)?, schema(FAMILY_SCHEMA)?);
     let from = Provenance::of(repo)?;
@@ -868,6 +887,14 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         }
         if e.component.is_some() && e.skip.is_none() {
             return Some(format!("phase entry {n} names a component and no skip: the reason when no pin for it exists"));
+        }
+        if let Some(k) = &e.sensor_kid {
+            if e.component.is_none() || !t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
+                return Some(format!("phase entry {n} names the sensor kid {k}: only a component entry of a type that declares sensors has one"));
+            }
+            if t.phases.iter().filter(|x| x.sensor_kid.as_deref() == Some(k.as_str())).count() > 1 {
+                return Some(format!("the sensor kid {k} is installed by more than one phase entry"));
+            }
         }
         if e.builtin.is_none() && e.label.is_none() {
             return Some(format!("phase entry {n} has no label"));
@@ -984,6 +1011,14 @@ impl Targets {
     /// is not valid). Empty for any other type.
     pub(crate) fn declarations(&self, repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
+        if t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
+            let (sensors, at) = crate::sensors::declared(repo, node)?;
+            let kids: Vec<&str> = t.phases.iter().filter_map(|e| e.sensor_kid.as_deref()).collect();
+            if let Some(s) = sensors.iter().find(|s| !kids.contains(&s.kid.as_str())) {
+                return Err(goat_errors::coded("GB-471", format!("{node} declares a sensor for the kid {} ({at}), and the type {} installs no such kid (it installs: {}). Nothing on the machine was changed", s.kid, t.name, if kids.is_empty() { "none".to_string() } else { kids.join(", ") })).into());
+            }
+            out.push((crate::sensors::line(&sensors), at));
+        }
         if t.declares.iter().any(|d| d == crate::tap::KEY) {
             let (tap, at) = crate::tap::required(repo, &t.name, node)?;
             out.push((tap.line(), at));
@@ -1036,8 +1071,14 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
     let a = if t.name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     let refused = |what: String| -> anyhow::Error { goat_errors::coded("GB-414", format!("{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed", t.name, i.var, i.why)).into() };
     let list = i.kind == InputKind::List;
-    match declared(repo, t, site, node, &i.var, true, list)? {
+    let mapping = i.kind == InputKind::Mapping;
+    match declared(repo, t, site, node, &i.var, true, list || mapping)? {
         None => Err(refused(format!("it is not set (host_vars/{node}, its inventory line, group_vars/{} or group_vars/all)", t.group(site)))),
+        Some((Found::Keys(_), at)) if !mapping => Err(refused(format!("{at} sets it to a mapping, not {}", if list { "a list" } else { "one value" }))),
+        Some((Found::Entries(_), at)) if mapping => Err(refused(format!("{at} sets it to a list, not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
+        Some((Found::Keys(0), at)) => Err(refused(format!("{at} sets it to an empty mapping, not a declaration"))),
+        Some((Found::Keys(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "key" } else { "keys" }), at)),
+        Some((Found::Text(v), at)) if mapping && !v.contains("{{") => Err(refused(format!("{at} sets it to '{v}', which is not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
         Some((Found::Entries(0), at)) => Err(refused(format!("{at} sets it to an empty list, the role's default, not a value"))),
         Some((Found::Entries(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "entry" } else { "entries" }), at)),
         Some((Found::Text(v), at)) if v.contains("{{") => Ok((format!("{}: templated ({v}); the play reads it", i.var), at)),
@@ -1053,6 +1094,8 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
 enum Found {
     Text(String),
     Entries(usize),
+    /// A YAML mapping's number of keys (read only for a mapping input).
+    Keys(usize),
 }
 
 /// Whether anything in the checkout's inventory declares a family: when
@@ -1096,7 +1139,7 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
 fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
     Ok(declared(repo, t, site, node, key, templated, false)?.and_then(|(v, at)| match v {
         Found::Text(v) => Some((v, at)),
-        Found::Entries(_) => None,
+        Found::Entries(_) | Found::Keys(_) => None,
     }))
 }
 
@@ -1183,6 +1226,7 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Res
         match doc.get(key) {
             Some(serde_yaml::Value::String(v)) => hit = Some((Found::Text(v.clone()), at)),
             Some(serde_yaml::Value::Sequence(entries)) if list => hit = Some((Found::Entries(entries.len()), at)),
+            Some(serde_yaml::Value::Mapping(keys)) if list => hit = Some((Found::Keys(keys.len()), at)),
             Some(_) if key == FAMILY_KEY => return Err(unreadable(format!("{FAMILY_KEY} is one word, the name of a platform family"))),
             Some(_) if list => return Err(unreadable(format!("{key} is a list"))),
             Some(_) => return Err(unreadable(format!("{key} is a string"))),
@@ -1263,7 +1307,7 @@ pub fn source_check(repo: &Path, type_name: &str, play: &str, planned: Option<&s
         }
         Err(e) => {
             let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()).unwrap_or_default();
-            eprintln!("goatbuilder: {code} {e:#}");
+            crate::progress::human(&format!("goatbuilder: {code} {e:#}"));
             1
         }
     }
@@ -1309,7 +1353,7 @@ mod tests {
 
     #[test]
     fn the_shipped_types_load_with_and_without_a_checkout_that_has_them() {
-        let want = ["breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary"];
+        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary"];
         assert_eq!(load(&repo()).unwrap().names(), want);
         let empty = tempfile::tempdir().unwrap();
         let t = load(empty.path()).unwrap();
