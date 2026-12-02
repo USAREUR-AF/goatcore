@@ -2649,7 +2649,7 @@ export PROVENANCE_ENFORCE=""
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
 
-# .github/commit-identity/check.py
+# .github/commit-identity/check.py, .github/workflows/leak-gate.yml
 export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
@@ -3096,6 +3096,9 @@ export TANG_THP=""
 # ops/rpi-base-image/04-bind-tang.sh
 export TANG_URL=""
 
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -3242,6 +3245,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""

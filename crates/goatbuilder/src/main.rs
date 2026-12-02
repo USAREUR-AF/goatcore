@@ -73,6 +73,7 @@ mod trace;
 mod tutor;
 mod update;
 mod updates_machine;
+mod simple_bn_machine;
 mod verbs;
 mod zenoh_stack;
 
