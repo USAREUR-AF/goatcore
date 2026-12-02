@@ -209,6 +209,17 @@ BEGIN
   RAISE EXCEPTION '% is insert-only: a change is a new row', TG_TABLE_NAME;
 END $$;
 
+-- ---------------------------------------------------------------- slot assignments
+-- Each claim of a slot is one assignment, named by an id made at the claiming
+-- site. What happens once per tenant (collecting the credential) is keyed on
+-- the assignment, so a slot reused later starts clean. collect_round counts
+-- the resets of the collection within one assignment (a hand-over to another
+-- person, a re-collect reissue): one collection per assignment and round.
+ALTER TABLE slots ADD COLUMN assignment_id TEXT COLLATE "C";
+ALTER TABLE slots ADD COLUMN collect_round BIGINT NOT NULL DEFAULT 0;
+UPDATE slots SET assignment_id = md5('goat-portal-assignment:' || slot_id || ':' || coalesce(assigned_at, 0))::uuid::text
+ WHERE assigned_to IS NOT NULL;
+
 -- ---------------------------------------------------------------- API keys as rows (X1, X9)
 -- A vendor's API key is a row, never a column of the vendors row: a write to
 -- any other column of the vendors row at another site can no longer carry an
@@ -223,6 +234,13 @@ CREATE TABLE vendor_api_keys (
     api_key_sha256  TEXT COLLATE "C" NOT NULL DEFAULT '',
     created_at      BIGINT NOT NULL,
     site            TEXT COLLATE "C" NOT NULL DEFAULT portal_site(),
+    -- For the org of a slot (vendors.prefix = slots.slot_id): the slot's
+    -- assignment and collect round when the key was made. A key made under
+    -- another assignment or an earlier round does not authenticate, at any
+    -- site, whatever the ledger holds: a revocation keyed on the holder, not
+    -- on the key ids one site happened to see (design §3.1 class 3).
+    assignment_id   TEXT COLLATE "C",
+    collect_round   BIGINT,
     CHECK (api_key_hash <> '' OR api_key_sha256 <> '')
 );
 CREATE INDEX vendor_api_keys_vendor_idx ON vendor_api_keys (vendor_id);
@@ -231,6 +249,22 @@ CREATE UNIQUE INDEX vendor_api_keys_sha256_key ON vendor_api_keys (api_key_sha25
 CREATE TRIGGER vendor_api_keys_insert_only BEFORE UPDATE ON vendor_api_keys
   FOR EACH ROW EXECUTE FUNCTION portal_insert_only();
 ALTER TABLE vendor_api_keys ENABLE ALWAYS TRIGGER vendor_api_keys_insert_only;
+
+-- A key inserted for a slot's org without an assignment takes the slot's
+-- current one. Spock's apply, which does not fire this trigger, keeps the
+-- values the minting site wrote.
+CREATE FUNCTION portal_stamp_api_key_round() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.assignment_id IS NULL AND NEW.collect_round IS NULL THEN
+    SELECT s.assignment_id, s.collect_round INTO NEW.assignment_id, NEW.collect_round
+      FROM vendors v JOIN slots s ON s.slot_id = v.prefix
+     WHERE v.id = NEW.vendor_id;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER vendor_api_keys_stamp_round BEFORE INSERT ON vendor_api_keys
+  FOR EACH ROW EXECUTE FUNCTION portal_stamp_api_key_round();
 
 -- The digest a site learns when a key minted before digests authenticates
 -- there (inventory P35). Local: a runtime write never rides on a replicated
@@ -251,18 +285,38 @@ ALTER TABLE vendors ALTER COLUMN api_key_hash SET DEFAULT '',
                     ALTER COLUMN api_key_sha256 SET DEFAULT '';
 ALTER TABLE vendors ADD CONSTRAINT vendors_holds_no_key CHECK (api_key_hash = '' AND api_key_sha256 = '');
 
+-- Whether a key authenticates: not retired in the ledger, and, for a slot's
+-- org, made under the slot's current assignment and no earlier collect round.
+-- A hand-over or a re-collect reissue advances the round at the slot's owner
+-- site; when that row arrives, every key of the earlier round stops, including
+-- one another site made while cut off.
+CREATE FUNCTION portal_api_key_live(p_key text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce((
+    SELECT NOT goat_revoked('portal.api_key', k.id)
+       AND NOT EXISTS (
+         SELECT 1 FROM slots s
+          WHERE s.slot_id = v.prefix
+            AND (s.assignment_id IS DISTINCT FROM k.assignment_id
+                 OR coalesce(k.collect_round, -1) < s.collect_round))
+      FROM vendor_api_keys k JOIN vendors v ON v.id = k.vendor_id
+     WHERE k.id = p_key), false)
+$$;
+
 -- The orgs a presented digest authenticates as: live keys only.
 CREATE FUNCTION portal_vendor_ids_for_digest(p_sha256 text) RETURNS SETOF text
 LANGUAGE sql STABLE AS $$
   SELECT k.vendor_id FROM vendor_api_keys k
-   WHERE p_sha256 <> '' AND k.api_key_sha256 = p_sha256 AND NOT goat_revoked('portal.api_key', k.id)
+   WHERE p_sha256 <> '' AND k.api_key_sha256 = p_sha256 AND portal_api_key_live(k.id)
   UNION
   SELECT k.vendor_id FROM vendor_api_key_digests d JOIN vendor_api_keys k ON k.id = d.key_id
-   WHERE p_sha256 <> '' AND d.api_key_sha256 = p_sha256 AND NOT goat_revoked('portal.api_key', k.id)
+   WHERE p_sha256 <> '' AND d.api_key_sha256 = p_sha256 AND portal_api_key_live(k.id)
 $$;
 
 -- A new key for the org; every key of the org this site holds and has not
--- retired is retired in the same transaction. Returns the new key's id.
+-- retired is retired in the same transaction. Returns the new key's id. The
+-- org of a slot is rekeyed only at the slot's owner site (GP001 elsewhere), so
+-- a site cut off from the owner cannot mint a key for the slot's holder.
 CREATE FUNCTION portal_rotate_api_key(p_prefix text, p_hash text, p_sha256 text, p_actor text DEFAULT current_user)
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE v_id text; k_id text; old_id text;
@@ -270,6 +324,9 @@ BEGIN
   SELECT id INTO v_id FROM vendors WHERE prefix = p_prefix;
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = 'P0002', MESSAGE = format('org %s not found', p_prefix);
+  END IF;
+  IF EXISTS (SELECT 1 FROM slots WHERE slot_id = p_prefix) THEN
+    PERFORM portal_require_slot_owner(p_prefix);
   END IF;
   INSERT INTO vendor_api_keys (vendor_id, api_key_hash, api_key_sha256, created_at)
   VALUES (v_id, coalesce(p_hash, ''), coalesce(p_sha256, ''), extract(epoch FROM now())::bigint)
@@ -388,16 +445,6 @@ LANGUAGE sql STABLE AS $$
       OR EXISTS (SELECT 1 FROM slot_ranges WHERE site = portal_site() AND p_idx BETWEEN lo AND hi)
 $$;
 
--- Each claim of a slot is one assignment, named by an id made at the claiming
--- site. What happens once per tenant (collecting the credential) is keyed on
--- the assignment, so a slot reused later starts clean. collect_round counts
--- the resets of the collection within one assignment (a hand-over to another
--- person, a re-collect reissue): one collection per assignment and round.
-ALTER TABLE slots ADD COLUMN assignment_id TEXT COLLATE "C";
-ALTER TABLE slots ADD COLUMN collect_round BIGINT NOT NULL DEFAULT 0;
-UPDATE slots SET assignment_id = md5('goat-portal-assignment:' || slot_id || ':' || coalesce(assigned_at, 0))::uuid::text
- WHERE assigned_to IS NOT NULL;
-
 CREATE TABLE slot_collections (
     id             TEXT COLLATE "C" PRIMARY KEY DEFAULT gen_random_uuid()::text,
     slot_id        TEXT COLLATE "C" NOT NULL REFERENCES slots(slot_id),
@@ -482,7 +529,7 @@ BEGIN
   SELECT 'invariant'::text, 'vendor_api_keys'::text, v.prefix::text,
          format('%s live API keys', count(*)), ''::text, NULL::timestamptz
     FROM vendors v JOIN vendor_api_keys k ON k.vendor_id = v.id
-   WHERE NOT goat_revoked('portal.api_key', k.id)
+   WHERE portal_api_key_live(k.id)
    GROUP BY v.prefix HAVING count(*) > 1;
   IF to_regclass('spock.exception_log') IS NULL THEN
     RETURN;

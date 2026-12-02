@@ -577,7 +577,7 @@ func (r *Registry) LegacyAPIKeyFor(ctx context.Context, prefix string) (*LegacyA
 		`SELECT k.id, k.api_key_hash FROM vendor_api_keys k JOIN vendors v ON v.id = k.vendor_id
 		  WHERE v.prefix = $1 AND k.api_key_hash <> '' AND k.api_key_sha256 = ''
 		    AND NOT EXISTS (SELECT 1 FROM vendor_api_key_digests d WHERE d.key_id = k.id)
-		    AND NOT goat_revoked('portal.api_key', k.id)
+		    AND portal_api_key_live(k.id)
 		  ORDER BY k.created_at DESC, k.id DESC LIMIT 1`, prefix)
 	if errors.Is(err, sqlErrNoRows()) {
 		return nil, ErrNotFound
@@ -615,7 +615,7 @@ func (r *Registry) CountVendorsAwaitingAPIKeyDigest(ctx context.Context) (int, e
 		`SELECT COUNT(DISTINCT k.vendor_id) FROM vendor_api_keys k
 		  WHERE k.api_key_hash <> '' AND k.api_key_sha256 = ''
 		    AND NOT EXISTS (SELECT 1 FROM vendor_api_key_digests d WHERE d.key_id = k.id)
-		    AND NOT goat_revoked('portal.api_key', k.id)`)
+		    AND portal_api_key_live(k.id)`)
 	return n, err
 }
 

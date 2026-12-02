@@ -380,6 +380,14 @@ func (r *Registry) RelinkSlotIdentity(ctx context.Context, slotID, identityID st
 		return out, fmt.Errorf("stamp slot identity: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Island mode: the slot's link, and with it the hand-over that ends the
+	// previous holder's keys, changes only at the site that owns the slot.
+	if _, err := tx.ExecContext(ctx, `SELECT portal_require_slot_owner($1)`, slotID); err != nil {
+		if err = mapSiteError(err); errors.Is(err, ErrNotFound) {
+			return out, fmt.Errorf("slot %q not found", slotID)
+		}
+		return out, err
+	}
 	var cur struct {
 		IdentityID *string `db:"identity_id"`
 		Generation int64   `db:"generation"`
