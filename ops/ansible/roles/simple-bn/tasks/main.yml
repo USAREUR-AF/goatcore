@@ -213,7 +213,7 @@
 
 - name: simple-bn | fabric - python venv support
   ansible.builtin.apt:
-    name: python3-venv
+    name: "{{ simple_bn_packages_fabric }}"
     state: present
     update_cache: true
     cache_valid_time: 86400
@@ -293,6 +293,7 @@
   when: simple_bn_state == 'present' and (_sbn_ipsec.wanted | bool)
 
 - name: simple-bn | the receiver env (mode 600)
+  diff: false
   ansible.builtin.template:
     src: receiver.env.j2
     dest: "{{ simple_bn_etc }}/receiver.env"

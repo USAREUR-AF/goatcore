@@ -20,7 +20,7 @@ Ranked by the minutes each costs a founder standup:
 | 1 | Defects found during the run, one stop each | hours to days; the inchworm skill's case: 16 runs of a 5-min play to find 12 missing inputs, 80 min | **built**: `goatbuilder doctor --site <s>` and the phase-1 gate in both avenues scan every play the plan reaches for inputs it requires and secrets it reads, in one pass | **measured**: one scan takes 6–13 s per site. **Modelled**: each input it names is one stopped run avoided |
 | 2 | A fresh SSH connection per Ansible task | 62–133 min | **built**: multiplexing for direct hosts | **modelled** from M-120's measured per-call cost: 14–30 min remain |
 | 3 | Human pauses | each one waits on a person; any absence adds hours | **built**: the bot step reads its token and continues; phase 8 enrols the hosts and re-mints the router certificate with no one at the keyboard. Phase 11 stays a person: the first NetBird token needs a browser login | two stops removed; phase 11 is the one left |
-| 4 | Serial phase-12 steps | 16 steps one after another | **built**: every step declares `needs:`; `--parallel` runs them in 6 waves | **modelled**: 14 step-durations become 6, about 8 min at a minute a step |
+| 4 | Serial phase-12 steps | 16 steps one after another | **built**: every step declares `needs:`; `--mode max-speed` runs them in 6 waves | **modelled**: 14 step-durations become 6, about 8 min at a minute a step |
 | 5 | Host baseline + LUKS per host (215 tasks) | 10–20 min per host (**modelled**) | **built, WIP**: an autoinstall seed per node class (`node-seed.py`); unproven until a seeded host is timed | **modelled**: 3–5 min per host |
 | 6 | Image pulls per role | unmeasured | **built**: every pinned image pulled on the box in parallel between phases 2 and 5; the obs host runs apt-cacher-ng and a registry mirror, and a core host that declares `site_cache_host` uses both, with fallback to upstream | pre-pull: phases 3–4 overlap the pulls. Cache: apt and Docker Hub pulls on rebuilds and joiners, not the first standup; ghcr.io images do not go through it (below) |
 | 7 | Fact gathering per play | small | `gathering = smart` with a one-hour cache | none needed |
@@ -76,8 +76,12 @@ both avenues and as `goatbuilder doctor --site <s>`.
 
 GB-063 is a note at phase 1, where a new site may have no hosts in the
 inventory yet. The plays that run on the founder alone (SPIRE, the LAN service
-surface, the LAN TLS routes, the dashboard, the portal, grant-keyd) are limited
-with `-l 'mgmt-<site>-01*'`, the declared naming rule. When the play runs,
+surface, the LAN TLS routes, the dashboard, the NetBird admin reconcile, the
+NetBird account baseline, the portal, grant-keyd) are limited with
+`-l 'mgmt-<site>-01*'`, the declared naming rule. The account baseline writes
+the NetBird store, which only the founder holds: limited to the site's group,
+it also ran on a node join-node had added to that group, and a rerun of phase
+12 failed there (`standup::tests::the_account_baseline_reaches_the_founder_alone`). When the play runs,
 its own command checks first that a host of `<site>_hosts` in
 `inventory/mgmt-hosts.ini` and `inventory/mgmt-hosts-mesh.ini` matches the
 limit (`ops/scripts/inventory-hosts.py --match <limit> --require GB-355`). It
@@ -112,18 +116,37 @@ step the run skips counts as met.
 
 | Wave | Steps |
 |---|---|
-| 1 | ACL groups |
-| 2 | ACL policies, service-identity mint, account baseline |
-| 3 | ACL enforce, service-identity gate, mesh DNS |
-| 4 | ACL gate |
-| 5 | portal |
-| 6 | pub/sub mirror, intake, runner, grant-keyd, synthetic publishers |
+| 1 | declared ACL, dead-man watcher, acceptance probe identity |
+| 2 | enrolment of the site's own hosts, ACL gate |
+| 3 | INFRA peers |
+| 4 | service-identity mint |
+| 5 | service-identity gate |
+| 6 | account baseline, alone |
+| 7 | portal, mesh DNS |
+| 8 | pub/sub mirror, intake, runner, grant-keyd, synthetic publishers |
+
+The steps that write the site's NetBird account (the declared ACL, the
+enrolment, the INFRA peers, the service-identity mint and the account
+baseline) each declare `writes: [netbird:site]` and run one wave after another,
+in the plan's order; `standup-dag.py --check` refuses two of them the waves
+could run together.
+
+The account baseline reloads NetBird management
+(`ops/ansible/goat-netbird-account-init.yml`), and a call to the management API
+during the reload fails. It declares `restarts: [netbird-management]` and runs
+alone in its wave, after the service-identity gate and before the portal;
+`standup-dag.py --check` refuses a step that restarts a service sharing its wave
+with any other step.
 
 The dry run prints each step's `needs:` in both avenues, and the standup parity
-gate compares them. Without `--parallel` the run is serial as before. With it,
+gate compares them. Under `--mode sequential` the run is serial as before. Under `--mode max-speed`,
 each wave's steps run together with one log each. A failed step stops the run
 after its wave, and the message names every failed step and its log.
 `standup-dag.py --check` refuses a cycle or an unknown need.
+
+One graph for every phase, with a sequential and a maximum-speed mode and a
+drawing of the graph at the start of each run, is designed, not built, in
+[goatbuilder-run-graph.md](goatbuilder-run-graph.md).
 
 ### Pauses that became inputs (sink 3)
 
@@ -207,13 +230,14 @@ teardown parity gate compares their plans.
 | service-stop | stop named services inside a shared compose project, containers and volumes kept, proved by no running container of those services | the dashboard and SPIRE in `/opt/mgmt-host` |
 | systemd-stop | stop and disable units, unit files kept, proved by no active unit | the relay tunnel (`rathole-client@*.service`) |
 | command | run a line on the operator machine; `--services` leaves it in place | the cross-goatnet surfaces: `cross-env-apply.sh --absent <site>` refuses while `cross-env.yaml` lists the site, then redeploys every relay-health box without it |
+| forget-stale | run a line on the operator machine, under `--services` too, that clears a copy the standing control plane proves stale and touches no host or account; the one action a tool step (`[T]`) can carry, and the only tool step teardown walks | the service-identity mint: `netbird-service-identities.py <site> --clear-stale <site>` clears each stored token this control plane no longer authenticates, where the mint wrote it ([netbird-service-identities.md](netbird-service-identities.md) §3) |
 | keep | nothing to reverse | gates, phase-8 enrolment, the pub/sub mirror, the TLS certificate, the host baseline, the rescue nodes |
-| refused | reversing it destroys data | the NetBird account rows (the mesh-DNS nameserver group among them), service identities, ACL, OIDC clients, Ory, the mgmt stack, the relay tier |
+| refused | reversing it destroys data | the NetBird account rows (the mesh-DNS nameserver group among them; the service users among them), ACL, OIDC clients, Ory, the mgmt stack, the relay tier |
 
 A full teardown that reaches a refused step refuses with exit 3 before touching
 anything; one whose range reaches none (`--from 13` takes phase 14 only) runs.
-`--services` runs every compose-down, service-stop and systemd-stop step in
-reverse order and lists the rest as left in place. Each stop appends a row to
+`--services` runs every compose-down, service-stop, systemd-stop and
+forget-stale step in reverse order and lists the rest as left in place. Each stop appends a row to
 `/var/lib/goat/<component>/teardown.jsonl`. `deploy-history.jsonl` is never
 touched, so rollback's history is unchanged.
 
@@ -258,9 +282,9 @@ Planned on zagros-dev, dry run only:
 
 | Command | Result |
 |---|---|
-| `goatbuilder teardown zagros_dev --site zagros-dev --dry-run` | refused: 7 steps hold data |
-| `… --services --dry-run` | 10 steps come down, 8 left in place |
-| `… --services --from 12 --dry-run` | 6 steps come down, 3 left in place |
+| `goatbuilder teardown zagros_dev --site zagros-dev --dry-run` | refused: 5 steps hold data |
+| `… --services --dry-run` | 11 steps come down, 6 left in place |
+| `… --services --from 12 --dry-run` | 6 steps come down (the stale-token clear among them), 3 left in place |
 
 The hermetic e2e (`ops/e2e/hermetic.sh`) runs `teardown-service-stop.yml` and
 `teardown-compose.yml` against the dev canary on a container host: nothing of it
@@ -287,22 +311,83 @@ remove it. Nothing here removes a check or changes what a play does.
 | Fact gathering | `gathering = smart`, a per-user JSON cache, one hour | `ansible.cfg` lines 22 to 29 |
 | Pipelining | on for SSH hosts | `ansible.cfg` line 35 |
 | Connection reuse | `ControlMaster=auto`, `ControlPersist=600s` for direct hosts | `ansible.cfg` line 43 |
-| Independent phase-12 steps | waves, with `--parallel` | `ops/goatbuilder/standup-dag.yaml` |
+| Independent phase-12 steps | waves, with `--mode max-speed` | `ops/goatbuilder/standup-dag.yaml` |
 | Independent host work | the obs leg and the image pre-pull run beside the core phases | `leg_start` and `pull_start` in `ops/scripts/goat-standup.sh` |
 
 ### What is not tuned
 
 | # | Finding | Evidence |
 |---|---|---|
-| 1 | No run records a time per task. No callback is enabled, so a phase's time cannot be split into its tasks, and no later row in this table has a measured saving | `ansible.cfg` sets no `callbacks_enabled`; no driver sets it |
+| 1 | No run records a time per task, so a phase's time cannot be split into its tasks, and no later row in this table has a measured saving. The one callback enabled marks only a step's start-up (finding 4) | `ansible.cfg` enables `goat_startup_trace` and no per-task timer |
 | 2 | The relay tier is the longest single step and runs in sequence. It was 490 s and 630 s in two timed runs, which is over a third of phases 1 to 10. Its inputs are the relay inventory and two secrets, which exist before phase 2 | `step 7 A` in `goat-standup.sh`; `relay-server.yml` has 63 tasks |
 | 3 | The relay hosts use the session-manager connection plugin. It copies every module through an object-storage bucket and fetches it with `curl`, and it has no pipelining. That is several seconds for each task | `ansible_connection=community.aws.aws_ssm` in `ops/ansible/inventory/generate-relays.sh`; the plugin's documentation |
-| 4 | Every step pays a fixed cost before its first task: the credential wrapper, the phase runner, the preflight with several interpreter starts, the inventory parse and Ansible's own start. It is unmeasured. At 3 to 8 s a step it is 4 to 9 minutes of a run | `ANSIBLE_PRE` in `goat-standup.sh`; `ops/scripts/standup-phase-run`; `ops/scripts/ansible-preflight.sh` |
+| 4 | Every step pays a fixed cost before its first task: the credential wrapper, the phase runner, the preflight with several interpreter starts, the inventory parse and Ansible's own start. Each step now records where it goes ("Where a step's start-up goes", below); the split on a run with a reference store is not measured yet | `ANSIBLE_PRE` in `goat-standup.sh`; `ops/scripts/standup-phase-run`; `ops/scripts/ansible-preflight.sh` |
 | 5 | Readiness waits poll every 5 or 10 s. 34 waits use `delay: 5` and 19 use `delay: 10`. A service that is ready after 1 s is seen after 5 | `retries:` and `delay:` across `ops/ansible`; for example `site-bootstrap.yml` lines 624 to 626 and 816 to 818 |
 | 6 | Plays still pull images one service at a time after the pre-pull has run: 52 `compose pull` commands in the tree. Docker's default of three concurrent layer downloads is unchanged | `site-bootstrap.yml` line 558; the docker-engine role renders no `max-concurrent-downloads` |
 | 7 | Package installs refresh the index more than once in a play. 47 tasks set `update_cache`, 38 bound it with `cache_valid_time` | `relay-server.yml` lines 90, 171 and 232 |
 | 8 | Every play uses the default `linear` strategy, so in a play over several hosts the slowest host holds every other host at each task | no `strategy:` in `ops/ansible` |
 | 9 | Facts cached for an hour can be older than the host's state. A play read the mesh interface from facts gathered before the host was enrolled | the router play, found in a timed run |
+
+### Where a step's start-up goes
+
+Each step of a stand-up records, in a file of its own, the time it passes each
+layer between its start and its first task. The split shows which layer a
+saving should go after, before any of them is changed.
+
+Both avenues name the directory, `<state dir>/standup-<site>-startup/`, in
+`GOAT_STARTUP_TRACE_DIR`. `ops/scripts/standup-phase-run` makes one file per
+step there (mode 0600, the directory 0700) and names it to the step's layers in
+`GOAT_STARTUP_TRACE`. Each layer appends one line, its time and its name, and
+nothing else: no argument, variable or value.
+
+| Layer | Written by | When |
+|---|---|---|
+| `phase-run` | `standup-phase-run` | the step starts |
+| `store-loaded` | `standup-phase-run`, re-entered | a value store (env-file, sops, git-crypt) has been read for the step |
+| `command` | `standup-phase-run` | the checks of names have passed and the step's command starts |
+| `with-aws` | `ops/scripts/with-aws` | the credential wrapper starts |
+| `preflight` | `ops/scripts/ansible-preflight.sh` | the preflight starts |
+| `preflight-resolved` | `ansible-preflight.sh`, re-entered | `with-secrets` has resolved the references for the step |
+| `ansible` | `ansible-preflight.sh` | its checks have passed and `ansible-playbook` starts |
+| `playbook` | the `goat_startup_trace` callback | Ansible has read the playbook |
+| `first-task` | the same callback | the first task starts |
+
+`ops/goatbuilder/speed/startup-split.py <dir>` prints each stretch between two
+layers with its median and total over the run's steps, and the median from a
+step's start to its first task.
+
+What is measured so far. On a 16-core controller at a load of 11,
+`ansible-preflight.sh` takes about 0.7 s before Ansible starts. Of that, the
+checks whose answer depends only on the tree take about 0.3 s. Ansible reads
+the largest plays in 0.9 to 1.5 s. In eight founder passes of the VM harness
+(`ops/e2e/vm/founder.sh`, an env-file store, no AWS), a step's whole time fits
+4.2 s plus 0.33 s for each task line, and the smallest steps take 2 s in all.
+About 17 steps of a pass run Ansible, so start-up there is at most about 35 s
+a pass. Facts were gathered 2 times in 56 playbook runs: the fact cache already
+spares the rest. The 11 s median from a step's start to its first task, found
+on a timed first-site run, comes from layers the harness does not use: the
+reference secret store, whose references are resolved on every step, and the
+credential wrapper's keychain.
+
+### The controller as a measured input
+
+The machine a stand-up runs from changes how long every step takes. Each run
+records it, so a slow run can be told from a slow product.
+
+When a run starts, `goatbuilder standup` reads the controller in process
+(`crates/goatbuilder/src/controller.rs`, so its plan gains no command) and
+`goat-standup.sh` runs `ops/scripts/controller-facts.sh`, which reads the same
+facts in the same words; a test holds the two to the same output. Each writes
+the line as the run's first row of the timings file: the run's first phase,
+the label `controller: cores=<n> load1=<x> load5=<y> load15=<z>
+mem_available_mb=<m>`, 0 seconds, exit 0 and the cause `controller`. The run
+shows the same line. When the one-minute load is above 75% of the cores, or
+less than 1024 MB of memory is available, the run prints a warning that names
+the reason, and goes on. On Linux both avenues read `/proc` (cpuinfo, loadavg,
+meminfo) and print the same line. On macOS `goatbuilder` reads the cores only
+and records the load and memory as `unknown`; the script reads the load with
+`sysctl`. Reading the load in `goatbuilder` on macOS is not built. A resumed run writes its own row, since the load at a resume is that
+part's input.
 
 ### Candidates, by saving for the effort
 
@@ -343,7 +428,7 @@ The work is tracked in issues #1490 (timing), #1491 (relay tier), #1492 (per-ste
 | ghcr.io through the cache | Docker reads no mirror for ghcr.io; serving goat images from the obs host needs the containerd image store's per-registry hosts, not built |
 | a goatbuilder avenue for the seed | `node-seed.py` is a script only; the seed is not a standup phase |
 | a per-lever record | the timed run records image pulls, package installs, the relay tier and each wave of phase 12 on their own ([cold-start-designs-reconciled.md](cold-start-designs-reconciled.md), build order item 1) |
-| the site bundle | one signed archive of a site's pinned images and packages, read by the pre-pull in place of a registry; decided in [ADR 1277](../adr/1277-one-signed-site-bundle-is-the-cold-start-artifact.md), not built ([issue 1489](https://github.com/USAREUR-AF/goatcore/issues/1489)) |
+| the site bundle | one signed archive of a site's pinned images and packages, read by the pre-pull in place of a registry; decided in [ADR 1277](../adr/1277-one-signed-site-bundle-is-the-cold-start-artifact.md), designed in [site-bundle.md](site-bundle.md), not built ([issue 1489](https://github.com/USAREUR-AF/goatcore/issues/1489)) |
 | the hour | the first timed standup on hardware (below) |
 
 ## Both avenues
@@ -372,7 +457,7 @@ out; off macOS nothing changes.
 The first timed run on hardware is the number that matters:
 
 ```bash
-goatbuilder standup <env> --site <site> --parallel --yes
+goatbuilder standup <env> --site <site> --mode max-speed --yes
 cat ~/.goat/state/standup-<site>-timings.tsv
 ```
 

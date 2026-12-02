@@ -68,6 +68,67 @@ struct Site {
     node_pass: String,
 }
 
+/// Gate row I3: gamma also declares peer-health, node-net-health and
+/// ntp-health-pub, with a leaf for each in its manifest; the phone site delta
+/// declares them absent. Added to this test's copy only, so the shared fixture
+/// and the plans recorded from it stay as they are.
+fn declare_more_publishers_at_gamma(checkout: &Path) {
+    let pins = checkout.join("ops/pins/fleet-pins.yaml");
+    let mut text = std::fs::read_to_string(&pins).unwrap();
+    for name in ["peer-health", "node-net-health", "ntp-health-pub"] {
+        text.push_str(&format!("  {name}:\n    deviations:\n      delta_hosts: {{absent: true}}\n"));
+    }
+    std::fs::write(&pins, text).unwrap();
+    let manifest = checkout.join("ops/enrollment/manifests/gamma-certs.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for (name, cn) in [
+        ("peer-health", "goat-peer-health-trial-peer"),
+        ("node-net-health", "goat-node-net-health-trial-peer"),
+        ("ntp-health-pub", "ntp-health-pub-trial-peer"),
+    ] {
+        text.push_str(&format!(
+            "  - name: {name}\n    cn: {cn}\n    sans: [{cn}]\n    uri_sans: [\"urn:goat:gamma:infra:{name}\"]\n"
+        ));
+    }
+    std::fs::write(&manifest, text).unwrap();
+}
+
+/// Gate row I3 (#725): gamma also runs its own MinIO (`minio_enabled`) and
+/// audit subscriber (its pin, absent only at the phone site delta), with the
+/// subscriber's leaf in its manifest and the MinIO root pair named in its
+/// group_vars. The real plays and roles are copied, so the credentials the
+/// run requires are the ones they read. This test's copy only.
+fn declare_storage_at_gamma(checkout: &Path) {
+    let pins = checkout.join("ops/pins/fleet-pins.yaml");
+    let mut text = std::fs::read_to_string(&pins).unwrap();
+    text.push_str("  audit-subscriber:\n    deviations:\n      delta_hosts: {absent: true}\n");
+    std::fs::write(&pins, text).unwrap();
+    let gv = checkout.join("ops/ansible/group_vars/gamma_hosts/vars.yml");
+    let mut text = std::fs::read_to_string(&gv).unwrap();
+    text.push_str("minio_enabled: true\nminio_root_user_envvar: GAMMA_MINIO_ROOT_USER\nminio_root_password_envvar: GAMMA_MINIO_ROOT_PASSWORD\n");
+    std::fs::write(&gv, text).unwrap();
+    let manifest = checkout.join("ops/enrollment/manifests/gamma-certs.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("  - name: audit-subscriber\n    cn: audit-subscriber\n    sans: [audit-subscriber]\n    uri_sans: [\"urn:goat:gamma:infra:audit-subscriber\"]\n");
+    std::fs::write(&manifest, text).unwrap();
+    let r = repo_root();
+    for play in ["minio-bootstrap.yml", "audit-subscriber-deploy.yml"] {
+        std::fs::copy(r.join("ops/ansible").join(play), checkout.join("ops/ansible").join(play)).unwrap();
+    }
+    for role in ["minio", "audit-subscriber", "rollback-ledger"] {
+        copy_tree(&r.join("ops/ansible/roles").join(role), &checkout.join("ops/ansible/roles").join(role));
+    }
+}
+
+/// The credentials gamma's MinIO and audit subscriber read, as its group_vars
+/// and the roles name them, and the stand-in value each run holds.
+const STORAGE_SECRETS: [(&str, &str); 4] = [
+    ("GAMMA_MINIO_ROOT_USER", "MINIOUSER-SENTINEL-0005"),
+    ("GAMMA_MINIO_ROOT_PASSWORD", "MINIOPASS-SENTINEL-0006"),
+    ("GAMMA_AUDIT_SUBSCRIBER_S3_ACCESS_KEY", "S3ACCESS-SENTINEL-0007"),
+    ("GAMMA_AUDIT_SUBSCRIBER_S3_SECRET_KEY", "S3SECRET-SENTINEL-0008"),
+];
+
 /// `password_only`: the node takes no key yet, so phase 2 seeds it with the
 /// first-login password.
 fn site_with(password_only: bool, node_pass: &str) -> Site {
@@ -80,6 +141,8 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         &checkout,
     );
     std::fs::remove_file(checkout.join("README.md")).unwrap();
+    declare_more_publishers_at_gamma(&checkout);
+    declare_storage_at_gamma(&checkout);
     // The real gates, the real mesh record and the real secrets injector.
     std::fs::create_dir_all(checkout.join("ops/scripts")).unwrap();
     // The end-state model, which says which health publishers the site declares.
@@ -110,6 +173,9 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         // reason to run it, the site's declaration is.
         "ops/ansible/fabric-health-deploy.yml",
         "ops/ansible/mesh-health-deploy.yml",
+        "ops/ansible/peer-health-deploy.yml",
+        "ops/ansible/node-net-health-deploy.yml",
+        "ops/ansible/ntp-health-pub-deploy.yml",
         "ops/ansible/presence-health-deploy.yml",
         "ops/ansible/time-health-deploy.yml",
         "ops/ansible/consistency-health-deploy.yml",
@@ -118,6 +184,7 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         "ops/ansible/decoy-deploy.yml",
         "ops/ansible/deadman-watch-deploy.yml",
         "ops/ansible/traefik-compression-metrics-deploy.yml",
+        "ops/ansible/node-exporter-deploy.yml",
         "ops/ansible/budget-notify-deploy.yml",
         "ops/ansible/names-collector-deploy.yml",
         "ops/ansible/oci-substrate-deploy.yml",
@@ -280,6 +347,7 @@ fn join_node_with(s: &Site, from: Option<&str>, extra: &[&str]) -> (Output, serd
         .env("ZAGROS_SIGNAL_FEDERATION_TOKEN", "token-stand-in")
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
         .env("GOAT_NO_FUN", "1")
+        .envs(STORAGE_SECRETS)
         .output()
         .unwrap();
     let v = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
@@ -317,7 +385,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS] {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
@@ -735,14 +803,15 @@ fn a_joiners_core_node_mints_and_stages_its_leaves_before_the_router() {
         "the manifest's out_dir, else <state dir>/<site>-leaves: {st}"
     );
     assert!(
-        st.contains(r#"{"leaf_only": ["fabric-health", "mesh-health"]}"#),
+        st.contains(r#"{"leaf_only": ["fabric-health", "mesh-health", "peer-health", "node-net-health", "ntp-health-pub", "audit-subscriber"]}"#),
         "only the service leaves the manifest carries: {st}"
     );
 }
 
 /// Gate row I3, the health publishers: a joining site's core node runs the
 /// publishers the site declares, as the end-state model reads its pin table
-/// (gamma: fabric-health and mesh-health; time-health absent). Each one's
+/// (gamma: fabric-health, mesh-health, peer-health, node-net-health and
+/// ntp-health-pub; time-health absent). Each one's
 /// play runs for the site's core group, limited to the node, after the data
 /// router; a publisher the site does not declare does not run.
 #[test]
@@ -756,7 +825,13 @@ fn a_joiners_core_node_runs_the_health_publishers_the_site_declares() {
         .iter()
         .position(|l| l.contains("zenoh-deploy.yml"))
         .unwrap();
-    for p in ["fabric-health-deploy.yml", "mesh-health-deploy.yml"] {
+    for p in [
+        "fabric-health-deploy.yml",
+        "mesh-health-deploy.yml",
+        "peer-health-deploy.yml",
+        "node-net-health-deploy.yml",
+        "ntp-health-pub-deploy.yml",
+    ] {
         let at = plays
             .iter()
             .position(|l| l.contains(&format!("{p} -e target=gamma_hosts -l gamma-core-1")))
@@ -767,6 +842,76 @@ fn a_joiners_core_node_runs_the_health_publishers_the_site_declares() {
         !plays.iter().any(|l| l.contains("time-health-deploy.yml")),
         "a publisher the site does not declare does not run: {plays:#?}"
     );
+}
+
+/// Gate row I3 (#725): gamma's own MinIO and audit subscriber run on its
+/// core node after the health publishers, MinIO first, for gamma's core
+/// group limited to the node. Each credential they read is required by name
+/// in phase 3, through the injector, before phase 4 changes the node; with
+/// one missing, the run stops there with GB-462, naming it and never a value.
+#[test]
+fn a_joiners_core_node_runs_its_declared_minio_and_audit_subscriber() {
+    let s = site();
+    let (out, v) = join_node(&s, Some("2"));
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let at = |p: &str| {
+        plays
+            .iter()
+            .position(|l| l.contains(&format!("{p} -e target=gamma_hosts -l gamma-core-1")))
+            .unwrap_or_else(|| panic!("{p} did not run for the joiner: {plays:#?}"))
+    };
+    let (publisher, minio, audit) = (
+        at("ntp-health-pub-deploy.yml"),
+        at("minio-bootstrap.yml"),
+        at("audit-subscriber-deploy.yml"),
+    );
+    assert!(publisher < minio && minio < audit, "{plays:#?}");
+    let gates: Vec<&serde_json::Value> = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["name"].as_str().is_some_and(|n| n.contains("[site storage]")) || c["detail"].as_str().is_some_and(|d| d.contains("[site storage]")))
+        .collect();
+    // Exactly the credentials the plays and roles read, each a phase 3 gate.
+    let required: std::collections::BTreeSet<String> = gates
+        .iter()
+        .filter_map(|g| g["detail"].as_str())
+        .filter_map(|d| d.strip_prefix("=== Phase 3 [GATE] [site storage] "))
+        .map(|d| d.split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        required,
+        STORAGE_SECRETS.iter().map(|(k, _)| k.to_string()).collect(),
+        "{gates:#?}"
+    );
+    assert_no_secret_in_any_record(&s, &says(&out));
+    // One credential missing: phase 3 stops the run, naming it, and nothing
+    // later runs.
+    let s = site();
+    std::fs::write(s.root.join("argv.log"), "").unwrap();
+    let path = format!("{}:{}", s.root.join("bin").display(), std::env::var("PATH").unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
+        .args(["-C", &s.checkout.display().to_string(), "--yes", "join-node", "zagros", "--site", "gamma", "--node", "gamma-core-1", "--class", "core", "--address", "192.0.2.30", "--from", "2"])
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", &s.root)
+        .env("GOAT_SECRET_STORE", "env")
+        .env("GAMMA_NB_SETUP_KEY", SETUP_KEY)
+        .env("GAMMA_NODE_PASS", &s.node_pass)
+        .env("GAMMA_PG_PASS", PG_PASS)
+        .env("ZAGROS_SIGNAL_FEDERATION_TOKEN", "token-stand-in")
+        .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
+        .env("GOAT_NO_FUN", "1")
+        .envs(STORAGE_SECRETS.iter().filter(|(k, _)| *k != "GAMMA_MINIO_ROOT_PASSWORD").copied())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", says(&out));
+    let text = says(&out);
+    assert!(text.contains("GB-462: GAMMA_MINIO_ROOT_PASSWORD is not set"), "{text}");
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(!log.contains("mgmt-host-baseline") && !log.contains("minio-bootstrap.yml"), "nothing after phase 3 ran:\n{log}");
 }
 
 /// Gate row I3, the front door: gamma declares signal federation off and no
@@ -890,6 +1035,9 @@ fn with_role_defaults(s: &Site) {
         "goat-zenoh",
         "fabric-health",
         "mesh-health",
+        "peer-health",
+        "node-net-health",
+        "ntp-health-pub",
         "presence-health",
         "time-health",
         "consistency-health",
@@ -1175,6 +1323,11 @@ fn every_service_gamma_declares_is_built_or_named() {
         ("mesh-coredns", "goat-coredns.yml"),
         ("fabric-health", "fabric-health-deploy.yml"),
         ("mesh-health", "mesh-health-deploy.yml"),
+        ("peer-health", "peer-health-deploy.yml"),
+        ("node-net-health", "node-net-health-deploy.yml"),
+        ("ntp-health-pub", "ntp-health-pub-deploy.yml"),
+        ("minio", "minio-bootstrap.yml"),
+        ("audit-subscriber", "audit-subscriber-deploy.yml"),
         // Declared at every site since the catalog says so (#968).
         ("zenoh-router", "zenoh-deploy.yml"),
         ("admit-audit", "bootstrap"),

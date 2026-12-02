@@ -117,10 +117,15 @@ checkpoint 2 on hardware proves.
 
 ## Run it on your hardware
 
+Your hardware is any machine you reach over the network: a physical board or a cloud host.
+
 ```text
 goatbuilder doctor --env <env> --credentials
 goatbuilder standup <env> --site <joiner-site> --dry-run
 ```
+
+As for the founder, the plan starts with the run's graph, and a real run takes
+`--mode sequential` (the default) or `--mode max-speed`.
 
 The plan shows the joiner's passes and the founder-side mirror by name. When it
 reads right:
@@ -148,6 +153,13 @@ goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes
 ```
+
+Like `standup`, `join-node` draws its graph first and takes `--mode`; its
+graph is still a chain of its phases, so both modes run the same order. It prints the path of its log, then each phase's
+heading and `ok in <time>`, with a running line while a phase runs long. Add `-q` for failures only, `-v` to see the full
+output of Ansible and the scripts, or `-vv` to see every command as well; the
+log always holds everything
+([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).
 
 A laptop that is not on the goatnet's mesh adds `--via door`. Every play then
 takes `inventory/mgmt-hosts.ini` with `inventory/doors-groupvars.ini`, never the

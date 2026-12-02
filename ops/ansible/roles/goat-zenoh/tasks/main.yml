@@ -387,7 +387,7 @@
 
 - name: Ensure unzip is present (rocksdb backend ships as a zip; minimal server installs lack it)
   ansible.builtin.apt:
-    name: unzip
+    name: "{{ goat_zenoh_packages }}"
     state: present
   when: not goat_zenoh_fips_variant | bool
 
@@ -538,6 +538,7 @@
   notify: Restart zenoh router
 
 - name: Deliver the goatnet's router leaf key to host
+  diff: false
   ansible.builtin.copy:
     src: "{{ zenoh_router_leaf_key_path }}"
     dest: "{{ goat_zenoh_tls_dir }}/router-key.pem"

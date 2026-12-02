@@ -12,7 +12,7 @@ components:
     var: netbird_mgmt_image
     image_workflow: .github/workflows/netbird-mgmt.yml
     deploy_playbook: mgmt-host.yml
-    fleet: ghcr.io/{{ ghcr_org }}/netbird-mgmt@sha256:0122a19060141e573e02e4faf1581406ce2e6059965661383c80cd7475f7fe73
+    fleet: ghcr.io/{{ ghcr_org }}/netbird-mgmt@sha256:7174a067664d70758930a34ce2b63a11740d45c06bcfd88d1fbf430274f1b87d
   postgres-spock:
     owns_state: true
     rollback: restore-required
@@ -92,6 +92,12 @@ components:
     image_workflow: .github/workflows/goat-zenoh-portal-image.yml
     ledger_component: goat-zenoh-portal
     single_homed_role: A
+    # Whether the pinned image reads audit storage over verified HTTPS only: its
+    # io.goat.zenoh-portal.storage-tls label (required), or no such label (none).
+    # Standup's phase-1 inputs gate reads it (issue #1555). This digest predates
+    # the label (#1027). Moving the pin to an image built with the label means
+    # setting required in the same change.
+    storage_tls: none
     fleet: ghcr.io/{{ ghcr_org }}/goat-zenoh-portal@sha256:6cf2252dc27403da513907f2e97c2af5e20d2aaa9b2c57adbae1ea6b18e586b5
   consistency-health:
     owns_state: false
@@ -410,6 +416,24 @@ components:
     image_workflow: null
     ledger_component: gym
     fleet: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+  # The MinIO console behind the goatnet's own sign-in, with its mesh route
+  # (minio-console-deploy.yml): it provisions the console's OAuth2 client, then
+  # applies the minio role with it, which writes the `minio` ledger row. A
+  # goatnet lists it under `opt_in:`. The play ends, with one line, a host at a
+  # joining site (the client is an identity write the founding site makes, gate
+  # row I4) and a host that declares minio_enabled: false. MinIO holds data, so
+  # an image re-pin does not restore objects.
+  minio-console:
+    owns_state: true
+    rollback: restore-required
+    restore_from:
+      pointer: the site's MinIO buckets, restored from their replication or backup; an image re-pin restores no object
+    opt_in: true
+    var: minio_image
+    image_workflow: null
+    ledger_component: minio
+    deploy_playbook: minio-console-deploy.yml
+    fleet: cgr.dev/chainguard/minio:latest-dev@sha256:604ce09e2099ab20704a4c3bf25863bbb9bdaa643e7f522dc652098a6284bd6a
   # The map surface (gate row J25). Its play and roles are goatstuff's
   # (ops/ansible/goat-map-deploy.yml), deployed in a tree that layers goatstuff,
   # as microscope and netvis are. The image is the multi-arch index goatstuff's

@@ -10,6 +10,16 @@
 #     host, NOT sourced from the deploying laptop's direnv. Generate once, reuse
 #     forever, and register it in the portal's service-key store so a portal
 #     redeploy from any laptop keeps it (the runner-key fragility fix). ---
+- name: Require the goatnet's hub when this host declares its site
+  ansible.builtin.assert:
+    that:
+      - (onboard_runner_site | trim | length) == 0 or (onboard_runner_hub_site | trim | length) > 0
+    fail_msg: >-
+      goatnet_site is {{ onboard_runner_site | trim }} for {{ inventory_hostname }} and goatnet_hub_site
+      is not set: declare the goatnet's hub in its group_vars, or remove goatnet_site to
+      run single-site (docs/design/island-mode-multi-writer.md §9.1 P5).
+    quiet: true
+
 - name: Ensure the runner key dir exists
   ansible.builtin.file:
     path: "{{ onboard_runner_key_file | dirname }}"
@@ -32,6 +42,7 @@
     - onboard_runner_portal_key_seed | length == 0
 
 - name: Persist the portal key (seed the existing direnv value, else the fresh one)
+  diff: false
   ansible.builtin.copy:
     # Reuse the direnv value on first deploy (seamless migration off the env),
     # else the freshly-generated key. Written once; never regenerated after.
@@ -63,6 +74,7 @@
     mode: "0750"
 
 - name: Register the runner key in the portal service-key store
+  diff: false
   ansible.builtin.copy:
     # The portal reads PORTAL_OPERATOR_API_KEYS_DIR at startup and merges these.
     # Owned by the portal container uid so it can read the file. Because it lives
@@ -350,6 +362,7 @@
     - peerview_enabled | default(false) | bool
 
 - name: Render the compose env-file (mint credentials — 0600)
+  diff: false
   ansible.builtin.template:
     src: onboard-runner.env.j2
     dest: "{{ onboard_runner_dir }}/.env"

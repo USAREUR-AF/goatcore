@@ -120,7 +120,10 @@ goatbuilder standup <env> --site <founder-site> --dry-run
 ```
 
 `--dry-run` prints every phase and the exact command it will run, and touches
-nothing. That printout is the command reference; there is no second list to
+nothing. It starts with the run's graph: every step, and which run side by side.
+A real run takes `--mode max-speed` (the default: the observability host and the
+image pull beside the phases, phase 12 in waves) or `--mode sequential` (one step
+at a time, easiest to follow). That printout is the command reference; there is no second list to
 drift. When it reads right:
 
 ```text
@@ -135,6 +138,14 @@ set up yet, `goatbuilder secrets init --env <env>` writes a local env file of
 generated values and names the few that only an outside service can issue
 (ADR 1204).
 
+A run of an hour or more depends on the store answering throughout. Before
+phase 1 the run checks that the store takes both a read and a write. A store
+with a session, such as 1Password's desktop app, can still lapse later: then
+phase 12 says so before it mints a service token. Without `--yes` it waits for
+you to restore the store; with `--yes` it stops with GB-453, and you resume
+from phase 12 once the store answers. [Secrets, a long run](../reference/goatbuilder/04-secrets.md#a-long-run-sessions-write-access-and-time)
+says what each store needs.
+
 Two phases wait for you and print exactly what to do: **8**, enrolling the
 host into its own mesh, and **11**, the first browser login on an
 internet-facing site. Do the step, then resume at the next phase (here, after
@@ -144,8 +155,17 @@ phase 8):
 goatbuilder standup <env> --site <founder-site> --from 9 --ack "<your name>" --yes
 ```
 
-A phase that fails says which phase, what state the site is in, and the resume
-command. Every phase is idempotent: fix the cause, resume from that number.
+The run first prints the path of its log, then two lines per phase: its heading
+and `ok in <time>`. A phase that runs past 30 seconds also shows how long it has
+run against its usual time, and the task Ansible is on. That is the default
+output level. Add `-q` for failures
+only, `-v` to see the full output of Ansible and the scripts, or `-vv` to see
+every command as well; the log always holds everything
+([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).
+
+A phase that fails says which phase, why, the fix and the log at every level;
+the result then names what state the site is in and the resume command. Every
+phase is idempotent: fix the cause, resume from that number.
 
 **The scripts avenue.** The same run, unsupported but documented:
 `ops/scripts/goat-standup.sh <founder-site> --plan`, then without `--plan`, and

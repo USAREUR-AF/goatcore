@@ -5,8 +5,8 @@
 # Compiled into both binaries at build time (crates/goat-errors), so
 # `goat explain` and `goatbuilder explain` work offline. The CI gate
 # ops/ci/check-error-catalog.py keeps this file, the Rust code that cites it,
-# docs/design/goat-cli-error-codes.md, the generated docs/reference/errors.md and
-# the generated page of each code, docs/reference/errors/<CODE>.md, in step.
+# docs/design/goat-cli-error-codes.md and the generated page of each code,
+# docs/reference/errors/<CODE>.md, in step.
 #
 # An entry:
 #   code     stable; `E_*` = goat's own codes (crates/goat-cli/src/errors.rs),
@@ -751,7 +751,7 @@ entries:
   - code: GB-430
     tool: goatbuilder
     title: this machine class declares no NetBird groups of its own, so join-node does not enrol it
-    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), and an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups. Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
+    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups, and a goat-processors machine takes FUSION alone the same way (ADR 1275 2d), a simple-boundary or network-tap machine takes its own class, SIMPLE-BOUNDARY or TAP (ADR 1275 2a, 2b), and a federation-boundary machine is placed in PEERING-EDGE by the membership declaration after enrolling with no group (ADR 1219; ADR 1275 Decision 4). Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
     causes:
       - "join-node --class <class> for a class other than core or phone, over a range that includes phase 10"
     fixes:
@@ -766,7 +766,7 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; never a person tier), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
@@ -2968,6 +2968,55 @@ entries:
       - "GB-445: .* is stored but does not authenticate"
     exit: 1
 
+  - code: GB-447
+    tool: goatbuilder
+    title: a stale service-identity token was not cleared where the mint stores it
+    what: "netbird-service-identities.py --clear-stale (the teardown's step for standup phase 12, si-mint) found a stored service-identity token the goatnet's NetBird management no longer authenticates (HTTP 401, 403 or 404, while the bootstrap token authenticates and the service user holds no token there), and could not read or clear it where the mint stores it: the value store's entry, or the reference or export the mint appended to .envrc.local.d. A line the mint did not write is never touched and is not this refusal: it is listed as not verified. The teardown stops at this step; the steps before it are down."
+    causes:
+      - "the value store refused the write (a git-crypt file still locked, or sops unable to decrypt or encrypt)"
+      - "the file the mint wrote under .envrc.local.d cannot be read or replaced (permissions, or not text)"
+    fixes:
+      - "unlock the store (git-crypt unlock, or the sops key), then run the teardown again; every step is idempotent"
+      - "or fix the file's permissions, or remove the stale value by hand where it is held, then run the teardown again"
+    read: ops/scripts/netbird-service-identities.py
+    matches:
+      - "GB-447: .* is stale .* but was not cleared"
+    exit: 1
+
+  - code: GB-446
+    tool: goatbuilder
+    title: the certificate authority refused the public certificate order with a rate limit
+    what: "traefik-acme.yml (standup phase 7) recreates Traefik and waits for the certificate of the public management name to appear in the certificate store. Traefik's log since it was recreated shows that the certificate authority refused the order for that name with a rate limit (urn:ietf:params:acme:error:rateLimited). Traefik orders again every few seconds and every order is refused until the time the server names, so the wait stopped at once and the play failed. The message carries the server's own retry-after time."
+    causes:
+      - "the certificate store was removed or emptied several times in a short period, so each run ordered a new certificate for the same name"
+      - "the step was run again and again while the order was failing for another reason"
+      - "another host or tool ordered certificates for the same name in the same period"
+    fixes:
+      - "wait until the retry-after time in the message, then run the step once"
+      - "if a saved copy of the certificate store (acme.json) holds a valid certificate for the name, restore it to the host's letsencrypt directory with mode 0600, then run the step: Traefik serves the stored certificate and places no order"
+      - "do not run the step in a loop: every run before the retry-after time is refused"
+      - "docker logs traefik 2>&1 | grep rateLimited   (the refusals, with the limit that was reached)"
+    read: docs/operations/goatnet-standup.md
+    matches:
+      - "GB-446: "
+    exit: 1
+
+  - code: GB-452
+    tool: goatbuilder
+    title: the pinned portal needs storage TLS, and the site runs MinIO without it
+    what: "Standup's inputs gate (phase 1, and again before phase 12) refused the site before touching any host. The portal row of ops/pins/fleet-pins.yaml says the image this site resolves (the fleet value, or the deviation named in the message) has storage_tls: required: it reads audit storage over verified HTTPS only. The site runs MinIO (minio_enabled, default true), so phase 3 provisions the portal's audit reader, and the site does not declare storage TLS (minio_tls_enabled true with an https:// minio_s3_endpoint). Phase 12's portal step would refuse it late, after the hosts are built."
+    causes:
+      - "a new site stood up with the defaults: minio_tls_enabled is false unless the site sets it"
+      - "the portal pin moved to an image built with the storage-TLS requirement, and the site has not cut its audit storage over to TLS"
+    fixes:
+      - "set minio_tls_enabled: true in ops/ansible/group_vars/<site>_hosts/ and keep minio_s3_endpoint https:// (the default), following docs/operations/audit-replay-cutover.md"
+      - "if the site keeps no audit storage, set minio_enabled: false there: the audit reader is then not provisioned and the portal needs no storage TLS"
+      - "or keep the site on a portal image whose pin says storage_tls: none until the cutover (a deviation on the portal row, with its own storage_tls:)"
+    read: docs/operations/audit-replay-cutover.md
+    matches:
+      - "GB-452: "
+    exit: 1
+
   - code: GB-250
     tool: goatbuilder
     title: a joiner site names no founder
@@ -4483,7 +4532,7 @@ entries:
   - code: GB-355
     tool: goatbuilder
     title: a standup play limited to the founder selects no host of the site's group
-    what: "Six standup plays run on the site's first management host alone (SPIRE, the LAN service surface, the LAN TLS routes, the dashboard, the portal, grant-keyd), limited with -l 'mgmt-<site>-01*', the declared naming rule. Before the play, the same command checked the site's group, <site>_hosts, in inventory/mgmt-hosts.ini and inventory/mgmt-hosts-mesh.ini, and no host there matches the limit. The play was refused before ansible ran: with another host matching the pattern, ansible prints \"skipping: no hosts matched\" and exits 0 having done nothing. Both avenues, goatbuilder standup and goat-standup.sh, run the check (ops/scripts/inventory-hosts.py --match --require)."
+    what: "Standup plays run on the site's first management host alone (SPIRE, the LAN service surface, the LAN TLS routes, the dashboard, the NetBird admin reconcile, the NetBird account baseline, the portal, grant-keyd), limited with -l 'mgmt-<site>-01*', the declared naming rule. Before the play, the same command checked the site's group, <site>_hosts, in inventory/mgmt-hosts.ini and inventory/mgmt-hosts-mesh.ini, and no host there matches the limit. The play was refused before ansible ran: with another host matching the pattern, ansible prints \"skipping: no hosts matched\" and exits 0 having done nothing. Both avenues, goatbuilder standup and goat-standup.sh, run the check (ops/scripts/inventory-hosts.py --match --require)."
     causes:
       - "the site's first management host is named otherwise than mgmt-<site>-01 in the inventory"
       - "the host is listed under another group than <site>_hosts"
@@ -5130,15 +5179,16 @@ entries:
   - code: GB-414
     tool: goatbuilder
     title: a machine lacks a value its type needs from the site
-    what: "A type file names `inputs`: values of the site's configuration a machine of the type needs, each an Ansible variable read where Ansible would for that machine (its host_vars, its inventory line, its group's group_vars, group_vars/all, the [group:vars] sections). The machine has the variable unset, or set to the role's placeholder (for network-jump, herd_connector_image is PENDING until an image is supplied). join-node refuses before any phase, a dry run too; standup refuses before any phase of a run that reaches phase 14; doctor --target shows the row. Nothing on the machine was changed."
+    what: "A type file names `inputs`: values of the site's configuration a machine of the type needs, each an Ansible variable read where Ansible would for that machine (its host_vars, its inventory line, its group's group_vars, group_vars/all, the [group:vars] sections). The machine has the variable unset, or set to the role's placeholder (for network-jump, herd_connector_image is PENDING until an image is supplied), or, for a list input, set to an empty list or to a value that is not a list (for obs, obs_scrape_targets, whose role default is the empty list). join-node refuses before any phase, a dry run too; standup refuses before any phase of a run that reaches phase 14; doctor --target shows the row. Nothing on the machine was changed."
     causes:
       - "the variable was never set for the site"
       - "it is set to the role's placeholder"
+      - "a list input (obs_scrape_targets) is the empty list or one string"
     fixes:
       - "set the variable in ops/ansible/group_vars/<the machine's group>/, as the message and the type file's why say"
     read: ops/goatbuilder/targets/README.md
     matches:
-      - "a .* machine, needs .*: (it is not set|.* which is a placeholder)"
+      - "an? .* machine, needs .*: (it is not set|.* which is a placeholder|.* an empty list|.* which is not a list)"
     exit: 2
   - code: GB-421
     tool: goatbuilder
@@ -5703,7 +5753,9 @@ entries:
       - "gh repo view <owner>/<repo>"
     read: CONTRIBUTING.md
     matches:
-      - "HTTP 404"
+      - "gh: Not Found \\(HTTP 404\\)"
+      - "HTTP 404[^\\n]*github\\.com"
+      - "github\\.com[^\\n]*HTTP 404"
       - "Could not resolve to a Repository"
 
   - code: X-GH-002
@@ -5818,6 +5870,21 @@ entries:
     matches:
       - "daemon is not running"
       - "failed to connect to daemon"
+
+  - code: X-NETBIRD-003
+    tool: netbird
+    title: a service-identity token does not authenticate to NetBird management
+    what: "netbird-service-identities.py --live (also standup phase 12, si-mint) sent a service identity's stored token to the goatnet's NetBird management API, and the API answered 401, 403 or 404 instead of 200. NetBird management answers 404 for a token it does not know, so the 404 comes from NetBird, not from GitHub."
+    causes:
+      - "the goatnet's control plane was torn down and stood up again, or rebuilt, so the stored token belongs to no account there"
+      - "the token was deleted or has expired in the NetBird dashboard"
+      - "the store holds a wrong copy of the token"
+    fixes:
+      - "ops/scripts/netbird-service-identities.py <goatnet> --live   (lists each identity and its state)"
+      - "ops/scripts/netbird-service-identities.py <goatnet> --mint   (mints a new token where the service user holds none on this control plane)"
+    read: docs/design/netbird-service-identities.md
+    matches:
+      - "UNVERIFIED, token does not authenticate \\(HTTP \\d+\\)"
 
   - code: X-HTTP-001
     tool: http
@@ -6357,3 +6424,255 @@ entries:
     read: docs/design/offboarding-one-driver.md
     matches:
       - "an operator-action entry cannot be written, so nothing was removed"
+
+  - code: GB-435
+    tool: goatbuilder
+    title: only a founder site mints the bootstrap NetBird identity
+    what: "Standup phase 11 mints the goatnet's bootstrap NetBird service user and its token (ADR 1274) only on a site whose group_vars declare goatnet_founder: true. This site does not declare it, or declares false. A joining site's NetBird users and tokens replicate from its founder, so a mint there would add a second admin identity to the shared account. Nothing was changed."
+    causes:
+      - "the site's group_vars leave goatnet_founder unset (elsewhere it defaults to true; here it must be stated)"
+      - "the site is a joining site"
+    fixes:
+      - "on a founder site: add goatnet_founder: true to group_vars/<site>_hosts/vars.yml and run phase 11 again"
+      - "on a joining site: the founder's standup mints the identity; the joiner takes the founder's token"
+    read: docs/adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md
+    exit: 1
+    matches:
+      - "^GB-435: "
+
+  - code: GB-436
+    tool: goatbuilder
+    title: the declared secrets posture keeps no copy the bootstrap token can be read back from
+    what: "Standup phase 11 switches the bootstrap NetBird token on only after the token is stored under the declared secrets posture and read back (ADR 1274). The posture in force keeps no such copy: openbao, vaultwarden and custom hold references this repository cannot write, and env stores nothing. Phase 11 stays the manual step under it. Nothing was changed."
+    causes:
+      - "secrets.store is openbao, vaultwarden, custom or env"
+      - "under 1password, the identities registry declares no 1Password item for the bootstrap identity"
+    fixes:
+      - "take the manual route of docs/operations/goatnet-standup.md, Phase 11, then resume with --from 12"
+      - "or declare env-file, sops, git-crypt or 1password as the posture (goatbuilder.yaml secrets.store) and run phase 11 again"
+    read: docs/adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md
+    exit: 1
+    matches:
+      - "^GB-436: "
+
+  - code: GB-437
+    tool: goatbuilder
+    title: the bootstrap NetBird identity needs a rotation, which a standup never does
+    what: "The bootstrap service user already holds a token, and the store holds no copy of it that authenticates as that user; or the store holds a value that is neither a working token nor this standup's pending one; or a rotation was started and not finished (two token rows). A standup never replaces a stored token or makes a second one (ADR 1274), so it stops here. Nothing was changed."
+    causes:
+      - "the stored token expired or was revoked in the dashboard"
+      - "the stored copy was lost, or the service user was made by hand"
+      - "a rotation stopped after its install, before the old row was removed"
+    fixes:
+      - "renew or recover the token with the rotation ADR 1274 describes (run by a person, never by the standup)"
+      - "for an unfinished rotation: once the token's consumers have the new value, run the bootstrap-token-revoke command the message names"
+    read: docs/adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md
+    exit: 1
+    matches:
+      - "^GB-437: "
+
+  - code: GB-438
+    tool: goatbuilder
+    title: the running NetBird management image is not the fleet pin, so it has no service-user commands
+    what: "Standup phase 11 mints the bootstrap identity with the service-user commands of the fleet's netbird-mgmt image (ADR 1274). The management-a container running on the site's first host is another image (an older pin, the stock upstream image, or an image compose would start for the one-shot that differs from the running one), or it is the pin and answers `service-user bootstrap-user --help` without the commands, because it was built before them. The refusal then prints the person's phase 11 steps, with the site's names, and the resume command. Nothing was changed."
+    causes:
+      - "phase 5 deployed a management image other than ops/pins/fleet-pins.yaml's netbird-mgmt fleet pin (an override, or a stale host)"
+      - "the fleet pin does not name an image by digest"
+      - "the fleet pin names an image built before the service-user commands"
+    fixes:
+      - "deploy the pinned image (standup phase 5) and run phase 11 again"
+      - "or take the manual route of docs/operations/goatnet-standup.md, Phase 11, then resume with --from 12"
+    read: docs/adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md
+    exit: 1
+    matches:
+      - "^GB-438: "
+
+  - code: GB-439
+    tool: goatbuilder
+    title: the bootstrap NetBird token did not read back from the store as it was written
+    what: "Standup phase 11 stores the pending bootstrap token under the declared secrets posture and reads it back before switching it on (ADR 1274). The write was refused, the store kept a value it already held, or the value read back differs from the one written. The token was not switched on; it stays pending on the host, and a re-run resumes from it."
+    causes:
+      - "the store already holds a value under the token's name (a value store keeps an existing value)"
+      - "the 1Password item holds a different value, or the vault cannot be written"
+      - "the store file or the 1Password session is not writable from this machine"
+    fixes:
+      - "make the store writable (goatbuilder secrets doctor), then run phase 11 again"
+      - "if the store holds an old value under the name, that is a rotation's case (ADR 1274), not a standup's"
+    read: docs/adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md
+    exit: 1
+    matches:
+      - "^GB-439: "
+
+  - code: GB-432
+    tool: goatbuilder
+    title: a machine nothing may reach over the mesh has no usable address declared for it
+    what: "A type with `reach: declared` (network-jump, ADR 1131) is finished by `join-node` (phases 11 to 14) at the address its site declares for the machine in the type's own inventory, `<machine> ansible_host=<address>` under the type's group, because nothing may reach it over the mesh. The run is refused at its first phase, before the machine changes, when that line or address is missing, when the value is not an IP address or a host name, when it is the machine's own mesh address, or when --address names another. A run that stops before phase 11 needs none. Nothing was changed."
+    causes:
+      - "the type's inventory (inventory/<site>-network-jump.ini for network-jump) is missing, or gives the machine no line or no ansible_host under the type's group"
+      - "the declared value is the mesh address phase 10 recorded, or not an address"
+      - "--address names a different address from the one declared"
+    fixes:
+      - "add `<machine> ansible_host=<its LAN or out-of-band address>` under the type's group in its inventory, then run again"
+      - "give --address the declared address, or leave it out"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "GB-432: "
+    exit: 1
+
+  - code: GB-433
+    tool: goatbuilder
+    title: GOATBUILDER_LEVEL names no output level
+    what: "GOATBUILDER_LEVEL sets the output level of a run that gives no -q or -v (docs/design/goatbuilder-output-levels.md). It takes quiet, normal, verbose or debug; its value was something else, so nothing ran."
+    causes:
+      - "a misspelt level, or a number where a word is wanted"
+      - "a value meant for another tool's variable"
+    fixes:
+      - "export GOATBUILDER_LEVEL=verbose   (or quiet, normal, debug)"
+      - "unset GOATBUILDER_LEVEL   (the default, normal)"
+    read: docs/design/goatbuilder-output-levels.md
+    matches:
+      - "GOATBUILDER_LEVEL=.* names no output level"
+    exit: 2
+
+  # Raised by the stand-up's store gate before phase 1 (ops/scripts/standup-required-inputs.py,
+  # posture.writable) and by the token step (ops/scripts/netbird-service-identities.py --mint).
+  - code: GB-453
+    tool: goatbuilder
+    title: the secret store cannot take a write the run needs, or stopped answering before a token was stored
+    what: "A stand-up writes the secret store during the run: the site's secrets in phase 3, the NetBird service tokens in phase 12. Before phase 1 it checks a write: for 1Password, a scratch item named goatbuilder-write-check-<UTC time>-<random> is created in the vault the tokens go to and deleted again; for a values file, its directory can be written (the store writes a new file there and renames it into place). At the token step, before each token is minted, a store with a session is asked again whether it answers. This store refused the write, could not delete its scratch item, or stopped answering mid-run. This is the store itself, not a missing identity: nothing was minted for the token it names."
+    causes:
+      - "the 1Password desktop app locked, or its approval for this terminal lapsed, during a long run"
+      - "the signed-in account cannot create items in the vault the service tokens go to"
+      - "the values file's directory (env-file, sops, git-crypt) is read-only for this user, or git-crypt is locked"
+    fixes:
+      - "unlock the 1Password app on this machine and approve its prompt, or sign in (eval $(op signin)); at the token step the run waits for that and continues (press Enter to retry at once)"
+      - "give the account write access to the vault named in the message, or declare another store (goatbuilder secrets doctor shows the check)"
+      - "if the message names a goatbuilder-write-check item that could not be deleted, delete it (op item delete <title> --vault <vault>), then re-run"
+      - "GOAT_STORE_WAIT_SECONDS and GOAT_STORE_RETRY_SECONDS set how long the token step waits and how often it asks (default 900 and 30); with --yes it fails at once"
+    read: docs/reference/goatbuilder/04-secrets.md
+    exit: 1
+    matches:
+      - "GB-453: "
+
+  - code: GB-434
+    tool: goatbuilder
+    title: --show-setup-key needs a terminal
+    what: "standup --show-setup-key shows the single-use setup key phase 6 makes, once, at the end of the run, and only to a terminal: a pipe, a file or a log never gets it. stderr was not a terminal, so nothing ran."
+    causes:
+      - "the run's output goes to a file, a pipe or a harness"
+      - "the flag was passed in a script"
+    fixes:
+      - "run the stand-up at a terminal with --show-setup-key"
+      - "or leave the flag out, and make another setup key in the NetBird dashboard under Setup Keys when you need one"
+    read: docs/design/goatbuilder-output-levels.md
+    matches:
+      - "GB-434: --show-setup-key"
+    exit: 2
+
+  # Raised by crates/goatbuilder/src/joinnode.rs (obs_site_facts), before any phase.
+  - code: GB-454
+    tool: goatbuilder
+    title: an obs machine at a joining site does not resolve the site facts its plays read
+    what: "An observability machine sits in its own inventory group, <site>_obs_hosts, which is deliberately not a child of the site's group (obs-host-bootstrap.yml keeps an obs host out of [mgmt_hosts]: it runs no management stack). So it takes none of the facts the site's core group carries. At a joining site, join-node --class obs enrols and builds the machine itself, and its plays read the NetBird client version (netbird-client-pin installs nothing without it), where it enrols and against whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host role's registry row and secret names). Its LUKS play (mgmt-host-luks.yml) also names the passphrase variable from router_role, a management host's inventory-line fact, unless the machine declares luks_passphrase_envvar. The run is refused before any phase when the machine does not resolve one of them, naming each. Nothing was changed."
+    causes:
+      - "group_vars/<site>_obs_hosts/ declares only the obs group's own values (luks_volumes_mgmt_host, docker_engine_data_root, obs_scrape_targets)"
+      - "the site's facts are declared in group_vars/<site>_hosts only, which the obs group does not inherit"
+    fixes:
+      - "declare each named value in group_vars/<site>_obs_hosts/vars.yml, with the site's own values: netbird_version, mesh_enrollment_url, site_enrollment_dns, join_founder_site, site_id, site_dns_zone, and luks_passphrase_envvar (for example <SITE>_OBS_LUKS_PASS; it is read only where LUKS volumes are declared)"
+      - "then run join-node --class obs again"
+    read: docs/operations/goatnet-standup.md
+    exit: 2
+    matches:
+      - "GB-454: "
+
+  - code: GB-456
+    tool: goatbuilder
+    title: a federation-boundary machine is not placed in PEERING-EDGE alone by the membership declaration
+    what: "join-node phase 10 enrols a federation-boundary machine with a setup key that carries no group: PEERING-EDGE is placed by the site's membership declaration (exact: [<PREFIX>-PEERING-EDGE]), never minted (ADR 1219; ADR 1275 Decision 4). A peer in no group reaches nothing, so after enrolment the play waits (mesh_enroll_placement_wait_seconds, default 600 s) until the node's peer holds exactly the declared groups. It did not: the peer holds no group but All, or another group beside PEERING-EDGE, or the placement could not be read. The later phases reach the machine only through PEERING-EDGE (PLATFORM-ADMIN on tcp 22), so the run stops here."
+    causes:
+      - "the membership declaration does not name the node, or has not been applied since the node enrolled"
+      - "the node's peer was put in another group by hand"
+    fixes:
+      - "add the node to the declaration with exact: [<PREFIX>-PEERING-EDGE], apply it, then run phase 10 again"
+      - "remove any other group from the node's peer in the management API, then run phase 10 again"
+    read: docs/adr/1219-peering-edge-on-the-mesh-reaches-only-the-core-router.md
+    exit: 1
+    matches:
+      - "GB-456: "
+  - code: GB-455
+    tool: goatbuilder
+    title: goatbuilder bundle cannot copy the site's images by digest without crane
+    what: "goatbuilder bundle copies every image the site's pins name into one OCI image layout, each by its pinned digest, with crane, so the digest in the bundle is the digest the pin names. crane is not on PATH, so nothing was written."
+    causes:
+      - "crane (go-containerregistry) is not installed on this machine"
+      - "crane is installed outside the PATH this command runs with"
+    fixes:
+      - "install crane, then run goatbuilder bundle again"
+    read: docs/design/site-bundle.md
+    exit: 1
+    matches:
+      - "GB-455: "
+  - code: GB-458
+    tool: goatbuilder
+    title: the --bundle given is not this run's site bundle
+    what: "standup --bundle and join-node --bundle load a site bundle's images on the hosts before the images are pulled. The directory given is not a bundle for this run: its manifest.json cannot be read or is not a site bundle's, it was built for another goatnet or site, or it holds no image layout. The run was refused before phase 1, and nothing was changed."
+    causes:
+      - "the path names another directory, or a bundle that is still being written"
+      - "the bundle was built for another goatnet or site"
+    fixes:
+      - "build this site's bundle: goatbuilder bundle <env> --site <site>, then pass its directory to --bundle"
+      - "run without --bundle: the hosts pull every image, as before"
+    read: docs/design/site-bundle.md
+    exit: 1
+    matches:
+      - "GB-458: "
+  - code: GB-460
+    tool: goatbuilder
+    title: a machine whose class has its own group does not resolve the site facts its enrolment reads
+    what: "A machine of every class but core and phone sits in its class's own inventory group (<site>_breakglass_hosts, <site>_network_jump_hosts and the like), which is not the site's group, so it takes none of the facts the site's group carries. Its enrolment reads two of them for the machine itself: the NetBird client it enrols with (netbird_version: the host baseline's netbird-client-pin installs nothing without it, and enrolment then finds no client), and its site (site_id, or join_founder_site at a joining site), by which mesh-enroll-host.yml finds the goatnet's root that a LAN site's management is verified against (without it the client has no root and netbird up times out). join-node refuses a run that enrols the machine before any phase, naming each one it does not resolve; mesh-enroll-host.yml refuses before minting a key when the root is not found. Nothing was changed."
+    causes:
+      - "group_vars/<site>_<class>_hosts/ declares only the class's own values"
+      - "the site's facts are declared in group_vars/<site>_hosts only, which the class's group does not inherit"
+      - "the site has no root at ops/enrollment/ca/<site>/root-cert.pem yet"
+    fixes:
+      - "declare each named value in group_vars/<site>_<class>_hosts/vars.yml with the site's own values: netbird_version, and site_id (or join_founder_site at a joining site)"
+      - "a site whose management carries a public certificate declares netbird_api_ca: public, and needs no site value for the root"
+      - "then run join-node again"
+    read: docs/design/goatbuilder.md
+    exit: 2
+    matches:
+      - "GB-460: "
+  - code: GB-462
+    tool: goatbuilder
+    title: a credential a joining site's own MinIO or audit subscriber needs is unset or unresolved
+    what: "join-node deploys a joining site's own MinIO and audit subscriber when the end-state model marks them present there (gate row I3). Phase 3 requires each credential their plays read (the MinIO root pair, the subscriber's S3 key pair, as the site's group_vars and the roles name them) through the declared secrets posture, before anything on the node changes. After the injector ran, this one was empty or still held a secret store's reference, so the run stopped. Or, before any phase ran, the name the group_vars or a role gives for one is not a variable name (letters, digits and underscores, not starting with a digit), so no command was built from it: the plan names the file. The message names the variable, never its value."
+    causes:
+      - "the variable is not stored under the declared secrets posture"
+      - "the store's tool is not signed in, so with-secrets could not resolve the reference"
+      - "the site's group_vars give a credential's variable name, or a site_id a role builds one from, with characters a variable name cannot hold"
+      - "the site declares MinIO or the audit subscriber present and does not mean to run it"
+    fixes:
+      - "python3 ops/secrets/posture.py hint <VARIABLE> says where to store it; store it, then resume with --from 3"
+      - "correct the name, or the site_id, in the file the message names"
+      - "declare audit-subscriber absent at the site in ops/pins/fleet-pins.yaml, or set minio_enabled: false in group_vars/<site>_hosts/, with its reason"
+    read: docs/design/goatbuilder.md
+    exit: 1
+    matches:
+      - "^GB-462: "
+  - code: GB-463
+    tool: goatbuilder
+    title: a site service a joining site declares cannot be deployed by join-node
+    what: "join-node deploys the site services a joining site declares on its core node (its own MinIO, audit subscriber and log shipper; gate row I3), each only when the end-state model marks it present there (endstate.py model <site>). The model marks one present that this run cannot deploy: its play is not in this checkout, or, for the audit subscriber, a fabric client, the site's leaf manifest (ops/enrollment/manifests/<site>-certs.yaml) carries no leaf for it. The plan was refused before any phase ran. The message names the service and what is missing."
+    causes:
+      - "the checkout is an older or partial tree that does not carry the service's play"
+      - "the leaf manifest was written before the audit subscriber was declared at the site"
+      - "the site declares a service present that it does not mean to run"
+    fixes:
+      - "run join-node from a checkout that carries the service's play"
+      - "add a leaf named audit-subscriber to ops/enrollment/manifests/<site>-certs.yaml, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows"
+      - "declare the service absent at the site (components: <service>: deviations: <site>_hosts: {absent: true} in ops/pins/fleet-pins.yaml, or its switch false in group_vars/<site>_hosts/), with its reason"
+      - "goatbuilder endstate <env> shows what the model marks present at each site"
+    read: docs/design/goatbuilder.md
+    exit: 1
+    matches:
+      - "^GB-463: "

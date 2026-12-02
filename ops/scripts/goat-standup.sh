@@ -18,7 +18,8 @@
 # Alertmanager + Grafana, plus Forgejo — the pub/sub state-of-record primary) is
 # part of THIS path, not a prod-only extra: when the site declares one and it is
 # identified + prepped (see "The obs leg" below) the driver builds it in
-# PARALLEL with the core host, automatically. A SECOND HOST SITE joining an
+# PARALLEL with the core host under --mode max-speed, the default (in line
+# under --mode sequential). A SECOND HOST SITE joining an
 # existing goatnet (goatnet_founder:false, ADR 1084) IS part of this path: when
 # the site's group_vars declare it a joiner the driver runs the three-pass Spock
 # join (pass 1 bootstrap without Spock, pass 2 seed-from-peer, pass 3 bootstrap)
@@ -102,7 +103,8 @@
 # own CA when none exists (mint-site-certs.sh --mint-ca-if-missing). Same fourteen
 # phases, same plays, same gates — a preset, not a second procedure (doctrine P1).
 #
-# The observability leg — runs in PARALLEL with the phases above, automatically,
+# The observability leg — runs in PARALLEL with the phases above under --mode
+# max-speed (joined where it starts under --mode sequential),
 # when ALL of these hold ("identified and prepped"):
 #   - group_vars/<site>_hosts/vars.yml says `has_obs_host: true`
 #   - group_vars/<site>_obs_hosts/ exists (the obs host's config surface —
@@ -135,7 +137,7 @@ if [ -f "$_keep_awake" ]; then . "$_keep_awake"; goat_keep_awake; fi
 
 SITE="${1:-}"; [ -n "$SITE" ] || { echo "usage: goat-standup.sh <site-id> [--plan] [--from N] [--to N]"; exit 1; }
 shift || true
-PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0
+PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0; MODE=""; BUNDLE=""
 while [ $# -gt 0 ]; do case "$1" in
   --plan) PLAN=1; shift ;;
   --profile) PROFILE_OVERRIDE="$2"; shift 2 ;;
@@ -143,11 +145,51 @@ while [ $# -gt 0 ]; do case "$1" in
   --to)   TO="$2"; shift 2 ;;
   --skip-obs) SKIP_OBS=1; shift ;;
   --obs-only) OBS_ONLY=1; shift ;;
-  --parallel) PARALLEL=1; shift ;;   # phase 12's independent steps in waves (ops/goatbuilder/standup-dag.yaml)
+  --mode) MODE="${2:-}"; shift 2 ;;   # max-speed (the default) | sequential (docs/design/goatbuilder-run-graph.md)
+  --parallel) PARALLEL=1; shift ;;   # kept for one release: --mode max-speed
+  --bundle) BUNDLE="${2:-}"; shift 2 ;;   # a site bundle (goatbuilder bundle): its images loaded before the pull
   --check) CHECK=1; shift ;;         # a goatlite runs phase 13 (acceptance) only when asked
   --offline) export GOAT_DEPLOY_OFFLINE=1; shift ;;   # an islanded site: judged against the cached trunk (C3)
   *) echo "unknown arg: $1"; exit 1 ;;
 esac; done
+# The run's mode (docs/design/goatbuilder-run-graph.md). sequential: one step at a
+# time, the observability legs and the image pull included, each joined where it
+# starts. max-speed: what the graph allows side by side today, the legs and the
+# pull beside the phases and phase 12 in waves (ops/goatbuilder/standup-dag.yaml).
+case "$MODE" in
+  "") ;;
+  sequential) [ "$PARALLEL" = 0 ] || { echo "goat-standup: --parallel is --mode max-speed; it cannot be given with --mode sequential"; exit 1; } ;;
+  max-speed) PARALLEL=1 ;;
+  *) echo "goat-standup: --mode is sequential or max-speed, not '$MODE'"; exit 1 ;;
+esac
+# --bundle: refused before phase 1 when it is not this site's bundle (GB-458),
+# as the binary refuses it.
+BUNDLE_ARG=""
+if [ -n "$BUNDLE" ]; then
+  why=$(python3 - "$BUNDLE" "$SITE" <<'PYB'
+import json, os, sys
+d, site = sys.argv[1], sys.argv[2]
+try:
+    m = json.load(open(os.path.join(d, "manifest.json")))
+except OSError as e:
+    print(f"its manifest.json cannot be read ({e.strerror})"); sys.exit()
+except ValueError:
+    print("its manifest.json is not JSON"); sys.exit()
+if m.get("schema") != "goatbuilder.site-bundle/v1":
+    print("it is not a site bundle (manifest schema goatbuilder.site-bundle/v1)")
+elif m.get("site") != site:
+    print(f"it was built for {m.get('env', '?')}/{m.get('site', '?')}, and this run is for site {site}")
+elif not os.path.isfile(os.path.join(d, "images", "index.json")):
+    print("it holds no image layout (images/index.json)")
+PYB
+)
+  [ -z "$why" ] || { echo "GB-458: --bundle $BUNDLE: $why. Nothing was changed." >&2; exit 1; }
+  BUNDLE_ARG=" -e standup_bundle=$(printf '%q' "$BUNDLE")"
+fi
+if [ "$PARALLEL" = 1 ] && [ "$MODE" != max-speed ]; then
+  echo "goat-standup: --parallel is --mode max-speed, and is kept for one release; use --mode max-speed" >&2
+fi
+[ -n "$MODE" ] || PARALLEL=1   # max-speed is the default; --mode sequential runs one step at a time
 
 # Phases are 1..14, whole numbers. A lettered id (6b, 7b, 12m, ...) is from the
 # numbering previously : refuse it and name the phase it became.
@@ -225,7 +267,7 @@ fi
 
 # Phase 12's dependency graph, the same file `goatbuilder standup` reads
 # (ops/goatbuilder/standup-dag.yaml). Every plan prints each step's needs; with
-# --parallel the steps run in waves. Without python3 + PyYAML the graph is empty
+# --mode max-speed the steps run in waves. Without python3 + PyYAML the graph is empty
 # and every step runs serially, as it always did.
 DAG_N=0
 eval "$(python3 "$REPO/ops/goatbuilder/standup-dag.py" --shell 2>/dev/null)" || DAG_N=0
@@ -380,6 +422,24 @@ if grep -qE '^[[:space:]]*goatnet_founder:[[:space:]]*false' "$GV_FILE" 2>/dev/n
   JOIN_FOUNDER_SITE="$(grep -E '^[[:space:]]*join_founder_site:' "$GV_FILE" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '"'\''' || true)"
   [ -n "$JOIN_FOUNDER_SITE" ] && JOIN_FOUNDER_GROUP="${JOIN_FOUNDER_SITE//-/_}_hosts"
 fi
+
+# Phase 11 automated (ADR 1274): a founder that declares goatnet_founder: true,
+# under a posture that keeps a store copy, mints the bootstrap NetBird identity
+# itself; everywhere else phase 11 stays the person's step below.
+PHASE11_MINT=0
+if [ "$JOINER" = 0 ] && grep -qE '^[[:space:]]*goatnet_founder:[[:space:]]*true' "$GV_FILE" 2>/dev/null; then
+  # A posture that cannot answer plans the person's step (fails closed).
+  case "$(python3 "$REPO/ops/secrets/posture.py" store 2>/dev/null || true)" in
+    env-file|sops|git-crypt|1password) PHASE11_MINT=1 ;;
+  esac
+fi
+phase11_mint_steps() {
+  step 11 T "the bootstrap NetBird identity: made with the management image's own service-user commands, its token stored under the declared posture and read back before it is switched on (ADR 1274)" \
+    "python3 '$REPO/ops/scripts/standup-bootstrap-token.py' $SITE --group $GROUP --profile $PROFILE --resume 'ops/scripts/goat-standup.sh $SITE --from 12' --owner $OWNER_EMAIL_PH11"
+  step 11 GATE "the bootstrap NetBird token authenticates as its service user" \
+    "python3 '$REPO/ops/scripts/netbird-service-identities.py' $SITE --group $GROUP --live --only netbird-infra"
+}
+
 
 # A joining internet site serves the goatnet's mesh zone as its own nameserver
 # group (ADR 1235), as standup.rs read_site derives it: the zone is the site's
@@ -645,12 +705,20 @@ leg_start() {  # leg_start <leg> <label> <command...>  — background, logged
   local leg="$1" label="$2"; shift 2
   local log="$STATE_DIR/standup-$SITE-obs-$leg.log"
   printf '\n=== Observability leg "%s" [A ∥] %s ===\n    %s\n    (log: %s)\n' "$leg" "$label" "$*" "$log"
-  [ "$PLAN" = 1 ] && return 0
-  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$log" 2>&1 &
-  eval "LEG_PID_$leg=$!"
+  if [ "$PLAN" != 1 ]; then
+    ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$log" 2>&1 &
+    eval "LEG_PID_$leg=$!"
+  fi
+  # Sequential: the leg is joined where it starts, before the next step.
+  [ "$PARALLEL" = 1 ] || leg_join "$leg" "$(leg_join_phase "$leg")"
+}
+leg_join_phase() {  # leg_join_phase <leg>: the phase that needs it
+  case "$1" in host) echo 12 ;; stack) echo 13 ;; esac
 }
 leg_join() {   # leg_join <leg> <join-phase>  — wait, print the tail, fail like a phase
-  local leg="$1" at="$2" pid rc
+  local leg="$1" at="$2" pid rc joined
+  eval "joined=\${LEG_JOINED_$leg:-}"; [ -z "$joined" ] || return 0
+  eval "LEG_JOINED_$leg=1"
   [ "$PLAN" = 1 ] && { printf '\n=== join observability leg "%s" before phase %s ===\n' "$leg" "$at"; return 0; }
   eval "pid=\${LEG_PID_$leg:-}"; [ -n "$pid" ] || return 0
   printf '\n=== join observability leg "%s" before phase %s (waiting) ===\n' "$leg" "$at"
@@ -678,14 +746,18 @@ pull_start() {  # pull_start <label> <command...>  — background, logged
   local label="$1"; shift
   [ "$FROM" -le 5 ] && [ "$TO" -ge 5 ] || return 0
   printf '\n=== Image pull [A ∥] %s ===\n    %s\n    (log: %s)\n' "$label" "$*" "$PULL_LOG"
-  [ "$PLAN" = 1 ] && { PULL_PID=planned; return 0; }
-  ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$PULL_LOG" 2>&1 &
-  PULL_PID=$!
+  if [ "$PLAN" = 1 ]; then PULL_PID=planned
+  else
+    ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$PULL_LOG" 2>&1 &
+    PULL_PID=$!
+  fi
+  # Sequential: the pull is joined where it starts, before the next step.
+  [ "$PARALLEL" = 1 ] || pull_join 5
 }
 pull_join() {   # pull_join <join-phase>  — wait, print the tail, fail like a phase
   local at="$1" rc
   [ -n "$PULL_PID" ] || return 0
-  [ "$PLAN" = 1 ] && { printf '\n=== join the image pull before phase %s ===\n' "$at"; return 0; }
+  [ "$PLAN" = 1 ] && { printf '\n=== join the image pull before phase %s ===\n' "$at"; PULL_PID=""; return 0; }
   printf '\n=== join the image pull before phase %s (waiting) ===\n' "$at"
   wait "$PULL_PID"; rc=$?; PULL_PID=""
   tail -n 25 "$PULL_LOG" | sed 's/^/    | /'
@@ -716,6 +788,23 @@ if [ "$OBS_ONLY" = 1 ]; then FROM=1; TO=14; run_obs_leg_fg; echo; echo "obs leg 
 if [ "$PLAN" != 1 ]; then
   OPERATOR_SECS="$(python3 "$REPO/ops/scripts/standup-timings-close.py" "$STATE_DIR/standup-$SITE-timings.tsv" "$FROM" 2>/dev/null || true)"
   if [ -n "$OPERATOR_SECS" ]; then printf '    phase 11 (the operator step) took %ss\n' "$OPERATOR_SECS"; fi
+fi
+
+# The controller is a measured input (docs/design/goatbuilder-speed.md): its cores,
+# load and free memory go into the timings file as the run's first row, with a
+# warning when its load would slow the run. Each step keeps a start-up trace in
+# $STATE_DIR/standup-$SITE-startup/ (layer names and times only; standup-phase-run).
+if [ "$PLAN" != 1 ]; then
+  CONTROLLER="$("$REPO/ops/scripts/controller-facts.sh" 2>/dev/null || true)"
+  CONTROLLER_FACTS="$(printf '%s\n' "$CONTROLLER" | sed -n 1p)"
+  CONTROLLER_WARN="$(printf '%s\n' "$CONTROLLER" | sed -n 's/^warn: //p')"
+  if [ -n "$CONTROLLER_FACTS" ]; then
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$FROM" "controller: $CONTROLLER_FACTS" 0 0 controller >> "$STATE_DIR/standup-$SITE-timings.tsv" 2>/dev/null || true
+    echo "goat-standup: controller: $CONTROLLER_FACTS"
+  fi
+  [ -z "$CONTROLLER_WARN" ] || echo "goat-standup: WARN — the controller would slow this run: $CONTROLLER_WARN" >&2
+  GOAT_STARTUP_TRACE_DIR="$STATE_DIR/standup-$SITE-startup"; export GOAT_STARTUP_TRACE_DIR
 fi
 
 # A site whose config surface does not exist yet is the NORMAL state for a new
@@ -837,7 +926,7 @@ fi
 # Every pinned image, pulled on the box in parallel with phases 3 and 4; joined
 # before phase 5. The binary's lines are the same (parity gate).
 pull_start "every pinned image for $GROUP, pulled on its hosts in parallel (joined before phase 5)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} standup-image-pull.yml -e target=$GROUP"
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} standup-image-pull.yml -e target=$GROUP$BUNDLE_ARG"
 
 # Phase 3. Per-instance secrets (operator machine; idempotent; store values + local references).
 step 3 T "generate per-instance secrets" \
@@ -884,6 +973,10 @@ if [[ "${LITE}" == 1 && -n "${lite_admin:-}" ]]; then
   export GOAT_BOOTSTRAP_OWNER_EMAIL="$lite_admin"
   OWNER_EMAIL_ARG="\"\$(printenv GOAT_BOOTSTRAP_OWNER_EMAIL)\""
 fi
+# Phase 11's step names the owner only in its manual steps: a declared address
+# as data, else the placeholder itself, quoted, so it needs no OWNER_EMAIL.
+OWNER_EMAIL_PH11="'\$OWNER_EMAIL'"
+if [[ "${LITE}" == 1 && -n "${lite_admin:-}" ]]; then OWNER_EMAIL_PH11="$OWNER_EMAIL_ARG"; fi
 BOOTSTRAP_SECRETS_EV="-e bootstrap_owner_email=$OWNER_EMAIL_ARG -e 'postgres_superuser_password={{ lookup(\"env\", \"${SITE_UPPER}_PG_PASS\") }}' -e 'netbird_encryption_key={{ lookup(\"env\", \"${SITE_UPPER}_NB_ENCKEY\") }}' -e 'pgbackrest_cipher_pass={{ lookup(\"env\", \"${SITE_UPPER}_BKP_KEY\") }}'"
 # A joiner's bootstrap carries site_id as a PLAY variable: its own
 # $SITE-bootstrap.yml when it keeps one (that play sets site_id), else the
@@ -1211,7 +1304,9 @@ fi
 #      hold <SITE>_NB_API_TOKEN (posture.py available), so a resumed or re-run
 #      standup walks straight into phase 12. On a LAN site the dashboard names
 #      live under the site's own zone, served by the host's LAN CoreDNS.
-if ! python3 "$REPO/ops/secrets/posture.py" available "${SITE_UPPER}_NB_API_TOKEN" 2>/dev/null | grep -qx "${SITE_UPPER}_NB_API_TOKEN"; then
+if [ "$PHASE11_MINT" = 1 ]; then
+phase11_mint_steps
+elif ! python3 "$REPO/ops/secrets/posture.py" available "${SITE_UPPER}_NB_API_TOKEN" 2>/dev/null | grep -qx "${SITE_UPPER}_NB_API_TOKEN"; then
 step 11 MANUAL "[lan] first login, admin-promote, the bootstrap NetBird token" \
   "handbook §'Phase 11' has the exact block; on a LAN site the dashboard is the dashboard.* name under this site's zone (site_dns_zone in group_vars/$GROUP/vars.yml), resolved by the host's LAN CoreDNS: point the laptop's DNS at the host or pin the names in /etc/hosts. Read the one-time password from /opt/mgmt-host/.bootstrap-passwords/$OWNER_EMAIL_STANDUP.txt on the host, log in; re-run the phase-10 LAN service line ONCE (promotes you to admin — the UI 403s until then); create service user svc-${SITE}-netbird-infra (Team > Service Users, role admin), create its token, and store it as ${SITE_UPPER}_NB_API_TOKEN under the declared secrets posture (goatbuilder secrets hint ${SITE_UPPER}_NB_API_TOKEN says where). THEN resume: ops/scripts/goat-standup.sh $SITE --from 12"
 fi
@@ -1234,8 +1329,12 @@ fi
 #      only exists once someone can sign in to the dashboard. Every other NetBird
 #      identity is minted from it by phase 12, and every phase-12 service reads
 #      one, which is why this pause is phase 11 and not later.
+if [ "$PHASE11_MINT" = 1 ]; then
+phase11_mint_steps
+else
 step 11 MANUAL "[internet] first login, admin-promote, the bootstrap NetBird token" \
   "handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/$OWNER_EMAIL_STANDUP.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-${SITE}-netbird-infra (Team > Service Users, role admin), create its token, add 'export ${SITE_UPPER}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as ${SITE}-netbird / api_token. THEN resume: ops/scripts/goat-standup.sh $SITE --from 12"
+fi
 fi
 
 # Phase 12. THE DECLARED ACL, FIRST (ADR 1185). NetBird's own Default All->All is off
@@ -1311,16 +1410,24 @@ carry_minted_tokens() {
 [ "$PARALLEL" = 1 ] || carry_minted_tokens
 step 12 GATE "every required NetBird service identity is present and verified" \
   "python3 '$REPO/ops/scripts/netbird-service-identities.py' $SITE --group $GROUP --live"
+# With phase 11 automated nobody signs in during the standup: a person in the
+# Ory admin group who signs in afterwards is promoted by the reconcile timer.
+if [ "$PHASE11_MINT" = 1 ]; then
+step 12 A "the dashboard's admin reconcile: a person in the Ory admin group (PLATFORM-ADMIN) who signs in becomes a NetBird admin (the netbird-admin-reconcile timer, installed and run once; ADR 1274)" \
+  "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} -l '$FOUNDER_LIMIT' netbird-admin-reconcile.yml -e target=$GROUP"
+fi
 
 # Phase 12. netbird account baseline: the mesh-DNS nameserver group, and no policy
 #     (ADR 1185). FOUNDERS ONLY — a joiner's NetBird store is the founder's
 #     account, replicated, and this play writes rows into it: the
 #     play would put an enabled All->All into the live founder account. The play
 #     itself also refuses a joiner. Like Ory it is
-#     `hosts: all` and reads no `target` — narrow it with `--limit`.
+#     `hosts: all` and reads no `target`, so it is narrowed to the founder host,
+#     the one holding the NetBird store (postgres-a): a node join-node added to
+#     this site's own group has none, and a rerun of phase 12 failed on it.
 if [ "$JOINER" = 0 ]; then
 step 12 A "netbird account baseline (mesh-DNS nameserver group; no policy)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit $GROUP"
+  "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit '$FOUNDER_LIMIT'"
 fi
 
 # Phase 12. [internet] Mesh CoreDNS, after the account baseline created the mesh-DNS
@@ -1570,8 +1677,12 @@ step 14 A "join the cross-goatnet surfaces (this goatnet's own relay-health box)
 fi
 
 if [ "$PLAN" = 1 ]; then
-  echo; echo "PLAN complete ($PROFILE profile). Remove --plan to execute. The one manual step"
-  echo "(phase 11 first login, both profiles, until the posture holds ${SITE_UPPER}_NB_API_TOKEN)"
-  echo "pauses the run; resume with --from <next>."
+  echo; echo "PLAN complete ($PROFILE profile). Remove --plan to execute."
+  if [ "$PHASE11_MINT" = 1 ]; then
+    echo "Phase 11 mints the bootstrap NetBird identity itself (ADR 1274); no step pauses the run."
+  else
+    echo "The one manual step (phase 11 first login, both profiles, until the posture holds"
+    echo "${SITE_UPPER}_NB_API_TOKEN) pauses the run; resume with --from <next>."
+  fi
   echo "Read docs/operations/goatnet-standup.md first."
 fi

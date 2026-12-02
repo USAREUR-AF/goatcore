@@ -11,12 +11,15 @@
 //! later verb lands in this binary and deletes the script it replaces, behind
 //! the parity gate (docs/design/goatbuilder-conformance.md).
 
+mod ansible_yaml;
 #[cfg(test)]
 mod argv_secrets;
 mod assay;
 mod awake;
+mod bundle;
 mod complete;
 mod config;
+mod controller;
 mod converger;
 mod deprecation;
 mod docs;
@@ -33,17 +36,20 @@ mod image;
 mod i18n;
 mod inputs;
 mod inspect;
+mod joinmany;
 mod joinnode;
 mod ladder;
 mod output;
 mod pins;
 mod preflight;
+mod progress;
 mod promote;
 mod push;
 mod release;
 mod release_deploy;
 mod release_file;
 mod release_play;
+mod redact;
 mod reseed;
 mod rollback;
 mod runner;
@@ -138,11 +144,20 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = output::ColorChoice::Auto)]
     pub color: output::ColorChoice,
 
-    /// Log what a run does — the external commands it shells out to, and the
-    /// network phase of `update` — to stderr, so `-o json|yaml` stays a clean
-    /// document. Or set RUST_LOG=goatbuilder=debug.
-    #[arg(long, short = 'v', global = true)]
-    pub verbose: bool,
+    /// Show more while a command runs, on stderr: -v adds the full output of
+    /// the tools underneath (ansible, the scripts), -vv also every command run
+    /// and the name and source of each setting and input it reads, never a
+    /// value. The default shows one line per step. The whole
+    /// output always goes to the run's log, output.log, whose path prints at
+    /// the start of a run with steps and on any failure. -o json|yaml stays a
+    /// clean document at every level. RUST_LOG still sets the trace filter.
+    #[arg(long, short = 'v', global = true, action = clap::ArgAction::Count, conflicts_with = "quiet")]
+    pub verbose: u8,
+
+    /// Show only failures on stderr, and only the verdict and the problems in
+    /// the table. Each failure prints in full, as at every level.
+    #[arg(long, short = 'q', global = true)]
+    pub quiet: bool,
 
     /// Seconds to bound the connect/reach phase before failing fast — the one
     /// phase that can block on an unreachable host (`update`'s fetch of the
@@ -441,15 +456,36 @@ pub enum Cmd {
         /// Print every phase and command; run nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Run phase 12's independent steps together, wave by wave, as
-        /// ops/goatbuilder/standup-dag.yaml declares (the script's --parallel).
-        #[arg(long)]
+        /// How the steps run: max-speed (the default), everything the graph
+        /// allows side by side: the observability legs and the image pull
+        /// beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml);
+        /// or sequential, one step at a time.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// Kept for one release: --mode max-speed.
+        #[arg(long, conflicts_with = "mode")]
         parallel: bool,
+        /// The view of the run's graph drawn before its first step: main (one
+        /// node per phase, the legs and their joins; a run's default) or
+        /// detailed (every step, and which run together; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
+        /// A site bundle (goatbuilder bundle): its images are loaded on the
+        /// hosts before the pre-pull, which then fetches only what the bundle
+        /// lacked and names each one. Refused before phase 1 when it is not this
+        /// run's (GB-458).
+        #[arg(long, value_name = "DIR")]
+        bundle: Option<PathBuf>,
         /// Run the acceptance phase (13) on a goatlite, where it is off by
         /// default; `goatbuilder assay <site>` runs it on its own. Every other
         /// goatnet runs it always.
         #[arg(long)]
         check: bool,
+        /// Show the single-use setup key phase 6 makes, once, at the end of
+        /// the run, to this terminal only. Without it the key is never shown;
+        /// no log ever holds it. Refused when stderr is not a terminal (GB-434).
+        #[arg(long)]
+        show_setup_key: bool,
     },
     /// A site from verified to nothing — standup's mirror, records kept (a
     /// burn-down appends teardown rows, never erases). On a fixture (`--mock`)
@@ -501,6 +537,18 @@ pub enum Cmd {
         /// Not taken with `--via usb`.
         #[arg(long)]
         address: Option<String>,
+        /// Another machine of the same site and class, joined in the same run:
+        /// <node>=<address>. Repeat for each. --mode sequential joins them one
+        /// after another; --mode max-speed joins them side by side, each its own
+        /// leg and log, the phases that write the mesh account (10) and a core
+        /// machine's replication set (13) one machine at a time.
+        #[arg(long = "and", value_name = "NODE=ADDRESS", conflicts_with_all = ["reseed", "slots"])]
+        and: Vec<String>,
+        /// A site bundle (goatbuilder bundle): its images are loaded on the
+        /// node first in phase 13, whose plays then pull only what the bundle
+        /// lacked. Refused before phase 1 when it is not this run's (GB-458).
+        #[arg(long, value_name = "DIR")]
+        bundle: Option<PathBuf>,
         /// The env var holding the node's first-login password (default <SITE>_NODE_PASS).
         #[arg(long)]
         pass_var: Option<String>,
@@ -519,6 +567,15 @@ pub enum Cmd {
         /// Print every phase and command; run nothing.
         #[arg(long)]
         dry_run: bool,
+        /// How the steps run: sequential or max-speed. join-node's graph is a
+        /// chain of its phases until its edges are proved, so both run today's
+        /// order; the graph drawn before the first step says so.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// The view of the run's graph drawn before its first step: main (a
+        /// run's default) or detailed (every step; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
         /// Rebuild the node from its founder after a slot it needs was lost (a
         /// joiner site or a phone cut off past its slot cap): eight steps,
         /// journaled, resumed where one refused. Rows only the node holds are
@@ -550,6 +607,27 @@ pub enum Cmd {
         /// for such a service and refuses before its first phase without it.
         #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
         ack: String,
+    },
+    /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
+    /// the site's pins name, copied by digest with crane into one OCI layout, and
+    /// a manifest of every item, for a stand-up that downloads nothing. The
+    /// package mirror and the binaries are not in it yet.
+    Bundle {
+        /// The environment (goatnet).
+        env: String,
+        /// The site the bundle is for.
+        #[arg(long)]
+        site: String,
+        /// The architecture of the site's machines.
+        #[arg(long, default_value = "amd64")]
+        arch: String,
+        /// Where to write the bundle (default: the state directory,
+        /// site-bundle-<env>-<site>-<arch>).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print what would be copied; write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown
     /// into ops/goatbuilder/goatbuilder.yaml with the same values, the generated
@@ -1376,6 +1454,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::Grow { .. } => "grow",
+        Cmd::Bundle { .. } => "bundle",
         Cmd::Explain { .. } => "explain",
         _ => "this verb",
     }
@@ -1429,6 +1508,50 @@ fn run_verb(cmd: &Cmd) -> &'static str {
         Cmd::Apply { .. } => "apply",
         Cmd::Assay { .. } => "assay",
         _ => "other",
+    }
+}
+
+/// The verbs whose output follows the levels and goes to a run's log
+/// (goatbuilder-output-levels.md, "Where it applies").
+fn shows_progress(cmd: &Cmd) -> bool {
+    long_running(cmd)
+        || matches!(
+            cmd,
+            Cmd::Validate { .. }
+                | Cmd::Doctor { .. }
+                | Cmd::Status { .. }
+                | Cmd::Preflight { .. }
+                | Cmd::Image { .. }
+                | Cmd::Grow { .. }
+        )
+}
+
+/// A setup key the run withheld from every output (redact.rs, #1586) is shown
+/// once here, at the end, when the person asked with `standup
+/// --show-setup-key`, to a terminal only: it is in no log, and a pipe or a file
+/// never gets it.
+fn show_setup_keys_once() {
+    let keys = redact::setup_keys();
+    if !redact::showing_setup_keys() || keys.is_empty() || !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    let (what, it) = if keys.len() == 1 { ("key", "it") } else { ("keys", "them") };
+    eprintln!("\nThe single-use setup {what} this run made, shown once and kept in no log. Copy {it} now:");
+    for k in &keys {
+        eprintln!("  {k}");
+    }
+}
+
+/// The verb's name in its run log's id.
+fn progress_verb(cmd: &Cmd) -> &'static str {
+    match cmd {
+        Cmd::Validate { .. } => "validate",
+        Cmd::Doctor { .. } => "doctor",
+        Cmd::Status { .. } => "status",
+        Cmd::Preflight { .. } => "preflight",
+        Cmd::Image { .. } => "image",
+        Cmd::Grow { .. } => "grow",
+        _ => run_verb(cmd),
     }
 }
 
@@ -1504,8 +1627,42 @@ fn main() {
         // goatbuilder writes the process environment (tests/no_process_env_in_unit_tests.rs).
         std::env::set_var("GOAT_DEPLOY_OFFLINE", "1");
     }
-    // `-v` (or RUST_LOG) raises goatbuilder's own events to stderr; off by default.
-    trace::init(cli.verbose);
+    if cli.yes {
+        // A step that would wait on the operator's terminal (the token step, for a secret
+        // store that stopped answering) fails at once instead. Set here for the same reason.
+        std::env::set_var("GOAT_ASSUME_YES", "1");
+    }
+    // The output level every verb shares (goatbuilder-output-levels.md). At
+    // debug (-vv) goatbuilder's own events go to stderr; RUST_LOG otherwise.
+    // A harness that keeps a run's output sets GOATBUILDER_LEVEL once; a flag wins.
+    let level = match progress::Level::resolve(cli.quiet, cli.verbose, std::env::var("GOATBUILDER_LEVEL").ok().as_deref()) {
+        Ok(l) => l,
+        Err(text) => {
+            eprintln!("goatbuilder: {text}");
+            if goat_errors::explain_on_stderr() {
+                eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-433", &text), "goatbuilder"));
+            } else {
+                eprintln!("  (GB-433 \u{2014} goatbuilder explain GB-433)");
+            }
+            std::process::exit(EXIT_USAGE);
+        }
+    };
+    progress::set_level(level);
+    // standup --show-setup-key: shown once at the end, to a terminal only (#1586).
+    if let Cmd::Standup { show_setup_key: true, .. } = &cli.cmd {
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            let text = "--show-setup-key shows the key to a terminal only, and stderr is not one: run it at a terminal, or leave the flag out and make another key in the NetBird dashboard under Setup Keys";
+            eprintln!("goatbuilder: GB-434: {text}");
+            if goat_errors::explain_on_stderr() {
+                eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-434", text), "goatbuilder"));
+            } else {
+                eprintln!("  (GB-434 \u{2014} goatbuilder explain GB-434)");
+            }
+            std::process::exit(EXIT_USAGE);
+        }
+        redact::show_setup_keys(true);
+    }
+    trace::init(level == progress::Level::Debug);
     // completion scripts, the reference and the candidate lists are machine-
     // consumed stdout: no human notice, no translation warning.
     let machine_surface = matches!(cli.cmd, Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. });
@@ -1616,6 +1773,17 @@ fn main() {
     // A verb that drives hosts runs inside a run: every process it starts is framed,
     // logged and recorded under <state>/runs/<id>/ (runner.rs).
     // A run that changes nothing (a dry run, a listing, a read) leaves no record.
+    // Every verb that shows progress writes its whole output to the run's log
+    // (goatbuilder-output-levels.md): <state>/runs/<id>/output.log, or under the
+    // system's temporary directory for a --mock run.
+    if shows_progress(&cli.cmd) {
+        let root = match &cli.mock {
+            Some(_) => progress::mock_runs_root(),
+            None => std::path::Path::new(&settings::state_dir_abs(&repo)).join("runs"),
+        };
+        progress::start(&root, progress_verb(&cli.cmd));
+        progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
+    }
     if cli.mock.is_none() && long_running(&cli.cmd) && !writes_no_record(&cli.cmd) {
         runner::begin(std::path::Path::new(&settings::state_dir_abs(&repo)), run_verb(&cli.cmd), std::env::args().skip(1).collect(), runs::tree_commit(&repo));
     }
@@ -1825,7 +1993,7 @@ fn main() {
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::adopt_mock(&f, env, cli.yes)),
             None => inspect::adopt(&repo, env, cli.yes),
         },
-        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, parallel, check } => match &cli.mock {
+        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, mode, parallel, graph, bundle, check, .. } => match &cli.mock {
             // The site is derived when --site is left out (one box, ADR 1213), and a
             // rehearsal still honours --dry-run, --from and --to.
             Some(dir) => verbs::Fixture::open(dir).and_then(|mut f| {
@@ -1836,7 +2004,14 @@ fn main() {
                 if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                     Err(goat_errors::coded("GB-008", "standup is a mutation: pass --yes without a terminal (C10)").into())
                 } else {
-                    standup::standup(&repo, &standup::Options { ack, env, site: &site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: *skip_obs, obs_only: *obs_only, dry_run: *dry_run, parallel: *parallel, check: *check })
+                    {
+                    if *parallel {
+                        eprintln!("goatbuilder: --parallel is --mode max-speed, and is kept for one release; use --mode max-speed");
+                    }
+                    let max_speed = *parallel || *mode != Some(standup::RunMode::Sequential);
+                    let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+                    standup::standup(&repo, &standup::Options { ack, env, site: &site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: *skip_obs, obs_only: *obs_only, dry_run: *dry_run, parallel: max_speed, graph, bundle: bundle.as_deref(), check: *check })
+                }
                 }
             }),
         },
@@ -1845,10 +2020,11 @@ fn main() {
             None if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
                 Err(goat_errors::coded("GB-008", "teardown is a mutation: pass --yes without a terminal (C10)").into())
             }
-            None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, check: false }, *services),
+            None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, bundle: None, check: false }, *services),
         },
-        Cmd::JoinNode { env, site, node, class, address, pass_var, via, from, to, dry_run, reseed, slots, peer, accept, ack } => {
-            let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run };
+        Cmd::JoinNode { env, site, node, class, address, and, bundle, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
+            let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+            let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph, bundle: bundle.as_deref() };
             if !peer.is_empty() && !*slots && !*reseed {
                 Err(goat_errors::coded("GB-247", "--peer names a site whose side of the slots --slots or --reseed reads; give it with one of them").into())
             } else if accept.is_some() && !*reseed {
@@ -1863,10 +2039,22 @@ fn main() {
                 } else {
                     reseed::rebuild(&repo, &o, peer, accept.as_deref())
                 }
+            } else if !and.is_empty() {
+                let mut machines = vec![(node.clone(), address.clone().unwrap_or_default())];
+                let parsed: std::result::Result<Vec<(String, String)>, String> = and.iter().map(|a| joinmany::parse_and(a)).collect();
+                if let Err(e) = &parsed {
+                    Err(goat_errors::coded("GB-247", e.clone()).into())
+                } else if machines[0].1.is_empty() || *via == "usb" {
+                    Err(goat_errors::coded("GB-247", "--and joins machines reached at an address: give --address for --node, and no --via usb").into())
+                } else {
+                    machines.extend(parsed.unwrap_or_default());
+                    joinmany::join_many(&repo, &o, &machines)
+                }
             } else {
                 joinnode::join_node(&repo, &o)
             }
         }
+        Cmd::Bundle { env, site, arch, out, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
@@ -2035,6 +2223,7 @@ fn main() {
             if let Some(done) = &tutor_done {
                 eprintln!("{done}");
             }
+            show_setup_keys_once();
             std::process::exit(report.exit);
         }
         Err(e) => {
@@ -2083,6 +2272,7 @@ fn main() {
                 }
             }
             let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            show_setup_keys_once();
             std::process::exit(exit);
         }
     }

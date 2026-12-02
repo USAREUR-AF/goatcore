@@ -43,13 +43,42 @@ pub struct Options<'a> {
     pub skip_obs: bool,
     pub obs_only: bool,
     pub dry_run: bool,
+    /// Maximum-speed mode (`--mode max-speed`): the legs and the image pull run
+    /// beside the phases and phase 12 runs in waves. Off is sequential: one step
+    /// at a time, each leg and the pull joined where it starts
+    /// (docs/design/goatbuilder-run-graph.md).
     pub parallel: bool,
+    /// The view of the run's graph drawn before its first step.
+    pub graph: GraphView,
+    /// A site bundle (`goatbuilder bundle`): its images are loaded on the hosts
+    /// before the pre-pull, which then fetches only what the bundle lacked.
+    pub bundle: Option<&'a std::path::Path>,
     /// Run the acceptance phase (13) on a goatlite, where it is off by default.
     /// Every other goatnet runs it always.
     pub check: bool,
     /// Who accepts the risk of a listed service whose rollout is not cleanly
     /// reversible (ADR 1211): its deploy takes it, and its ledger row records it.
     pub ack: &'a str,
+}
+
+/// How a run runs its steps (docs/design/goatbuilder-run-graph.md, "The two modes").
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RunMode {
+    /// One step at a time, the observability legs and the image pull included.
+    Sequential,
+    /// Everything the graph allows side by side: the legs and the image pull
+    /// beside the phases, and phase 12 in waves.
+    MaxSpeed,
+}
+
+/// The view of the run's graph drawn before its first step.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum GraphView {
+    /// One node per phase, with the legs and where they join.
+    #[default]
+    Main,
+    /// Every step inside every phase, and which may run together.
+    Detailed,
 }
 
 /// One phase, as the script's `step <n> <kind> <label> <command>`.
@@ -114,6 +143,11 @@ pub(crate) struct Site {
     /// `<UPPER>_NB_API_TOKEN` is available under the declared secrets posture,
     /// so a LAN site needs no phase-11 first-login step.
     pub(crate) nb_token_available: bool,
+    /// Phase 11 mints the bootstrap NetBird identity itself (ADR 1274): the site
+    /// declares `goatnet_founder: true` and the posture keeps a store copy
+    /// (env-file, sops, git-crypt, 1password). Otherwise phase 11 stays the
+    /// person's step.
+    pub(crate) phase11_mint: bool,
     /// A joining internet site's mesh DNS (ADR 1235): the goatnet's zone it
     /// serves as its own nameserver group. `None` for a founder, a LAN site,
     /// or a joiner that names no founder.
@@ -366,6 +400,10 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
     // NetBird token is not available under the declared posture (ADR 1204).
     let nb_token_available = profile == "lan" && crate::secrets::available(repo, &[format!("{upper}_NB_API_TOKEN")]).contains(&format!("{upper}_NB_API_TOKEN"));
     let joiner = gv_matches(&gv, "goatnet_founder", "false");
+    // The posture is asked only where it decides phase 11: a declared founder
+    // that is not also declared a joiner. A posture that cannot answer plans
+    // the person's step (fails closed).
+    let phase11_mint = !joiner && gv_matches(&gv, "goatnet_founder", "true") && crate::secrets::store_declared(repo).is_some_and(|st| phase11_mints(&gv, &st));
     let join_founder_site = if joiner { gv_first(&gv, "join_founder_site") } else { String::new() };
     let join_founder_group = if join_founder_site.is_empty() { String::new() } else { format!("{}_hosts", join_founder_site.replace('-', "_")) };
     let acl_site = if joiner { join_founder_site.clone() } else { site.clone() };
@@ -418,7 +456,29 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
         obs_why,
         lite,
         nb_token_available,
+        phase11_mint,
     })
+}
+
+/// The postures phase 11's mint can store the bootstrap token under and read
+/// it back from (ops/scripts/standup-bootstrap-token.py, ADR 1274).
+const PHASE11_STORES: &[&str] = &["env-file", "sops", "git-crypt", "1password"];
+
+/// Whether phase 11 is the run's own step: the site's group_vars declare
+/// `goatnet_founder: true` (unset is not enough; the step itself refuses it,
+/// GB-435) and the posture keeps a store copy (GB-436 otherwise).
+fn phase11_mints(gv: &Path, store: &str) -> bool {
+    gv_matches(gv, "goatnet_founder", "true") && PHASE11_STORES.contains(&store)
+}
+
+/// Phase 11 on a founder whose posture keeps a store copy (ADR 1274): the
+/// bootstrap NetBird identity minted, stored, read back, then switched on, and
+/// its token checked through the API.
+fn phase11_mint_rows(r: &str, site: &str, g: &str, profile: &str, resume: &str, owner: &str) -> [Phase; 2] {
+    [
+        Phase { n: 11, kind: "T", label: "the bootstrap NetBird identity: made with the management image's own service-user commands, its token stored under the declared posture and read back before it is switched on (ADR 1274)".into(), cmd: format!("python3 '{r}/ops/scripts/standup-bootstrap-token.py' {site} --group {g} --profile {profile} --resume {} --owner {}", sh_quote(&format!("{resume} --from 12")), phase11_owner_word(owner)), stop_after: false },
+        Phase { n: 11, kind: "GATE", label: "the bootstrap NetBird token authenticates as its service user".into(), cmd: format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --live --only netbird-infra"), stop_after: false },
+    ]
 }
 
 fn or_q(s: &str) -> &str {
@@ -560,7 +620,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if pull {
         ev.push(Event::PullStart {
             label: format!("every pinned image for {g}, pulled on its hosts in parallel (joined before phase 5)"),
-            cmd: format!("cd '{r}/ops/ansible' && {pre} {inv} standup-image-pull.yml -e target={g}"),
+            cmd: format!("cd '{r}/ops/ansible' && {pre} {inv} standup-image-pull.yml -e target={g}{}", o.bundle.map(|b| format!(" -e standup_bundle={}", sh_word(&b.display().to_string()))).unwrap_or_default()),
             log: format!("{}/standup-{site}-images.log", s.state_dir),
         });
     }
@@ -692,12 +752,14 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         if s.fenced {
             ev.push(p(10, "A", "[lan] fences in front of the dashboard (each only where its switch is on: dashboard_oauth2_proxy_enabled, netbird_dashboard_split_enabled)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-fence-deploy.yml -e target={g}")));
         }
-        // Phase 11 on a LAN site (goatlite.md §5 row 6): the same first login and
-        // bootstrap token the internet branch pauses for, printed only while the
-        // token is not yet available under the declared posture. The driver-made
-        // identity and token (phase B) remove this step; until then it is the
-        // exact dashboard route with the one-time password.
-        if !s.nb_token_available {
+        // Phase 11 on a LAN site (goatlite.md §5 row 6): on a declared founder
+        // whose posture keeps a store copy, the run makes the bootstrap identity
+        // itself (ADR 1274). Elsewhere, the same first login and bootstrap token
+        // the internet branch pauses for, printed only while the token is not
+        // yet available under the declared posture.
+        if s.phase11_mint {
+            ev.extend(phase11_mint_rows(r, site, g, &s.profile, resume, oe).map(Event::Phase));
+        } else if !s.nb_token_available {
             ev.push(p(11, "MANUAL", "[lan] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block; on a LAN site the dashboard is the dashboard.* name under this site's zone (site_dns_zone in group_vars/{g}/vars.yml), resolved by the host's LAN CoreDNS: point the laptop's DNS at the host or pin the names in /etc/hosts. Read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt on the host, log in; re-run the phase-10 LAN service line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, and store it as {u}_NB_API_TOKEN under the declared secrets posture (goatbuilder secrets hint {u}_NB_API_TOKEN says where). THEN resume: {resume} --from 12")));
         }
     } else {
@@ -707,7 +769,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         if s.fenced {
             ev.push(p(10, "A", "[internet] fences in front of the dashboard (each only where its switch is on: dashboard_oauth2_proxy_enabled, netbird_dashboard_split_enabled)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-fence-deploy.yml -e target={g}")));
         }
-        ev.push(p(11, "MANUAL", "[internet] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, add 'export {u}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as {site}-netbird / api_token. THEN resume: {resume} --from 12")));
+        if s.phase11_mint {
+            ev.extend(phase11_mint_rows(r, site, g, &s.profile, resume, oe).map(Event::Phase));
+        } else {
+            ev.push(p(11, "MANUAL", "[internet] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, add 'export {u}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as {site}-netbird / api_token. THEN resume: {resume} --from 12")));
+        }
     }
     let fqdn = &s.mgmt_fqdn;
     if !s.joiner {
@@ -732,8 +798,16 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     ev.push(p(12, "GATE", format!("the live NetBird account holds only the declared ACL for {}, and no All-group rule", s.acl_site), format!("python3 '{r}/ops/scripts/netbird-policy-posture.py' {} --url {} --token-env {}", sh_quote(&s.acl_site), sh_word(&format!("https://{fqdn}")), sh_word(&format!("{acl_upper}_NB_API_TOKEN")))));
     ev.push(p(12, "T", "mint the NetBird service identities this goatnet needs (creates only what is missing)".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --mint")));
     ev.push(p(12, "GATE", "every required NetBird service identity is present and verified".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --live")));
+    // With phase 11 automated nobody signs in during the standup: a person in
+    // the Ory admin group who signs in afterwards (a goatlite's admin is) is
+    // promoted by the existing reconcile timer (ADR 1274), installed here.
+    if s.phase11_mint {
+        ev.push(p(12, "A", "the dashboard's admin reconcile: a person in the Ory admin group (PLATFORM-ADMIN) who signs in becomes a NetBird admin (the netbird-admin-reconcile timer, installed and run once; ADR 1274)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' netbird-admin-reconcile.yml -e target={g}")));
+    }
+    // The founder alone holds the NetBird store the play writes: a node join-node
+    // added to the site's own group has no postgres-a, and the play failed there.
     if !s.joiner {
-        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-netbird-account-init.yml --limit {g}")));
+        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} goat-netbird-account-init.yml --limit '{lim}'")));
     }
     if internet {
         match &s.mesh_dns {
@@ -900,6 +974,33 @@ pub(crate) fn record_stop(state_dir: &str, file: &str, n: u32, label: &str, caus
     append_row(state_dir, file, &format!("{}\t{n}\t{label}\t-\t-\t{cause}", crate::push::stamp_pub()));
 }
 
+/// The controller as a measured input (docs/design/goatbuilder-speed.md, "The
+/// controller as a measured input"): its cores, load and free memory
+/// ([`crate::controller`], read in process, so the plan is unchanged), written
+/// as the run's first row of the timings file (phase = the run's first phase,
+/// cause `controller`), as goat-standup.sh writes it, and shown; with a note
+/// when the load or the memory would slow the run.
+fn record_controller(state_dir: &str, file: &str, from: u32, facts: &crate::controller::Facts) -> Vec<Check> {
+    let text = crate::controller::line(facts);
+    record_timing(state_dir, file, from, &format!("controller: {text}"), 0, 0, "controller");
+    let mut rows = vec![row("controller", text)];
+    if let Some(why) = crate::controller::warning(facts) {
+        rows.push(row("note", format!("WARN — the controller would slow this run: {why}")));
+    }
+    rows
+}
+
+/// The variable that names a run's start-up trace directory to
+/// ops/scripts/standup-phase-run. A helper command that is no step (reading the
+/// stored service tokens) is run without it.
+const STARTUP_TRACE_DIR: &str = "GOAT_STARTUP_TRACE_DIR";
+
+/// Where a run keeps each step's start-up trace: one file per step, mode 0600,
+/// made by ops/scripts/standup-phase-run, holding layer names and times only.
+pub(crate) fn startup_trace_dir(state_dir: &str, site: &str) -> String {
+    format!("{state_dir}/standup-{site}-startup")
+}
+
 fn append_row(state_dir: &str, file: &str, line: &str) {
     use std::io::Write;
     let dir = Path::new(state_dir);
@@ -1035,14 +1136,20 @@ pub(crate) fn timing_summary(t: &[(u32, String, u64)], total: u64) -> String {
     format!("total {total}s ({} min) over {} phases; slowest: {}", total / 60, t.len(), top.join("; "))
 }
 
-/// One step of phase 12's dependency graph (ops/goatbuilder/standup-dag.yaml),
-/// the file goat-standup.sh reads too.
+/// One step of the stand-up's graph (ops/goatbuilder/standup-dag.yaml), the
+/// file goat-standup.sh reads too. A run reads phase 12's wave steps only.
 #[derive(Debug, Clone, Deserialize)]
 struct DagStep {
     id: String,
+    #[serde(default)]
+    phase: u32,
     label: String,
     #[serde(default)]
     needs: Vec<String>,
+    #[serde(default)]
+    leg: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1051,11 +1158,13 @@ struct DagFile {
     steps: Vec<DagStep>,
 }
 
+/// Phase 12's wave steps (not a leg, not pinned serial), as standup-dag.py
+/// --shell gives goat-standup.sh.
 fn load_dag(repo: &Path) -> Vec<DagStep> {
     std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
         .ok()
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
-        .map(|d| d.steps)
+        .map(|d| d.steps.into_iter().filter(|x| x.phase == 12 && x.leg.is_none() && x.serial.is_none()).collect())
         .unwrap_or_default()
 }
 
@@ -1067,6 +1176,232 @@ fn dag_lookup<'d>(dag: &'d [DagStep], label: &str) -> Option<&'d DagStep> {
         l = l.strip_prefix(tag).unwrap_or(l);
     }
     dag.iter().find(|d| l.starts_with(d.label.as_str()))
+}
+
+/// The images standup-image-pull.sh says it fetched over the network ("pulled
+/// <image>" lines, each once): with a site bundle, the ones the bundle lacked.
+pub(crate) fn fetched_images(log: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in log.lines() {
+        let l = l.trim().trim_start_matches('"').trim_end_matches(['"', ',']);
+        if let Some(img) = l.strip_prefix("pulled ") {
+            if !img.is_empty() && !out.iter().any(|x| x == img) {
+                out.push(img.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Sequential mode: each leg and the image pull joined where it starts, so
+/// nothing runs beside the step that follows (docs/design/goatbuilder-run-graph.md).
+fn sequential(events: Vec<Event>) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    let mut joins: Vec<Event> = events.iter().filter(|e| matches!(e, Event::LegJoin { .. } | Event::PullJoin { .. })).cloned().collect();
+    for e in events {
+        match &e {
+            Event::LegJoin { .. } | Event::PullJoin { .. } => continue,
+            Event::LegStart { leg, .. } => {
+                let leg = *leg;
+                out.push(e);
+                if let Some(i) = joins.iter().position(|j| matches!(j, Event::LegJoin { leg: l, .. } if *l == leg)) {
+                    out.push(joins.remove(i));
+                }
+            }
+            Event::PullStart { .. } => {
+                out.push(e);
+                if let Some(i) = joins.iter().position(|j| matches!(j, Event::PullJoin { .. })) {
+                    out.push(joins.remove(i));
+                }
+            }
+            _ => out.push(e),
+        }
+    }
+    out
+}
+
+/// The widest line the drawing prints: with the row name before it, a line
+/// stays inside the output standard's 80 columns.
+pub(crate) const GRAPH_WIDTH: usize = 62;
+
+/// A label as the drawing prints it: ASCII dashes, cut to `max` characters.
+pub(crate) fn graph_label(label: &str, max: usize) -> String {
+    let l = label.replace(['\u{2014}', '\u{2013}'], "-").replace('\u{2225}', "||");
+    if l.chars().count() <= max {
+        l
+    } else {
+        format!("{}...", l.chars().take(max.saturating_sub(3)).collect::<String>())
+    }
+}
+
+/// A list of names, " > " or " | " between them, wrapped at the page width.
+pub(crate) fn graph_wrap(first: &str, rest_indent: usize, parts: &[String], sep: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = first.to_string();
+    for (i, p) in parts.iter().enumerate() {
+        let piece = if i == 0 { p.clone() } else { format!("{sep}{p}") };
+        if cur.chars().count() + piece.chars().count() > GRAPH_WIDTH && i > 0 {
+            lines.push(cur.trim_end().to_string());
+            cur = format!("{}{} {}", " ".repeat(rest_indent), sep.trim(), p);
+        } else {
+            cur.push_str(&piece);
+        }
+    }
+    lines.push(cur);
+    lines
+}
+
+/// The run's graph as plain ASCII (with its row name, within 80 columns), drawn before its first
+/// step (docs/design/goatbuilder-run-graph.md, "The drawing at the start of a
+/// run"): the main stages (one node per phase, the legs and where they join)
+/// or every step, in the run's mode. Sequential draws one line of steps; maximum
+/// speed draws what runs side by side.
+fn draw(events: &[Event], dag: &[DagStep], alone: &[(String, String)], o: &Options, site: &str) -> Vec<String> {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let view = match o.graph {
+        GraphView::Main => "main stages",
+        GraphView::Detailed => "detailed",
+    };
+    let leg_name = |leg: &str| format!("obs-{leg}");
+    let join_of = |want: &str| -> Option<u32> {
+        events.iter().find_map(|e| match e {
+            Event::LegJoin { leg, at } if leg_name(leg) == want => Some(*at),
+            Event::PullJoin { at } if want == "pull" => Some(*at),
+            _ => None,
+        })
+    };
+    // The steps in the run's range, in order, and where each leg starts and joins.
+    enum Item<'e> {
+        Step(&'e Phase),
+        Leg(String, &'e str),
+        Join(String, u32),
+    }
+    let mut items: Vec<Item> = Vec::new();
+    for e in events {
+        match e {
+            Event::Phase(ph) if in_range(ph.n, o) => items.push(Item::Step(ph)),
+            Event::LegStart { leg, label, .. } => items.push(Item::Leg(leg_name(leg), label)),
+            Event::PullStart { label, .. } => items.push(Item::Leg("pull".into(), label)),
+            Event::LegJoin { leg, at } => items.push(Item::Join(leg_name(leg), *at)),
+            Event::PullJoin { at } => items.push(Item::Join("pull".into(), *at)),
+            _ => {}
+        }
+    }
+    let mut out = vec![format!("graph: standup {site}, mode {mode}, {view}")];
+    match (o.graph, o.parallel) {
+        (GraphView::Main, false) => {
+            let mut parts: Vec<String> = Vec::new();
+            for it in &items {
+                match it {
+                    Item::Step(ph) if parts.last() != Some(&ph.n.to_string()) => parts.push(ph.n.to_string()),
+                    Item::Leg(name, _) => parts.push(name.clone()),
+                    _ => {}
+                }
+            }
+            out.extend(graph_wrap(" ", 1, &parts, " > "));
+        }
+        (GraphView::Main, true) => {
+            let mut phases: Vec<(u32, Vec<&Phase>)> = Vec::new();
+            let mut after: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+            let mut joins: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+            for it in &items {
+                match it {
+                    Item::Step(ph) => match phases.last_mut() {
+                        Some((n, v)) if *n == ph.n => v.push(ph),
+                        _ => phases.push((ph.n, vec![ph])),
+                    },
+                    Item::Leg(name, label) => {
+                        let at = phases.last().map(|p| p.0).unwrap_or(0);
+                        let join = join_of(name).map(|j| format!(" (joins before {j})")).unwrap_or_default();
+                        let head = format!("     || {name}: ");
+                        let room = GRAPH_WIDTH - head.chars().count() - join.chars().count();
+                        after.entry(at).or_default().push(format!("{head}{}{join}", graph_label(label, room)));
+                    }
+                    Item::Join(name, at) => joins.entry(*at).or_default().push(name.clone()),
+                }
+            }
+            for (n, steps) in &phases {
+                let waves = if *n == 12 { steps.iter().filter(|p| dag_lookup(dag, &p.label).is_some()).count() } else { 0 };
+                let count = match (steps.len(), waves) {
+                    (1, _) => String::new(),
+                    (k, w) if w > 1 => format!(" ({k} steps, {w} in waves)"),
+                    (k, _) => format!(" ({k} steps)"),
+                };
+                let join = joins.get(n).map(|v| format!("  <- {}", v.join(", "))).unwrap_or_default();
+                let head = format!(" {n:>2}  ");
+                let room = GRAPH_WIDTH - head.chars().count() - count.chars().count() - join.chars().count();
+                let mut name = steps[0].label.as_str();
+                while name.starts_with('[') {
+                    match name.split_once("] ") {
+                        Some((_, rest)) => name = rest,
+                        None => break,
+                    }
+                }
+                out.push(format!("{head}{}{count}{join}", graph_label(name, room)));
+                out.extend(after.remove(n).unwrap_or_default());
+            }
+        }
+        (GraphView::Detailed, parallel) => {
+            let say_alone = |label: &str, out: &mut Vec<String>| {
+                let mut l = label;
+                for tag in ["[internet] ", "[lan] ", "[joiner] "] {
+                    l = l.strip_prefix(tag).unwrap_or(l);
+                }
+                if let Some((_, why)) = alone.iter().find(|(a, _)| l.starts_with(a.as_str())) {
+                    out.push(format!("      alone: {}", graph_label(why, GRAPH_WIDTH - 13)));
+                }
+            };
+            let mut segment: Vec<&Phase> = Vec::new();
+            let flush = |segment: &mut Vec<&Phase>, out: &mut Vec<String>| {
+                if segment.is_empty() {
+                    return;
+                }
+                let q: Vec<(String, Vec<String>)> = segment.iter().map(|p| {
+                    let d = dag_lookup(dag, &p.label).expect("a queued step is in the graph");
+                    (d.id.clone(), d.needs.clone())
+                }).collect();
+                let w = waves(&q);
+                for wave in 1..=w.iter().copied().max().unwrap_or(0) {
+                    let ids: Vec<String> = q.iter().zip(&w).filter(|(_, x)| **x == wave).map(|(s, _)| s.0.clone()).collect();
+                    out.extend(graph_wrap(&format!(" 12  wave {wave}: "), 12, &ids, " | "));
+                }
+                segment.clear();
+            };
+            for it in &items {
+                match it {
+                    Item::Step(ph) if parallel && ph.n == 12 && dag_lookup(dag, &ph.label).is_some() => segment.push(*ph),
+                    Item::Step(ph) => {
+                        flush(&mut segment, &mut out);
+                        let head = format!(" {:>2}  ", ph.n);
+                        out.push(format!("{head}{}", graph_label(&ph.label, GRAPH_WIDTH - head.chars().count())));
+                        say_alone(&ph.label, &mut out);
+                    }
+                    Item::Leg(name, label) => {
+                        flush(&mut segment, &mut out);
+                        let (head, join) = if parallel { (format!("     || {name}: "), join_of(name).map(|j| format!(" (joins before {j})")).unwrap_or_default()) } else { (format!("     {name}: "), String::new()) };
+                        let room = GRAPH_WIDTH - head.chars().count() - join.chars().count();
+                        out.push(format!("{head}{}{join}", graph_label(label, room)));
+                    }
+                    Item::Join(name, _) if parallel => {
+                        flush(&mut segment, &mut out);
+                        out.push(format!("     <- {name} joins"));
+                    }
+                    Item::Join(..) => {}
+                }
+            }
+            flush(&mut segment, &mut out);
+        }
+    }
+    out
+}
+
+/// The phase-12 steps pinned to run alone, each with its reason, from the graph.
+fn alone_steps(repo: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
+        .map(|d| d.steps.into_iter().filter_map(|x| x.serial.map(|why| (x.label, why))).collect())
+        .unwrap_or_default()
 }
 
 /// Each queued step's wave: one more than the latest wave among the queued steps
@@ -1145,6 +1480,7 @@ fn flush_waves(repo: &Path, s: &Site, rs: &mut RunState, q: &mut Vec<Queued>, ch
         // A wave that held the mint: the waves after it get the tokens it made.
         if let Some(i) = idx.iter().find(|i| is_identity_mint(&q[**i].cmd)) {
             rs.minted = minted_tokens(repo, s, &q[*i].cmd, rs);
+            rs.withhold();
         }
     }
     q.clear();
@@ -1260,6 +1596,14 @@ struct RunState {
 }
 
 impl RunState {
+    /// The secret values this run holds, withheld from every line of output
+    /// from now on (crate::redact, #1586).
+    fn withhold(&self) {
+        for v in self.pubsub_token.iter().chain(self.minted.iter().map(|(_, v)| v)) {
+            crate::redact::known(v);
+        }
+    }
+
     /// A run's state before its first phase: the token, when the operator's
     /// environment already holds it.
     fn from_operator() -> Self {
@@ -1294,7 +1638,7 @@ fn parse_emitted(out: &[u8]) -> Vec<(String, String)> {
 /// missing identity by name.
 fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String, String)> {
     let emit = cmd.replacen(" --mint", " --emit-env", 1);
-    let out = site_phase_command(repo, s, &emit, rs).current_dir(repo).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let out = site_phase_command(repo, s, &emit, rs).env_remove(STARTUP_TRACE_DIR).current_dir(repo).stdin(Stdio::null()).stderr(Stdio::null()).output();
     match out {
         Ok(o) if o.status.success() => parse_emitted(&o.stdout),
         _ => Vec::new(),
@@ -1309,7 +1653,7 @@ fn resume_tokens_command(repo: &Path, s: &Site) -> String {
 
 /// The service tokens for a run that starts past the mint, or the refusal text.
 fn resumed_tokens(repo: &Path, s: &Site, rs: &RunState) -> Result<Vec<(String, String)>, String> {
-    let out = site_phase_command(repo, s, &resume_tokens_command(repo, s), rs).current_dir(repo).stdin(Stdio::null()).output();
+    let out = site_phase_command(repo, s, &resume_tokens_command(repo, s), rs).env_remove(STARTUP_TRACE_DIR).current_dir(repo).stdin(Stdio::null()).output();
     match out {
         Ok(o) if o.status.success() => Ok(parse_emitted(&o.stdout).into_iter().filter(|(k, _)| k != "GOAT_EMIT_COMPLETE").collect()),
         Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
@@ -1332,6 +1676,7 @@ fn phase_goatbuilder(set: Option<std::ffi::OsString>) -> Option<std::path::PathB
 fn site_phase_command(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Cmd {
     let mut c = phase_command(repo, cmd);
     c.envs(phase_env(s));
+    c.env(STARTUP_TRACE_DIR, startup_trace_dir(&s.state_dir, &s.site));
     if let Some(exe) = phase_goatbuilder(std::env::var_os("GOATBUILDER_BIN")) {
         c.env("GOATBUILDER_BIN", exe);
     }
@@ -1357,6 +1702,17 @@ pub(crate) const OWNER_VAR: &str = "GOAT_BOOTSTRAP_OWNER_EMAIL";
 /// otherwise `"$(printenv GOAT_BOOTSTRAP_OWNER_EMAIL)"`, the variable `phase_env`
 /// sets. That is still data inside double quotes, and ops/scripts/standup-phase-run
 /// refuses it by name when it is empty (a command copied by hand without it).
+/// The owner word phase 11's step prints in its manual steps: a declared
+/// address as data (as [`owner_word`]), else the placeholder itself, quoted, so
+/// the step needs no OWNER_EMAIL in its shell, as the MANUAL row does not.
+fn phase11_owner_word(owner: &str) -> String {
+    if owner == "$OWNER_EMAIL" {
+        "'$OWNER_EMAIL'".to_string()
+    } else {
+        owner_word(owner)
+    }
+}
+
 fn owner_word(owner: &str) -> String {
     if owner == "$OWNER_EMAIL" {
         "\"$OWNER_EMAIL\"".to_string()
@@ -1461,7 +1817,11 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     let (from, to) = if o.obs_only { (1, 14) } else { (o.from, o.to) };
     let o = &Options { from, to, ..*o };
     check_targets(repo, &s, o)?;
-    let events = plan(repo, &s, o, &resume);
+    let planned = plan(repo, &s, o, &resume);
+    let events = if o.parallel { planned } else { sequential(planned) };
+    if let Some(b) = o.bundle {
+        crate::bundle::check_for(b, o.env, o.site)?;
+    }
     // Every value the run uses, with its source (gate row F2): the run record
     // carries it, and a dry run prints it. A secret by its source only.
     // Listing reads the secrets posture; a dry run prints those probes too.
@@ -1486,10 +1846,16 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         if s.profile == "lan" {
             checks.push(row("probe-ran", crate::secrets::available_cmd(repo, &[format!("{}_NB_API_TOKEN", s.upper)]).line()));
         }
+        // read_site asked the posture which store is in force on a declared
+        // founder (its answer decides whether phase 11 mints, ADR 1274).
+        if !s.joiner && gv_matches(&repo.join("ops/ansible/group_vars").join(&s.group).join("vars.yml"), "goatnet_founder", "true") {
+            checks.push(row("probe-ran", crate::secrets::store_cmd(repo).line()));
+        }
         checks.extend(listing_probes.iter().map(|l| row("probe-ran", l.clone())));
         checks.push(row("probe", crate::fresh::command(repo).line()));
     }
     let mut rs = RunState::from_operator();
+    rs.withhold();
     if !o.dry_run {
         let f = crate::fresh::check(repo)?;
         let refused = f.refused();
@@ -1517,6 +1883,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
             checks.push(row("time", format!("phase 11 (the operator step) took {secs}s")));
             timings.push((11, "the operator step".into(), secs));
         }
+        checks.extend(record_controller(&s.state_dir, &timing_file, o.from, &crate::controller::read()));
     }
     let mut exit = EXIT_OK;
     // A run that starts past the mint (--from 13 or 14) runs no step that hands
@@ -1525,13 +1892,17 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     // does not hold stops the run here, named (GB-394).
     if !o.dry_run && !o.obs_only && o.from > 12 && o.to >= 13 {
         match resumed_tokens(repo, &s, &rs) {
-            Ok(got) => rs.minted = got,
+            Ok(got) => {
+                rs.minted = got;
+                rs.withhold();
+            }
             Err(missing) => {
                 checks.push(Check { name: "failed".into(), ok: false, detail: missing, fix: Some("resume from phase 12, which mints what is missing: --from 12".into()) });
                 exit = EXIT_REFUSED;
             }
         }
     }
+    checks.extend(draw(&events, &load_dag(repo), &alone_steps(repo), o, &s.site).into_iter().map(|l| row("graph", l)));
     'run: for ev in &events {
         if exit != EXIT_OK {
             break 'run;
@@ -1591,9 +1962,16 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 let Some((mut child, log)) = pulling.take() else { continue };
                 checks.push(row("phase", format!("=== join the image pull before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
-                let tail: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                let tail: Vec<String> = text.lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
                 for l in tail {
                     checks.push(row("log", format!("| {l}")));
+                }
+                // With a bundle, each image the pull still fetched is one the bundle lacked.
+                if o.bundle.is_some() {
+                    for img in fetched_images(&text) {
+                        checks.push(row("fetched", format!("fetched over the network, not in the bundle: {img}")));
+                    }
                 }
                 if !status.success() {
                     let rc = status.code().unwrap_or(1);
@@ -1676,11 +2054,13 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 // read their environment. Hand them the tokens from here on.
                 if is_identity_mint(&ph.cmd) {
                     rs.minted = minted_tokens(repo, &s, &ph.cmd, &rs);
+                    rs.withhold();
                 }
                 // The bot step loaded its token into its own shell; this process runs every
                 // later phase in a fresh one, so load the same one variable here and go on.
                 if ph.stop_after && rs.pubsub_token.is_none() {
                     rs.pubsub_token = envrc_export(repo, PUBSUB_TOKEN);
+                    rs.withhold();
                 }
                 if ph.stop_after && rs.pubsub_token.is_none() {
                     checks.push(row("note", format!("stopped after this phase on purpose: reload the environment it wrote, then resume: {resume} --from {}", ph.n)));
@@ -1699,7 +2079,8 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     }
     if o.dry_run {
         checks.extend(crate::inputs::rows(&listed));
-        checks.push(row("footer", format!("PLAN complete ({} profile). Remove --dry-run to execute. The one manual step (phase 11 first login) pauses the run; resume with --from <next>. Read docs/operations/goatnet-standup.md first.", s.profile)));
+        let manual = if s.phase11_mint { "Phase 11 mints the bootstrap NetBird identity itself (ADR 1274); no step pauses the run." } else { "The one manual step (phase 11 first login) pauses the run; resume with --from <next>." };
+        checks.push(row("footer", format!("PLAN complete ({} profile). Remove --dry-run to execute. {manual} Read docs/operations/goatnet-standup.md first.", s.profile)));
     } else if o.obs_only && exit == EXIT_OK {
         checks.push(row("footer", format!("obs leg complete for {}.", s.site)));
     }
@@ -2000,8 +2381,10 @@ struct TeardownDecl {
     run: String,
 }
 
-/// The actions `--services` runs: each stops something and keeps its data.
-const SERVICE_ACTIONS: [&str; 3] = ["compose-down", "service-stop", "systemd-stop"];
+/// The actions `--services` runs: each stops something and keeps its data, or
+/// (`forget-stale`) clears a copy on the operator machine that the standing
+/// control plane proves stale.
+const SERVICE_ACTIONS: [&str; 4] = ["compose-down", "service-stop", "systemd-stop", "forget-stale"];
 
 /// The command that takes a runnable step down (the same string
 /// ops/goatbuilder/teardown-plan.py prints), or None for keep/refused/designed.
@@ -2016,7 +2399,7 @@ fn teardown_cmd(s: &Site, d: &TeardownDecl) -> Result<Option<String>> {
         }
         "service-stop" => Some(format!("{pre} teardown-service-stop.yml -e target={group} -e teardown_component={} -e teardown_project={} -e 'teardown_services={}'", d.component, d.project, serde_json::to_string(&d.services).map_err(|e| goat_errors::coded("GB-322", format!("could not serialize: {e}")))?)),
         "systemd-stop" => Some(format!("{pre} teardown-systemd.yml -e target={group} -e teardown_component={} -e 'teardown_units={}'", d.component, serde_json::to_string(&d.units).map_err(|e| goat_errors::coded("GB-322", format!("could not serialize: {e}")))?)),
-        "command" => Some(d.run.replace("{repo}", &s.repo).replace("{site}", &s.site)),
+        "command" | "forget-stale" => Some(d.run.replace("{repo}", &s.repo).replace("{site}", &s.site)),
         _ => None,
     })
 }
@@ -2026,6 +2409,7 @@ fn teardown_what(action: &str, component: &str) -> String {
         "compose-down" => format!("stop {component}, volumes kept"),
         "service-stop" => format!("stop {component} in its shared compose project, containers and volumes kept"),
         "systemd-stop" => format!("stop and disable {component}, unit files kept"),
+        "forget-stale" => format!("clear {component} the standing control plane proves stale, on the operator machine"),
         _ => format!("{component} on the operator machine"),
     }
 }
@@ -2082,10 +2466,12 @@ pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     let decls = load_teardown(repo)?;
     let events = plan(repo, &s, &Options { from: 1, to: 14, ..*o }, &resume);
     let mut checks = vec![row("banner", format!("teardown: site={}  group={}  {}", s.site, s.group, if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }))];
-    // The applied phases ([A] only) and the observability legs, in plan order;
-    // a leg counts as the phase it starts with (host 2, stack 9).
+    // The applied phases ([A], and a [T] step declared forget-stale: a tool
+    // step leaves nothing on a host) and the observability legs, in plan
+    // order; a leg counts as the phase it starts with (host 2, stack 9).
     let applied: Vec<(u32, String, &str)> = events.iter().filter_map(|e| match e {
         Event::Phase(p) if p.kind == "A" => Some((p.n, format!("phase {} [A]", p.n), p.label.as_str())),
+        Event::Phase(p) if p.kind == "T" && teardown_decl(&decls, &p.label).is_some_and(|d| d.action == "forget-stale") => Some((p.n, format!("phase {} [T]", p.n), p.label.as_str())),
         Event::LegStart { leg, label, .. } => { let n = if *leg == "stack" { 9 } else { 2 }; Some((n, format!("observability leg \"{leg}\" [A ∥]"), label.as_str())) }
         _ => None,
     }).filter(|(n, _, _)| *n >= o.from && *n <= o.to).collect();
@@ -2257,7 +2643,7 @@ mod tests {
     #[test]
     fn every_applied_step_of_a_joiners_plan_has_a_teardown_declaration() {
         let decls = load_teardown(&repo_root()).unwrap();
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         // Steps no declaration covered before signal federation joined the plan:
         // the joiner's phase 6 rows. Pinned here so a new undeclared step
         // fails; declaring one of these removes it from the list.
@@ -2321,6 +2707,143 @@ mod tests {
         assert!(s.ends_with("; slowest phases: 13 70s, 12 60s, 1 10s"), "{s}");
     }
 
+    /// The controller is a measured input: a run's first timings row carries
+    /// its cores, load and free memory, at the run's first phase, cause
+    /// `controller`; it is shown, with a warning when the load would slow the
+    /// run, and a phase-1 row after it is still the run's start (run_evidence).
+    #[test]
+    fn a_run_records_its_controller_first() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().to_str().unwrap();
+        let facts = crate::controller::Facts { cores: Some(2), load: Some([1.75, 1.0, 0.5]), mem_available_mb: Some(4000) };
+        let rows = record_controller(d, "f.tsv", 1, &facts);
+        assert_eq!(rows.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["controller", "note"], "{rows:?}");
+        assert_eq!(rows[0].detail, "cores=2 load1=1.75 load5=1.00 load15=0.50 mem_available_mb=4000");
+        assert!(rows[1].detail.starts_with("WARN — the controller would slow this run: the one-minute load is 1.75 on 2 cores"), "{}", rows[1].detail);
+        record_timing(d, "f.tsv", 1, "config preflight", 2, 0, "ok");
+        let text = std::fs::read_to_string(t.path().join("f.tsv")).unwrap();
+        let first: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+        assert_eq!(&first[1..], &["1", &format!("controller: {}", rows[0].detail), "0", "0", "controller"]);
+        let now = chrono::Utc::now().naive_utc() + chrono::Duration::seconds(5);
+        assert!(run_evidence(&text, now).unwrap().contains("no stops"), "the controller row is no stop");
+    }
+
+    /// Every step a run starts names where its start-up trace goes.
+    #[test]
+    fn a_step_names_its_startup_trace_directory() {
+        assert_eq!(startup_trace_dir("/s", "zagros"), "/s/standup-zagros-startup");
+        let sh = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/goat-standup.sh")).unwrap();
+        assert!(sh.contains("GOAT_STARTUP_TRACE_DIR=\"$STATE_DIR/standup-$SITE-startup\""), "both avenues name the same directory");
+    }
+
+    /// With a bundle, the images the pre-pull still fetched are named, each once.
+    #[test]
+    fn the_images_a_bundle_lacked_are_read_from_the_pull_log() {
+        let log = "standup-image-pull: 3 of 3\n  \"pulled ghcr.io/x/a@sha256:1\",\npulled ghcr.io/x/b@sha256:2\npulled ghcr.io/x/a@sha256:1\nok\n";
+        assert_eq!(fetched_images(log), ["ghcr.io/x/a@sha256:1", "ghcr.io/x/b@sha256:2"]);
+        assert!(fetched_images("nothing pulled here\n").is_empty());
+    }
+
+    fn graph_events() -> Vec<Event> {
+        let ph = |n: u32, label: &str| Event::Phase(Phase { n, kind: "A", label: label.into(), cmd: "true".into(), stop_after: false });
+        vec![
+            ph(1, "config preflight (fail-closed)"),
+            ph(2, "host baseline + LUKS (this site's nodes only)"),
+            Event::LegStart { leg: "host", label: "observability host: baseline + LUKS, then utility (Forgejo)".into(), cmd: "true".into(), log: "/s/h.log".into() },
+            Event::PullStart { label: "every pinned image for z_hosts".into(), cmd: "true".into(), log: "/s/p.log".into() },
+            ph(3, "generate per-instance secrets"),
+            Event::PullJoin { at: 5 },
+            ph(5, "mgmt-stack (site-bootstrap up to the account seed)"),
+            ph(12, "declared NetBird ACL: groups, then policies, then enforce (one play run)"),
+            ph(12, "the live NetBird account holds only the declared ACL for z, and no All-group rule"),
+            ph(12, "mint the NetBird service identities this goatnet needs (creates only what is missing)"),
+            Event::LegJoin { leg: "host", at: 12 },
+            ph(13, "acceptance suite (values derived from config)"),
+        ]
+    }
+
+    /// Sequential mode joins each leg and the image pull where it starts.
+    #[test]
+    fn sequential_joins_each_leg_and_the_pull_where_it_starts() {
+        let kinds: Vec<String> = sequential(graph_events()).iter().map(|e| match e {
+            Event::Phase(p) => p.n.to_string(),
+            Event::LegStart { leg, .. } => format!("start-{leg}"),
+            Event::LegJoin { leg, .. } => format!("join-{leg}"),
+            Event::PullStart { .. } => "start-pull".into(),
+            Event::PullJoin { .. } => "join-pull".into(),
+            _ => "other".into(),
+        }).collect();
+        assert_eq!(kinds, ["1", "2", "start-host", "join-host", "start-pull", "join-pull", "3", "5", "12", "12", "12", "13"]);
+    }
+
+    /// The drawing, byte for byte, in both modes and both views; every line
+    /// fits the page with its row name, and no line carries a dash the output
+    /// standard refuses.
+    #[test]
+    fn the_drawing_in_each_mode_and_view() {
+        let dag = load_dag(&repo_root());
+        let alone = alone_steps(&repo_root());
+        let o = |parallel: bool, graph: GraphView| Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph, bundle: None, check: false };
+        let seq = sequential(graph_events());
+        let full = graph_events();
+        let main_seq = draw(&seq, &dag, &alone, &o(false, GraphView::Main), "z");
+        assert_eq!(main_seq, ["graph: standup z, mode sequential, main stages", " 1 > 2 > obs-host > pull > 3 > 5 > 12 > 13"]);
+        let main_max = draw(&full, &dag, &alone, &o(true, GraphView::Main), "z");
+        assert_eq!(
+            main_max,
+            [
+                "graph: standup z, mode max-speed, main stages",
+                "  1  config preflight (fail-closed)",
+                "  2  host baseline + LUKS (this site's nodes only)",
+                "     || obs-host: observability host: bas... (joins before 12)",
+                "     || pull: every pinned image for z_hosts (joins before 5)",
+                "  3  generate per-instance secrets",
+                "  5  mgmt-stack (site-bootstrap up to the account ...  <- pull",
+                " 12  declared NetBird AC... (3 steps, 3 in waves)  <- obs-host",
+                " 13  acceptance suite (values derived from config)",
+            ]
+        );
+        let detail_max = draw(&full, &dag, &alone, &o(true, GraphView::Detailed), "z");
+        assert_eq!(
+            detail_max,
+            [
+                "graph: standup z, mode max-speed, detailed",
+                "  1  config preflight (fail-closed)",
+                "  2  host baseline + LUKS (this site's nodes only)",
+                "     || obs-host: observability host: bas... (joins before 12)",
+                "     || pull: every pinned image for z_hosts (joins before 5)",
+                "  3  generate per-instance secrets",
+                "     <- pull joins",
+                "  5  mgmt-stack (site-bootstrap up to the account seed)",
+                " 12  wave 1: acl",
+                " 12  wave 2: acl-gate | si-mint",
+                "     <- obs-host joins",
+                " 13  acceptance suite (values derived from config)",
+            ]
+        );
+        let detail_seq = draw(&seq, &dag, &alone, &o(false, GraphView::Detailed), "z");
+        // Sequential draws no wave and no join: each step on its own line.
+        assert_eq!(
+            detail_seq,
+            [
+                "graph: standup z, mode sequential, detailed",
+                "  1  config preflight (fail-closed)",
+                "  2  host baseline + LUKS (this site's nodes only)",
+                "     obs-host: observability host: baseline + LUKS, then ut...",
+                "     pull: every pinned image for z_hosts",
+                "  3  generate per-instance secrets",
+                "  5  mgmt-stack (site-bootstrap up to the account seed)",
+                " 12  declared NetBird ACL: groups, then policies, then enfo...",
+                " 12  the live NetBird account holds only the declared ACL f...",
+                " 12  mint the NetBird service identities this goatnet needs...",
+                " 13  acceptance suite (values derived from config)",
+            ]
+        );
+        for l in main_seq.iter().chain(&main_max).chain(&detail_max).chain(&detail_seq) {
+            assert!(l.chars().count() <= GRAPH_WIDTH && !l.contains('\u{2014}') && !l.contains('\u{2013}'), "{l}");
+        }
+    }
+
     #[test]
     fn a_row_carries_its_cause_and_an_open_stop_has_no_duration() {
         let t = tempfile::tempdir().unwrap();
@@ -2353,7 +2876,7 @@ mod tests {
     fn the_script_writes_the_cause_column_too() {
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
         let rows: Vec<&str> = sh.lines().filter(|l| l.contains("printf") && l.contains("standup-$SITE-timings.tsv")).collect();
-        assert_eq!(rows.len(), 3, "a step, a wave step and the operator step: {rows:?}");
+        assert_eq!(rows.len(), 4, "a step, a wave step, the operator step and the controller: {rows:?}");
         for l in rows {
             assert!(l.contains(r"'%s\t%s\t%s\t%s\t%s\t%s\n'"), "{l}");
         }
@@ -2454,7 +2977,7 @@ mod tests {
 
     #[test]
     fn a_full_teardown_of_a_live_site_is_refused_and_services_only_is_not() {
-        let o = Options { ack: "", env: "zagros_dev", site: "zagros-dev", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "zagros_dev", site: "zagros-dev", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let full = teardown(&repo_root(), &o, false).unwrap();
         assert!(full.checks.iter().any(|c| c.detail.starts_with("=== Teardown verdict: refused:")));
         let svc = teardown(&repo_root(), &Options { from: 12, ..o }, true).unwrap();
@@ -2468,7 +2991,7 @@ mod tests {
     fn phase_8_enrols_and_records_with_no_pause() {
         // The fixture site, not a real goatnet's config, so the test holds in any
         // checkout (a goatcore tree carries no goatnet).
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let mut s = test_site(false);
         s.profile = "internet".into();
         let ev = plan(&repo_root(), &s, &o, "RESUME");
@@ -2491,7 +3014,7 @@ mod tests {
     /// clients. A site that turns neither on (a goatlite) gets no step.
     #[test]
     fn phase_10_runs_the_dashboard_fences_after_the_dashboard() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         for (profile, after) in [("lan", "[lan] dashboard"), ("internet", "[internet] register OIDC clients")] {
             let mut s = test_site(false);
             s.profile = profile.into();
@@ -2520,7 +3043,7 @@ mod tests {
     fn the_rest_of_the_teardown_is_declared_and_built() {
         let decls = load_teardown(&repo_root()).unwrap();
         assert!(decls.iter().all(|d| d.action != "designed"), "a step is still only designed");
-        let o = Options { ack: "", env: "zagros_prod", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "zagros_prod", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let s = read_site(&repo_root(), &o).unwrap();
         let cmd = |label: &str| teardown_cmd(&s, teardown_decl(&decls, label).unwrap()).unwrap().unwrap();
         assert!(cmd("zenoh router").contains(r#"{"var":"goat_zenoh_compose_dir","default":"/opt/zagros-prod-zenoh"}"#));
@@ -2534,6 +3057,28 @@ mod tests {
         assert!(full.checks.iter().any(|c| c.detail.contains("1 step(s) come down")), "a full teardown of phase 14 runs the cross-env removal");
     }
 
+    /// The service-identity mint is a tool step ([T]): teardown walks it only
+    /// because it is declared forget-stale, and runs its stale-token clear in a
+    /// full teardown and under `--services` alike (issue #1525). No other tool
+    /// step is walked.
+    #[test]
+    fn teardown_clears_stale_service_identity_tokens_under_services() {
+        let decls = load_teardown(&repo_root()).unwrap();
+        let d = teardown_decl(&decls, "mint the NetBird service identities this goatnet needs (creates only what is missing)").unwrap();
+        assert_eq!(d.action, "forget-stale");
+        let o = Options { ack: "", env: "zagros_dev", site: "zagros-dev", profile: None, from: 12, to: 12, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let clear = "/ops/scripts/netbird-service-identities.py' zagros-dev --clear-stale zagros-dev </dev/null";
+        let svc = teardown(&repo_root(), &o, true).unwrap();
+        assert!(svc.checks.iter().any(|c| c.detail.starts_with("=== Teardown of phase 12 [T] mint the NetBird service identities")), "{:#?}", svc.checks);
+        assert!(svc.checks.iter().any(|c| c.name == "cmd" && c.detail.ends_with(clear)), "{:#?}", svc.checks);
+        assert!(!svc.checks.iter().any(|c| c.detail.contains("mint the NetBird service identities this goatnet needs (creates only what is missing) (forget-stale)")), "--services runs it, not leaves it");
+        let walked_tools: Vec<&str> = svc.checks.iter().filter(|c| c.detail.contains(" [T] ")).map(|c| c.detail.as_str()).collect();
+        assert_eq!(walked_tools.len(), 1, "{walked_tools:#?}");
+        let full = teardown(&repo_root(), &o, false).unwrap();
+        assert!(full.checks.iter().any(|c| c.name == "cmd" && c.detail.ends_with(clear)));
+        assert!(!full.checks.iter().any(|c| c.detail.contains("mint the NetBird service identities this goatnet needs (creates only what is missing) (")), "not a blocking step");
+    }
+
     /// `--to` bounds the observability legs as it bounds the phases: a run of the
     /// gates alone starts no leg, a run that ends before phase 9 starts no stack
     /// leg, and a leg is joined only by a run that reaches the phase needing it.
@@ -2542,7 +3087,7 @@ mod tests {
         let mut s = test_site(false);
         s.obs = true;
         let legs = |to: u32| -> Vec<String> {
-            let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             plan(&repo_root(), &s, &o, "resume").iter().filter_map(|e| match e {
                 Event::LegStart { leg, .. } => Some(format!("start {leg}")),
                 Event::LegJoin { leg, .. } => Some(format!("join {leg}")),
@@ -2600,7 +3145,7 @@ mod tests {
             repo: String::new(), site: "zagros".into(), group: "zagros_hosts".into(), upper: "ZAGROS".into(), obs_group: String::new(),
             state_dir: t.display().to_string(), ansible_pre: String::new(), inv: "", profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "zagros".into(), mgmt_fqdn: String::new(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, mesh_dns: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None,
             owner_email: "$OWNER_EMAIL".to_string(),
         };
         let mk = |id: &str, needs: &[&str], cmd: &str| Queued { id: id.into(), needs: needs.iter().map(|x| x.to_string()).collect(), label: id.into(), cmd: cmd.into() };
@@ -2649,7 +3194,7 @@ mod tests {
             state_dir: "/s".into(), ansible_pre: "PRE".into(), inv: "INV", profile: "lan".into(), joiner,
             join_founder_site: if joiner { "alpha".into() } else { String::new() }, join_founder_group: if joiner { "alpha_hosts".into() } else { String::new() },
             acl_site: "zagros".into(), mgmt_fqdn: String::new(), intra_pair: false, fenced: false, obs: false, obs_why: String::new(),
-            group_vars_exists: true, lite: false, nb_token_available: false, mesh_dns: None, owner_email: "$OWNER_EMAIL".to_string(),
+            group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, owner_email: "$OWNER_EMAIL".to_string(),
         }
     }
 
@@ -2666,7 +3211,7 @@ mod tests {
     /// to serve (GB-280).
     #[test]
     fn a_joining_internet_site_runs_its_mesh_dns_replica_at_phase_12() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let mut s = test_site(true);
         s.profile = "internet".into();
         s.mesh_dns = Some(test_mesh_dns());
@@ -2696,7 +3241,7 @@ mod tests {
     /// pattern, the group and the inventories.
     #[test]
     fn a_founder_limit_that_selects_no_host_of_the_group_is_refused() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let t = crate::testdir::path("goatbuilder-founder-limit-");
         let root: &Path = t.as_ref();
         std::fs::create_dir_all(root.join("ops/scripts")).unwrap();
@@ -2741,12 +3286,36 @@ mod tests {
         }
     }
 
+    /// A rerun of phase 12 on a founder after join-node added a node to the
+    /// site's own group failed in the account baseline: the play is `hosts:
+    /// all`, it ran with `--limit <site>_hosts`, and the new node has no
+    /// postgres-a. It reaches the founder alone (`--limit`, which
+    /// ops/ci/check-standup-golden-path.py requires of a `hosts: all` play),
+    /// its GB-355 check first, in both profiles; a joining site runs it nowhere.
+    #[test]
+    fn the_account_baseline_reaches_the_founder_alone() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for profile in ["lan", "internet"] {
+            let mut s = test_site(false);
+            s.profile = profile.into();
+            let lines = phase_lines(&s, &o);
+            let base: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("goat-netbird-account-init.yml")).collect();
+            assert_eq!(base.len(), 1, "{profile}: {base:#?}");
+            let (check, play) = base[0].2.split_once(" && PRE ").unwrap_or_else(|| panic!("{profile}: no check before the play: {}", base[0].2));
+            assert!(check.ends_with("--match 'mgmt-zagros-01*' --require GB-355 >/dev/null"), "{profile}: {}", base[0].2);
+            assert!(play.ends_with("goat-netbird-account-init.yml --limit 'mgmt-zagros-01*'"), "{profile}: {}", base[0].2);
+        }
+        let mut j = test_site(true);
+        j.profile = "lan".into();
+        assert!(!phase_lines(&j, &o).iter().any(|l| l.2.contains("goat-netbird-account-init.yml")));
+    }
+
     /// Phase 5 no longer stops on purpose and phase 6 no longer re-runs the whole
     /// mgmt stack: 5 runs site-bootstrap's `stack` plays, 6 deploys Ory and then
     /// the `after-ory` plays, whose seed waits for the schema with Ory up.
     #[test]
     fn phase_5_runs_the_stack_and_phase_6_the_rest_after_ory() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let lines = phase_lines(&test_site(false), &o);
         let sb: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("site-bootstrap.yml")).collect();
         assert_eq!(sb.len(), 2, "{sb:?}");
@@ -2787,7 +3356,7 @@ mod tests {
     /// no such step, so its plan is unchanged.
     #[test]
     fn a_site_copy_of_the_seed_play_is_checked_before_it_runs() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let none = phase_lines(&test_site(true), &o);
         assert!(!none.iter().any(|l| l.2.contains("check-site-play-current.py")), "no copy, no check");
         let t = crate::testdir::path("gb-site-play-gate-");
@@ -2805,7 +3374,7 @@ mod tests {
 
     #[test]
     fn joiner_seed_falls_back_to_the_generic_play() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let j = phase_lines(&test_site(true), &o);
         let seed: Vec<&(u32, String, String)> = j.iter().filter(|l| l.1.starts_with("[joiner] seed-from-peer")).collect();
         assert_eq!(seed.len(), 1, "{seed:?}");
@@ -2831,7 +3400,7 @@ mod tests {
     /// the role (no unconditional bootstrap).
     #[test]
     fn phase_9_asks_for_the_first_render_check_on_a_fresh_site() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         for joiner in [false, true] {
             let lines = phase_lines(&test_site(joiner), &o);
             let router: Vec<_> = lines.iter().filter(|l| l.2.contains("zenoh-deploy.yml")).collect();
@@ -2850,7 +3419,7 @@ mod tests {
     /// no phase 8. Both wait on mesh_enrollment_url. A joiner runs neither.
     #[test]
     fn phase_12_puts_the_founders_own_peers_in_infra_after_the_acl() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let tree = tempfile::tempdir().unwrap();
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
         let lines = |repo: &Path, s: &Site| -> Vec<(u32, String, String)> { plan(repo, s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some((p.n, p.label, p.cmd)), _ => None }).collect() };
@@ -2891,7 +3460,7 @@ mod tests {
     /// it off gets the gate and a SKIP line, and no transport step.
     #[test]
     fn a_joiners_standup_turns_signal_federation_on_before_its_router() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let s = test_site(true);
         let j = phase_lines(&s, &o);
         let fed: Vec<&(u32, String, String)> = j.iter().filter(|l| l.1.starts_with("[signal federation]")).collect();
@@ -2922,7 +3491,7 @@ mod tests {
     /// stops the run; a goatnet that declares one gets the mint, stop and all.
     #[test]
     fn the_forgejo_bot_mint_skips_when_no_forge_is_declared() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let mut s = test_site(false);
         s.obs = true;
         s.obs_group = "zagros_obs_hosts".into();
@@ -2943,7 +3512,7 @@ mod tests {
     /// when phase 5 is in the run's range.
     #[test]
     fn the_image_pull_runs_between_phase_2_and_phase_5() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let at = |ev: &[Event]| -> Vec<String> { ev.iter().map(|e| match e {
             Event::Phase(p) => format!("{}", p.n), Event::PullStart { .. } => "pull".into(), Event::PullJoin { at } => format!("join{at}"), _ => "other".into() }).collect() };
         let ev = plan(&repo_root(), &test_site(false), &o, "RESUME");
@@ -2967,7 +3536,7 @@ mod tests {
     /// applies the Default-policy action). A joiner applies none.
     #[test]
     fn the_declared_acl_is_one_play_run_groups_then_enforce() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let lines = phase_lines(&test_site(false), &o);
         let acl: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("netbird-acl-")).collect();
         assert_eq!(acl.len(), 1, "{acl:?}");
@@ -3118,7 +3687,7 @@ mod tests {
         if !crate::config::checkout_declares_a_deployment() {
             return; // a public clone of goatcore ships no deployment
         }
-        let o = Options { ack: "", env: "zagros_prod", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "zagros_prod", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let r = standup(&repo(), &o).unwrap();
         assert_eq!(r.exit, EXIT_OK);
         let phases: Vec<&str> = r.checks.iter().filter(|c| c.name == "phase").map(|c| c.detail.as_str()).collect();
@@ -3150,7 +3719,7 @@ mod tests {
     /// every truthy spelling enables the step, and a comment does not.
     #[test]
     fn the_synth_guard_agrees_with_yaml() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let lines = phase_lines(&test_site(false), &o);
         let line = lines.iter().find(|l| l.2.contains("synth-vendors-slot-pool-deploy.yml")).expect("the synth step is planned");
         assert!(line.2.contains("'^[[:space:]]*synth_vendors_enabled:"), "anchored past comments: {}", line.2);
@@ -3162,7 +3731,7 @@ mod tests {
     /// the `|| echo` that used to report a failed play as "not configured".
     #[test]
     fn optional_plays_do_not_mask_their_own_failure() {
-        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let lines = phase_lines(&test_site(false), &o);
         for play in ["pubsub-state-mirror-deploy.yml", "zenoh-synth-vendors-slot-pool-deploy.yml"] {
             let line = lines.iter().find(|l| l.2.contains(play)).unwrap_or_else(|| panic!("{play} is in the plan"));
@@ -3173,7 +3742,7 @@ mod tests {
 
     #[test]
     fn undeclared_environment_is_refused() {
-        let o = Options { ack: "", env: "nowhere", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "nowhere", site: "zagros-prod", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         assert!(standup(&repo(), &o).is_err());
     }
 
@@ -3194,7 +3763,7 @@ mod tests {
             repo: "/r".into(), site: "pasture".into(), group: "pasture_hosts".into(), upper: "PASTURE".into(), obs_group: "pasture_obs_hosts".into(),
             state_dir: "/h/.goat/state".into(), ansible_pre: "PRE".into(), inv: INV, profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "pasture".into(), mgmt_fqdn: "mgmt.pasture.lan".into(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, mesh_dns: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, phase11_mint: false, mesh_dns: None,
             owner_email: if lite { "a.learner@example.org".to_string() } else { "$OWNER_EMAIL".to_string() },
         }
     }
@@ -3202,6 +3771,47 @@ mod tests {
     /// The site shapes the plan branches on: a LAN and an internet founder, each
     /// with an obs host; a LAN and an internet joiner; a goatlite; and an
     /// obs-only run.
+    /// ADR 1274: phase 11 is the run's own step only on a site that declares
+    /// goatnet_founder: true, under a posture that keeps a store copy; there it
+    /// mints, checks the token, and installs the admin reconcile, with no
+    /// MANUAL step. Everywhere else the person's step stays.
+    #[test]
+    fn phase_11_mints_only_on_a_declared_founder_with_a_store_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let gv = t.path().join("vars.yml");
+        for (text, store, want) in [
+            ("goatnet_founder: true\n", "env-file", true),
+            ("goatnet_founder: true\n", "sops", true),
+            ("goatnet_founder: true\n", "git-crypt", true),
+            ("goatnet_founder: true\n", "1password", true),
+            ("goatnet_founder: true\n", "openbao", false),
+            ("goatnet_founder: true\n", "vaultwarden", false),
+            ("goatnet_founder: true\n", "custom", false),
+            ("goatnet_founder: true\n", "env", false),
+            ("site_id: zagros\n", "env-file", false),
+            ("goatnet_founder: false\n", "env-file", false),
+        ] {
+            std::fs::write(&gv, text).unwrap();
+            assert_eq!(phase11_mints(&gv, store), want, "{text:?} under {store}");
+        }
+        let o = Options { ack: "", env: "dev", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for profile in ["lan", "internet"] {
+            let mut s = test_site(false);
+            s.profile = profile.into();
+            s.phase11_mint = true;
+            let ph: Vec<Phase> = plan(&repo_root(), &s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            let p11: Vec<&Phase> = ph.iter().filter(|p| p.n == 11).collect();
+            assert_eq!(p11.iter().map(|p| p.kind).collect::<Vec<_>>(), ["T", "GATE"], "{profile}");
+            assert!(p11[0].cmd.contains(&format!("ops/scripts/standup-bootstrap-token.py' zagros --group zagros_hosts --profile {profile} --resume 'RESUME --from 12' --owner ")), "{}", p11[0].cmd);
+            assert!(p11[1].cmd.contains("netbird-service-identities.py' zagros --group zagros_hosts --live --only netbird-infra"), "{}", p11[1].cmd);
+            assert!(ph.iter().any(|p| p.n == 12 && p.kind == "A" && p.cmd.contains("netbird-admin-reconcile.yml -e target=zagros_hosts")), "{profile}");
+            s.phase11_mint = false;
+            let ph: Vec<Phase> = plan(&repo_root(), &s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            assert!(ph.iter().any(|p| p.n == 11 && p.kind == "MANUAL"), "{profile}: the person's step stays");
+            assert!(!ph.iter().any(|p| p.cmd.contains("standup-bootstrap-token.py") || p.cmd.contains("netbird-admin-reconcile.yml")), "{profile}");
+        }
+    }
+
     fn catalog_shapes() -> Vec<(&'static str, Site, bool)> {
         let obs = |mut s: Site| {
             s.obs = true;
@@ -3210,6 +3820,12 @@ mod tests {
         };
         // A joining internet site always has mesh DNS values: read_site
         // derives them, or refuses the site (GB-280).
+        // A declared founder under a posture that keeps a store copy
+        // (ADR 1274): phase 11 is the run's own step.
+        let minted = |mut s: Site| {
+            s.phase11_mint = true;
+            s
+        };
         let internet = |mut s: Site| {
             s.profile = "internet".into();
             if s.joiner {
@@ -3224,6 +3840,9 @@ mod tests {
             ("internet joiner", internet(test_site(true)), false),
             ("goatlite", lan_site(true, false), false),
             ("obs only", obs(test_site(false)), true),
+            ("lan founder, phase 11 minted", minted(test_site(false)), false),
+            ("internet founder, phase 11 minted", minted(internet(test_site(false))), false),
+            ("goatlite, phase 11 minted", minted(lan_site(true, false)), false),
         ]
     }
 
@@ -3260,7 +3879,7 @@ mod tests {
     fn no_site_shape_puts_a_secret_value_on_a_command_line() {
         let spec = crate::argv_secrets::spec_suffixes(&std::fs::read_to_string(repo_root().join("ops/scripts/newsite-secrets.sh")).unwrap());
         for (shape, s, obs_only) in catalog_shapes() {
-            let o = Options { ack: "", env: "dev", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "dev", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             let ev = plan(&repo_root(), &s, &o, "RESUME");
             let mut lines: Vec<&str> = Vec::new();
             for e in &ev {
@@ -3345,7 +3964,7 @@ mod tests {
                 obs_only,
                 dry_run: true,
                 parallel: false,
-                check: false,
+                graph: GraphView::Main, bundle: None, check: false,
             };
             for e in plan(&repo_root(), &s, &o, "RESUME") {
                 match e {
@@ -3390,7 +4009,7 @@ mod tests {
                 obs_only,
                 dry_run: true,
                 parallel: false,
-                check: false,
+                graph: GraphView::Main, bundle: None, check: false,
             };
             for e in plan(&repo_root(), &s, &o, "RESUME") {
                 let key = catalog_key(&e).unwrap();
@@ -3485,7 +4104,7 @@ mod tests {
     /// parity gate diffs against goat-standup.sh.
     #[test]
     fn a_goatlite_plan_renders_first_mints_the_ca_and_pauses_for_the_lan_token() {
-        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let ev = plan(Path::new("/r"), &lan_site(true, false), &o, "goatbuilder standup pasture --site pasture");
         let ph = phases_of(&ev);
         assert_eq!((ph[0].n, ph[0].kind, ph[0].label.as_str()), (1, "GATE", "goatlite: render the config surface from goatlite.yaml (idempotent; an edited file is reported, never overwritten)"));
@@ -3541,7 +4160,7 @@ mod tests {
         let between = |cmd: &str, a: &str, b: &str| -> Option<String> { Some(cmd.split_once(a)?.1.split_once(b)?.0.to_string()) };
         let mut seen = 0;
         for profile_name in ["lan", "internet"] {
-            let o = Options { ack: "", env: "dev", site: "alpha", profile: Some(profile_name), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "dev", site: "alpha", profile: Some(profile_name), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             let site = read_site_in(&dir, &o, &env).unwrap();
             for ph in phases_of(&plan(&dir, &site, &o, "R")) {
                 let c = &ph.cmd;
@@ -3599,7 +4218,7 @@ mod tests {
     #[test]
     fn the_admin_address_reaches_the_phases_without_shell_interpolation() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let owner_word = |cmd: &str| {
             let rest = cmd.split_once("-e bootstrap_owner_email=").expect("the bootstrap phase passes the owner").1;
             rest.split_once(" -e 'postgres_superuser_password=").expect("the next argument").0.to_string()
@@ -3622,6 +4241,33 @@ mod tests {
         }
         let cmds: Vec<String> = phases_of(&plan(Path::new("/r"), &lan_site(false, false), &o, "R")).iter().filter(|p| p.cmd.contains("bootstrap_owner_email")).map(|p| p.cmd.clone()).collect();
         assert!(!cmds.is_empty() && cmds.iter().all(|c| owner_word(c) == "\"$OWNER_EMAIL\""), "an undeclared owner is unchanged");
+        // Phase 11's step (ADR 1274) takes the address the same way: handed
+        // over unchanged, and nothing in it runs.
+        let marker = out.join("touched");
+        for raw in ["o'brien@example.org".to_string(), format!("a'$(touch {})'@example.org", marker.display())] {
+            let mut site = lan_site(true, false);
+            site.owner_email = raw.clone();
+            site.phase11_mint = true;
+            let c = phases_of(&plan(Path::new("/r"), &site, &o, "R")).into_iter().find(|p| p.cmd.contains("standup-bootstrap-token.py")).expect("phase 11 mints").cmd.clone();
+            let word = c.rsplit_once("--owner ").unwrap().1.to_string();
+            assert_eq!(word, format!("\"$(printenv {OWNER_VAR})\""), "{c}");
+            let file = out.join("owner11");
+            let mut run = site_phase_command(&repo, &site, &format!("printf '%s' {word} > '{}'", file.display()), &RunState::default());
+            run.current_dir(&repo).env("GOAT_SECRET_STORE", "env");
+            assert!(run.status().unwrap().success());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
+            assert!(!marker.exists(), "nothing in the address ran");
+        }
+        // An undeclared owner: the placeholder itself, quoted, which the phase
+        // runner does not expand, so phase 11 needs no OWNER_EMAIL in its shell.
+        let mut site = lan_site(false, false);
+        site.phase11_mint = true;
+        let c = phases_of(&plan(Path::new("/r"), &site, &o, "R")).into_iter().find(|p| p.cmd.contains("standup-bootstrap-token.py")).expect("phase 11 mints").cmd.clone();
+        let word = c.rsplit_once("--owner ").unwrap().1.to_string();
+        assert_eq!(word, "'$OWNER_EMAIL'", "{c}");
+        let res = phase_command(&repo, &format!("printf '%s' {word}")).current_dir(&repo).env_remove("OWNER_EMAIL").env("GOAT_SECRET_STORE", "env").output().unwrap();
+        assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+        assert_eq!(String::from_utf8_lossy(&res.stdout), "$OWNER_EMAIL");
         assert!(phase_env(&lan_site(false, false)).is_empty(), "and adds nothing to the environment");
     }
 
@@ -3652,30 +4298,73 @@ mod tests {
                 file.display()
             );
             let mut run = site_phase_command(&repo, &site, &probe, rs);
+            // The caller's own environment is not part of this test. Where the
+            // runner leaves a variable as it found it (nothing known yet), the
+            // child starts without it, as it does in CI.
+            if rs.pubsub_token.is_none() {
+                run.env_remove(PUBSUB_TOKEN);
+            }
+            if rs.trunk.is_none() {
+                run.env_remove(crate::fresh::TRUNK_ENV);
+            }
             run.current_dir(&repo).env("GOAT_SECRET_STORE", "env");
             assert!(run.status().unwrap().success(), "the runner ran the probe");
             std::fs::read_to_string(&file).unwrap()
         };
+        let check = |got: String, want: &str, what: &str| {
+            if let Some(m) = probe_mismatch(&got, want, what) {
+                panic!("{m}");
+            }
+        };
         // A phase that is not a reader: the trunk, no token.
-        assert_eq!(seen("", &rs), "|0123abcd");
+        check(seen("", &rs), "|0123abcd", "a phase that is not a reader");
         // The readers: the token and the trunk.
         for reader in PUBSUB_TOKEN_READERS {
-            assert_eq!(
+            check(
                 seen(&format!(": {reader}; "), &rs),
                 "t0ken|0123abcd",
-                "{reader}"
+                reader,
             );
         }
         // Before the token is known, a reader gets none; nothing is written to the process.
-        assert_eq!(
+        check(
             seen(": pubsub-state-mirror-deploy.yml; ", &RunState::default()),
-            "|"
+            "|",
+            "a reader before the token is known",
         );
         assert_ne!(std::env::var(PUBSUB_TOKEN).ok().as_deref(), Some("t0ken"));
         assert_ne!(
             std::env::var(crate::fresh::TRUNK_ENV).ok().as_deref(),
             Some("0123abcd")
         );
+    }
+
+    /// What the probe saw against what it should have seen, as a message that
+    /// carries no value: the probe reads environment variables, so a failure must
+    /// say how they differ without printing what was there.
+    fn probe_mismatch(got: &str, want: &str, what: &str) -> Option<String> {
+        (got != want).then(|| {
+            format!(
+                "{what}: the probe saw {} byte(s) where {} were expected (values not shown)",
+                got.len(),
+                want.len()
+            )
+        })
+    }
+
+    #[test]
+    fn a_probe_mismatch_never_prints_what_the_probe_saw() {
+        assert_eq!(probe_mismatch("|x", "|x", "same"), None);
+        let seen = "a-value-from-the-environment|0123abcd";
+        let m = probe_mismatch(seen, "|0123abcd", "reader").unwrap();
+        assert!(!m.contains("a-value-from-the-environment"), "{}", m.len());
+        assert!(!m.contains("0123abcd"), "{}", m.len());
+        let head = format!(
+            "reader: the probe saw {} byte(s) where {} were expected",
+            seen.len(),
+            "|0123abcd".len()
+        );
+        assert!(m.starts_with(&head), "{}", m.len());
     }
 
     /// Of the planned phases, exactly the mint step and the mirror play read the
@@ -3702,7 +4391,7 @@ mod tests {
     #[test]
     fn a_bootstrap_command_without_the_owner_variable_is_refused_by_name() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let site = lan_site(true, false);
         let cmd = phases_of(&plan(Path::new("/r"), &site, &o, "R")).iter().find(|p| p.cmd.contains("bootstrap_owner_email")).map(|p| p.cmd.clone()).unwrap();
         let word = cmd.split_once("-e bootstrap_owner_email=").unwrap().1.split_once(" -e 'postgres_superuser_password=").unwrap().0.to_string();
@@ -3747,7 +4436,7 @@ mod tests {
                 site.join_founder_site = bad.into();
                 site.join_founder_group = format!("{bad}_hosts");
             }
-            let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some(profile), from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some(profile), from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             for ph in phases_of(&plan(&repo, &site, &o, "R")) {
                 let c = ph.cmd.as_str();
                 let mut check = |name: &str, w: Option<String>, want: String| {
@@ -3788,7 +4477,7 @@ mod tests {
             let repo = crate::testdir::path("gb-acl-site-");
             std::fs::create_dir_all(repo.join("ops/ansible/group_vars/pasture_hosts")).unwrap();
             std::fs::write(repo.join("ops/ansible/group_vars/pasture_hosts/vars.yml"), format!("goatnet_founder: false\njoin_founder_site: {jfs}\n")).unwrap();
-            let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             match (read_site(&repo, &o), ok) {
                 (Ok(s), true) => assert_eq!(s.acl_site, jfs),
                 (Err(e), false) => {
@@ -3806,7 +4495,7 @@ mod tests {
     fn a_founder_site_that_cannot_name_a_variable_is_refused_naming_the_site() {
         for (site, ok) in [("pasture", true), ("pasture-b", true), ("a;b", false), ("a$(x)", false)] {
             let repo = crate::testdir::path("gb-acl-founder-");
-            let o = Options { ack: "", env: "pasture", site, profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+            let o = Options { ack: "", env: "pasture", site, profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
             match (read_site(&repo, &o), ok) {
                 (Ok(s), true) => assert_eq!(s.acl_site, site),
                 (Err(e), false) => {
@@ -3823,7 +4512,7 @@ mod tests {
     /// while the token is missing, and never when it is available.
     #[test]
     fn a_lan_site_that_is_not_lite_keeps_its_plan_and_pauses_only_without_the_token() {
-        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let ev = plan(Path::new("/r"), &lan_site(false, false), &o, "RESUME");
         let ph = phases_of(&ev);
         assert_eq!(ph[0].label, "config preflight (fail-closed)");
@@ -3840,7 +4529,7 @@ mod tests {
     /// it; `--check` puts it back; every other goatnet runs it always.
     #[test]
     fn a_goatlite_runs_acceptance_only_with_check() {
-        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, check: false };
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let gate = |ev: &[Event]| phases_of(ev).iter().any(|p| p.n == 13 && p.cmd.contains("run-acceptance.py"));
         let skip = |ev: &[Event]| ev.iter().find_map(|e| match e { Event::Skip { n: 13, kind, label, lines } => Some((*kind, label.clone(), lines.clone())), _ => None });
         let lite = plan(Path::new("/r"), &lan_site(true, true), &o, "RESUME");

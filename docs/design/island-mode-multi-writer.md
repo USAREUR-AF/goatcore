@@ -1,6 +1,6 @@
 # Island mode, every site writes: portal, console, NetBird and Kratos on Spock
 
-**Status:** Step A (§5) built: the portal and console run on Postgres, in no Spock replication set. The partition harness (§6) is built for NetBird, Kratos and Hydra; its portal and console scenarios are listed in `scenarios/pending.tsv`. Step B (§5), the per-class turn-on (gate G3) and the drills (gate G4) are designed, not built. Until a write class passes gate G3, the admin surfaces run at one site per goatnet ([ADR 1084](../adr/1084-block-64r-mgmt-repset-and-two-node-federation.md) D3); the intended placement is every site. Decision: [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) and [ADR 1205](../adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md), accepted together 2026-11-14. Execution and resume point: `island-mode-program.md`. Builds on ADR 1193 (revocations are absorbing; Proposed). §2 is the measurement before step A, against `USAREUR-AF/goatcore` main `2aa281381`, 2026-10-28.
+**Status:** Step A (§5) built: the portal and console run on Postgres, in no Spock replication set. The partition harness (§6) is built for NetBird, Kratos and Hydra, and runs the portal registry and the id console beside them; `console-c2-claim-both-runners` passes with the console's owner-filtered claim (§3.1), `portal-c1-topic-create-both-sides` fails as §3.1 says it does today, and the rest are listed in `scenarios/pending.tsv`. Step B (§5), the per-class turn-on (gate G3) and the drills (gate G4) are designed, not built. Until a write class passes gate G3, the admin surfaces run at one site per goatnet ([ADR 1084](../adr/1084-block-64r-mgmt-repset-and-two-node-federation.md) D3); the intended placement is every site. Decision: [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) and [ADR 1205](../adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md), accepted together 2026-11-14. Execution and resume point: `island-mode-program.md`. Builds on ADR 1193 (revocations are absorbing; Proposed). §2 is the measurement before step A, against `USAREUR-AF/goatcore` main `2aa281381`, 2026-10-28.
 
 Any site of a goatnet that is cut off from the others must keep working fully —
 admitting people, enrolling machines, changing and revoking access — and merge cleanly
@@ -107,6 +107,43 @@ Status that changes on a read or a timer (invite expiry, lease reaping) is compu
 read, and reapers act only at the owner site. Routine runtime writes on admin rows (API-key
 digest backfill, ssh installer reports) move to per-site tables.
 
+Built of class 2, in the console's two stores (`internal/onboardstore/owner.go`,
+`internal/orgstore/owner.go`):
+
+- `owner_site` on `onboard_proposals`, `onboard_invites` and `onboard_actions`, and
+  `claim_site` on `onboard_proposals`, as schema version 2. A console applies it only when
+  it has a site (§9.1 P5); a single-site console stays at version 1 and no statement names
+  the columns. A console with no site refuses to start on a version 2 store whose tables
+  are in a Spock replication set: with no owner filter it would claim every site's rows.
+- Version 2 changes the tables, and DDL does not replicate (§2), so every site's store
+  reaches version 2 in one coordinated upgrade (`coordinated-upgrade.yml`), before the
+  onboarding store joins a replication set: a row carrying `owner_site` cannot be applied
+  at a site whose table lacks the column.
+- With a site, a new row is owned by that site. The runner's claim of a proposal or an
+  action takes only a row this site owns, with `FOR UPDATE SKIP LOCKED`, and answers 409
+  `not_owner` for a row another site owns. The stale-claim requeue, the release-claim
+  requeue and the stale-invite archive act only on rows this site owns, except that an
+  offboard claim, which any site may take, is requeued only by the site that took it
+  (`claim_site`). An expired invite
+  read at a site that does not own it is returned as expired and not written.
+- A row written before the site was set has an empty `owner_site` and is the hub's, for
+  good. Nothing fills the column in later: a rewrite of every such row at the hub would be
+  one whole-row write per row, and on heal last-write-wins could let it replace a change
+  another site made to that row while cut off.
+- The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
+
+- Every other proposal and invite write is made only at the owner site, and answers 409
+  `not_owner` elsewhere: decisions, results, invite edits, archive, restore, retry, field,
+  GitHub and repo-access edits, drafts, and the re-entry to approved. The offboard leg,
+  which any site may run, is the exception. An invite is consumed, and an action queued,
+  only at the owner site, so one link or one request used at two sites while cut off
+  yields one mint.
+- A console refuses a database whose schema version is above the highest it reads.
+
+Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
+database's Spock node (with the replication sets, P3); slot ranges; and
+`ownership_takeovers`.
+
 ### 3.2 Data that stays local and never replicates
 
 `audit_events`, `audit_replay_cursor`, `vendor_progress` (its foreign key to `vendors` is
@@ -121,6 +158,14 @@ per-site database (`portal_local`, `console_local`) outside every repset.
 **Plain:** every site writes, so one site broken into could otherwise reach every other.
 The hub is the one site whose word is final ([ADR 1205](../adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md));
 each mechanism below makes another site refuse what did not come from it.
+
+The hub's authority does not extend to deciding another site's records. A record of class
+2, such as an onboarding proposal or an operator-key request, is decided only at its owner
+site. The hub acts on another site's record only by taking over its ownership (the
+ownership handover of ADR 1205), after which it is the owner and decides; it never decides
+the record in place while another site owns it. A record with no owner (written before the
+site was set) is the hub's. Designed. The id console's owner-only decisions are in review;
+the handover for these records is not built.
 
 | Mechanism | Where | Scope | Status |
 |---|---|---|---|
@@ -179,6 +224,12 @@ admin; a divergence between sites raises an alert.
   `ops/compose/mgmt-host/monitoring/rules/spock.yml`) alerts on an increase. Built: the count
   and the alert, with a promtool test; the count is run in the partition harness against the
   guard in a local run only, since the guard and this count land separately.
+- drift-watch also reports, per peer and watched table, the rows `spock.resolutions` shows
+  last-write-wins replaced with different content (`spock_ace_lww_lost_rows`): a heal can
+  leave both sites equal with one site's row gone, which the row compare alone passes.
+  Built and proven in the partition harness (`portal-c1-two-topics-both-sides-loss-reported`);
+  `SpockHealReplacedRow` (`ops/compose/mgmt-host/monitoring/rules/spock.yml`) alerts on an
+  increase.
 - Alert on: subscription not `replicating`, empty repset, any unresolved exception
   older than 1 h, any drift-watch mismatch.
 
@@ -213,11 +264,17 @@ is the way back.
    dated directory on the console host with a manifest (sha256, the previous image,
    retain-until), keep 28 days. The blue image stays pinned in the ledger.
 6. Rollback inside 28 days: `export`, then pin the blue image
-   (`ops/ansible/id-console-postgres-rollback.yml`).
+   (`ops/ansible/id-console-postgres-rollback.yml`). `export` copies schema version 1
+   only. A console that has been given a site (§9.1 P5) has its onboarding store at
+   version 2, and its way back is to restore the backup taken before the site was set
+   (§3.1).
 
 **Step B — schema, on Postgres**
 
-1. Versioned migration table in both modules; version 1 is the step A schema.
+1. Versioned migration table in both modules; version 1 is the step A schema. The
+   onboarding store has versions 2 and 3 and the org registry a version 2 (`owner_site`,
+   §3.1), applied only by a console that
+   has a site.
 2. Migrations for §3.1 and §3.2, each expand-then-contract.
 3. Invite store and peerview hold records into Postgres.
 4. Bundles and schema files into `bytea` rows, so another site has them without file
@@ -240,6 +297,20 @@ twice.
   Base: `ops/postgres/spock/tests/partition-revoke/run.sh` and its CI job `partition-revoke`
   (PR #1538), which already proves class 3 for NetBird and Kratos with `GUARD=0`/`GUARD=1`.
 - Partition by disabling both subscriptions; heal by enabling.
+- Status of the admin stores in the harness (`admin-stores.sh`). Built: the portal
+  registry at each site, at the schema the portal runs on (the registry's own `Open`
+  applies every migration), and the id console at each site on its own two databases,
+  with an onboard-runner per site. The runner's mint is a stand-in that records each
+  request; the harness then makes the mint's NetBird setup key and Kratos identity at
+  that site. The three databases replicate over repsets `portal_registry` and
+  `id_console`, holding the tables each store declares in Go; no role declares them
+  yet. Measured: `portal-c1-topic-create-both-sides` fails because the second site
+  refuses its first topic while cut off, with a duplicate key on the integer `topics.id`;
+  it is listed in `scenarios/expected-failing.tsv`. `console-c2-claim-both-runners`
+  passes: each console and runner is given its site and the hub, so the shared proposal
+  is owned by the site that admitted it and only that site's runner claims it. Without
+  the owner-filtered claim it failed, with both runners claiming and minting the one
+  proposal, leaving two setup keys and two identities.
 - One scenario per class per store, plus the cross-store cases: the same email onboarded
   at both sites; a revoke at A while B reissues the key; a slot claimed at both sites;
   the same org slug registered at both sites.
@@ -273,6 +344,81 @@ Gates G2 to G4 are rows of the goatbuilder 1.0 gate, group I ([goatbuilder-v1-ga
 | G2 step B | Migration table at the §3 schema on three goatnets; SQLite gone from main |
 | G3 per class | Harness scenarios for that class green; ADR 1084 D3 lifted for that class in group_vars |
 | G4 drills | Partition drill passes on a two-node dev goatnet, then on preprod |
+
+## 9. Turning on a write class (program step 6)
+
+**Plain:** a class is opened one goatnet at a time and one site at a time, by
+configuration only, after its harness scenarios pass. Closing it again is the same
+setting removed. Built: P5 (§9.1). The rest of this section is designed, not built.
+
+### 9.1 What every class needs first
+
+These are preconditions for opening any class. Each one is safe on its own, because the
+admin surfaces stay single-homed (ADR 1084 §D3) until 9.2's switch names a class.
+
+| # | Precondition | Where it is set | Checked by | Rollback |
+|---|---|---|---|---|
+| P1 | Gate G0: the ADR 1193 revocation guard and the `postgres-spock` image with the apply settings (`discard`, `save_resolutions = on`) on every replicating node | goatnet group_vars, rolled per site with the operator present | `00-verify-config.sql` at start; the harness's own check of the two settings | the previous image pin; the guard stays (it only refuses) |
+| P2 | Every site subscribes to every other site. With `forward_origins` empty, a write made at one non-hub site reaches the hub and not a third site | `spock-mesh-peering` per database, goatnet group_vars | `spock.sub_show_status()` `replicating` for every pair | drop the added subscriptions |
+| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables, as the harness wires them (§6, `admin-stores.sh`) | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
+| P4 | Drift-watch reads `spock.resolutions` as well as rows. A row that last-write-wins replaced on heal compares equal afterwards, so a rows-only compare passes over a lost write (registered as `portal-c1-two-topics-both-sides-loss-reported`) | `spock-drift-watch` role | a harness scenario that loses a row on heal and must fail drift-watch | the previous role version |
+| P5 | Each site's name and the goatnet's hub: the per-host Spock node name (`site_<x>`) and `goatnet_hub_site` (ADR 1205 D1), passed by the portal, console and runner roles as `GOAT_SITE` and `GOAT_HUB_SITE`. A surface given one without the other refuses to start, and a host that declares its site with no hub fails the deploy. Built in the three binaries and roles; no goatnet sets it yet | site: `goatnet_site` in host vars; hub: `goatnet_hub_site` in goatnet group_vars | each surface logs its site and the hub at start | remove `goatnet_site`; the surfaces then run single-site |
+
+The order of P1 to P5 across sites is hub first, then each other site. P3 must precede
+every class; replication with one writer is the state ADR 1084 §D3 already allows.
+
+### 9.2 The switch
+
+One goatnet-level list, `island_write_classes` (default `[]`), in the goatnet's
+group_vars, never in a site's: two sites that disagree about which classes are open would
+each accept writes the other refuses to make. With it empty, every surface behaves as
+today. With a class in it:
+
+- `assert-admin-write-host.yml` lets the admin surfaces install at every site that
+  declares a site name, instead of only on `admin_write_role`. The single-home guard stays
+  in force while the list is empty.
+- At a site that is not the hub, each surface refuses, with a stated reason, every write
+  endpoint whose class (inventory §3 to §6) is not in the list. The hub accepts every
+  write, as the single home does today.
+- A site can be left out by not deploying the surfaces there; the hub can stop a site
+  that misbehaves with `sever` (ADR 1205), which needs no change to the list.
+
+Order across sites, for each class: open it at one site next to the hub, soak, then the
+next site; on a phone-sized site last. Order across classes: 1, 2, 3, 4, 5. A class opens
+on a goatnet only after it is open and soaked on the dev goatnet, as gate G3 states (§8).
+
+Soak, for every class: seven days with drift-watch equal at every pair, no
+`spock.exception_log` or `spock.resolutions` row for that class's tables that its
+scenarios do not account for, and every subscription `replicating`.
+
+### 9.3 Per class
+
+Measured on the harness (`ops/postgres/spock/tests/partition-harness`), the state each
+class starts from:
+
+| Class | Harness today | What blocks it |
+|---|---|---|
+| 1 New rows | NetBird setup keys and service users pass. `portal-c1-topic-create-both-sides` fails: `topics.id` is a per-site integer sequence, so the second site refuses its first topic while cut off. Console class 1 scenarios pending | §3.1 class 1 text ids for the portal; the console class 1 scenarios |
+| 2 Owned records | Kratos owner-only edit and hub transfer pass. `console-c2-claim-both-runners` passes with the owner-filtered claim; without it, a runner at each site claims and mints the same proposal (two setup keys, two identities), as C7 predicts | the rest of §3.1 class 2 (the owner check on decisions and edits, `owner_site` on the other console records and the portal's, slot ranges, `ownership_takeovers`); the other class 2 scenarios |
+| 3 Revocations | NetBird key revoke and peer delete, Kratos deactivate and delete pass with the ADR 1193 guard | P1 rolled out; the portal and console ledgers (§3.1 class 3) |
+| 4 Unique by value | Kratos same email at both sites passes, resolved by a hub directive | the `value_collisions` view and the console's resolution queue (§4) |
+| 5 Global derived state | NetBird declared state, warrant membership and policy regeneration pass (`netbird-c5-policy-regenerate-no-duplicates`: the access-rule cutover's cut-off mode updates existing policy ids only, GB-295); Hydra client passes | the portal and console class 5 scenarios |
+
+| Class | Turned on | Also set | Checked on the goatnet | Rollback |
+|---|---|---|---|---|
+| 1 | `1` in `island_write_classes` | none | a write of each class 1 kind at the new site appears at every other site; no exception rows for those tables | remove `1`; rows written stay, as they are new rows no other site claims |
+| 2 | `2` | the site's name in every surface (P5), at the hub first, then the other sites. A row with no owner is the hub's, so only the hub claims it | a claim or edit at a site that does not own the record is refused; each runner claims only its site's work | remove `2`, then the hub takes over each record the closed site owns (an `ownership_takeovers` row per record, §3.1), so none is left with an owner that may not write |
+| 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it |
+| 4 | `4` | the resolution queue reachable at the hub | a value created at two sites appears once in the queue; alert on an unresolved entry older than 1 h (§4) | remove `4`; the hub resolves what is in the queue |
+| 5 | `5` | the cut-off mode of each regeneration job | a regeneration at a cut-off site updates existing ids only; creates and deletes happen at the hub after heal | remove `5`; regeneration runs at the hub only, as today |
+
+### 9.4 What this does not cover
+
+- The outbound mail queue (program step 7) and per-site SPIRE (step 8). A class opened
+  without them still needs mail and workload identity from the hub.
+- Drills (gate G4) run after a goatnet has every class open.
+
+---
 
 ## Related
 

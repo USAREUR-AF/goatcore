@@ -23,6 +23,33 @@ Phase 2 (Block 17D + Block 27 follow-on, NOT this role):
 for the vega instance. Pre-wg-cp0 the addr is a LAN IP; post-wg-cp0
 it's the mgmt-host's wg-cp0 internal address.
 
+## Storage tier
+
+`obs_storage_tier` says what disk is under the host (`defaults/main.yml`):
+
+| Tier | Data root | The role requires |
+|---|---|---|
+| `nvme` (default) | `obs_data_root` under the NVMe mounted at `/opt/docker-data` (ADR 0826) | `/opt/docker-data` to exist (`tasks/nvme-mount-guard.yml`): run `mgmt-host-luks.yml` first |
+| `emmc` | `obs_data_root` on the root filesystem, never under `/opt/docker-data` | a non-empty `prometheus_retention_size`, because the TSDB shares the disk with the operating system |
+
+A host without the NVMe, such as a VM or a machine with one disk, sets
+`obs_storage_tier: emmc` with both of its values. It is not asked for the
+NVMe mount.
+
+## When the role ends
+
+The role's last tasks run its pending handlers and then wait until Prometheus has
+scraped every active target once (`tasks/wait-first-scrape.yml`). The role can
+recreate Prometheus near its end, and a fresh Prometheus reports each target as
+`unknown` until its first scrape, so a check that reads the targets next (join-node
+phase 15's `prometheus-scrape-targets-up`) would count those as not up. The wait
+judges only `unknown`: a target that is down passes it and is the gate's to judge.
+A target still unscraped after `obs_first_scrape_retries` x `obs_first_scrape_delay`
+seconds (90 by default) fails the run by its scrape URL.
+Because the role runs its handlers before its end, its rollback ledger row is
+`rollback_promote_mode: explicit`: the row is promoted by the role's last task, after
+the wait, so a run that fails the wait leaves the row pending.
+
 ## Why a separate role from `observability/`
 
 The legacy `observability` role co-locates Prometheus + Alertmanager

@@ -605,6 +605,7 @@ mod tests {
             },
             lite,
             nb_token_available: false,
+            phase11_mint: false,
             mesh_dns: (joiner && profile == "internet").then(|| crate::joinnode::MeshDns {
                 zone: "zagros.example.org".into(),
                 dir: "zagros-a".into(),
@@ -642,7 +643,7 @@ mod tests {
                 obs_only: false,
                 dry_run: true,
                 parallel: false,
-                check: true,
+                graph: crate::standup::GraphView::Main, bundle: None, check: true,
             };
             let inputs = site_inputs(repo, &s, &o, &env);
             let mut missing = Vec::new();
@@ -685,7 +686,7 @@ mod tests {
             obs_only: false,
             dry_run: true,
             parallel: false,
-            check: false,
+            graph: crate::standup::GraphView::Main, bundle: None, check: false,
         };
         let env = |_: &str| None;
         let inputs = site_inputs(Path::new("/r"), &s, &o, &env);
@@ -713,7 +714,7 @@ mod tests {
             obs_only: false,
             dry_run: true,
             parallel: false,
-            check: false,
+            graph: crate::standup::GraphView::Main, bundle: None, check: false,
         };
         let env = |_: &str| None;
         for pre in [
@@ -745,7 +746,7 @@ mod tests {
             obs_only: false,
             dry_run: true,
             parallel: false,
-            check: false,
+            graph: crate::standup::GraphView::Main, bundle: None, check: false,
         };
         let env = |k: &str| (k == "ZAGROS_B_PG_PASS").then(|| "correct-horse".to_string());
         let inputs = site_inputs(Path::new("/r"), &s, &o, &env);
@@ -790,7 +791,7 @@ mod tests {
             obs_only: false,
             dry_run: true,
             parallel: false,
-            check: false,
+            graph: crate::standup::GraphView::Main, bundle: None, check: false,
         };
         let env = |_: &str| None;
         let inputs = site_inputs(&repo, &s, &o, &env);
