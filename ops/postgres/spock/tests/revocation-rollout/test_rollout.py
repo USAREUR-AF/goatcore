@@ -88,7 +88,8 @@ def main():
         else:
             start_container()
 
-        for database in ("fixture_nb", "fixture_kr", "fixture_bad", "fixture_nb_peer", "fixture_kr_peer", "kratos"):
+        for database in ("fixture_nb", "fixture_kr", "fixture_bad", "fixture_nb_peer", "fixture_kr_peer", "kratos",
+                         "fixture_nb_role"):
             sql("postgres", "CREATE DATABASE " + database + ";")
         sql("fixture_nb", """
             CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
@@ -206,6 +207,125 @@ def main():
         check("fixture_nb", "goat_revoked('netbird.user','skew-user')", "a reinstatement without a cancel set cancelled a revoke")
         sql("fixture_nb", "INSERT INTO goat_revocations(kind,subject_id,action,actor,cancels) VALUES ('netbird.user','skew-user','revoke','bad','{}');", fail=True)
         print("PASS reinstate, re-revoke and legacy reinstate rows follow the cancel-set rule", flush=True)
+
+        # Rule X6, role caps (netbird.user.role*). The site's ledger predates
+        # the kinds (an earlier guard's kind list), as at a site upgraded in place.
+        sql("fixture_nb_role", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
+            CREATE TABLE users(id text PRIMARY KEY, account_id text NOT NULL DEFAULT 'acct', blocked boolean NOT NULL DEFAULT false,
+                               role text NOT NULL DEFAULT 'user');
+            CREATE TABLE peers(id text PRIMARY KEY, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            INSERT INTO users(account_id, id, role) VALUES ('solo','solo-owner','owner'),('solo','solo-new','admin');
+            INSERT INTO users(id, role) VALUES ('admin-user','admin'),('owner-user','owner'),('staged-user','admin'),
+                ('aud-user','admin'),('net-user','network_admin'),('merge-user','admin'),('aud2-user','admin'),('aud3-user','auditor'),('na-user','network_admin');
+            CREATE TABLE goat_revocations (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                kind text NOT NULL CHECK (kind IN ('netbird.setup_key','netbird.setup_key.deleted','netbird.user','netbird.peer.deleted')),
+                subject_id text NOT NULL, action text NOT NULL CHECK (action IN ('revoke','reinstate')),
+                at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL DEFAULT current_user,
+                site text DEFAULT current_setting('cluster_name', true));
+        """)
+        sql("fixture_nb_role", guards["netbird"])
+        role = lambda u: sql("fixture_nb_role", "SELECT role FROM users WHERE id='" + u + "';")
+        events = lambda u, action: sql("fixture_nb_role", "SELECT count(*) FROM goat_revocations WHERE subject_id='" + u
+                                       + "' AND kind LIKE 'netbird.user.role%' AND action='" + action + "';")
+        replica = lambda stmt: sql("fixture_nb_role", "SET session_replication_role=replica; " + stmt + " SET session_replication_role=origin;")
+
+        sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='staged-user';")
+        assert events("staged-user", "revoke") == "0", "a staged kind was recorded before it was live"
+        print("PASS a staged role kind records nothing until it is live", flush=True)
+        report = sql("fixture_nb_role", "SELECT goat_revocation_kinds_report();")
+        older = json.dumps({"accepts": ["netbird.setup_key", "netbird.setup_key.deleted", "netbird.user", "netbird.peer.deleted"], "live": []})
+        reconcile = lambda peers: sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile('[" + ",".join(peers) + "]'::jsonb);")
+        assert reconcile([report, older]) == "{}", "a kind was made live while a peer's copy refuses it"
+        sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile('[[]]'::jsonb);", fail=True)
+        sql("fixture_nb_role", """SELECT goat_revocation_kinds_reconcile('[{"accepts": [], "live": ["netbird.user.rolex"]}]'::jsonb);""", fail=True)
+        live = "{netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}"
+        assert reconcile([report]) == live, "staged kinds not live once every peer accepts them"
+        assert reconcile([report, older]) == "{}", "a kind stayed live after a peer with an older copy appeared"
+        assert reconcile([report]) == live
+        print("PASS a staged kind is live exactly while every peer's copy accepts it; a peer recording an unknown kind is refused", flush=True)
+
+        sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='admin-user';")
+        check("fixture_nb_role", "goat_revoked('netbird.user.role','admin-user')", "a demotion to user was not captured")
+        replica("UPDATE users SET role='admin' WHERE id='admin-user';")
+        assert role("admin-user") == "user", "a replicated row restored a demoted role"
+        sql("fixture_nb_role", "UPDATE users SET role=role, blocked=blocked WHERE id='admin-user';")
+        sql("fixture_nb_role", "UPDATE users SET role='admin' WHERE id='admin-user';")
+        assert role("admin-user") == "user", "a local write of a higher role re-granted without a reinstatement"
+        check("fixture_nb_role", "goat_revoked('netbird.user.role','admin-user')", "a local save cancelled the cap")
+        assert events("admin-user", "revoke") == "1" and events("admin-user", "reinstate") == "0", "a save added ledger events"
+        replica("INSERT INTO users(id, role) VALUES ('admin-user-2','admin');")
+        assert role("admin-user-2") == "admin", "the guard touched a user with no cap"
+        print("PASS a demotion caps the user; replicated rows and local saves, of any role, stay under the cap", flush=True)
+
+        assert sql("fixture_nb_role", "SELECT goat_reinstate_netbird_role('admin-user','fixture');") == "1"
+        check("fixture_nb_role", """(SELECT cancels FROM goat_revocations WHERE subject_id='admin-user' AND action='reinstate')
+                                   = (SELECT array_agg(id) FROM goat_revocations WHERE subject_id='admin-user' AND action='revoke')""",
+              "the reinstatement did not name the caps visible here")
+        sql("fixture_nb_role", "UPDATE users SET role='admin' WHERE id='admin-user';")
+        assert role("admin-user") == "admin", "a grant after the reinstatement was undone"
+        replica("""INSERT INTO goat_revocations(kind,subject_id,action,actor,site)
+                   VALUES ('netbird.user.role','admin-user','revoke','site-b-operator','site-b');""")
+        assert role("admin-user") == "user", "a cap the reinstating site never saw was not applied on arrival"
+        print("PASS only goat_reinstate_netbird_role re-grants; an unseen cap from another site still wins", flush=True)
+
+        sql("fixture_nb_role", "UPDATE users SET role='auditor' WHERE id='aud-user';")
+        check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','aud-user') AND NOT goat_revoked('netbird.user.role','aud-user')",
+              "a demotion to auditor was not captured as an auditor cap")
+        replica("UPDATE users SET role='admin' WHERE id='aud-user';")
+        assert role("aud-user") == "auditor", "a replicated admin row passed an auditor cap"
+        replica("UPDATE users SET role='network_admin' WHERE id='aud-user';")
+        assert role("aud-user") == "user", "network_admin passed an auditor cap"
+        sql("fixture_nb_role", "UPDATE users SET role='auditor' WHERE id='net-user';")
+        check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','net-user')", "network_admin to auditor was not captured")
+        sql("fixture_nb_role", "SELECT goat_revoke('netbird.user.role.auditor','aud3-user','fixture');")
+        print("PASS roles are ordered by permission: auditor and network_admin caps; a sideways move is a demotion", flush=True)
+
+        sql("fixture_nb_role", "UPDATE users SET role='admin' WHERE id='owner-user'; UPDATE users SET role='owner' WHERE id='aud2-user';")
+        check("fixture_nb_role", "goat_revoked('netbird.user.role.admin','owner-user')", "an owner handing ownership on was not capped")
+        replica("UPDATE users SET role='owner' WHERE id='owner-user';")
+        assert role("owner-user") == "admin", "a stale owner row made the former owner owner again"
+        sql("fixture_nb_role", "UPDATE users SET role='owner' WHERE id='admin-user';", fail=True)
+        assert role("admin-user") == "user", "a refused ownership transfer changed the row"
+        sql("fixture_nb_role", "UPDATE users SET role='brand_new_role' WHERE id='aud-user';")
+        assert role("aud-user") == "user", "a role NetBird does not define passed a cap"
+        sql("fixture_nb_role", "UPDATE users SET role='network_admin' WHERE id='aud3-user';")
+        check("fixture_nb_role", "NOT goat_revoked('netbird.user.role','aud3-user')", "a role the guard lowered was recorded as a new cap")
+        sql("fixture_nb_role", "SELECT goat_revoke('netbird.user.role.network_admin','na-user','fixture');")
+        sql("fixture_nb_role", "UPDATE users SET role='auditor' WHERE id='na-user';")
+        assert role("na-user") == "user", "the guard did not hold the asked role under the cap"
+        check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','na-user')", "a demotion the guard lowered was not recorded at the role asked for")
+        replica("UPDATE users SET role='network_admin' WHERE id='na-user';")
+        assert role("na-user") == "user"
+        sql("fixture_nb_role", "SELECT goat_revoke('netbird.user.role','solo-owner','fixture');")
+        replica("UPDATE users SET role='owner' WHERE id='solo-owner';")
+        assert role("solo-owner") == "owner", "a cap lowered an account's only owner"
+        assert sql("fixture_nb_role", "SELECT finding FROM goat_netbird_role_report() WHERE user_id='solo-owner';") \
+            == "held above its role cap (owner)", "an only owner held above its cap was not reported"
+        sql("fixture_nb_role", "UPDATE users SET role='owner' WHERE id='solo-owner';")
+        assert role("solo-owner") == "owner", "an only owner's own save was refused or lowered"
+        sql("fixture_nb_role", "SELECT goat_reinstate_netbird_role('solo-new','fixture'); UPDATE users SET role='owner' WHERE id='solo-new'; UPDATE users SET role='admin' WHERE id='solo-owner';")
+        sql("fixture_nb_role", "UPDATE users SET role='owner' WHERE id='solo-owner';", fail=True)
+        replica("UPDATE users SET role='owner' WHERE id='solo-owner';")
+        assert role("solo-owner") == "user", "a capped former owner kept the owner role once the account had another owner"
+        print("PASS the owner role is ordered like any other; a local transfer to a capped user is refused; "
+              "an undefined role is held down; a lowered write records the role asked for; an only owner is never lowered", flush=True)
+        sql("fixture_nb_role", """SELECT goat_revocations_merge(jsonb_build_array(jsonb_build_object(
+            'id', gen_random_uuid(), 'kind', 'netbird.user.role.auditor', 'subject_id', 'merge-user', 'action', 'revoke',
+            'at', now(), 'actor', 'site-b', 'site', 'site-b', 'cancels', null)));""")
+        assert role("merge-user") == "auditor" and events("merge-user", "revoke") == "1", \
+            "re-applying an imported cap recorded a new local cap"
+        sql("fixture_nb_role", "INSERT INTO goat_revocations(kind,subject_id,action,actor) VALUES ('netbird.user.rolex','admin-user','revoke','bad');", fail=True)
+        sql("fixture_nb", guards["netbird"])
+        sql("fixture_nb", "SELECT goat_revoke('netbird.user.role','no-role-column','fixture');")
+        sql("fixture_nb_role", (GUARDS / "netbird-role-caps-remove.sql").read_text())
+        sql("fixture_nb_role", "SELECT goat_revocation_kinds_report();", fail=True)
+        sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='admin-user-2';")
+        assert events("admin-user-2", "revoke") == "0", "a demotion was recorded after the role caps were removed"
+        assert sql("fixture_nb_role", "SELECT count(*) FROM pg_trigger WHERE tgname IN ('goat_capture_role','goat_guard_role');") == "0"
+        sql("fixture_nb_role", guards["netbird"])
+        print("PASS re-apply records nothing new; unknown kinds refused; no role column applies nothing; the removal step stops capture", flush=True)
 
         # A second populated site has independent history before membership.
         # No session_replication_role trick copies history: exercise the actual
