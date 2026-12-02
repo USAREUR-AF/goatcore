@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -55,7 +56,9 @@ type routeClass struct {
 	// action ({action}); an action not listed is refused away from the hub.
 	byAction map[string][]int
 	// pick replaces classes for a route whose class depends on the request.
-	pick func(s *Server, r *http.Request) []int
+	// A non-empty refusal means the class cannot be read, and the write is
+	// refused.
+	pick func(s *Server, r *http.Request) (classes []int, refusal string)
 	// row names the inventory rows the entry was read from.
 	row string
 }
@@ -205,53 +208,121 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /onboarding/{id}/device-key/reissue":  cls("C16 (X3)", cUnique),
 }
 
-// proposalResultClass reads the result's status from the body and puts the
-// body back for the handler: an offboard result is a revocation, anything
-// else is the onboard leg's write on an owned row.
-func proposalResultClass(_ *Server, r *http.Request) []int {
-	const limit = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(r.Body, limit))
+// classBodyLimit is the most of a request body the gate reads to learn a
+// route's class. A larger body is refused.
+const classBodyLimit = 1 << 20
+
+// proposalResultClass reads the result's status from the body as the handler
+// does (apiProposalResult: the first JSON value) and puts the body back for
+// the handler: an offboard result is a revocation, anything else is the
+// onboard leg's write on an owned row. A body the gate cannot read, or one
+// over classBodyLimit, is refused: the class it would be cannot be known.
+func proposalResultClass(_ *Server, r *http.Request) ([]int, string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, classBodyLimit+1))
 	if err != nil {
-		return []int{cOwned}
+		return nil, "the result's body could not be read to learn its write class"
+	}
+	if len(body) > classBodyLimit {
+		return nil, "the result's body is over 1 MiB, so its write class is not read"
 	}
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
 	var req struct {
 		Status string `json:"status"`
 	}
-	if json.Unmarshal(body, &req) == nil &&
-		(req.Status == onboardstore.ProposalOffboarded || req.Status == onboardstore.ProposalOffboardFailed) {
-		return []int{cRevoke}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
+		return nil, "the result's body is not JSON, so its write class is not known"
 	}
-	return []int{cOwned}
+	if req.Status == onboardstore.ProposalOffboarded || req.Status == onboardstore.ProposalOffboardFailed {
+		return []int{cRevoke}, ""
+	}
+	return []int{cOwned}, ""
 }
 
 // actionClass is the class of the action in the path: a hold release is a
 // revocation's counterpart (C17), anything else a key reissue (C18). An
-// action that cannot be read is treated as a reissue.
-func actionClass(s *Server, r *http.Request) []int {
-	if s.Onboard != nil {
-		if a, err := s.Onboard.GetAction(r.Context(), r.PathValue("id")); err == nil && a.Kind == onboardstore.ActionReleaseHold {
-			return []int{cRevoke}
-		}
+// action that cannot be read is refused: its class is not known.
+func actionClass(s *Server, r *http.Request) ([]int, string) {
+	if s.Onboard == nil {
+		return nil, "this console has no onboarding store, so the action's write class is not known"
 	}
-	return []int{cOwned}
+	a, err := s.Onboard.GetAction(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, "the action could not be read, so its write class is not known"
+	}
+	if a.Kind == onboardstore.ActionReleaseHold {
+		return []int{cRevoke}, ""
+	}
+	return []int{cOwned}, ""
 }
 
-// writeClassGate wraps a route's handler in the write-class gate. routeMux
+// unauthenticatedWriteRoutes are the write routes registered with no
+// authentication gate: a candidate's or a person's own public request. The
+// write-class check runs for them before the handler. Every other gated route
+// is checked inside its authentication gate, after the caller is known
+// (writeClassAfterAuth), so an unauthenticated caller learns nothing of the
+// site and costs no store read. TestWriteClassCheckRunsAfterAuthentication
+// holds every listed route to one of the two.
+var unauthenticatedWriteRoutes = map[string]bool{
+	"POST /__goat/probation/request": true,
+	"POST /invites/{token}/accept":   true,
+	"POST /public/onboard/submit":    true,
+	"POST /api/notify":               true,
+	"/internal/probation/auth":       true,
+}
+
+// writeClassPending is what routeMux leaves on a request for the
+// authentication gate to check: the route and its class.
+type writeClassPending struct {
+	pattern string
+	rc      routeClass
+	listed  bool
+	done    bool
+}
+
+type ctxKeyWriteClassT struct{}
+
+var ctxKeyWriteClass ctxKeyWriteClassT
+
+// writeClassGate wraps a route's handler for the write-class check. routeMux
 // (target_gate.go) applies it to every route Routes registers: a route that
-// reads, and is not listed, is returned as is.
+// reads, and is not listed, is returned as is. A route with no
+// authentication gate is checked here; every other one is marked, and its
+// authentication gate checks it once the caller is known.
 func (s *Server) writeClassGate(pattern string, h http.Handler) http.Handler {
 	rc, listed := routeWriteClasses[pattern]
 	if !listed && !mutatingPattern(pattern) {
 		return h
 	}
+	if unauthenticatedWriteRoutes[pattern] {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if reason := s.writeClassRefusal(pattern, rc, listed, r); reason != "" {
+				s.refuseClosedWriteClass(w, r, reason)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if reason := s.writeClassRefusal(pattern, rc, listed, r); reason != "" {
-			s.refuseClosedWriteClass(w, r, reason)
-			return
-		}
-		h.ServeHTTP(w, r)
+		p := &writeClassPending{pattern: pattern, rc: rc, listed: listed}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKeyWriteClass, p)))
 	})
+}
+
+// writeClassAfterAuth runs the write-class check that routeMux left on the
+// request, once, before next. Each authentication gate wraps its next in it,
+// so the check runs after the caller is authenticated and before any later
+// gate or the handler.
+func (s *Server) writeClassAfterAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := r.Context().Value(ctxKeyWriteClass).(*writeClassPending); ok && !p.done {
+			p.done = true
+			if reason := s.writeClassRefusal(p.pattern, p.rc, p.listed, r); reason != "" {
+				s.refuseClosedWriteClass(w, r, reason)
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 // mutatingPattern reports whether a route pattern names a method that writes.
@@ -293,7 +364,10 @@ func (s *Server) writeClassRefusal(pattern string, rc routeClass, listed bool, r
 			return where + ": the action " + strconv.Quote(action) + " has no write class, so it is accepted only at the hub"
 		}
 	case rc.pick != nil:
-		need = rc.pick(s, r)
+		var refusal string
+		if need, refusal = rc.pick(s, r); refusal != "" {
+			return where + ": " + refusal + " (inventory " + rc.row + "). Make this change at the hub"
+		}
 	}
 	var closed []string
 	for _, c := range need {

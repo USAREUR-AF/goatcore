@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -265,5 +266,114 @@ func TestClosedWriteClassRefusesBeforeAnySideEffect(t *testing.T) {
 	b.Routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown action away from the hub = %d %s; want 404", rec.Code, rec.Body.String())
+	}
+}
+
+// The write-class check runs after authentication, on every write route that
+// has an authentication gate, and before the handler on the few that have
+// none (unauthenticatedWriteRoutes). Away from the hub with no class open:
+//   - with authentication passed (DevBypassAuth, the runner's key), every
+//     route that writes a class is refused write_class_closed: a route with no
+//     authentication gate that is missing from unauthenticatedWriteRoutes
+//     would reach its handler instead, and fail here;
+//   - with no credentials, only the routes with no authentication gate are
+//     refused write_class_closed: the rest refuse the caller first, so an
+//     unauthenticated caller learns nothing of the site and costs no store
+//     read or body read.
+func TestWriteClassCheckRunsAfterAuthentication(t *testing.T) {
+	other := siteid.Identity{Site: "site_b", Hub: "site_a"}
+	s := siteServerWithClasses(t, pgtest.DSN(t), other, siteid.OpenClasses())
+	s.Routes()
+	type probe struct{ pattern, method, path string }
+	var probes []probe
+	for _, e := range s.registeredRoutes() {
+		rc, listed := routeWriteClasses[e.pattern]
+		if (!listed && !mutatingPattern(e.pattern)) || rc.none {
+			continue
+		}
+		method, path, ok := strings.Cut(e.pattern, " ")
+		if !ok {
+			method, path = http.MethodPost, e.pattern
+		}
+		actions := []string{}
+		for a := range rc.byAction {
+			actions = append(actions, a)
+		}
+		sort.Strings(actions)
+		if len(actions) > 0 {
+			path = strings.ReplaceAll(path, "{action}", actions[0])
+		}
+		for strings.Contains(path, "{") {
+			i, j := strings.Index(path, "{"), strings.Index(path, "}")
+			path = path[:i] + "x" + path[j+1:]
+		}
+		probes = append(probes, probe{e.pattern, method, path})
+	}
+	if len(probes) < 50 {
+		t.Fatalf("only %d write routes probed; the route registry was not read", len(probes))
+	}
+	send := func(p probe, authed bool) *httptest.ResponseRecorder {
+		var body io.Reader = strings.NewReader("{}")
+		ctype := "application/json"
+		if !strings.HasPrefix(p.path, "/api/") {
+			body = strings.NewReader(url.Values{"csrf": {s.csrfNonce}}.Encode())
+			ctype = "application/x-www-form-urlencoded"
+		}
+		req := httptest.NewRequestWithContext(context.Background(), p.method, p.path, body)
+		req.Header.Set("Content-Type", ctype)
+		if authed {
+			req.Header.Set("Authorization", "Bearer runner-key")
+		}
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, req)
+		return rec
+	}
+	s.Cfg.DevBypassAuth = true
+	for _, p := range probes {
+		if rec := send(p, true); !closed(rec.Code, rec.Body.String()) {
+			t.Errorf("%s, authenticated, away from the hub with no class open = %d %s; want write_class_closed",
+				p.pattern, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+	s.Cfg.DevBypassAuth = false
+	for _, p := range probes {
+		rec := send(p, false)
+		if got, want := closed(rec.Code, rec.Body.String()), unauthenticatedWriteRoutes[p.pattern]; got != want {
+			t.Errorf("%s, no credentials: write_class_closed=%v, want %v (%d %s)",
+				p.pattern, got, want, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+}
+
+// The gate reads a result's class as the handler reads the result: the first
+// JSON value of the body. A body the gate cannot read that way, or one over
+// 1 MiB, is refused rather than taken as the onboard leg's class 2; so is an
+// action the gate cannot look up. Here class 2 is open and class 3 is not.
+func TestWriteClassOfAnUnreadableBodyOrActionIsRefused(t *testing.T) {
+	other := siteid.Identity{Site: "site_b", Hub: "site_a"}
+	s := siteServerWithClasses(t, pgtest.DSN(t), other, siteid.OpenClasses(2))
+	post := func(path, body string) (int, string) {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer runner-key")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Routes().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	for name, body := range map[string]string{
+		"an offboard result with trailing bytes": `{"status":"offboarded"}x`,
+		"a result over 1 MiB":                    `{"status":"offboarded","error":"` + strings.Repeat("a", classBodyLimit) + `"}`,
+		"a result that is not JSON":              `status=offboarded`,
+	} {
+		if code, b := post("/api/onboard/proposals/x/result", body); !closed(code, b) {
+			t.Errorf("%s: %d %s; want write_class_closed", name, code, strings.TrimSpace(b))
+		}
+	}
+	// The handler reads the first value: an offboard result is class 3, closed.
+	if code, b := post("/api/onboard/proposals/x/result", `{"status":"offboarded"} {"status":"onboarded"}`); !closed(code, b) || !strings.Contains(b, "class 3") {
+		t.Errorf("an offboard result followed by another value: %d %s; want class 3 refused", code, strings.TrimSpace(b))
+	}
+	if code, b := post("/api/onboard/actions/no-such-action/claim", `{}`); !closed(code, b) || !strings.Contains(b, "could not be read") {
+		t.Errorf("an action that cannot be read: %d %s; want write_class_closed naming the read", code, strings.TrimSpace(b))
 	}
 }
