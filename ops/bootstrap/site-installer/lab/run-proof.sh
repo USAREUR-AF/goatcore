@@ -14,7 +14,8 @@
 #
 # Environment: LAB_WORK (default ~/work/scratch/site-installer-lab), LAB_CACHE (the
 # release cache, kept between runs; default ~/work/cache/site-installer), LAB_SLOT
-# (1-9, keeps names apart; default 1), LAB_TIMEOUT_MIN (install wait, default 60).
+# (1-9, keeps names apart; default 1), LAB_TIMEOUT_MIN (install wait, default 60),
+# LAB_LAN_PREFIX (the lab LAN's /24, default 192.0.2; runs at once need different ones).
 set -u
 mode="${1:-}"; rec="${2:-}"
 case "$mode" in netboot|usb) ;; *) echo "usage: $0 netboot|usb <record-dir>" >&2; exit 2 ;; esac
@@ -27,7 +28,7 @@ cache="${LAB_CACHE:-$HOME/work/cache/site-installer}"
 wait_min="${LAB_TIMEOUT_MIN:-60}"
 net="si-lab-$slot"; site="si-site-$slot"; srv="si-srv-$slot"; cap="si-cap-$slot"; vm="si-vm-$slot"; op="si-op-$slot"
 mac="00:00:5e:00:53:0$slot"; host="zagros-core-a"
-lan_prefix="192.0.2"
+lan_prefix="${LAB_LAN_PREFIX:-192.0.2}"
 mkdir -p "$rec" "$work" "$cache"
 t0=$(date +%s)
 steps="$rec/steps.tsv"; : > "$steps"
@@ -76,7 +77,11 @@ trap 'finish 1' INT TERM
 cleanup
 
 # ---- images
-docker build -q -f "$repo/ops/bootstrap/site-installer/Dockerfile" -t site-installer:lab "$repo" > "$rec/image-id.txt" \
+# The image's build context holds only the files its Dockerfile copies.
+rm -rf "$work/ctx"; mkdir -p "$work/ctx/ops/bootstrap/site-installer" "$work/ctx/ops/bootstrap/autoinstall"
+cp "$repo/ops/bootstrap/site-installer/Dockerfile" "$repo/ops/bootstrap/site-installer/site-installer.py" "$work/ctx/ops/bootstrap/site-installer/"
+cp "$repo/ops/bootstrap/autoinstall/user-data-netboot.yaml" "$work/ctx/ops/bootstrap/autoinstall/"
+docker build -q -f "$work/ctx/ops/bootstrap/site-installer/Dockerfile" -t site-installer:lab "$work/ctx" > "$rec/image-id.txt" \
   || die image "site-installer image did not build"
 docker build -q -t site-installer-lab-tools:lab "$here/tools" >/dev/null || die image "lab tools image did not build"
 docker build -q -t site-installer-lab-vm:lab "$here/vm" >/dev/null || die image "lab VM image did not build"
@@ -165,7 +170,8 @@ result PASS address "VM leased $ip from the stand-in site DHCP"
 opssh() { docker exec -i "$op" ssh -i /secrets/lab_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR "$@"; }
 port_open() { docker exec "$op" sh -c "timeout 3 bash -c '</dev/tcp/$1/$2'" >/dev/null 2>&1; }
 unlock_with() {
-  # The dropbear key may run cryptroot-unlock only; the passphrase goes on its stdin.
+  # The dropbear key may run cryptroot-unlock only. Without a terminal it takes its whole
+  # standard input as the passphrase, so the files hold the value with no newline.
   for _ in $(seq 1 "$((wait_min * 6))"); do
     ip=$(docker exec "$site" awk -v m="$mac" '$2==m{print $3}' /tmp/leases 2>/dev/null | head -1)
     port_open "$ip" 2222 && break; sleep 10
@@ -191,7 +197,7 @@ opssh "goat@$ip" 'sudo -n cat /etc/dropbear/initramfs/authorized_keys | cut -c1-
 screen_copy "$work/target-state.txt" "$rec/target-state.txt"
 
 # ---- one-time value replaced by the stored value
-docker exec "$op" bash /tool/change-install-passphrase.sh "goat@$ip" /secrets/one-time-value /secrets/stored-value > "$work/change.log" 2>&1
+docker exec -e CIP_SSH_OPTS="-i /secrets/lab_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" "$op" bash /tool/change-install-passphrase.sh "goat@$ip" /secrets/one-time-value /secrets/stored-value > "$work/change.log" 2>&1
 crc=$?
 screen_copy "$work/change.log" "$rec/change-install-passphrase.log"
 if [ "$crc" -eq 0 ] && grep -q 'one-time passphrase opens .*: no' "$work/change.log" && grep -q 'stored passphrase opens .*: yes' "$work/change.log"; then

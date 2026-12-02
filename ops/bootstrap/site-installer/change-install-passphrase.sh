@@ -13,7 +13,9 @@
 set -euo pipefail
 [ "$#" -eq 3 ] || { echo "usage: $0 <ssh-target> <one-time-passphrase-file> <stored-passphrase-file>" >&2; exit 2; }
 target="$1"; old="$2"; new="$3"
-ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$target" "$@"; }
+# CIP_SSH_OPTS: extra ssh options, e.g. "-i <key>".
+# shellcheck disable=SC2086 # CIP_SSH_OPTS is a list of options
+ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=15 ${CIP_SSH_OPTS:-} "$target" "$@"; }
 
 dev="$(ssh_ "lsblk -rpno NAME,FSTYPE | awk '\$2==\"crypto_LUKS\"{print \$1; exit}'")"
 [ -n "$dev" ] || { echo "change-install-passphrase: no LUKS device on $target" >&2; exit 1; }
