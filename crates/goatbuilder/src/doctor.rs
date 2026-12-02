@@ -2402,6 +2402,16 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
     } else if updates {
         checks.push(ok("automatic security updates", format!("not checked: {type_name} requires them; --live reads each machine")));
     }
+    let first_bite = t.checks.iter().any(|c| c == crate::first_bite_machine::KEY);
+    if live && first_bite {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        for m in &machines {
+            checks.push(crate::first_bite_machine::row(repo, &inv, m));
+        }
+    } else if first_bite {
+        checks.push(ok("first-bite", format!("not checked: --live reads on each machine of {type_name} its installed release, its settings against the declared interface and dictionary, and its service")));
+    }
     if transport.is_some() && !small.is_empty() {
         let model = crate::small_computer::model(targets.models(crate::small_computer::FAMILY));
         for m in &small {
@@ -2412,7 +2422,7 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             checks.extend(rows);
         }
     }
-    if live && !is_tap && !updates && small.is_empty() {
+    if live && !is_tap && !updates && !first_bite && small.is_empty() {
         checks.push(ok("live", format!("not checked: {type_name} declares nothing this reads on a machine, and no machine of it declares the {} family", crate::small_computer::FAMILY)));
     }
     let unread = machines.is_empty() || machines.iter().any(|m| !read_roots.contains(m));
