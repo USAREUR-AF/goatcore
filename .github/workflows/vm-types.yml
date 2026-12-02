@@ -158,13 +158,15 @@ jobs:
             ~/.cargo/git
             crates/target
           key: vm-types-fed-peering-cargo-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock') }}
+      # Release builds: a debug build reads its message catalogs from this
+      # checkout at run time, and both binaries also run on the machines.
       - name: Build goat and goatbuilder
         working-directory: crates
-        run: cargo build --locked -p goat-cli -p goatbuilder
+        run: cargo build --release --locked -p goat-cli -p goatbuilder
       - name: Two machines and the peering over them
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: ops/e2e/vm/fed-peering.sh --goat crates/target/debug/goat --goatbuilder crates/target/debug/goatbuilder --work "$RUNNER_TEMP/vm" --record "$RUNNER_TEMP/vm-record"
+        run: ops/e2e/vm/fed-peering.sh --goat crates/target/release/goat --goatbuilder crates/target/release/goatbuilder --work "$RUNNER_TEMP/vm" --record "$RUNNER_TEMP/vm-record"
       - name: Upload the run record
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

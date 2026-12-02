@@ -37,11 +37,13 @@ class FedPeeringJob(unittest.TestCase):
     def test_it_runs_fed_peering_with_both_binaries_it_built(self):
         j = job()
         text = runs(j)
-        self.assertRegex(text, r"cargo build[^\n]*-p goat-cli[^\n]*-p goatbuilder|cargo build[^\n]*-p goatbuilder[^\n]*-p goat-cli")
+        # Release builds: a debug build reads its catalogs from the checkout, which
+        # the machines the binaries are shipped to do not have.
+        self.assertRegex(text, r"cargo build --release[^\n]*-p goat-cli[^\n]*-p goatbuilder")
         m = re.search(r"ops/e2e/vm/fed-peering\.sh([^\n]*)", text)
         self.assertIsNotNone(m, "no step runs ops/e2e/vm/fed-peering.sh")
-        self.assertIn("--goat crates/target/", m.group(1))
-        self.assertIn("--goatbuilder crates/target/", m.group(1))
+        self.assertIn("--goat crates/target/release/goat ", m.group(1))
+        self.assertIn("--goatbuilder crates/target/release/goatbuilder ", m.group(1))
         self.assertNotIn("--machines-only", m.group(1))
 
     def test_it_pulls_the_router_image_by_the_digest_live_sh_pins(self):
