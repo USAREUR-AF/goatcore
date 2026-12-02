@@ -22,8 +22,8 @@
 #       unpinned     a tag with no signer, which can move   GB-374
 #       wrong-signer a tag that another key signed          GB-420 (check: signer)
 #   laptop-overlay.sh enrol-refused <goatnet> <site> <node> <address>
-#       join-node phase 10 is refused before the node changes (GB-430): an overlay's
-#       type may declare no NetBird group (ADR 1275 Decision 1), so it cannot enrol.
+#       join-node phase 10 is refused before the node changes (GB-430): this overlay's
+#       type declares no NetBird group of its own (ADR 1275 row 2e), so it cannot enrol.
 #   laptop-overlay.sh read-back <address>
 #       The file the type's play wrote on the machine, as the play wrote it.
 #   laptop-overlay.sh changed-copy <goatnet> <site> <node> <address>

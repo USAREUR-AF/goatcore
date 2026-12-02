@@ -61,8 +61,8 @@
 # run. Every public type's plan and the standup plan are the same bytes with the
 # overlay's type file in place; a source that is not reachable, a missing tag, a tag
 # with no signer and a tag signed by another key are each refused before any phase;
-# it runs join-node phases 1 to 9 and is refused at phase 10 (GB-430: an overlay's
-# type may declare no NetBird group, ADR 1275); phase 13 runs its play from the
+# it runs join-node phases 1 to 9 and is refused at phase 10 (GB-430: this overlay's
+# type declares no NetBird group of its own, ADR 1275 row 2e); phase 13 runs its play from the
 # fetched copy, the run reads back what it wrote, and a kept copy changed afterwards
 # is refused before its play (GB-420).
 # Each phase is recorded with its result; the phases not run are named, with the
@@ -863,7 +863,7 @@ EOF
     [ -n "$STOPPED" ] || step overlay-join-13 "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from 13 --to 13" || STOPPED="join-node --class example-overlay phase 13"
     [ -n "$STOPPED" ] || step overlay-read-back "bash /tmp/laptop-overlay.sh read-back $OBS_ADDR" || STOPPED="reading back what the overlay's play wrote"
     [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
-    NOT_RUN+=("join-node phases 10 to 12, 14 and 15 and doctor --target for example-overlay: an overlay's type may declare no NetBird group (ADR 1275 Decision 1), so its machine cannot enrol; the overlay-enrol-refused step records the refusal (GB-430)")
+    NOT_RUN+=("join-node phases 10 to 12, 14 and 15 and doctor --target for example-overlay: this overlay's type declares no NetBird group of its own (ADR 1275 row 2e), so its machine cannot enrol; the overlay-enrol-refused step records the refusal (GB-430)")
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
