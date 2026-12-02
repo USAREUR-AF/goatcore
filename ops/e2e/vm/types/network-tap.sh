@@ -7,12 +7,46 @@
 #
 # The refusals: no mode, and management on a tap port, before any phase (GB-380); a
 # root that is not encrypted, by `doctor --target --live` (a cloud image's is not).
-# Not run here: a known feed across the link, and the far end losing none when the
-# machine stops. Each tap interface is a QEMU hub with nothing else on it, so no frame
-# reaches the machine and none can be counted at a far end.
+#
+# The link: each tap interface is a QEMU hub that also holds two far ends, a and b, on
+# this machine (vm.sh VM_TAP_FAREND, ops/e2e/vm/tap-farend.py). A numbered feed sent
+# from one end is counted where it arrives, and in the machine's own recording
+# (ops/e2e/vm/tap-count.py). Inline, the feed crosses the machine both ways and every
+# frame is recorded on tap0, the one bridge port recorded. Listening, the hub stands in
+# for the passive tap the declaration names: each port's feed is recorded on that port
+# only, nothing reaches the other port, and once the tap stops (its recorders stopped
+# and both ports down on the machine) the far end still gets every frame. The machine
+# is not powered off for that: QEMU forwards no frame while its guest is stopped, so
+# the hubs would stop with it.
+#
+# first-bite on the tap (design sections 3.2 and 3.8: what reads the recording is a
+# service the machine may run, not part of the type): while it listens, `goatbuilder
+# deploy` installs first-bite's published release on the tap's group, capturing on tap0.
+# A heartbeat of the release's weather-station dictionary, sent from far end 1a as two
+# hosts on the link would send it, is decoded, and the tap still sends nothing and
+# still holds to its declaration. deploy verifies the goatnet's signed intent first, so
+# the synthetic goatnet's intent is signed by a key made for this run alone.
 VM_TAPS=2
-GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.2.0@sha256:1b8029c6705b95f233454c255fa8d74e4530a6a26bcd4d87e60bb72700aaa194"
-GOATROPE_ARCHIVE="goatrope-0.2.0.tar.gz"
+# Two far ends on each of the two hubs: eight loopback UDP ports from a free base.
+VM_TAP_FAREND="$(python3 -c '
+import socket
+for base in range(41000, 60000, 100):
+    try:
+        ss = []
+        for p in [base + 10 * h + e for h in (1, 2) for e in range(4)]:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", p)); ss.append(s)
+    except OSError:
+        continue
+    print(base); break
+')"
+FAREND=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" feed)
+FAREND_UDP=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" udp)
+GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.3.0@sha256:490cccc8d857d468b09c507ebec811fc0f1f8b6054283085134c65f000f60902"
+GOATROPE_ARCHIVE="goatrope-0.3.0.tar.gz"
+FB_PIN="USAREUR-AF/first-bite@v1.1.0@sha256:b8776f12584ae4bf283ca647b87c86d21b5e0835ff3ae153c4d8e7d89f4bc499"
+FB_amd64="first-bite-1.1.0-x86_64-linux-gnu.tar.gz"
+FB_arm64="first-bite-1.1.0-aarch64-linux-gnu.tar.gz"
+FB_FILE="$(eval echo "\$FB_$VM_ARCH")"
 COMPONENTS="  goatrope:
     var: goatrope_release
     artifact_type: release
@@ -23,8 +57,20 @@ COMPONENTS="  goatrope:
       checksums: SHA256SUMS
       files: {amd64: $GOATROPE_ARCHIVE, arm64: $GOATROPE_ARCHIVE}
       signer: https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml
-      play: deploy/ansible/goatrope-deploy.yml"
-GROUP_PINS="goatrope_release: \"$GOATROPE_PIN\""
+      play: deploy/ansible/goatrope-deploy.yml
+  first-bite:
+    var: first_bite_release
+    artifact_type: release
+    owns_state: true
+    rollback: pin-revert
+    fleet: \"$FB_PIN\"
+    release:
+      checksums: SHA256SUMS
+      bundle: attestation
+      files: {amd64: $FB_amd64, arm64: $FB_arm64}
+      signer: https://github.com/USAREUR-AF/first-bite/.github/workflows/release.yml"
+GROUP_PINS="goatrope_release: \"$GOATROPE_PIN\"
+first_bite_release: \"$FB_PIN\""
 # The type requires an encrypted root, which the checkout cannot show: UNKNOWN.
 DOCTOR_CHECKOUT_EXIT=1
 DOCTOR_CHECKOUT_SAYS=("UNKNOWN — network-tap requires an encrypted root")
@@ -46,7 +92,9 @@ tap:
   ports: [tap0, tap1]
   management: mgmt0
 $TAP_RECORD
-  ports: [tap0, tap1]"
+  ports: [tap0, tap1]
+first_bite_interface: tap0
+first_bite_dictionary: weather-station"
 HOST_VARS="$TAP_INLINE"
 
 # The machine's declaration, changed in the goatnet's repository as a person would.
@@ -87,6 +135,25 @@ tap_deploy_was() {
 # shellcheck disable=SC2016 # it runs on the VM
 tap_check() { vm_ssh 'sudo goatrope check; rc=$?; sudo goatrope status; exit $rc'; }
 
+# tap_recorded <feed step> <port...>: how many frames of that step's feed the machine
+# recorded on each port, once each recorder has written out what it holds (tcpdump
+# writes its buffer on SIGUSR2).
+tap_recorded() {
+  local run
+  run="$(sed -n 's/^run \([0-9a-f]\{16\}\):.*/\1/p' "$RECORD/$1.log")"; shift
+  [ -n "$run" ] || { echo "no run id in that step's log"; return 1; }
+  vm_ssh "sudo systemctl kill -s USR2 'goatrope-record@*' && sleep 2 && sudo python3 - $run $*" < "$HERE/tap-count.py"
+}
+
+# The tap stops: every goatrope recorder stopped and both ports down, so the machine
+# takes no part in the link; what it reports is read back.
+tap_stop() {
+  # shellcheck disable=SC2016 # it runs on the VM
+  vm_ssh 'sudo systemctl stop "goatrope-record@*" && sudo ip link set tap0 down && sudo ip link set tap1 down
+for p in tap0 tap1; do printf "%s %s\n" "$p" "$(cat /sys/class/net/$p/operstate)"; done
+systemctl is-active "goatrope-record@*" >/dev/null 2>&1 && echo "a recorder still runs" || echo "the tap is stopped"'
+}
+
 # A listening tap sends nothing: no frame leaves either port in 30 seconds.
 tap_silent() {
   # shellcheck disable=SC2016 # it runs on the VM
@@ -96,6 +163,59 @@ sleep 30
 b=$(cat /sys/class/net/tap0/statistics/tx_packets /sys/class/net/tap1/statistics/tx_packets | tr "\n" " ")
 echo "frames sent by tap0, tap1: before $a, after $b"
 [ "$a" = "$b" ] && echo "no frame sent"'
+}
+
+# The synthetic goatnet's intent, signed by a key made for this run alone and
+# committed with the pins it renders, as a goatnet's CA signs it: deploy refuses a
+# goatnet whose signed intent does not verify (GB-383).
+tap_sign_intent() {
+  local ca=example-vm-ca g
+  # run.sh's placeholder row (svc, fleet null) has no pin to render, so pins would
+  # refuse it (GB-365); this goatnet does without it.
+  python3 - "$CLONE/ops/pins/fleet-pins.yaml" <<'PY' || return 1
+import sys
+p = sys.argv[1]; t = open(p).read()
+t = t.replace("  svc:\n    var: svc_image\n    fleet: null\n", "", 1)
+if "ca_id_var" not in t:
+    t = t.replace("    members: [", "    ca_id_var: example_ca_id\n    members: [", 1)
+open(p, "w").write(t)
+PY
+  for g in "${ENV}_hosts" "$GROUP"; do
+    mkdir -p "$CLONE/ops/ansible/group_vars/$g"
+    printf 'example_ca_id: "%s"\n' "$ca" > "$CLONE/ops/ansible/group_vars/$g/ca.yml"
+  done
+  (cd "$CLONE" && HOME="$WORK/pins-home" "$GB" pins -C "$CLONE") || return 1
+  mkdir -p "$CLONE/ops/enrollment/public-keys"
+  (
+    umask 077
+    k="$(mktemp "$WORK/intent-key.XXXXXX")"
+    trap 'rm -f "$k" "$k.sig"' EXIT
+    openssl ecparam -name prime256v1 -genkey -noout -out "$k" 2>/dev/null
+    openssl ec -in "$k" -pubout -out "$CLONE/ops/enrollment/public-keys/$ca.pem" 2>/dev/null
+    for d in "$CLONE"/ops/consistency/intent/*/; do
+      [ -f "$d/intent.json" ] || continue
+      openssl dgst -sha256 -sign "$k" -out "$k.sig" "$d/intent.json"
+      { base64 -w0 < "$k.sig"; printf '\n'; } > "$d/intent.json.sig"
+    done
+  ) || return 1
+  git -C "$CLONE" add -A
+  git -C "$CLONE" -c user.name="vm harness" -c user.email=vm@localhost -c commit.gpgsign=false commit -q -m "vm harness: the goatnet's intent, signed"
+  git -C "$CLONE" push -q origin HEAD:main
+  (cd "$CLONE" && "$GB" pins -C "$CLONE" --check) && echo "intent signed"
+}
+
+# first-bite's installed release and its service, on the tap.
+fb_on_tap() {
+  # shellcheck disable=SC2016 # expanded on the VM
+  vm_ssh 'set -e; cat "$(dirname "$(readlink -e /opt/goat/releases/first-bite/current)")/.ref"; echo; systemctl is-active first-bite'
+}
+
+# The weather-station dictionary's heartbeat vector, sent on the link from far end 1a
+# (not by the machine, which sends nothing), and what first-bite decoded of it.
+tap_feed_first_bite() {
+  "${FAREND_UDP[@]}" --from 1a --port 40100 --payload 01000c4b5837000001518060 || return 1
+  sleep 3
+  vm_ssh 'sudo tail -n 50 /var/log/first-bite/mind.log'
 }
 
 type_cases() {
@@ -116,6 +236,11 @@ $TAP_RECORD
   step phase-13-inline 0 "release verified: $GOATROPE_ARCHIVE" "TASK [goatrope | install the tap]" "failed=0" "!fatal:" -- join_13
   step goatrope-installed 0 "goatrope deploy task: changed:" -- tap_deploy_was
   step goatrope-check-inline 0 "matches the declaration" -- tap_check
+  # A known feed across the link, each way, and in the recording on tap0, which sees both.
+  step feed-inline-1-to-2 0 "received 500 of them at end 2a" -- "${FAREND[@]}" --from 1a --to 2a
+  step feed-inline-2-to-1 0 "received 500 of them at end 1a" -- "${FAREND[@]}" --from 2a --to 1a
+  step recorded-inline-1-to-2 0 "port tap0: 500 frames" -- tap_recorded feed-inline-1-to-2 tap0
+  step recorded-inline-2-to-1 0 "port tap0: 500 frames" -- tap_recorded feed-inline-2-to-1 tap0
   # A cloud image's root is not encrypted: that row fails on a machine that is otherwise a tap.
   step doctor-live-inline 1 "one bridge of exactly tap0, tap1, STP off, forward delay zero, LLDP forwarded" \
     "no address on tap0, tap1" "the default route is on mgmt0" "a recorder is on the port, not on a bridge" \
@@ -131,5 +256,24 @@ $TAP_RECORD
     "no address on tap0, tap1" "a recorder is on the port, not on a bridge" "the root is not encrypted" \
     "!FAIL  tap $NODE listen" "!FAIL  tap $NODE addresses" "!FAIL  tap $NODE recording" "!FAIL  tap $NODE silent" -- "${DOCTOR[@]}" --live
   step listen-sends-nothing 0 "no frame sent" -- tap_silent
-  not_run "a known feed recorded across the link, and the far end losing none when the machine stops: each tap interface is a QEMU hub with nothing else on it"
+  # Each port's feed reaches its far end, is recorded on that port only, and nothing of
+  # it reaches the other port.
+  step feed-listen-1 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
+  step feed-listen-2 0 "received 500 of them at end 2b" -- "${FAREND[@]}" --from 2a --to 2b
+  step feed-listen-not-across 0 "received 0 of them at end 2a" -- "${FAREND[@]}" --from 1a --to 2a --expect 0
+  step recorded-listen-1 0 "port tap0: 500 frames" "port tap1: 0 frames" -- tap_recorded feed-listen-1 tap0 tap1
+  step recorded-listen-2 0 "port tap1: 500 frames" "port tap0: 0 frames" -- tap_recorded feed-listen-2 tap0 tap1
+  # first-bite on the listening tap decodes what the link carries, and the tap is as it was.
+  step intent-signed 0 "intent signed" -- tap_sign_intent
+  step first-bite-deployed 0 "$FB_FILE" "!fatal:" "!REFUSE" -- "$GB" --yes deploy --env "$ENV" --component first-bite --group "$GROUP" --node "$NODE"
+  step first-bite-on-the-tap 0 "$FB_PIN" "active" -- fb_on_tap
+  step first-bite-decodes-the-link 0 "sent 3 UDP datagrams to 198.51.100.2:40100 from end 1a" '"message_type":"Heartbeat"' -- tap_feed_first_bite
+  step listen-with-first-bite-sends-nothing 0 "no frame sent" -- tap_silent
+  step goatrope-check-with-first-bite 0 "matches the declaration" -- tap_check
+  step doctor-live-listen-with-first-bite 1 "tap0, tap1 in no bridge, and every frame they would send is dropped" \
+    "no address on tap0, tap1" "a recorder is on the port, not on a bridge" "the root is not encrypted" \
+    "!FAIL  tap $NODE listen" "!FAIL  tap $NODE addresses" "!FAIL  tap $NODE recording" "!FAIL  tap $NODE silent" -- "${DOCTOR[@]}" --live
+  # The tap stops: the far end loses none.
+  step listen-tap-stopped 0 "the tap is stopped" "tap0 down" "tap1 down" "!a recorder still runs" -- tap_stop
+  step feed-listen-tap-stopped 0 "received 500 of them at end 1b" -- "${FAREND[@]}" --from 1a --to 1b
 }

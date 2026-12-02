@@ -107,7 +107,8 @@ Status that changes on a read or a timer (invite expiry, lease reaping) is compu
 read, and reapers act only at the owner site. Routine runtime writes on admin rows (API-key
 digest backfill, ssh installer reports) move to per-site tables.
 
-Built of class 2, in the console's onboarding store (`internal/onboardstore/owner.go`):
+Built of class 2, in the console's two stores (`internal/onboardstore/owner.go`,
+`internal/orgstore/owner.go`):
 
 - `owner_site` on `onboard_proposals`, `onboard_invites` and `onboard_actions`, and
   `claim_site` on `onboard_proposals`, as schema version 2. A console applies it only when
@@ -131,11 +132,17 @@ Built of class 2, in the console's onboarding store (`internal/onboardstore/owne
   another site made to that row while cut off.
 - The offboard claim is not owner-filtered (inventory C11: an offboard runs at any site).
 
-Not built: `owner_site` on the other class 2 records; the owner check on proposal
-decisions and invite edits, and on consuming an invite and queuing an action, so that one
-invite or one action request made at two sites while cut off yields one mint; a check that
-`GOAT_SITE` names this database's Spock node (with the replication sets, P3); slot ranges;
-and `ownership_takeovers`.
+- Every other proposal and invite write is made only at the owner site, and answers 409
+  `not_owner` elsewhere: decisions, results, invite edits, archive, restore, retry, field,
+  GitHub and repo-access edits, drafts, and the re-entry to approved. The offboard leg,
+  which any site may run, is the exception. An invite is consumed, and an action queued,
+  only at the owner site, so one link or one request used at two sites while cut off
+  yields one mint.
+- A console refuses a database whose schema version is above the highest it reads.
+
+Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
+database's Spock node (with the replication sets, P3); slot ranges; and
+`ownership_takeovers`.
 
 ### 3.2 Data that stays local and never replicates
 
@@ -164,7 +171,7 @@ the handover for these records is not built.
 |---|---|---|---|
 | Directives accepted only from the hub's replication origin; `sever_site`, `restore_site`, owner-site precedence, identity ownership (D1 to D7) | `goat_hub_directives` (`ops/postgres/spock/hub-authority/netbird.sql`), role `spock-hub-directives` | In 1.0 | built; proven by the harness; applied by no play until PR #596 |
 | The first site declares itself the hub at standup, and a joining site inherits the value; the hub's name is read only from each site's configuration (D8) | `goatbuilder standup` writes `goatnet_hub_site` beside `goatnet_founder`; the config preflight refuses a joiner that declares no hub or another; the D10 guard reads the Postgres setting `goat.hub_site`, which role `ory-narrow-repset` writes from `goatnet_hub_site` | In 1.0 | `goat.hub_site` and its writer: built, run in the partition harness; the standup and preflight parts: designed, not built |
-| A platform-admin grant is made only at the hub (D10, and the amendment proposed in [ADR 1240](../adr/1240-a-platform-admin-grant-not-made-at-the-hub-arrives-without-the-group-and-is-recorded.md)) | grant paths refuse at a non-hub site; a trigger on Kratos `identities` (`ops/postgres/spock/hub-authority/kratos.sql`, installed by `ory-narrow-repset`) refuses a local grant of `PLATFORM-ADMIN` at a non-hub site, applies a replicated one whose sending node is not the hub without the group, and logs it in `goat_ceiling_refused`, which alerts; an alert on `netbird_admin_reconcile_stray_admins`; the sponsor ceiling at a non-hub site stops at `iam-admin` | In 1.0 (gate row I4) | the trigger and `goat_ceiling_refused`: built, run in the partition harness (`kratos-c2-platform-admin-grant-hub-only`); the alerts, the grant-path refusals and the sponsor ceiling: designed, not built |
+| A platform-admin grant is made only at the hub (D10, and the amendment proposed in [ADR 1240](../adr/1240-a-platform-admin-grant-not-made-at-the-hub-arrives-without-the-group-and-is-recorded.md)) | grant paths refuse at a non-hub site; a trigger on Kratos `identities` (`ops/postgres/spock/hub-authority/kratos.sql`, installed by `ory-narrow-repset`) refuses a local grant of `PLATFORM-ADMIN` at a non-hub site, applies a replicated one whose sending node is not the hub without the group, and logs it in `goat_ceiling_refused`, which alerts; an alert on `netbird_admin_reconcile_stray_admins`; the sponsor ceiling at a non-hub site stops at `iam-admin` | In 1.0 (gate row I4) | the trigger and `goat_ceiling_refused`: built, run in the partition harness (`kratos-c2-platform-admin-grant-hub-only`); the grant-path refusals and the sponsor ceiling: built in the console (`ops/goat-id-console/internal/handlers/platform_admin_hub.go`): a console that knows its site and is not the hub refuses, naming the hub, a group change or new identity that adds `PLATFORM-ADMIN` or `ADMINS`, an invite bound to that tier, and an approval, vouch, restore or retry that queues a platform-tier mint, for every actor; `goat admin platform-admin grant`, `goat admin role set` and the onboarding plays write through those paths. Tested in the console suite, not measured on a two-site goatnet; the stray-admin alert (`NetBirdStrayAdmin`, `ops/compose/mgmt-host/monitoring/rules/netbird-admin.yml`, on the reconciler's `netbird_admin_reconcile_stray_admins`): built, with a promtool test |
 | A join or rejoin needs an applied `admit_site` (or a later `restore_site`) for the joining node (D9) | a new directive kind; `spock-mesh-peering` checks the local applied-directives table before `spock.sub_create` from a node; `standup` and `join-node` for a joining site stop before their Spock step and print the hub's command; the role refuses a non-empty `spock_mesh_forward_origins` | After 1.0 | designed, not built |
 | After a sever, the hub lists the rows whose current version the severed node committed since a stated time, by commit origin, and revokes them (D11) | a function installed with the hub-authority SQL, run at the hub | After 1.0 | designed, not built |
 
@@ -259,12 +266,14 @@ is the way back.
 6. Rollback inside 28 days: `export`, then pin the blue image
    (`ops/ansible/id-console-postgres-rollback.yml`). `export` copies schema version 1
    only. A console that has been given a site (§9.1 P5) has its onboarding store at
-   version 2, and its way back is point-in-time restore.
+   version 2, and its way back is to restore the backup taken before the site was set
+   (§3.1).
 
 **Step B — schema, on Postgres**
 
 1. Versioned migration table in both modules; version 1 is the step A schema. The
-   onboarding store has a version 2 (`owner_site`, §3.1), applied only by a console that
+   onboarding store has versions 2 and 3 and the org registry a version 2 (`owner_site`,
+   §3.1), applied only by a console that
    has a site.
 2. Migrations for §3.1 and §3.2, each expand-then-contract.
 3. Invite store and peerview hold records into Postgres.
@@ -351,7 +360,7 @@ admin surfaces stay single-homed (ADR 1084 §D3) until 9.2's switch names a clas
 |---|---|---|---|---|
 | P1 | Gate G0: the ADR 1193 revocation guard and the `postgres-spock` image with the apply settings (`discard`, `save_resolutions = on`) on every replicating node | goatnet group_vars, rolled per site with the operator present | `00-verify-config.sql` at start; the harness's own check of the two settings | the previous image pin; the guard stays (it only refuses) |
 | P2 | Every site subscribes to every other site. With `forward_origins` empty, a write made at one non-hub site reaches the hub and not a third site | `spock-mesh-peering` per database, goatnet group_vars | `spock.sub_show_status()` `replicating` for every pair | drop the added subscriptions |
-| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables, as the harness wires them (§6, `admin-stores.sh`) | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
+| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables (`Tables`, and the portal's `TablesSince1`) less the §3.2 local tables. The lists are written (`spock_mesh_portal_registry_tables`, `spock_mesh_id_console_onboard_tables`, `spock_mesh_id_console_orgs_tables` in the `spock-mesh-peering` defaults, held to the Go source by `ops/ci/check-admin-repset-tables.py`); no goatnet uses them yet. The harness (§6, `admin-stores.sh`) replicates every declared table, the local ones included. The role refuses to wire a database whose schema (`schema_migrations`) is below its floor at this site or any peer, or cannot be read there (`spock_mesh_schema_floor`, `tasks/schema-floor.yml`); built, and no store has a floor yet: a store gets one with the first migration an older copy could not apply beside it | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
 | P4 | Drift-watch reads `spock.resolutions` as well as rows. A row that last-write-wins replaced on heal compares equal afterwards, so a rows-only compare passes over a lost write (registered as `portal-c1-two-topics-both-sides-loss-reported`) | `spock-drift-watch` role | a harness scenario that loses a row on heal and must fail drift-watch | the previous role version |
 | P5 | Each site's name and the goatnet's hub: the per-host Spock node name (`site_<x>`) and `goatnet_hub_site` (ADR 1205 D1), passed by the portal, console and runner roles as `GOAT_SITE` and `GOAT_HUB_SITE`. A surface given one without the other refuses to start, and a host that declares its site with no hub fails the deploy. Built in the three binaries and roles; no goatnet sets it yet | site: `goatnet_site` in host vars; hub: `goatnet_hub_site` in goatnet group_vars | each surface logs its site and the hub at start | remove `goatnet_site`; the surfaces then run single-site |
 
