@@ -48,6 +48,9 @@ done
 ZENOH_IMAGE="$(sed -n 's/^ZENOH_IMAGE="\(.*\)"$/\1/p' "$REPO/ops/federation-e2e/live.sh")"
 case "$ZENOH_IMAGE" in *@sha256:*) ;; *) echo "fed-peering: live.sh pins no zenoh image by digest" >&2; exit 2 ;; esac
 [ "$ONLY" = 1 ] || docker image inspect "$ZENOH_IMAGE" >/dev/null 2>&1 || { echo "fed-peering: this machine's docker does not hold $ZENOH_IMAGE; pull it by that digest first" >&2; exit 2; }
+# The digest names a multi-platform index, which only the containerd image store
+# keeps; from the classic store `docker save` exports an image of another id.
+[ "$ONLY" = 1 ] || docker info -f '{{.DriverStatus}}' 2>/dev/null | grep -q 'io.containerd.snapshotter' || { echo "fed-peering: this machine's docker keeps images in the classic store, which drops $ZENOH_IMAGE's index; turn on the containerd image store (daemon.json features.containerd-snapshotter) and pull again" >&2; exit 2; }
 [ -n "$WORK" ] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/goat-fed-vm.XXXXXX")"
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 [ -n "$RECORD" ] || RECORD="$WORK/record"

@@ -129,6 +129,18 @@ jobs:
           python3 -m pip install --quiet --retries 5 --timeout 30 pyyaml jsonschema jmespath 'ansible-core>=2.16,<2.21'
           ops/ci/ansible-collections.sh install
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+      # The pinned digest names a multi-platform index. Docker's classic image
+      # store keeps only this platform's image, so `docker save` would export an
+      # image whose id is not the digest; the containerd image store keeps the
+      # index, as the machines' docker does.
+      - name: Docker keeps images by content (the containerd image store)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo python3 -c 'import json, os; p = "/etc/docker/daemon.json"; d = json.load(open(p)) if os.path.exists(p) else {}; d.setdefault("features", {})["containerd-snapshotter"] = True; json.dump(d, open(p, "w"), indent=1)'
+          sudo systemctl restart docker
+          store="$(docker info -f '{{.DriverStatus}}')"; echo "$store"
+          case "$store" in *io.containerd.snapshotter*) ;; *) echo "::error::docker still keeps images in the classic store"; exit 1 ;; esac
       - name: The router image, by the digest live.sh pins
         timeout-minutes: 10
         run: |

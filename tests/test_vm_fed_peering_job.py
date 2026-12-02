@@ -53,6 +53,14 @@ class FedPeeringJob(unittest.TestCase):
         self.assertIn("ops/federation-e2e/live.sh", text)
         self.assertNotIn(pinned.group(1).split("@")[1], WORKFLOW.read_text())
 
+    def test_docker_keeps_the_index_before_the_pull(self):
+        steps = job().get("steps", [])
+        runs_ = [s.get("run", "") for s in steps]
+        store = next(i for i, r in enumerate(runs_) if "containerd-snapshotter" in r)
+        pull = next(i for i, r in enumerate(runs_) if "docker pull" in r)
+        self.assertLess(store, pull)
+        self.assertIn("io.containerd.snapshotter", runs_[store])
+
     def test_it_holds_no_secret_and_no_registry_login(self):
         j = job()
         blob = yaml.safe_dump(j)
