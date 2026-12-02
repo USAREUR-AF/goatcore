@@ -23,6 +23,8 @@ The same secret value MUST be set in:
 
 Drift between the two = OIDC handshake fails with HTTP 401 from Hydra. The group_vars layer wires both from the same env var so they stay in sync.
 
+A rerun rewrites the client only when a field Hydra returns differs, or when the secret differs from the one the client records: the client's `metadata.goat_secret_sha256`, since Hydra never returns the secret itself. The run's summary says `secret re-minted` when the secret is new, and `no change` when nothing is.
+
 ## F-077 + F-078 mitigations
 
 Built in:

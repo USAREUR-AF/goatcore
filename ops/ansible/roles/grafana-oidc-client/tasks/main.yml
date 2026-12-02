@@ -60,6 +60,13 @@
       # operator-idp-hydra defaults).
       audience:
         - "{{ grafana_oidc_client_id }}"
+      # Hydra's GET never returns client_secret, so the client carries the
+      # secret's SHA-256 and a rerun compares that: the secret is at least 32
+      # characters minted at random, never a value that can be guessed back from
+      # its digest. A rerun with the same secret then writes nothing, and a new
+      # one is written and said to be new.
+      metadata:
+        goat_secret_sha256: "{{ operator_idp_grafana_client_secret | hash('sha256') }}"
   no_log: true
 
 - name: Create Grafana OAuth2 client (POST when not present)
@@ -73,22 +80,30 @@
   no_log: true
 
 - name: Detect drift on existing Grafana OAuth2 client
-  # PUT is idempotent; only fire when the existing client diverges from
-  # the desired config (avoids unnecessary management-restart-style
-  # side effects on the Grafana side, though Grafana re-reads OIDC
-  # config every login flow so this is informational only).
-  #
-  # `default()` guards on every field — Hydra v2.3.0's GET response
-  # omits `client_secret` for some auth methods (verified against nova-a
-  # site Hydra: client returns no client_secret key for the
-  # grafana client). Missing field falls through to '' / [] / false,
-  # which mismatches the desired config → drift → PUT → rotation works.
+  # Compares only what Hydra's GET returns. The secret is compared through
+  # its SHA-256 in the client's metadata (above): Hydra never returns
+  # client_secret, so comparing it directly found drift on every run, the
+  # client was rewritten each time, and a re-minted secret was reported the
+  # same way as no change.
+  vars:
+    _cur: "{{ grafana_client_get.json | default({}) }}"
+    _want: "{{ grafana_client_config }}"
   ansible.builtin.set_fact:
     grafana_client_drift: >-
-      {{ (grafana_client_get.json.client_secret | default('') != operator_idp_grafana_client_secret)
-         or ((grafana_client_get.json.redirect_uris | default([]) | sort) != ([grafana_oidc_redirect_uri] | sort))
-         or (grafana_client_get.json.skip_consent | default(false) != true)
-         or (grafana_client_get.json.access_token_strategy | default('opaque') != 'jwt') }}
+      {{ (_cur.client_name | default('')) != _want.client_name
+         or ((_cur.redirect_uris | default([]) | sort) != (_want.redirect_uris | sort))
+         or ((_cur.grant_types | default([]) | sort) != (_want.grant_types | sort))
+         or ((_cur.response_types | default([]) | sort) != (_want.response_types | sort))
+         or ((_cur.audience | default([]) | sort) != (_want.audience | sort))
+         or (_cur.scope | default('')) != _want.scope
+         or (_cur.token_endpoint_auth_method | default('')) != _want.token_endpoint_auth_method
+         or (_cur.skip_consent | default(false)) != true
+         or (_cur.access_token_strategy | default('opaque')) != 'jwt' }}
+    # held: the client records the secret this run holds; unrecorded: it
+    # records none (written before the record, or by hand); else re-minted.
+    grafana_client_secret_state: >-
+      {{ 'unrecorded' if ((_cur.metadata | default({}, true)).goat_secret_sha256 | default('')) == ''
+         else ('held' if (_cur.metadata.goat_secret_sha256 == _want.metadata.goat_secret_sha256) else 're-minted') }}
   when: grafana_client_get.status == 200
   no_log: true
 
@@ -101,7 +116,7 @@
     status_code: 200
   when:
     - grafana_client_get.status == 200
-    - grafana_client_drift | default(false) | bool
+    - (grafana_client_drift | default(false) | bool) or (grafana_client_secret_state | default('held')) != 'held'
   no_log: true
 
 - name: Surface Grafana OIDC client status
@@ -113,7 +128,9 @@
         redirect:     {{ grafana_oidc_redirect_uri }}
         scopes:       {{ grafana_oidc_scopes | join(', ') }}
         action:       {{ 'created' if grafana_client_get.status == 404
-                         else ('updated (drift)' if (grafana_client_drift | default(false))
-                               else 'no change') }}
+                         else ((['updated (drift)'] if (grafana_client_drift | default(false) | bool) else [])
+                               + (['secret re-minted: the client now holds a new secret, replicated to every site that reads this Hydra'] if grafana_client_secret_state | default('held') == 're-minted' else [])
+                               + (['secret written: the client held no record of the secret it held'] if grafana_client_secret_state | default('held') == 'unrecorded' else []))
+                              | join('; ') or 'no change' }}
       Configure Grafana to consume this client via env vars in
       group_vars/<site>_obs_hosts/vars.yml (GF_AUTH_GENERIC_OAUTH_*).

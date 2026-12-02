@@ -25,8 +25,10 @@ SECRET = "s" * 40
 
 class Hydra(BaseHTTPRequestHandler):
     """Hydra's admin API as the play and the grafana-oidc-client role call it:
-    ready, no client yet, and a create that is recorded."""
+    ready, a client store, and every request recorded. Like Hydra, a GET of a
+    client never returns its secret."""
     seen = []
+    clients = {}
 
     def log_message(self, *args):
         pass
@@ -40,16 +42,24 @@ class Hydra(BaseHTTPRequestHandler):
 
     def do_GET(self):
         Hydra.seen.append(("GET", self.path, None))
-        self._reply(200 if self.path == "/health/ready" else 404)
+        if self.path == "/health/ready":
+            return self._reply(200)
+        cid = self.path.rsplit("/", 1)[-1]
+        if cid not in Hydra.clients:
+            return self._reply(404)
+        shown = {k: v for k, v in Hydra.clients[cid].items() if k != "client_secret"}
+        self._reply(200, json.dumps(shown).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Hydra.seen.append(("POST", self.path, body))
+        Hydra.clients[body["client_id"]] = body
         self._reply(201, json.dumps(body).encode())
 
     def do_PUT(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Hydra.seen.append(("PUT", self.path, body))
+        Hydra.clients[body["client_id"]] = body
         self._reply(200, json.dumps(body).encode())
 
 
@@ -71,6 +81,7 @@ class GrafanaClientAtHub(unittest.TestCase):
 
     def setUp(self):
         Hydra.seen = []
+        Hydra.clients = {}
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
                  joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None):
@@ -112,6 +123,48 @@ class GrafanaClientAtHub(unittest.TestCase):
         self.assertEqual(body["audience"], ["grafana-zagros-b"])
         self.assertIn(("GET", "/admin/clients/grafana-zagros-b", None), Hydra.seen)
         self.assertNotIn(SECRET, out, "the secret is never printed")
+
+    def test_a_rerun_with_the_same_secret_writes_nothing(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(writes(), [], out)
+        self.assertIn("action:       no change", out)
+
+    def test_a_re_minted_secret_is_written_and_said(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        rc, out = self.run_play(secret="t" * 40)
+        self.assertEqual(rc, 0, out)
+        (method, _, body), = writes()
+        self.assertEqual((method, body["client_secret"]), ("PUT", "t" * 40))
+        self.assertIn("secret re-minted", out)
+        self.assertNotIn("t" * 40, out, "the secret is never printed")
+
+    def test_a_field_change_alone_is_not_called_a_new_secret(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.clients["grafana-zagros-b"]["redirect_uris"] = ["https://elsewhere.example.org/"]
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        (method, _, body), = writes()
+        self.assertEqual(body["redirect_uris"], ["https://grafana.zagros-b.zagros.example.org/login/generic_oauth"])
+        self.assertIn("updated (drift)", out)
+        self.assertNotIn("re-minted", out)
+
+    def test_a_client_with_no_record_of_its_secret_is_rewritten_and_said(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        del Hydra.clients["grafana-zagros-b"]["metadata"]
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([w[0] for w in writes()], ["PUT"], out)
+        self.assertIn("no record of the secret it held", out)
 
     def test_an_intra_site_pair_hub_is_its_a_node(self):
         rc, out = self.run_play(hub={"intra_site_pair": True}, all_vars={"goatnet_hub_site": "zagros_a"})
