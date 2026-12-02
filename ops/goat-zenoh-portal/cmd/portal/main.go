@@ -168,6 +168,14 @@ func cmdServe(args []string) error {
 	if err := reg.SetHub(context.Background(), site.Hub); err != nil {
 		return err
 	}
+	if views, err := reg.HubViews(context.Background()); err == nil {
+		for s, h := range views {
+			if h != site.Hub {
+				slog.Warn("a site records another hub: no site changes a record with no owner until every site names one hub",
+					"site", s, "its_hub", h, "this_hub", site.Hub)
+			}
+		}
+	}
 	if err := reg.EnsureSlotRanges(context.Background(), ranges); err != nil {
 		return err
 	}

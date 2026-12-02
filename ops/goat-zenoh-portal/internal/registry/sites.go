@@ -101,16 +101,68 @@ func (r *Registry) SetSite(ctx context.Context, site string) error {
 	return nil
 }
 
+// ErrHubDisagrees is a portal whose GOAT_HUB_SITE names a hub that has
+// recorded a different hub (portal_hub_views).
+var ErrHubDisagrees = errors.New("the site named as hub records a different hub")
+
 // SetHub records the goatnet's hub (GOAT_HUB_SITE): the site that owns a
-// record no site owns. Local to this site's database.
+// record no site owns. Call it after SetSite. Locally, and, at a portal with
+// a site name, in this site's row of portal_hub_views, which every site
+// sees. It refuses (ErrHubDisagrees) when the site named as hub has recorded
+// a different hub: that site was given another hub, or has moved to one
+// this site was not given. Other disagreements are not refused at start
+// (a hub move restarts the sites one by one); while any remain, no site
+// changes a record that has no owner.
 func (r *Registry) SetHub(ctx context.Context, hub string) error {
-	_, err := r.db.ExecContext(ctx,
+	hub = strings.TrimSpace(hub)
+	if _, err := r.db.ExecContext(ctx,
 		`INSERT INTO portal_site (singleton, hub) VALUES (true, $1)
-		 ON CONFLICT (singleton) DO UPDATE SET hub = EXCLUDED.hub`, strings.TrimSpace(hub))
-	if err != nil {
+		 ON CONFLICT (singleton) DO UPDATE SET hub = EXCLUDED.hub`, hub); err != nil {
 		return fmt.Errorf("record hub: %w", err)
 	}
+	site, err := r.Site(ctx)
+	if err != nil {
+		return fmt.Errorf("record hub: read site name: %w", err)
+	}
+	if site == "" {
+		return nil
+	}
+	if _, err := r.db.ExecContext(ctx,
+		`INSERT INTO portal_hub_views (site, hub, set_at) VALUES ($1, $2, $3)
+		 ON CONFLICT (site) DO UPDATE SET hub = EXCLUDED.hub, set_at = EXCLUDED.set_at
+		 WHERE portal_hub_views.hub IS DISTINCT FROM EXCLUDED.hub`,
+		site, hub, time.Now().Unix()); err != nil {
+		return fmt.Errorf("record hub for site %s: %w", site, mapSiteError(err))
+	}
+	var named string
+	err = r.db.GetContext(ctx, &named, `SELECT hub FROM portal_hub_views WHERE site = $1`, hub)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the hub's recorded hub: %w", err)
+	}
+	if named != hub {
+		return fmt.Errorf("%w: this site (%s) is given hub %s, and %s records hub %s; set one goatnet_hub_site for the goatnet",
+			ErrHubDisagrees, site, hub, hub, named)
+	}
 	return nil
+}
+
+// HubViews lists the hub each site recorded, by site.
+func (r *Registry) HubViews(ctx context.Context) (map[string]string, error) {
+	var rows []struct {
+		Site string `db:"site"`
+		Hub  string `db:"hub"`
+	}
+	if err := r.reader().SelectContext(ctx, &rows, `SELECT site, hub FROM portal_hub_views ORDER BY site`); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, v := range rows {
+		out[v.Site] = v.Hub
+	}
+	return out, nil
 }
 
 // RequireRangesForSite refuses a portal that has a site name and no slot

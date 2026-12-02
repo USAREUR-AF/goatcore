@@ -182,12 +182,14 @@ spock_mesh_portal_registry_tables:
   - probation
   - topic_budgets
   # Added at schema version 5 (multi-writer): the revocation ledger, API
-  # keys, one-time decisions, slot ranges and collections.
+  # keys, one-time decisions, slot ranges and collections, and the hub each
+  # site was given.
   - goat_revocations
   - vendor_api_keys
   - data_access_decisions
   - slot_ranges
   - slot_collections
+  - portal_hub_views
   # Added after version 1 (TablesSince1): leaves issued per slot, and
   # carriage (ADR 1251). carriage_pods also carries a pod's last pull, a
   # counter that moves to the per-site store with the others (design 3.2).

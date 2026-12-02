@@ -66,19 +66,55 @@ LANGUAGE sql STABLE AS $$
   SELECT coalesce((SELECT site FROM portal_site), '')
 $$;
 
+-- The hub each site was given, one row per site, replicated: every site
+-- sees which hub every other site names. A site writes only its own row
+-- (Registry.SetHub, at start). A portal refuses to start when the site it
+-- names as hub has recorded a different hub; while any two rows disagree (a
+-- misconfigured site, or a hub move part done), portal_hub() is NULL and no
+-- site changes a record with no owner.
+CREATE TABLE portal_hub_views (
+    site    TEXT COLLATE "C" PRIMARY KEY,
+    hub     TEXT COLLATE "C" NOT NULL,
+    set_at  BIGINT NOT NULL
+);
+
+CREATE FUNCTION portal_hub_views_own_row() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF portal_site() <> '' AND coalesce(NEW.site, OLD.site) <> portal_site() THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP001',
+      MESSAGE = format('the hub recorded for site %s is written only at that site; this is site %s',
+                       coalesce(NEW.site, OLD.site), portal_site());
+  END IF;
+  RETURN coalesce(NEW, OLD);
+END $$;
+CREATE TRIGGER portal_hub_views_own_row BEFORE INSERT OR UPDATE OR DELETE ON portal_hub_views
+  FOR EACH ROW EXECUTE FUNCTION portal_hub_views_own_row();
+
+-- The hub this site was given, or NULL while the sites' recorded hubs
+-- disagree.
 CREATE FUNCTION portal_hub() RETURNS text
 LANGUAGE sql STABLE AS $$
-  SELECT coalesce((SELECT hub FROM portal_site), '')
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM portal_hub_views v WHERE v.hub <> h.hub)
+              THEN NULL ELSE h.hub END
+    FROM (SELECT coalesce((SELECT hub FROM portal_site), '') AS hub) h
 $$;
 
 -- Refuse a write to a record another site owns. A record with no owner (a
 -- row made before this version, a slot outside every range) belongs to the
--- hub, so at most one site changes it while the sites are cut off. An empty
--- portal_site() passes everything.
+-- hub, so at most one site changes it while the sites are cut off; while the
+-- sites disagree on the hub, no site does. An empty portal_site() passes
+-- everything.
 CREATE FUNCTION portal_require_owner(p_owner text, p_what text) RETURNS void
 LANGUAGE plpgsql STABLE AS $$
 DECLARE v_owner text := coalesce(nullif(p_owner, ''), portal_hub());
 BEGIN
+  IF portal_site() <> '' AND v_owner IS NULL THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'GP001',
+      MESSAGE = format('%s belongs to the hub, and the sites name different hubs (portal_hub_views)', p_what),
+      HINT    = 'set one GOAT_HUB_SITE (goatnet_hub_site) at every site and restart each portal; until they agree no site changes it';
+  END IF;
   IF portal_site() <> '' AND v_owner <> portal_site() THEN
     RAISE EXCEPTION USING
       ERRCODE = 'GP001',
