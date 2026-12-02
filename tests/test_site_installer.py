@@ -269,6 +269,38 @@ def test_a_refused_request_before_the_report_withdraws_the_machine(tmp_path, cap
 
 
 @needs_openssl
+@pytest.mark.parametrize("table", [
+    "empty",
+    "absent",
+    "incomplete",
+    "listed MAC under another address",
+])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_the_mac_check_refuses_when_it_cannot_find_the_listed_mac(tmp_path, capsys, table, method):
+    w = Window(tmp_path)
+    arp = tmp_path / "arp"
+    if table == "absent":
+        arp.unlink()
+    else:
+        arp.write_text(ARP_HEADER + {
+            "empty": "",
+            "incomplete": "127.0.0.1 0x1 0x0 00:00:00:00:00:00 * lo\n",
+            "listed MAC under another address": f"127.0.0.9 0x1 0x2 {MAC1} * lo\n",
+        }[table])
+    try:
+        value = w.passfile.read_text()
+        if method == "GET":
+            assert w.call("GET", SEED) == 403
+        else:
+            assert w.call("POST", w.report, GOOD) == 403
+        new = w.passfile.read_text()
+        assert len(new) >= 24 and new != value
+        assert "WITHDRAWN core-a-prod-north-karbon" in capsys.readouterr().out
+    finally:
+        w.httpd.shutdown()
+
+
+@needs_openssl
 def test_the_end_of_the_window_removes_every_answer_file(tmp_path):
     w = Window(tmp_path)
     w.httpd.shutdown()

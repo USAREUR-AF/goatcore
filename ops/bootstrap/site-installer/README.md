@@ -50,6 +50,11 @@ reuses one: a machine installed in an earlier window keeps the value it was give
 that window's file was kept, so finish step 7 of the procedure for a machine before a new
 window lists it. Delete `<hostname>.install-pass` at step 7.
 
+`render` (which writes the files without serving them) also makes a new one-time passphrase for
+every listed machine in the state directory it is given. Never run it against the state
+directory of a window in progress: a machine installed in that window is left with a disk
+that no stored file opens, and is installed again. Give `render` its own `--state` directory.
+
 At the end of its install each machine posts its sshd and initramfs (dropbear) ed25519 host
 keys to the installer, once, to a path that carries a token made for this install window
 and written only into that machine's answer file. The installer serves a machine's answer
