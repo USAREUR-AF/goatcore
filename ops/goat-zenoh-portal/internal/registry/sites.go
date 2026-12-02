@@ -401,3 +401,35 @@ func discardConn(conn *sql.Conn, slotID string) {
 		slog.Warn("collection lock: close connection", "slot", slotID, "err", err)
 	}
 }
+
+// ForgetHubView removes another site's row of portal_hub_views. Only the
+// site this portal records as the hub may do it: the recovery when a retired
+// or severed site's last row names a different hub, which leaves every record
+// with no owner unwritable at every site.
+func (r *Registry) ForgetHubView(ctx context.Context, site string) error {
+	site = strings.TrimSpace(site)
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM portal_hub_views WHERE site = $1 AND site <> portal_site()`, site)
+	if err != nil {
+		return mapSiteError(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: no other site's hub view for %q", ErrNotFound, site)
+	}
+	return nil
+}
+
+// RemoveSlotRange removes one slot range. Only the hub, while every site
+// records it, or a portal at one site: the recovery when ranges written at two
+// cut-off sites overlap, and the first step of changing the list.
+func (r *Registry) RemoveSlotRange(ctx context.Context, sr SlotRange) error {
+	var n int
+	if err := r.db.GetContext(ctx, &n, `SELECT portal_remove_slot_range($1, $2, $3)`,
+		sr.Site, sr.Lo, sr.Hi); err != nil {
+		return mapSiteError(err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: no slot range %s:%d-%d", ErrNotFound, sr.Site, sr.Lo, sr.Hi)
+	}
+	return nil
+}

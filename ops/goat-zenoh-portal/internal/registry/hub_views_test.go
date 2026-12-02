@@ -177,3 +177,106 @@ func TestASlotTwoRangesHoldIsTheHubs(t *testing.T) {
 		t.Fatalf("a start with the declared list while an overlap is held: %v, want ErrSlotRangesChanged", err)
 	}
 }
+
+// A retired or severed site keeps its last row, naming another hub, and so
+// leaves every record with no owner unwritable at every site. Only the hub
+// removes it.
+func TestTheHubForgetsARetiredSitesHubView(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	if _, err := r.InitializeSlotPool(ctx, "retired", 3); err != nil {
+		t.Fatal(err)
+	}
+	ranges, err := registry.ParseSlotRanges("site_a:0-0,site_b:1-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, ranges); err != nil {
+		t.Fatal(err)
+	}
+	slot := registry.SlotAnchor("retired", 2) // outside every range: the hub's
+	putView(t, r, "site_c", "site_c")         // site_c, once the hub, now retired
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ForgetHubView(ctx, "site_c"); !errors.Is(err, registry.ErrNotOwnerSite) {
+		t.Fatalf("site_b removing site_c's hub view: %v, want ErrNotOwnerSite", err)
+	}
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RequireSlotOwner(ctx, slot); !errors.Is(err, registry.ErrNotOwnerSite) {
+		t.Fatalf("the hub while site_c's row names site_c: %v, want ErrNotOwnerSite", err)
+	}
+	if err := r.ForgetHubView(ctx, "site_c"); err != nil {
+		t.Fatalf("the hub removing site_c's hub view: %v", err)
+	}
+	if err := r.RequireSlotOwner(ctx, slot); err != nil {
+		t.Fatalf("the hub once site_c's row is gone: %v", err)
+	}
+	if err := r.ForgetHubView(ctx, "site_a"); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("the hub removing its own row: %v, want ErrNotFound", err)
+	}
+}
+
+// Once ranges written at two cut-off sites overlap, no declared list matches
+// the stored rows and every start is refused. The hub removes the stray range,
+// and the declared list starts again.
+func TestTheHubRemovesAnOverlappingRange(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	declared, err := registry.ParseSlotRanges("site_a:0-1,site_b:2-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, declared); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.DB().BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_b', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	stray := registry.SlotRange{Site: "site_b", Lo: 1, Hi: 1}
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RemoveSlotRange(ctx, stray); !errors.Is(err, registry.ErrNotOwnerSite) {
+		t.Fatalf("site_b removing a range: %v, want ErrNotOwnerSite", err)
+	}
+	if err := r.SetSite(ctx, "site_c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnsureSlotRanges(ctx, declared); !errors.Is(err, registry.ErrSlotRangesChanged) {
+		t.Fatalf("a start while the overlap is held: %v, want ErrSlotRangesChanged", err)
+	}
+	if err := r.RemoveSlotRange(ctx, stray); err != nil {
+		t.Fatalf("the hub removing the stray range: %v", err)
+	}
+	if err := r.EnsureSlotRanges(ctx, declared); err != nil {
+		t.Fatalf("a start with the declared list once the stray range is gone: %v", err)
+	}
+	if err := r.RemoveSlotRange(ctx, stray); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("removing it again: %v, want ErrNotFound", err)
+	}
+}

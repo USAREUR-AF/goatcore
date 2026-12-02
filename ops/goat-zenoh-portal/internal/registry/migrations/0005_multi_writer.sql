@@ -81,6 +81,13 @@ CREATE TABLE portal_hub_views (
 CREATE FUNCTION portal_hub_views_own_row() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  -- The hub may remove another site's row: a site that is retired or severed
+  -- keeps its last row, which would leave portal_hub() NULL at every site
+  -- (Registry.ForgetHubView, `goat-zenoh-portal hub-view-forget`).
+  IF TG_OP = 'DELETE' AND portal_site() <> ''
+     AND portal_site() = (SELECT hub FROM portal_site) THEN
+    RETURN OLD;
+  END IF;
   IF portal_site() <> '' AND coalesce(NEW.site, OLD.site) <> portal_site() THEN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
       MESSAGE = format('the hub recorded for site %s is written only at that site; this is site %s',
@@ -649,4 +656,22 @@ BEGIN
   END IF;
   DELETE FROM vendors WHERE id = p_id;
   INSERT INTO vendors SELECT * FROM r_v;
+END $$;
+
+-- Remove one slot range. Only the hub does it, while every site records that
+-- hub, or a portal at one site: the recovery when the stored ranges overlap
+-- (ranges written at two cut-off sites), and the first step of changing the
+-- list (Registry.RemoveSlotRange, `goat-zenoh-portal slot-range-remove`).
+CREATE FUNCTION portal_remove_slot_range(p_site text, p_lo bigint, p_hi bigint) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE n integer;
+BEGIN
+  IF portal_site() <> '' AND portal_hub() IS DISTINCT FROM portal_site() THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP001',
+      MESSAGE = format('a slot range is removed only at the hub (%s); this is site %s',
+                       coalesce(portal_hub(), 'the sites record different hubs'), portal_site());
+  END IF;
+  DELETE FROM slot_ranges WHERE site = p_site AND lo = p_lo AND hi = p_hi;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
 END $$;

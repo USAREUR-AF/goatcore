@@ -79,6 +79,11 @@ func main() {
 		if n > 0 {
 			os.Exit(1)
 		}
+	case "hub-view-forget", "slot-range-remove":
+		if err := cmdHubRepair(os.Args[1], os.Args[2:]); err != nil {
+			slog.Error(os.Args[1]+" failed", "err", err)
+			os.Exit(1)
+		}
 	case "healthcheck":
 		if err := cmdHealthcheck(os.Args[2:]); err != nil {
 			// Plain stderr, not slog: this runs as a container healthcheck, whose
@@ -111,6 +116,8 @@ usage:
   goat-zenoh-portal render-acl  --db ... --acl-config ... --acl-storage-dir-prefix ... [flags]
   goat-zenoh-portal rr3p-reissue [--dry-run|--apply] --db ... [--acl-config ...]
   goat-zenoh-portal carriage-drift --db-dsn ... --acl-config ... [--roster-path ...]   (exit 1 = drift)
+  goat-zenoh-portal hub-view-forget --db-dsn ... <site>          (at the hub)
+  goat-zenoh-portal slot-range-remove --db-dsn ... <site>:<lo>-<hi>  (at the hub)
   goat-zenoh-portal healthcheck [--url http://127.0.0.1:8090/api/health] [--timeout 3s]
   goat-zenoh-portal problem-pages [--listen 0.0.0.0:8091]
   goat-zenoh-portal version
@@ -532,6 +539,47 @@ func cmdCarriageDrift(args []string) (int, error) {
 		fmt.Printf("in sync (%s)\n", strings.Join(rep.Compared, ", "))
 	}
 	return len(rep.Differences), nil
+}
+
+// cmdHubRepair runs one of the two repairs only the hub makes to the site
+// records (design island-mode-multi-writer.md §5.1): hub-view-forget removes a
+// retired or severed site's row of portal_hub_views; slot-range-remove removes
+// one slot range. The registry's own recorded site decides whether this is the
+// hub; the change replicates to every site.
+func cmdHubRepair(verb string, args []string) error {
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
+	dsn := fs.String("db-dsn", os.Getenv("PORTAL_DB_DSN"), "Postgres DSN of the registry database")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dsn == "" {
+		return errors.New("registry DSN is required (PORTAL_DB_DSN or --db-dsn)")
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("%s takes one argument", verb)
+	}
+	reg, err := registry.OpenExisting(*dsn)
+	if err != nil {
+		return errors.New("cannot open the registry: check --db-dsn, and that a portal has migrated this database")
+	}
+	defer reg.Close()
+	ctx := context.Background()
+	if verb == "hub-view-forget" {
+		if err := reg.ForgetHubView(ctx, fs.Arg(0)); err != nil {
+			return err
+		}
+		fmt.Printf("removed the hub view of %s\n", fs.Arg(0))
+		return nil
+	}
+	ranges, err := registry.ParseSlotRanges(fs.Arg(0))
+	if err != nil || len(ranges) != 1 {
+		return fmt.Errorf("want one range <site>:<lo>-<hi>, got %q", fs.Arg(0))
+	}
+	if err := reg.RemoveSlotRange(ctx, ranges[0]); err != nil {
+		return err
+	}
+	fmt.Printf("removed slot range %s\n", fs.Arg(0))
+	return nil
 }
 
 // cmdRR3PReissue is GHSA-rr3p migration step 3: every assigned slot that was
