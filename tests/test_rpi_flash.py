@@ -282,5 +282,50 @@ class Prerequisites(unittest.TestCase):
         ])
 
 
+class LinuxFlashTestStartsOnlyInCI(unittest.TestCase):
+    """ops/ci/test-rpi-flash-linux.sh uses sudo, a kernel module and a RAM disk:
+    asked for its usage it prints it and does nothing else, and outside CI it
+    refuses to start, before anything touches sudo."""
+
+    SCRIPT = ROOT / "ops" / "ci" / "test-rpi-flash-linux.sh"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.calls = self.tmp / "calls"
+        for name in ("sudo", "modprobe", "losetup", "mktemp"):
+            p = self.bin / name
+            p.write_text('#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 97\n' % (name, self.calls))
+            p.chmod(0o755)
+
+    def run_script(self, *args, **env):
+        e = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+        e["PATH"] = f"{self.bin}{os.pathsep}{e['PATH']}"
+        e.update(env)
+        return subprocess.run([BASH, str(self.SCRIPT), *args], capture_output=True, text=True, env=e,
+                              timeout=30, stdin=subprocess.DEVNULL)
+
+    def test_help_prints_usage_and_does_nothing_else(self):
+        for flag in ("-h", "--help"):
+            for env in ({}, {"CI": "true"}):
+                r = self.run_script(flag, **env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("Usage:", r.stdout)
+                self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
+
+    def test_outside_ci_it_refuses_to_start_before_anything_runs(self):
+        r = self.run_script()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("CI only", r.stderr)
+        self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
+        # An unknown option is refused the same way, not run past.
+        r = self.run_script("--dry-run", CI="true")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Unknown option", r.stderr)
+        self.assertFalse(self.calls.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
