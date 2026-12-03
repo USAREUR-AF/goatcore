@@ -813,6 +813,17 @@ def step_reseed(node, site, peers, j, a):
             for r in stale_copy_roles(side, prefix):
                 drop_copy_role(side, r)
                 print(f"reseed: at the {label}: the copy role {r} an earlier run left was there: dropped")
+    # Before anything here is changed (a subscription disabled or created
+    # again changes what the export reads), the copy's roles and the tables
+    # the accepted export plans to copy are checked: a refusal here leaves the
+    # node as it was, and a run again compares the same rows.
+    planned = {}
+    if j.get("export").get("export") and os.path.exists(j.get("export")["export"]):
+        with open(j.get("export")["export"]) as f:
+            planned = {db: e.get("plan", {}).get("copy", []) for db, e in json.load(f).get("databases", {}).items()}
+    for d in dbs:
+        if planned.get(d["db"]):
+            copy_checks(node, site, d["db"], copy_members(node, site, d["db"], d["founder_sub"]["sub"]), planned[d["db"]])
     byname = {}
     for p in peers.values():
         for d in dbs:
