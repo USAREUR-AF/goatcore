@@ -1323,9 +1323,10 @@ fn nb_role_action(user: Option<&NbUser>, dir: Direction) -> NbRoleAction {
             Direction::Revoke { .. } => NbRoleAction::Owner,
         };
     }
+    // A revoke never lifts a block: a blocked user stays blocked.
     let (role, blocked) = match dir {
         Direction::Grant => ("admin", false),
-        Direction::Revoke { full } => ("user", full),
+        Direction::Revoke { full } => ("user", full || u.is_blocked),
     };
     if u.role == role && u.is_blocked == blocked {
         NbRoleAction::None
@@ -1815,6 +1816,18 @@ async fn step_nb_role(
                 Ok(Some(a)) if a.role == *role && a.is_blocked == *blocked => (
                     "ok",
                     done("netbird-role", format!("{} -> {role}{}", u.role, if *blocked { ", blocked" } else { "" })),
+                ),
+                Ok(Some(a)) if matches!(dir, Direction::Revoke { .. }) => (
+                    "failed",
+                    failed(
+                        "netbird-role",
+                        format!(
+                            "NetBird reads role {}{} after the revoke wrote {role}{}",
+                            a.role,
+                            if a.is_blocked { ", blocked" } else { "" },
+                            if *blocked { ", blocked" } else { "" }
+                        ),
+                    ),
                 ),
                 Ok(Some(a)) => {
                     let unblock = if a.is_blocked && !*blocked { " --unblock" } else { "" };
@@ -3443,6 +3456,21 @@ mod tests {
                 Some(&user("user", false)),
                 Direction::Revoke { full: false }
             ),
+            NbRoleAction::None
+        );
+        // A revoke never lifts a block.
+        assert_eq!(
+            nb_role_action(
+                Some(&user("admin", true)),
+                Direction::Revoke { full: false }
+            ),
+            NbRoleAction::Set {
+                role: "user",
+                blocked: true
+            }
+        );
+        assert_eq!(
+            nb_role_action(Some(&user("user", true)), Direction::Revoke { full: false }),
             NbRoleAction::None
         );
         assert_eq!(nb_role_action(None, Direction::Grant), NbRoleAction::NoUser);

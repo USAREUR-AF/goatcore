@@ -315,6 +315,8 @@ if jq -e --arg db "$NBROLE_DB" 'any(.[]; .db == $db)' <<<"$SPOCK_DRIFT_TABLES" >
     fi
     out=$(peer_sql "$peer_json" "$NBROLE_DB" "$NBROLE_SQL")
     if [[ "$out" == "ERR" ]]; then
+      # The access check passed but the report failed: no count, so say so.
+      emit "spock_netbird_role_report_readable{${labels}} 0"
       fail=$((fail + 1))
       continue
     fi

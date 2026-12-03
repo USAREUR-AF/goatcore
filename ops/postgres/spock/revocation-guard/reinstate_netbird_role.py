@@ -10,7 +10,9 @@ grant can unblock the user.
 
 --set-owner repairs an account left with no owner (a transfer that crossed
 the new owner's demotion at another site): it lifts the user's caps and makes
-the user owner, and is refused while the account has an owner. Restart NetBird
+the user owner, and is refused while the account has an owner and for a
+blocked user: for a blocked user run --unblock first and unblock the user in
+NetBird, then --set-owner. Restart NetBird
 management at this site afterwards, as goat-netbird-owner-promote.yml does.
 """
 import argparse
