@@ -2543,17 +2543,22 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
 /// with the standup's own error (GB-374) instead of passing a checkout the
 /// standup refuses.
 fn targets_check(repo: &Path) -> Check {
-    let version = env!("CARGO_PKG_VERSION");
     match crate::targets::load(repo) {
-        Ok(t) => ok("targets", format!("goatbuilder {version} reads this checkout's {} machine types and their families", t.names().len())),
-        Err(e) => {
-            let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()).unwrap_or_else(|| "GB-374".to_string());
-            refused(
-                "targets",
-                format!("{e:#} ({code})"),
-                &format!("goatbuilder explain {code}; when this checkout is newer than goatbuilder {version}, build goatbuilder from it: cd crates && cargo build --release --locked -p goatbuilder"),
-            )
-        }
+        Ok(t) => ok("targets", format!("goatbuilder {} reads this checkout's {} machine types and their families", env!("CARGO_PKG_VERSION"), t.names().len())),
+        Err(e) => targets_refused(&e),
+    }
+}
+
+/// The refused `targets` row for an error of targets::load. It names the
+/// error's own code when the error carries one, and invents none when it does not.
+fn targets_refused(e: &anyhow::Error) -> Check {
+    let build = format!(
+        "when this checkout is newer than goatbuilder {}, build goatbuilder from it: cd crates && cargo build --release --locked -p goatbuilder",
+        env!("CARGO_PKG_VERSION")
+    );
+    match e.downcast_ref::<goat_errors::Coded>() {
+        Some(c) => refused("targets", format!("{e:#} ({})", c.code), &format!("goatbuilder explain {}; {build}", c.code)),
+        None => refused("targets", format!("{e:#}"), &build),
     }
 }
 
@@ -3508,6 +3513,17 @@ mod summary_tests {
 #[cfg(test)]
 mod targets_tests {
     use super::*;
+
+    /// An error with no code is shown as it is: the row names no code it
+    /// does not have and sends the reader to no `goatbuilder explain`.
+    #[test]
+    fn an_uncoded_error_is_shown_without_an_invented_code() {
+        let c = targets_refused(&anyhow::anyhow!("the targets directory cannot be read"));
+        assert!(!c.ok, "{c:?}");
+        assert_eq!(c.detail, "the targets directory cannot be read");
+        let fix = c.fix.as_deref().unwrap_or("");
+        assert!(!fix.contains("explain") && !fix.contains("GB-") && fix.contains("cargo build --release --locked -p goatbuilder"), "{fix}");
+    }
 
     /// A checkout whose machine-type files this goatbuilder cannot read (one
     /// written for a newer release) refuses the doctor with the standup's own
