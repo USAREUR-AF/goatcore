@@ -105,6 +105,11 @@ enum Event {
     /// Its banners are `phase` rows, so the table prints them as section titles.
     PullStart { label: String, cmd: String, log: String },
     PullJoin { at: u32 },
+    /// The relay's unattended-renewal proof (relay-renewal-proof.yml, a full
+    /// ACME round trip) on an internet site, started right after phase 7's
+    /// relay tier and joined before phase 13. `phase` rows, as the image pull.
+    RenewalStart { label: String, cmd: String, log: String },
+    RenewalJoin { at: u32 },
     Skip { n: u32, kind: &'static str, label: String, lines: Vec<String> },
 }
 
@@ -708,7 +713,19 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     if internet {
         ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g} -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
-        ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
+        // The relay's renewal proof (a full ACME round trip, minutes) runs
+        // beside phases 8 to 12 when the run reaches acceptance, which joins
+        // it; a run that stops earlier keeps it inside the relay tier.
+        let renewal = in_range(7, o) && o.to >= 13;
+        let later = if renewal { " -e relay_renewal_proof_later=true" } else { "" };
+        ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
+        if renewal {
+            ev.push(Event::RenewalStart {
+                label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside phases 8 to 12 (joined before phase 13)".into(),
+                cmd: format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}'"),
+                log: format!("{}/standup-{site}-relay-renewal.log", s.state_dir),
+            });
+        }
         if s.joiner {
             // The founder's relay inventory first: the wiring passes it to
             // ansible, and a fresh checkout does not hold that generated file.
@@ -861,6 +878,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.obs && o.to >= 13 {
         ev.push(Event::LegJoin { leg: "stack", at: 13 });
     }
+    if ev.iter().any(|e| matches!(e, Event::RenewalStart { .. })) {
+        ev.push(Event::RenewalJoin { at: 13 });
+    }
     // The site's declared end state (ADR 1206) goes with the values: a row whose
     // `requires` names only services the site declares absent reads N/A, so a
     // one-box goatnet is graded against what it declares, not against the fleet.
@@ -960,7 +980,7 @@ pub(crate) fn plan_commands(repo: &Path, s: &Site, o: &Options) -> Vec<String> {
         .into_iter()
         .filter_map(|e| match e {
             Event::Phase(p) if p.kind != "MANUAL" && in_range(p.n, o) => Some(p.cmd),
-            Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } => Some(cmd),
+            Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } | Event::RenewalStart { cmd, .. } => Some(cmd),
             _ => None,
         })
         .collect()
@@ -1207,10 +1227,10 @@ pub(crate) fn fetched_images(log: &str) -> Vec<String> {
 /// nothing runs beside the step that follows (docs/design/goatbuilder-run-graph.md).
 fn sequential(events: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
-    let mut joins: Vec<Event> = events.iter().filter(|e| matches!(e, Event::LegJoin { .. } | Event::PullJoin { .. })).cloned().collect();
+    let mut joins: Vec<Event> = events.iter().filter(|e| matches!(e, Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. })).cloned().collect();
     for e in events {
         match &e {
-            Event::LegJoin { .. } | Event::PullJoin { .. } => continue,
+            Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. } => continue,
             Event::LegStart { leg, .. } => {
                 let leg = *leg;
                 out.push(e);
@@ -1221,6 +1241,12 @@ fn sequential(events: Vec<Event>) -> Vec<Event> {
             Event::PullStart { .. } => {
                 out.push(e);
                 if let Some(i) = joins.iter().position(|j| matches!(j, Event::PullJoin { .. })) {
+                    out.push(joins.remove(i));
+                }
+            }
+            Event::RenewalStart { .. } => {
+                out.push(e);
+                if let Some(i) = joins.iter().position(|j| matches!(j, Event::RenewalJoin { .. })) {
                     out.push(joins.remove(i));
                 }
             }
@@ -1277,6 +1303,7 @@ fn draw(events: &[Event], dag: &[DagStep], alone: &[(String, String)], o: &Optio
         events.iter().find_map(|e| match e {
             Event::LegJoin { leg, at } if leg_name(leg) == want => Some(*at),
             Event::PullJoin { at } if want == "pull" => Some(*at),
+            Event::RenewalJoin { at } if want == "renewal" => Some(*at),
             _ => None,
         })
     };
@@ -1294,6 +1321,8 @@ fn draw(events: &[Event], dag: &[DagStep], alone: &[(String, String)], o: &Optio
             Event::PullStart { label, .. } => items.push(Item::Leg("pull".into(), label)),
             Event::LegJoin { leg, at } => items.push(Item::Join(leg_name(leg), *at)),
             Event::PullJoin { at } => items.push(Item::Join("pull".into(), *at)),
+            Event::RenewalStart { label, .. } => items.push(Item::Leg("renewal".into(), label)),
+            Event::RenewalJoin { at } => items.push(Item::Join("renewal".into(), *at)),
             _ => {}
         }
     }
@@ -1882,6 +1911,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
 
     let mut legs: BTreeMap<&'static str, (std::process::Child, String)> = BTreeMap::new();
     let mut pulling: Option<(std::process::Child, String)> = None;
+    let mut renewing: Option<(std::process::Child, String)> = None;
     let mut timings: Vec<(u32, String, u64)> = Vec::new();
     let dag = load_dag(repo);
     let mut queue: Vec<Queued> = Vec::new();
@@ -1991,6 +2021,43 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                     let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
                     checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Image pull FAILED — exit {rc} (GB-333; full log: {log}). Phase {at} and every later phase run these images, so the run stops here; the log names each image that could not be pulled."), fix: Some(format!("a private package needs GHCR_READ_TOKEN on the laptop (phase 2 logs the box in with it); a pin naming an image the registry no longer has needs a new pin in ops/pins/. Then resume: {resume} --from {at}{prof}")) });
                     checks.extend(interpreted("image-pull", Some(&log)));
+                    exit = EXIT_REFUSED;
+                    break 'run;
+                }
+            }
+            Event::RenewalStart { label, cmd, log } => {
+                checks.push(row("phase", format!("=== Relay renewal proof [A ∥] {label} ===")));
+                checks.push(row("cmd", cmd.clone()));
+                checks.push(row("note", format!("(log: {log})")));
+                if o.dry_run {
+                    continue;
+                }
+                if let Some(d) = Path::new(log).parent() {
+                    std::fs::create_dir_all(d).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", d.display())))?;
+                }
+                let f = std::fs::File::create(log).map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?;
+                crate::runner::phase("relay-renewal-proof", label, "");
+                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+                renewing = Some((child, log.clone()));
+            }
+            Event::RenewalJoin { at } => {
+                if o.dry_run {
+                    checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} ===")));
+                    continue;
+                }
+                let Some((mut child, log)) = renewing.take() else { continue };
+                checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} (waiting) ===")));
+                let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
+                let tail: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
+                for l in tail {
+                    checks.push(row("log", format!("| {l}")));
+                }
+                if !status.success() {
+                    let rc = status.code().unwrap_or(1);
+                    let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
+                    checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Relay renewal proof FAILED — exit {rc} (GB-500; full log: {log}). The relay's certificate cannot be renewed unattended; phases up to {at} have run, and the run stops before acceptance."), fix: Some(format!("fix the cause the log names (the DNS-01 token's scope or the challenge record are the usual ones), then: {resume} --from 7{prof}")) });
+                    checks.extend(interpreted("relay-renewal-proof", Some(&log)));
                     exit = EXIT_REFUSED;
                     break 'run;
                 }
@@ -2653,7 +2720,7 @@ mod tests {
         assert_eq!(c.get_program(), "/r/ops/scripts/standup-phase-run");
         assert_eq!(c.get_args().collect::<Vec<_>>(), vec!["true"]);
         let sh = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/goat-standup.sh")).unwrap();
-        assert_eq!(sh.matches("ops/scripts/standup-phase-run\"").count(), 5, "the serial step (twice), the waves, the legs and the image pull");
+        assert_eq!(sh.matches("ops/scripts/standup-phase-run\"").count(), 6, "the serial step (twice), the waves, the legs, the image pull and the relay renewal proof");
     }
 
     fn repo_root() -> std::path::PathBuf {
@@ -4009,6 +4076,8 @@ mod tests {
             Event::LegJoin { leg, at } => format!("join-observability-leg-{leg}-before-phase-{at}"),
             Event::PullStart { .. } => "image-pull".to_string(),
             Event::PullJoin { at } => format!("join-the-image-pull-before-phase-{at}"),
+            Event::RenewalStart { .. } => "relay-renewal-proof".to_string(),
+            Event::RenewalJoin { at } => format!("join-the-relay-renewal-proof-before-phase-{at}"),
         })
     }
 
@@ -4122,10 +4191,10 @@ mod tests {
                     Event::Skip { kind, .. } => {
                         slot.0.insert(kind.to_string());
                     }
-                    Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } => {
+                    Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } | Event::RenewalStart { cmd, .. } => {
                         slot.1.push(cmd.clone())
                     }
-                    Event::LegJoin { .. } | Event::PullJoin { .. } => {}
+                    Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. } => {}
                 }
             }
         }
