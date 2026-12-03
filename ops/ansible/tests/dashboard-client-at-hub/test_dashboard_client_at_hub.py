@@ -209,7 +209,7 @@ class DashboardClientAtHub(unittest.TestCase):
                     "redirect_uris": ["https://dashboard.zagros-c.zagros.example.org/peers"]}}
                 rc, out = self.run_play()
                 self.assertNotEqual(rc, 0, out)
-                self.assertIn("Nothing was written", out)
+                self.assertIn("No client was written", out)
                 self.assertEqual(writes(), [], out)
 
     def test_a_site_id_another_group_declares_is_refused(self):
