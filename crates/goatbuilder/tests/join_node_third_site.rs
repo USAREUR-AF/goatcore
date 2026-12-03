@@ -1472,10 +1472,14 @@ fn phase_3_takes_gammas_shared_secrets_from_alpha_before_the_node_changes() {
 
 /// Gate row I3's proof on the fixture: gamma declares everything a joining
 /// site can (its obs stack on its one host, the read-only NetBird dashboard,
-/// and, with a write class open, the admin surfaces). This test's copy only.
+/// and, with a write class open, the admin surfaces). This test's copy only:
+/// its gate G3 record passes class 1, so join-node opens it (GB-475).
 fn declare_everything_at_gamma(checkout: &Path) {
     let a = checkout.join("ops/ansible");
     std::fs::write(a.join("group_vars/all.yml"), "goatnet_hub_site: alpha\nisland_write_classes: [1]\n").unwrap();
+    std::fs::create_dir_all(a.join("files")).unwrap();
+    let passed = serde_json::json!({ "passed": { "1": true, "2": false, "3": false, "4": false, "5": false } });
+    std::fs::write(a.join("files/island-write-class-g3.json"), passed.to_string()).unwrap();
     let gv = a.join("group_vars/gamma_hosts/vars.yml");
     let text = std::fs::read_to_string(&gv).unwrap().replace("auth_audience: netbird\n", "auth_audience: gamma-mgmt\n");
     std::fs::write(&gv, format!("{text}obs_colocated_site_zones:\n  gamma: zagros.example.org\nnetbird_dashboard_read_only: true\n")).unwrap();
