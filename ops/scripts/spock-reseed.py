@@ -919,6 +919,18 @@ def copy_name_fits(sub):
     return len((sub + "_copy").encode()) <= 63
 
 
+def copy_name_check(node, d, truncated):
+    """Refuse (GB-489) a copy from the hub whose session name the
+    platform-admin guard cannot tell from another subscription's copy."""
+    db, fsub = d["db"], d["founder_sub"]["sub"]
+    if not copy_name_fits(fsub) and has_marker(node, db) and founder_is_hub(node, db, d["site_node"]):
+        raise Refused("GB-489", f"{db}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
+                      "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
+                      "strip the hub's platform admins: "
+                      + (f"{db} was truncated by an earlier run of this step; " if truncated else f"nothing was changed in {db}; ")
+                      + "give the subscription a name of 58 bytes or fewer")
+
+
 def founder_is_hub(node, db, founder):
     """True when the node's guard takes `founder` to be the hub."""
     if not is_true(node.one(db, "SELECT to_regprocedure('goat_is_hub_node(text)') IS NOT NULL;")):
@@ -1001,13 +1013,9 @@ def step_reseed(node, site, peers, j, a):
         # guard can tell its session by name, <sub>_copy, which Postgres cuts
         # at 63 bytes.
         fsub = d["founder_sub"]["sub"]
-        if ((j.get("reseed").get("copied", {}).get(d["db"]) or planned.get(d["db"])) and not copy_name_fits(fsub)
-                and has_marker(node, d["db"]) and founder_is_hub(node, d["db"], d["site_node"])):
-            raise Refused("GB-489", f"{d['db']}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
-                          "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
-                          "strip the hub's platform admins: "
-                          + (f"{d['db']} was truncated by an earlier run of this step; " if d["db"] in truncated else f"nothing was changed in {d['db']}; ")
-                          + "give the subscription a name of 58 bytes or fewer")
+        # Whatever the export planned: what this step copies is read after
+        # the subscription from the founder stops.
+        copy_name_check(node, d, d["db"] in truncated)
         if planned.get(d["db"]):
             st = f"{d['db']} was truncated by an earlier run of this step, and its copy waits for this one" if d["db"] in truncated else None
             tables = j.get("reseed").get("copied", {}).get(d["db"]) or planned[d["db"]]
@@ -1106,6 +1114,9 @@ def step_reseed(node, site, peers, j, a):
         if copy:
             # The copy runs as the subscription's roles: each side's copy role
             # is made before the truncate, so a refusal here empties nothing.
+            # The name check ran before any change; it runs again here, before
+            # the roles, the marker and the truncate, as the last word.
+            copy_name_check(node, d, db in truncated)
             members = copy_members(node, site, db, fsub, state)
             copy_checks(node, site, db, members, copy, state)
             roles += make_copy_roles(node, site, db, members, local_node(node, db), d["site_node"], copy)
