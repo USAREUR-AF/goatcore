@@ -902,6 +902,12 @@ pub fn input(c: &HostContext, host: &str, profile: &str) -> Result<Value, String
     }))
 }
 
+/// GB-493: each host named as `peering_spire_server_host` whose own values put
+/// it at a joining site. Not built yet.
+pub fn spire_server_at_joining_site(_c: &HostContext, _core_group: &str) -> Vec<String> {
+    Vec::new()
+}
+
 /// What the renderer said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Render {
@@ -1140,6 +1146,40 @@ mod tests {
     /// the plays' own expressions on the same fixture and checks the renderer
     /// gives the same hash for its input as for this one: together, the plan's
     /// hash equals the deploy's for this declaration.
+    /// GB-493: the host named as peering_spire_server_host is refused when its
+    /// own values put it at a joining site, read with Ansible's precedence.
+    #[test]
+    fn a_spire_server_host_at_a_joining_site_is_refused() {
+        let f = fixture();
+        let c = ctx(&f);
+        assert!(spire_server_at_joining_site(&c, "velmara_core").is_empty());
+        let hv = f.repo.path().join("ops/ansible/host_vars/core-a.yml");
+        let gv = f.repo.path().join("ops/ansible/inventory/group_vars/velmara_core.yml");
+        for (path, text, setting) in [
+            (&hv, "goatnet_founder: false\n", "goatnet_founder"),
+            (&hv, "goatnet_founder: \"no\"\n", "goatnet_founder"),
+            (&hv, "goatnet_founder: true\njoin_founder_site: zagros\n", "join_founder_site"),
+            (&gv, "join_founder_site: zagros\n", "join_founder_site"),
+        ] {
+            write(path.to_path_buf(), text);
+            let got = spire_server_at_joining_site(&c, "velmara_core");
+            assert_eq!(got.len(), 1, "{text}: {got:?}");
+            assert!(got[0].contains("core-a") && got[0].contains(setting), "{text}: {got:?}");
+            std::fs::remove_file(path).unwrap();
+        }
+        for text in ["goatnet_founder: true\n", "goatnet_founder: yes\njoin_founder_site: \"\"\n", "join_founder_site:\n"] {
+            write(hv.clone(), text);
+            assert!(spire_server_at_joining_site(&c, "velmara_core").is_empty(), "{text}");
+        }
+        // SPIRE off at the peering: no server host is used, so none is judged.
+        write(hv.clone(), "goatnet_founder: false\n");
+        write(
+            f.repo.path().join("ops/ansible/group_vars/velmara_core/spire.yml"),
+            "peering_spire_enabled: false\npeering_spire_server_host: core-a\n",
+        );
+        assert!(spire_server_at_joining_site(&c, "velmara_core").is_empty());
+    }
+
     #[test]
     fn the_plan_builds_the_recorded_input() {
         for v in VARIANTS {

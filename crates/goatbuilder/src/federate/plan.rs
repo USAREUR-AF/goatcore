@@ -2730,6 +2730,34 @@ mod tests {
         );
     }
 
+    /// A peering's SPIRE server host whose own values put it at a joining site
+    /// blocks the plan with GB-493, naming the host and the setting.
+    #[test]
+    fn a_spire_server_host_at_a_joining_site_blocks_the_plan() {
+        let r = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(r.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::write(
+            r.path().join("ops/ansible/inventory/peering-edges.ini"),
+            "[peering_edges:children]\nvelmara_edge\n[velmara_edge]\nedge-a ansible_host=192.0.2.10\n\
+             [velmara_core]\ncore-b ansible_host=192.0.2.20\n",
+        )
+        .unwrap();
+        let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(gv.join("spire.yml"), "peering_spire_enabled: true\npeering_spire_server_host: core-b\n").unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let ws = w.path().display().to_string();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        assert!(rows.iter().all(|x| x.code.as_deref() != Some("GB-493")), "{rows:?}");
+        let hv = r.path().join("ops/ansible/host_vars");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(hv.join("core-b.yml"), "join_founder_site: zagros\n").unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows.iter().find(|x| x.code.as_deref() == Some("GB-493")).expect("a GB-493 row");
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(row.detail.contains("core-b") && row.detail.contains("join_founder_site"), "{}", row.detail);
+    }
+
     /// `federate plan` (and `deploy`'s recheck, through the same function)
     /// sees what goatbuilder.yaml declares for the run exactly as the plain
     /// run exports it: the signing key, the CA and the directory, with
