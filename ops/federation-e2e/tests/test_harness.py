@@ -1197,6 +1197,14 @@ def twodriver_end_state_checks():
     # docker cp writes or reads there is not the one a process in the host sees.
     for ln in u1.splitlines():
         check(not ("docker cp" in ln and re.search(r'-(ops|edrv|edge|core)[^ ]*:/tmp/', ln)), f"twodrivers.sh: docker cp to or from /tmp in a host: {ln.strip()}")
+    # The edge driver reaches its edge host at the address the inventory names (edge_ip), the
+    # one goatbuilder's probe and plays use, through its own network; the check proves that one.
+    m = re.search(r"^td_edge_driver\(\) \{.*?^\}$", u1, re.S | re.M)
+    check(m is not None and 'ip route add "$(edge_ip "$s")/32" via "$(edrv_edge_ip "$s")"' in m.group(0),
+          "twodrivers.sh: the edge driver has no route to the edge host's inventory address")
+    reach = [ln for ln in u1.splitlines() if '"td-$s-edge-driver-reaches-the-edge"' in ln]
+    check(len(reach) == 1 and 'goat@$(edge_ip "$s")' in reach[0],
+          "twodrivers.sh: the edge driver's reach check does not use the inventory's address")
     # The unit records the end state from these judges, and no step is a fixed failure.
     u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
