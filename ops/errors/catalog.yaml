@@ -1,6 +1,7 @@
 # The error catalog: every error goat and goatbuilder can print, and every
 # error the tools they call can hand back through them, with what it means
-# and what to do. One home (ADR 1199, docs/design/error-interpretation.md).
+# and what to do. One catalog (ADR 1199, docs/design/error-interpretation.md):
+# this file and one file per code under ops/errors/catalog.d/ (ADR 1281).
 #
 # Compiled into both binaries at build time (crates/goat-errors), so
 # `goat explain` and `goatbuilder explain` work offline. The CI gate
@@ -28,8 +29,11 @@
 #            explain must still answer for it. A retired entry stays, and only it may
 #            change its title (ops/ci/check-error-codes-kept.py, gate row A5).
 #
-# Adding an entry is a YAML block here and nothing else, unless a binary should
-# emit the code itself (then cite it in the Rust and the gate checks it exists).
+# Adding an entry: a NEW code is its own file, ops/errors/catalog.d/<CODE>.yaml,
+# holding the one entry as a mapping with the fields above (ADR 1281); see
+# ops/errors/catalog.d/README.md. Entries below stay here and are edited here.
+# If a binary should emit the code itself, cite it in the Rust too; the gate
+# checks it exists.
 
 schema: goat-errors/v1
 
@@ -766,15 +770,17 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
       - "a rule that names the group only as a source, a drop rule, a rule whose ports leave out 22, a bidirectional rule, or a qualified name such as HOST:BREAKGLASS"
       - "a core or phone type file that declares mesh_groups:"
+      - "a site whose FUSION rules let PLATFORM-ADMIN reach a goat-processors node on SSH but not INFRA (ADR 1275 2d)"
       - "a type file (an overlay's too) that declares a person tier such as PLATFORM-ADMIN, INFRA in any type but obs (ADR 1275), or BREAKGLASS in any type but breakglass"
     fixes:
       - "add the group to the site's taxonomy and a one-way accept rule from PLATFORM-ADMIN to it (protocol: all, or tcp with the port string \"22\"; bidirectional: false) to its rule intents, then run the declared ACL (standup phase 12) again"
+      - "for FUSION (goat-processors), also a one-way accept rule from INFRA to FUSION on tcp 22 (port_set: shell) in the rule intents, then run the declared ACL again"
       - "join-node --class <class> --to 9   (the phases before enrolment)"
     read: ops/goatbuilder/targets/README.md
     matches:
@@ -827,11 +833,13 @@ entries:
   - code: GB-267
     tool: goatbuilder
     title: this part of a two-driver peering is not built yet
-    what: "A peering declared with two drivers (`drivers: two`) is handed off between the edge driver and the controller only at phases 1, 2 and 3, where the hand-off is built. These cases are refused before anything runs: the edge driver's own run (`goatbuilder federate <partner> --side edge`) of a phase other than 1 or 3; the controller's `goatbuilder federate import` of a phase other than 1 or 3; a two-driver run that would reach a phase after 3 that needs the edge (11, 12, 13 or 14), whose hand-off is designed and not built; and a two-driver run from phase 3 with FED_MEASURE=here, which measures one machine and so has no halves to hand off. That includes every `goatbuilder federate deploy`, which runs phase 10 then 11: it is refused before its plan is approved or rechecked, so phase 10 never admits the edge on our core."
+    what: "A peering declared with two drivers (`drivers: two`) is handed off between the edge driver and the controller only at phases 1, 2, 3 and 11, where the hand-off is built. These cases are refused before anything runs: the edge driver's own run (`goatbuilder federate <partner> --side edge`) of a phase other than 1, 2, 3 or 11; the controller's `goatbuilder federate import` of a phase other than 1, 2, 3 or 11; a two-driver run that would reach a phase after 11 that needs the edge (12, 13 or 14), whose hand-off is designed and not built; a two-driver phase 11 over a transport other than wireguard (ipsec-fips runs peering-edge.yml); a rotation of a two-driver peering's keys; and a two-driver run from phase 3 with FED_MEASURE=here, which measures one machine and so has no halves to hand off. A `goatbuilder federate deploy` admits the edge at phase 10 and stops at phase 11's hand-off."
     causes:
-      - "goatbuilder federate <partner> --side edge was run on the edge driver for a phase other than 1 or 3"
-      - "goatbuilder federate import <partner> <phase> <result> --sha256 <code> was run for a phase other than 1 or 3"
-      - "a two-driver run that would reach phase 11, 12, 13 or 14, such as --from 4 with no --to, or goatbuilder federate deploy (a run from 4 to 10 is not refused)"
+      - "goatbuilder federate <partner> --side edge was run on the edge driver for a phase other than 1, 2, 3 or 11"
+      - "goatbuilder federate import <partner> <phase> <result> --sha256 <code> was run for a phase other than 1, 2, 3 or 11"
+      - "a two-driver run that would reach phase 12, 13 or 14 before any earlier hand-off, such as --from 12"
+      - "a two-driver phase 11 whose agreement selects ipsec-fips"
+      - "goatbuilder federate rotate <partner> <key> on a two-driver peering"
       - "a two-driver run from phase 3 with FED_MEASURE=here"
     fixes:
       - "run the peering with one driver for now: remove drivers: two from its peerings: entry, from a machine that reaches both the edge host and the core host"
@@ -5222,6 +5230,21 @@ entries:
       - "its deploy needs a name that accepts the risk"
     exit: 1
 
+  - code: GB-344
+    tool: goatbuilder
+    title: a two-driver hand-off has nothing to carry
+    what: "On a two-driver peering (drivers: two), the controller's stop at phase 11 carries to the edge driver every file the transport play reads from the controller's <work>: what phase 9 rendered for the edge group (<work>/applied/ops/ansible/group_vars/<edge group>/), the agreement (<work>/agreement.json), and the partner's package. One of them is missing or cannot be read here, so no hand-off was given and nothing of phase 11 ran."
+    causes:
+      - "phase 9 (apply) has not run in this working directory, or its output folder was removed"
+      - "the partner's package (FED_COUNTERPARTY, else <work>/theirs.canonical.json) or the agreement was removed"
+    fixes:
+      - "goatbuilder federate <peering> --from 9   (apply renders the edge group's files again), then run the same command again"
+      - "put the partner's package or the agreement back where the refusal names it, then run the same command again"
+    read: docs/design/federation-two-drivers.md
+    matches:
+      - "^GB-344: "
+    exit: 1
+
   - code: GB-345
     tool: goatbuilder
     title: there is nothing to seed again
@@ -6579,6 +6602,7 @@ entries:
     causes:
       - "the run's output goes to a file, a pipe or a harness"
       - "the flag was passed in a script"
+      - "--progress json was passed too: stderr then carries a program's events, not a person's terminal"
     fixes:
       - "run the stand-up at a terminal with --show-setup-key"
       - "or leave the flag out, and make another setup key in the NetBird dashboard under Setup Keys when you need one"
@@ -6709,19 +6733,34 @@ entries:
     matches:
       - "^GB-463: "
 
-  - code: GB-469
+  - code: GB-470
     tool: goatbuilder
-    title: a vendor bridge's configuration is not supplied
-    what: "ops/ansible/vendor-bridge-deploy.yml installs one vendor bridge on a vendor gateway (a release component, gate J19; ADR 1255) by the bridge's own install.sh, and what it bridges is the goatnet's: goatcore holds no default. The vendor gateway's group sets vendor_bridges.<bridge> with gateway (its destinations and mappings, as a mapping), fabric (the Zenoh client configuration, JSON5 text) and keys (the fabric key expressions it subscribes to), and may set env (variables the vendor's SDK reads). The play refuses before the release file is put in place, so nothing is installed."
+    title: a Billie node's sensor declaration is not valid
+    what: "A machine of a type that declares `sensors` (the Billie node) lists, in its host_vars, `billie_sensors`: each sensor wired to it, with the `kid` that decodes it, its `transport` (udp or tcp), `port`, the node's `bind_address` on the sensor link, the `source_cidr` the sensor sends from, an optional `listener` of the kid, and optionally the link's `interface` and `address` together. No list, or an empty one, is a node with no sensor, which runs no kid. The message names what in the declaration is wrong and the file it is in. join-node refuses before any phase, a dry run too. Nothing on the machine was changed."
     causes:
-      - "the group's group_vars do not set vendor_bridges, or set no entry for this bridge"
-      - "gateway is missing or empty, fabric is missing or empty, or keys is missing, empty or not a list"
-      - "a key expression holds a character other than letters, digits and _/*$@.:=-"
-      - "env is not a mapping, names a variable that is not upper case, names VENDOR_BRIDGES_KEYS or a variable starting LD_ (the dynamic loader reads those), or holds a control character, quote or backslash"
+      - "the value is not a list, or a sensor is not a mapping or has an unknown key"
+      - "a key is missing or templated, or a value is not the kind named (an IPv4 address, a network, a port from 1 to 65535)"
+      - "one kid is declared twice, or an interface is given without its address, or the address is not the bind address"
+      - "billie_sensors is declared in more than one host_vars file of the machine"
     fixes:
-      - "write vendor_bridges.<bridge> in ops/ansible/group_vars/<group>/, as the play's header shows"
-      - "packaging/INSTALL.md in the vendor-bridges repository, and the archive's share/gateway.example.yml, show the gateway configuration"
-    read: docs/design/goatbuilder-build-targets.md
+      - "correct billie_sensors in ops/ansible/host_vars/<machine>.yml, as ops/goatbuilder/targets/README.md shows"
+    read: ops/goatbuilder/targets/README.md
     matches:
-      - "GB-469 the vendor bridge"
+      - "billie_sensors \\(.*\\) is not valid: "
+    exit: 2
+
+  - code: GB-471
+    tool: goatbuilder
+    title: a Billie node declares a sensor whose kid it cannot install
+    what: "A declared sensor's kid is installed only from a pinned, signed release, by the type's entry for that kid (`sensor_kid` in the type file). The type has no entry for the kid the sensor names, or the pins have no release pin of that kid's component for the machine's group. A declared sensor is refused, never skipped: the node would run none of the relays its declaration asks for. join-node refuses before any phase. Nothing on the machine was changed."
+    causes:
+      - "the sensor names a kid the type file does not install"
+      - "the goatnet's pins have no row, or no release pin for the group, of the kid's component"
+    fixes:
+      - "correct the sensor's kid, or remove the sensor from billie_sensors"
+      - "pin the kid's release component for the group (ops/pins/fleet-pins.yaml), as the public opt-in rows show"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "installs no such kid"
+      - "GB-471: .* declares sensors whose kid has no release pin"
     exit: 2

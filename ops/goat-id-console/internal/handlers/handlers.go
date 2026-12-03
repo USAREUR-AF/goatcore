@@ -643,6 +643,9 @@ func (s *Server) Routes() http.Handler {
 // deeper in, so a future self-service route cannot quietly serve an anonymous
 // caller. DevBypassAuth is honored because actorFromHeaders applies it.
 func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if strings.TrimSpace(actor.Email) == "" {
@@ -670,6 +673,9 @@ func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
 // today, and future grants are a YAML edit). Threads the resolved IdP
 // into context. Fail-closed: nil/unloaded matrix admits nobody.
 func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if !s.Cfg.DevBypassAuth {
@@ -2156,6 +2162,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 403, tierGrantRefusal)
 		return
 	}
+	// ADR 1205 D10: a platform admin is made only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAudit(r, actor, "create_identity", nil, idp.Key, nil, map[string]interface{}{"email": email, "groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
+		return
+	}
 	mintVerified := false
 	if s.stepUpRequired("mint_recovery_link") {
 		out := s.requireStepUp(w, r, actor, "create_identity")
@@ -2503,6 +2515,13 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 	if groupsOutrankActor(actorFromCtx(r.Context()), groups) {
 		s.emitAuditWithInviteToken(r, actorFromCtx(r.Context()), "mint_invite", "", idp.Key, nil, map[string]interface{}{"preset_groups": groups}, false, "refused", tierGrantRefusal)
 		s.renderError(w, r, 403, tierGrantRefusal)
+		return
+	}
+	// ADR 1205 D10: an invite that redeems into a platform admin is made
+	// only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAuditWithInviteToken(r, actorFromCtx(r.Context()), "mint_invite", "", idp.Key, nil, map[string]interface{}{"preset_groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
 		return
 	}
 	ttlH, err := strconv.Atoi(r.FormValue("ttl_hours"))
