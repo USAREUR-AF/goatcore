@@ -287,11 +287,13 @@ done
 q b "$DB" "CREATE FUNCTION guard_probe() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN PERFORM 1 FROM sess LIMIT 1; RETURN NEW; END \$\$;
            CREATE TRIGGER guard_probe BEFORE INSERT ON parent FOR EACH ROW EXECUTE FUNCTION guard_probe();
            ALTER TABLE parent ENABLE ALWAYS TRIGGER guard_probe;"
-B_PARENTS="$(q b "$DB" "SELECT count(*) FROM parent;")"
+# B's own parents: a truncate empties them; C's writes still reach B through
+# its subscription from C, so the table's total may grow meanwhile.
+B_PARENTS="$(q b "$DB" "SELECT count(*) FROM parent WHERE site = 'b-island';")"
 rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
 cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused.txt"
 if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe' "$OUT/b-reseed-refused.txt"; then ev "FAIL: B's reseed did not refuse with GB-485 for parent's ALWAYS trigger (exit $rc)"; exit 1; fi
-[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent WHERE site = 'b-island';")" == "$B_PARENTS" ]] \
   || { ev "FAIL: B's reseed emptied a table before refusing with GB-485"; ok=0; }
 # The same trigger set to fire only in replica mode (ENABLE REPLICA), the mode
 # the copy runs in: refused the same way.
@@ -301,7 +303,7 @@ cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused-replica.txt"
 if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe.*ENABLE REPLICA' "$OUT/b-reseed-refused-replica.txt"; then
   ev "FAIL: B's reseed did not refuse with GB-485 for parent's ENABLE REPLICA trigger (exit $rc)"; exit 1
 fi
-[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent WHERE site = 'b-island';")" == "$B_PARENTS" ]] \
   || { ev "FAIL: B's reseed emptied a table before refusing with GB-485 (ENABLE REPLICA)"; ok=0; }
 q b "$DB" "DROP TRIGGER guard_probe ON parent; DROP FUNCTION guard_probe();"
 # Row-level security on a copied table, at the node and then at the founder:
@@ -316,7 +318,7 @@ for side in b a; do
   if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*child.*row-level security' "$OUT/b-reseed-refused-rls-$side.txt"; then
     ev "FAIL: B's reseed did not refuse with GB-485 for row-level security on child at site $side (exit $rc)"; exit 1
   fi
-  [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+  [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent WHERE site = 'b-island';")" == "$B_PARENTS" ]] \
     || { ev "FAIL: B's reseed emptied a table before refusing with GB-485 (row-level security at $side)"; ok=0; }
 done
 # The reseed step stops after its truncate, with parent marked for the copy
