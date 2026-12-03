@@ -45,12 +45,16 @@
     executable: /bin/bash
     cmd: |
       set -euo pipefail
+      # P lists the replicated tables (spock.tables is a view); Q reads them
+      # and refuses a view or foreign table in place of one.
       P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      Q=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for d in {{ _pem_pre.spock | default([]) | map(attribute='db') | map('quote') | join(' ') }}; do
-        for t in $("${P[@]}" -d "$d" -c "SELECT DISTINCT quote_ident(nspname) || '.' || quote_ident(relname) FROM spock.tables WHERE set_name IS NOT NULL ORDER BY 1"); do
-          "${P[@]}" -d "$d" -c "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
+        tables=$("${P[@]}" -d "$d" -c "SELECT DISTINCT quote_ident(nspname) || '.' || quote_ident(relname) FROM spock.tables WHERE set_name IS NOT NULL ORDER BY 1")
+        for t in $tables; do
+          "${Q[@]}" -d "$d" -c "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
             SELECT json_build_object('db', current_database(), 'table', '$t', 'rows', count(*),
-                   'hash', md5(coalesce(string_agg(md5(x::text), '' ORDER BY md5(x::text)), '')))
+                   'hash', md5(coalesce(string_agg(md5(format('%s', x)), '' ORDER BY md5(format('%s', x))), '')))
             FROM $t x"
         done
       done
