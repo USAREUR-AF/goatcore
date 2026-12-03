@@ -783,7 +783,9 @@ again, since a table the founder changed in between was not truncated and its
 change comes through the subscription. When that run creates the
 subscription from the founder again (its slot was lost while the step was
 stopped), those changes are in no slot, so it copies the tables the plan now
-names with the recorded ones, truncating them all again. A recorded table no
+names with the recorded ones, truncating them all again. That the
+subscription was created again is journaled at once, and cleared only when
+the larger set is journaled, so a run that stops in between still copies it. A recorded table no
 longer there stops the step (GB-488). The journal and the export are written
 to disk (`fsync`) before the truncate, and an export written again over one
 with another digest keeps the older beside it. The replay step, like the

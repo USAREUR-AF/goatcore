@@ -912,9 +912,15 @@ def step_reseed(node, site, peers, j, a):
     # the founder changed since was not truncated, and its change comes
     # through the subscription).
     copied = j.get("reseed").get("copied", {})
+    # The databases whose subscription from the founder a run created again
+    # after their truncate, journaled as soon as it is created: until the
+    # tables to copy again are journaled, what the founder changed since the
+    # truncate is in no slot, and a run that stopped in between must still
+    # copy it.
+    refreshed = j.get("reseed").get("refreshed", [])
 
     def save():
-        j.put("reseed", ok=False, paused=paused, copy_roles=roles, truncated=truncated, copied=copied)
+        j.put("reseed", ok=False, paused=paused, copy_roles=roles, truncated=truncated, copied=copied, refreshed=refreshed)
     if truncated:
         # The node's own rows went with an earlier run's truncate: they are in
         # the accepted export, which the replay step writes back. Compared
@@ -986,11 +992,12 @@ def step_reseed(node, site, peers, j, a):
                 paused.append(key)
                 save()
                 print(f"reseed: {db} {s['sub']}: disabled while the tables are copied (its slot at {s['provider']} is kept)")
-        fresh = False
         for s in d["lost_in"]:
             prov = site if s["provider"] == d["site_node"] else byname[(db, s["provider"])]
-            if recreate(node, prov, db, s, "the node's") and s["sub"] == fsub:
-                fresh = True
+            if recreate(node, prov, db, s, "the node's") and s["sub"] == fsub and db in truncated and db not in refreshed:
+                refreshed.append(db)
+                save()
+        fresh = db in refreshed
         if d["out_founder"]:
             recreate(site, node, db, d["out_founder"], "the founder's")
         # The subscription from the founder waits while the tables are copied:
@@ -1061,6 +1068,8 @@ def step_reseed(node, site, peers, j, a):
                 if db not in truncated:
                     truncated.append(db)
                 copied[db] = copy
+                if db in refreshed:
+                    refreshed.remove(db)
                 save()
                 # One truncate, in repair mode so it is not replicated. It
                 # cascades to the tables that reference these, as the export
@@ -1074,7 +1083,7 @@ def step_reseed(node, site, peers, j, a):
         node.q(db, f"SELECT spock.sub_enable({lit(fsub)}, immediate := true);")
         print(f"reseed: {db} {fsub}: {len(copy)} tables copied again from the founder"
               + ("" if again else f"; {len(plan['same'])} left alone, the same as the founder's: {', '.join(plan['same']) or 'none'}"))
-    return {"paused": paused, "copy_roles": roles, "truncated": truncated, "copied": copied}
+    return {"paused": paused, "copy_roles": roles, "truncated": truncated, "copied": copied, "refreshed": refreshed}
 
 
 def step_synced(node, site, peers, j, a):
