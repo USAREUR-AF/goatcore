@@ -3321,3 +3321,59 @@ fn phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit() {
     git(&w, &["commit", "-q", "-m", "later"]);
     refused(&w, &h, &good, "a checkout moved since the stop");
 }
+
+/// The edge's play runs on `hosts: peering_edges`, so the group_vars of the
+/// edge group's parent groups in the peering inventory (`[<parent>:children]`)
+/// are read too, below the edge group's own and above all.yml: a bundle port
+/// and an outbound listen address set in group_vars/peering_edges.yml hold the
+/// edge's result, and the edge group's own value wins over its parent's. Each
+/// refusal is GB-277, with nothing placed or recorded.
+#[test]
+fn phase_13s_import_reads_the_edge_groups_parent_groups() {
+    let parented = |w: &World, parent_vars: &str, own: Option<&str>| {
+        let inv = w.repo.join("ops/ansible/inventory/peering-edges.ini");
+        let mut text = std::fs::read_to_string(&inv).unwrap();
+        text.push_str("\n[peering_edges:children]\nhello-ally_edge\n");
+        std::fs::write(&inv, text).unwrap();
+        federate_world::write(&w.repo.join("ops/ansible/group_vars/peering_edges.yml"), parent_vars);
+        if let Some(own) = own {
+            federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/own-port.yml"), own);
+        }
+    };
+    let result = |port: u16, listen: &str| {
+        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", listen, true)).unwrap();
+        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
+        v.to_string()
+    };
+    let try_import = |w: &World, h: &serde_json::Value, body: &str| {
+        let body = stamped(h, body);
+        let f = w.root.path().join("parent-13.json");
+        std::fs::write(&f, &body).unwrap();
+        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
+    };
+    let refused = |w: &World, h: &serde_json::Value, body: &str, why: &str| {
+        let journal = w.state();
+        let (out, _) = try_import(w, h, body);
+        let all = says(&out);
+        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    };
+    // The port and the outbound listen from the parent group.
+    let w = world();
+    parented(&w, "peering_spire_bundle_port: 9443\npeering_spire_outbound_listen: 192.0.2.10\n", None);
+    let h = at_phase_13(&w, &result(9443, "192.0.2.10"));
+    refused(&w, &h, &result(8443, "192.0.2.10"), "the role's default port, with 9443 in peering_edges.yml");
+    let mut other = serde_json::from_str::<serde_json::Value>(&result(9443, "192.0.2.11")).unwrap();
+    other["forwards"]["out"]["listen"] = "192.0.2.11:18443".into();
+    refused(&w, &h, &other.to_string(), "another outbound listen than the one in peering_edges.yml");
+    let (out, _) = try_import(&w, &h, &result(9443, "192.0.2.10"));
+    assert!(out.status.success(), "the parent group's port and listen: {}", says(&out));
+    // The edge group's own value wins over its parent's.
+    let w = world();
+    parented(&w, "peering_spire_bundle_port: 9443\n", Some("peering_spire_bundle_port: 7443\n"));
+    let h = at_phase_13(&w, &result(7443, "192.0.2.10"));
+    refused(&w, &h, &result(9443, "192.0.2.10"), "the parent's port over the edge group's own");
+    let (out, _) = try_import(&w, &h, &result(7443, "192.0.2.10"));
+    assert!(out.status.success(), "the edge group's own port: {}", says(&out));
+}
