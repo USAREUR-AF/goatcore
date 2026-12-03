@@ -195,3 +195,187 @@ DROP TRIGGER IF EXISTS goat_platform_admin_ceiling ON public.identities;
 CREATE TRIGGER goat_platform_admin_ceiling BEFORE INSERT OR UPDATE ON public.identities
   FOR EACH ROW EXECUTE FUNCTION goat_platform_admin_ceiling();
 ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
+
+-- ADR 1205 D6: a person's identity is edited only at the site that owns it.
+--
+-- The owner is metadata_admin.owner_site, a Spock node name as
+-- spock-mesh-peering names the site; an identity with none recorded is the
+-- hub's (goat.hub_site). A site is the owner when its node here is exactly
+-- that name or exactly <name>_<this database> (goat_is_this_node), as
+-- goat_is_hub_node reads the hub.
+--
+--   goat_owner_stamp      BEFORE INSERT: a new identity with no owner_site
+--                         gets this site's name (D5: the creating site owns
+--                         it).
+--   goat_owner_only       BEFORE UPDATE: at any site but the owner, a change
+--                         of traits or metadata_admin is refused, naming the
+--                         owner, and so is a change of metadata_public other
+--                         than removing groups (a removal is a revocation,
+--                         which any site may make: ADR 1165 class 3). At the
+--                         hub, adding or removing PLATFORM-ADMIN alone is
+--                         also allowed: only the hub makes a platform admin
+--                         (D10, goat_platform_admin_ceiling above), whoever
+--                         owns the identity. Every other column (state, the
+--                         ADR 1193 guard's; available_aal; updated_at) is
+--                         left to Kratos and the guard.
+--   goat_owner_creds      a constraint trigger, deferred to commit, AFTER
+--                         DELETE of a credential: at any site but the owner,
+--                         a transaction that leaves the identity without a
+--                         credential type it had (a second factor reset) is
+--                         refused, naming the owner. Kratos saves an
+--                         identity by deleting every credential row and
+--                         inserting them again in one transaction, so a
+--                         save that keeps every type (a login's rehash, a
+--                         lookup secret marked used, a password change at
+--                         the person's own request) is not refused. A delete
+--                         of the identity itself is a revocation and is not
+--                         refused.
+--
+-- All three are ordinary triggers: they fire on this site's own writes and
+-- not inside Spock's apply (session_replication_role = replica), so the
+-- owner's changes reach every other site by replication unchanged.
+-- Installed where Kratos's tables carry the columns read here.
+
+CREATE OR REPLACE FUNCTION goat_is_this_node(name text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce(me = name OR me = name || '_' || current_database(), false)
+    FROM (SELECT goat_local_node() AS me) s;
+$$;
+
+-- The owner of an identity with metadata_admin md: its owner_site, else the
+-- hub, else NULL.
+CREATE OR REPLACE FUNCTION goat_identity_owner(md jsonb) RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce(nullif(md ->> 'owner_site', ''), nullif(current_setting('goat.hub_site', true), ''));
+$$;
+
+-- This site's name as an owner_site holds it: its node name here, without
+-- the _<database> suffix ory-narrow-repset adds.
+CREATE OR REPLACE FUNCTION goat_this_site() RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN right(me, length(current_database()) + 1) = '_' || current_database()
+              THEN left(me, length(me) - length(current_database()) - 1)
+              ELSE me END
+    FROM (SELECT goat_local_node() AS me) s;
+$$;
+
+CREATE OR REPLACE FUNCTION goat_owner_refusal(p_identity uuid, p_owner text, p_what text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_owner IS NULL THEN
+    RAISE EXCEPTION 'identity % has no owner_site and goat.hub_site is not set at %; set goatnet_hub_site and run the ory-narrow-repset role', p_identity, goat_local_node()
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RAISE EXCEPTION 'identity % is owned by %: % is refused at %; make it at %, or from the hub by a directive (ADR 1205 D6)',
+    p_identity, p_owner, p_what, goat_local_node(), p_owner
+    USING ERRCODE = 'insufficient_privilege';
+END $$;
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.identities'::regclass AND NOT attisdropped
+         AND attname IN ('traits', 'metadata_public', 'metadata_admin')) < 3 THEN
+    RETURN;
+  END IF;
+
+  CREATE OR REPLACE FUNCTION goat_owner_stamp() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  BEGIN
+    IF goat_local_node() IS NULL OR nullif(NEW.metadata_admin::jsonb ->> 'owner_site', '') IS NOT NULL THEN
+      RETURN NEW;
+    END IF;
+    NEW.metadata_admin := (CASE WHEN jsonb_typeof(NEW.metadata_admin::jsonb) = 'object'
+                                THEN NEW.metadata_admin::jsonb ELSE '{}'::jsonb END)
+                          || jsonb_build_object('owner_site', goat_this_site());
+    RETURN NEW;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_stamp ON public.identities;
+  CREATE TRIGGER goat_owner_stamp BEFORE INSERT ON public.identities
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_stamp();
+
+  CREATE OR REPLACE FUNCTION goat_owner_only() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE
+    owner  text;
+    op     jsonb := coalesce(OLD.metadata_public::jsonb, '{}'::jsonb);
+    np     jsonb := coalesce(NEW.metadata_public::jsonb, '{}'::jsonb);
+    og     jsonb;
+    ng     jsonb;
+  BEGIN
+    IF goat_local_node() IS NULL THEN
+      RETURN NEW;  -- no Spock node here: a goatnet of one site
+    END IF;
+    owner := goat_identity_owner(OLD.metadata_admin::jsonb);
+    IF owner IS NOT NULL AND goat_is_this_node(owner) THEN
+      RETURN NEW;
+    END IF;
+    IF OLD.traits::jsonb IS DISTINCT FROM NEW.traits::jsonb THEN
+      PERFORM goat_owner_refusal(OLD.id, owner, 'a change of traits');
+    END IF;
+    IF OLD.metadata_admin::jsonb IS DISTINCT FROM NEW.metadata_admin::jsonb THEN
+      PERFORM goat_owner_refusal(OLD.id, owner, 'a change of metadata_admin');
+    END IF;
+    IF (op - 'groups') IS DISTINCT FROM (np - 'groups') THEN
+      PERFORM goat_owner_refusal(OLD.id, owner, 'a change of metadata_public');
+    END IF;
+    IF (op -> 'groups') IS NOT DISTINCT FROM (np -> 'groups') THEN
+      RETURN NEW;  -- no change the owner alone may make
+    END IF;
+    IF coalesce(jsonb_typeof(op -> 'groups'), 'array') <> 'array'
+       OR coalesce(jsonb_typeof(np -> 'groups'), 'array') <> 'array' THEN
+      PERFORM goat_owner_refusal(OLD.id, owner, 'a change of metadata_public');
+    END IF;
+    og := coalesce(op -> 'groups', '[]'::jsonb);
+    ng := coalesce(np -> 'groups', '[]'::jsonb);
+    IF og @> ng THEN
+      RETURN NEW;  -- groups removed, or none changed: a revocation
+    END IF;
+    IF goat_is_hub_node(goat_local_node())
+       AND (og - 'PLATFORM-ADMIN') @> (ng - 'PLATFORM-ADMIN') THEN
+      RETURN NEW;  -- the hub granting PLATFORM-ADMIN (D10)
+    END IF;
+    PERFORM goat_owner_refusal(OLD.id, owner, 'adding a group');
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_only ON public.identities;
+  CREATE TRIGGER goat_owner_only BEFORE UPDATE ON public.identities
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_only();
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('public.identity_credentials') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.identities'::regclass
+                      AND attname = 'metadata_admin' AND NOT attisdropped) THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_owner_creds() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE
+    md    jsonb;
+    owner text;
+  BEGIN
+    IF goat_local_node() IS NULL THEN
+      RETURN NULL;
+    END IF;
+    SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = OLD.identity_id;
+    IF NOT FOUND THEN
+      RETURN NULL;  -- the identity is gone: a deletion, which any site may make
+    END IF;
+    owner := goat_identity_owner(md);
+    IF owner IS NOT NULL AND goat_is_this_node(owner) THEN
+      RETURN NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.identity_credentials
+                WHERE identity_id = OLD.identity_id
+                  AND identity_credential_type_id = OLD.identity_credential_type_id) THEN
+      RETURN NULL;  -- saved again with the same credential type
+    END IF;
+    PERFORM goat_owner_refusal(OLD.identity_id, owner, 'removing a credential');
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_creds ON public.identity_credentials;
+  CREATE CONSTRAINT TRIGGER goat_owner_creds AFTER DELETE ON public.identity_credentials
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_creds();
+END $$;

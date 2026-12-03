@@ -92,6 +92,67 @@ node zagros_a
 check "node zagros_a, hub zagros_a"        "$(grant zagros_a)"  allowed
 check "node zagros_a, hub unset"           "$(grant '')"        refused
 
+echo "== owner-only edits (ADR 1205 D6), database kratos"
+# Kratos's columns this part reads, and its credential table.
+q "ALTER TABLE identities ADD COLUMN traits jsonb, ADD COLUMN metadata_admin jsonb, ADD COLUMN state text DEFAULT 'active';
+   CREATE TABLE identity_credentials (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     identity_id uuid NOT NULL, identity_credential_type_id integer NOT NULL);
+   ALTER DATABASE kratos SET goat.hub_site = 'zagros_a';"
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q \
+  -c "SET client_min_messages = warning;" -f - < "$GUARD"
+try() { # try <sql>  -> allowed | refused: <owner>: <what was refused>
+  local err
+  if err=$(q "$1" 2>&1 >/dev/null); then echo allowed; else err=${err%%$'\n'*}; err=${err#*is owned by }; echo "refused: ${err%% is refused at *}"; fi
+}
+X=11111111-1111-4111-8111-111111111111
+N=22222222-2222-4222-8222-222222222222
+mk() { # mk <id> <owner_site or empty>  a fresh identity holding credential types 1 and 2 (written as the apply would)
+  q "SET session_replication_role = replica;
+     DELETE FROM identity_credentials WHERE identity_id = '$1'; DELETE FROM identities WHERE id = '$1';
+     INSERT INTO identities (id, traits, metadata_public, metadata_admin)
+       VALUES ('$1', '{\"name\":\"n\"}', '{\"groups\":[\"g1\",\"g2\"],\"k\":1}',
+               $( [[ -n "$2" ]] && echo "'{\"owner_site\":\"$2\"}'" || echo NULL ));
+     INSERT INTO identity_credentials (identity_id, identity_credential_type_id) VALUES ('$1', 1), ('$1', 2);" >/dev/null
+}
+node zagros_b_kratos
+q "INSERT INTO identities (id, traits) VALUES ('$N', '{}');"
+check "a local create is stamped with this site" "$(q "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$N';")" zagros_b
+mk "$X" zagros_a
+check "non-owner: traits"                "$(try "UPDATE identities SET traits = '{\"name\":\"m\"}' WHERE id = '$X';")" "refused: zagros_a: a change of traits"
+check "non-owner: metadata_admin"        "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';")" "refused: zagros_a: a change of metadata_admin"
+check "non-owner: metadata_public key"   "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\"],\"k\":2}' WHERE id = '$X';")" "refused: zagros_a: a change of metadata_public"
+check "non-owner: a group added"         "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\",\"g3\"],\"k\":1}' WHERE id = '$X';")" "refused: zagros_a: adding a group"
+check "non-owner: PLATFORM-ADMIN added"  "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\",\"PLATFORM-ADMIN\"],\"k\":1}' WHERE id = '$X';")" "refused: zagros_a: adding a group"
+check "non-owner: a group removed"       "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\"],\"k\":1}' WHERE id = '$X';")" allowed
+check "non-owner: state and the same row" "$(try "UPDATE identities SET state = 'inactive', traits = traits, metadata_admin = metadata_admin WHERE id = '$X';")" allowed
+check "non-owner: traits under replica (the apply)" "$(try "SET session_replication_role = replica; UPDATE identities SET traits = '{\"name\":\"from a\"}' WHERE id = '$X';")" allowed
+check "non-owner: every credential saved again (Kratos's save)" \
+  "$(try "BEGIN; DELETE FROM identity_credentials WHERE identity_id = '$X';
+          INSERT INTO identity_credentials (identity_id, identity_credential_type_id) VALUES ('$X', 1), ('$X', 2); COMMIT;")" allowed
+check "non-owner: a credential type removed" \
+  "$(try "BEGIN; DELETE FROM identity_credentials WHERE identity_id = '$X';
+          INSERT INTO identity_credentials (identity_id, identity_credential_type_id) VALUES ('$X', 1); COMMIT;")" "refused: zagros_a: removing a credential"
+check "non-owner: a credential type removed, under replica" \
+  "$(try "SET session_replication_role = replica; DELETE FROM identity_credentials WHERE identity_id = '$X' AND identity_credential_type_id = 2;")" allowed
+mk "$X" zagros_a
+check "non-owner: the identity deleted with its credentials" \
+  "$(try "BEGIN; DELETE FROM identity_credentials WHERE identity_id = '$X'; DELETE FROM identities WHERE id = '$X'; COMMIT;")" allowed
+mk "$X" zagros_b
+check "owner (node zagros_b_kratos): traits"           "$(try "UPDATE identities SET traits = '{\"name\":\"m\"}' WHERE id = '$X';")" allowed
+check "owner: a group added"                           "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g3\"]}' WHERE id = '$X';")" allowed
+check "owner: a credential type removed"               "$(try "DELETE FROM identity_credentials WHERE identity_id = '$X' AND identity_credential_type_id = 2;")" allowed
+mk "$X" ""
+check "no owner_site (the hub's), at zagros_b: traits" "$(try "UPDATE identities SET traits = '{\"name\":\"m\"}' WHERE id = '$X';")" "refused: zagros_a: a change of traits"
+node zagros_b_other
+mk "$X" zagros_b
+check "node zagros_b_other is not owner zagros_b"      "$(try "UPDATE identities SET traits = '{\"name\":\"m\"}' WHERE id = '$X';")" "refused: zagros_b: a change of traits"
+node zagros_a
+check "hub, owner zagros_b: PLATFORM-ADMIN added"      "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\",\"PLATFORM-ADMIN\"],\"k\":1}' WHERE id = '$X';")" allowed
+check "hub, owner zagros_b: another group added"       "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\",\"PLATFORM-ADMIN\",\"g9\"],\"k\":1}' WHERE id = '$X';")" "refused: zagros_b: adding a group"
+check "hub, owner zagros_b: traits"                    "$(try "UPDATE identities SET traits = '{\"name\":\"h\"}' WHERE id = '$X';")" "refused: zagros_b: a change of traits"
+mk "$X" ""
+check "hub, no owner_site: traits"                     "$(try "UPDATE identities SET traits = '{\"name\":\"h\"}' WHERE id = '$X';")" allowed
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1

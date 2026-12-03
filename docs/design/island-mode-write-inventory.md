@@ -504,7 +504,25 @@ subscription's `sub_apply_delay` in `spock.subscription` and restarts its apply 
 Spock 5.0 sets the delay only at `sub_create`. `lib/test-replication-delay.sh` proves it in the
 partition harness job: a row written at either site is not at the other half-way through the
 delay and is there after it; the same key written at both sites inside the window is accepted at
-each; cleared, a row crosses at once. `HARNESS_MODE=delay` runs a scenario of §10 inside the delay instead of across a cut (`run.sh`): both subscriptions stay on, `write_a` and `write_b` run inside the window (a scenario whose writes take longer than the delay fails), and the delay is then cleared once every held change is applied, since restarting the apply worker while it holds a change back replays that transaction, which the apply discards as a duplicate. The partition harness job runs every scenario of this table that is built across a cut this way: N1-N11 and N14-N18 for NetBird, K1, K3-K5, K7-K11 and K13 for Kratos, and K15 for Hydra.
+each; cleared, a row crosses at once. `HARNESS_MODE=delay` runs a scenario of §10 inside the delay instead of across a cut (`run.sh`): both subscriptions stay on, `write_a` and `write_b` run inside the window (a scenario whose writes take longer than the delay fails), and the delay is then cleared once every held change is applied, since restarting the apply worker while it holds a change back replays that transaction, which the apply discards as a duplicate. The partition harness job runs every scenario of this table that is built across a cut this way: N1-N18 for NetBird, K1-K13 for Kratos, and K15 for Hydra.
+
+The refusal for a person's identity at a site that does not own it (K2, K12, C46; ADR 1205 D6)
+is built in the Kratos store, `ops/postgres/spock/hub-authority/kratos.sql`, by three ordinary
+triggers, which fire on the site's own writes and not inside Spock's apply, so the owner's changes
+reach every site unchanged:
+
+| Trigger | At a site that is not the owner |
+|---|---|
+| `goat_owner_stamp`, before insert | (any site) a new identity with no `metadata_admin.owner_site` gets the creating site's name (D5) |
+| `goat_owner_only`, before update | refused, naming the owner: a change of `traits` or `metadata_admin`; a change of `metadata_public` other than its groups; an added group, except `PLATFORM-ADMIN` added or removed at the hub (D10). Allowed: a group removed (a revocation, class 3), and every other column Kratos writes (`state`, `available_aal`, `updated_at`) |
+| `goat_owner_creds`, deferred to commit, after a credential delete | refused, naming the owner: a transaction that leaves the identity without a credential type it had (a second-factor reset). Allowed: Kratos's save, which deletes every credential row and inserts them again (a password change, a rehash at login, a lookup secret marked used), and the identity's own deletion |
+
+The owner is `metadata_admin.owner_site`; an identity with none is the hub's. Measured on the
+harness's Kratos at the non-owner site: a login writes only its session; an admin edit of traits,
+a self-service profile edit and a password change each update the whole identity row and delete
+and insert its credentials in one transaction. A hub edit of an identity another site owns goes
+as an `identity_edit` directive the owner carries out (`kratos-x6-group-remove-at-a-edit-at-b`
+grants the reinstated group that way).
 
 The **Verdict** column is designed: it is the verdict the path's class (§1) gives, or its §8 rule.
 It becomes measured when the path's scenario passes both across the cut and inside the delay,
@@ -532,7 +550,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | N18 | 1 | every site | `netbird-c1-service-user-both-sides`: built | `netbird-c1-service-user-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | N19 | X15 | every site, by the X15 rule | `netbird-x15-enrol-both-sides-serial`: designed (pending) | not measured | n/a |
 | K1 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
-| K2 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
+| K2 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: built | `kratos-c2-trait-edit-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: B's Kratos refuses it for an identity A owns, by the store, naming the owner (`hub-authority/kratos.sql` `goat_owner_only`, ADR 1205 D6), in the same scenario, which also has B refuse a self-service profile edit |
 | K3 | X13 | one site only: the issuing site (X13) | `kratos-x13-recovery-link-other-site`: built | `kratos-x13-recovery-link-other-site` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: B's Kratos refuses the link and the code A minted, in the same scenario (the recovery flow and its token or code are in no repset) |
 | K4 | 3 | every site | `kratos-c3-deactivate-at-a-edit-at-b`: built | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | K5 | 3 | every site | `kratos-c3-delete-at-a-edit-at-b`: built | `kratos-c3-delete-at-a-edit-at-b` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
@@ -542,7 +560,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | K9 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | K10 | X13 | one site only: the issuing site (X13) | `kratos-x13-recovery-link-other-site`: built | `kratos-x13-recovery-link-other-site` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: B's Kratos refuses the link and the code A minted, in the same scenario (the recovery flow and its token or code are in no repset) |
 | K11 | 3 | every site | `kratos-c3-deactivate-at-a-edit-at-b`: built | `kratos-c3-deactivate-at-a-edit-at-b` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
-| K12 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: designed (pending) | not measured | not built |
+| K12 | 2 | one site only: the record's owner | `kratos-c2-trait-edit-owner-only`: built (the added group) | `kratos-c2-trait-edit-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: B's Kratos refuses it for an identity A owns, by the store, naming the owner (`hub-authority/kratos.sql` `goat_owner_only`, ADR 1205 D6), in the same scenario, which also has B refuse a self-service profile edit |
 | K13 | 5 | one site only: the hub | `kratos-c5-bulk-backfill-hub-only`: built | `kratos-c5-bulk-backfill-hub-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
 | K14 | X11 | every site, by the X11 rule | `hydra-x11-consent-revoke-reaches-b`: designed (pending) | not measured | n/a |
 | K15 | 5 | one site only: the hub | `hydra-c5-client-declared-state`: built | `hydra-c5-client-declared-state` with `HARNESS_MODE=delay`: built, run in the partition harness job | not built |
