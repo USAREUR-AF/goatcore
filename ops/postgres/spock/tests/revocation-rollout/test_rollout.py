@@ -510,6 +510,18 @@ def main():
         check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='dan-inflight'", "a key minted in flight survived the subject's recording")
         check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='dan-inflight-peer')", "a peer enrolled in flight survived the subject's recording")
         print("PASS a key or peer still in flight when the subject is recorded is cut when it commits", flush=True)
+        sql("fixture_nb_subj", "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_revoke_netbird_subject('peer-erin-zagros','fixture'); COMMIT;", fail=True)
+        # A subject row from before the ledger check (a branch-era copy) is
+        # not acted on and can be reinstated.
+        subj("""ALTER TABLE goat_revocations DROP CONSTRAINT goat_revocations_subject_check;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site) VALUES ('netbird.subject','peer','revoke','old','old');""")
+        subj(guards["netbird"])
+        check("fixture_nb_subj", "EXISTS (SELECT 1 FROM peers WHERE id='adam-peer')", "an old invalid subject row cut a peer")
+        subj("INSERT INTO setup_keys(id, name) VALUES ('fay-key','peer-fay-zagros-2026-12-03');")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='fay-key'", "an old invalid subject row held a key down")
+        subj("SELECT goat_reinstate('netbird.subject','peer','fixture');")
+        check("fixture_nb_subj", "NOT goat_revoked('netbird.subject','peer')", "an old invalid subject row could not be reinstated")
+        print("PASS recording refuses a snapshot isolation level; an old invalid subject row is not acted on and can be reinstated", flush=True)
 
         # The ledger row arriving from the other site re-runs the cut here.
         subj("""SET session_replication_role=replica;

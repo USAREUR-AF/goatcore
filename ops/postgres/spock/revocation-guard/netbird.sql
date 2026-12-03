@@ -417,22 +417,23 @@ LANGUAGE sql IMMUTABLE AS $$
   SELECT array_append(ARRAY(SELECT left(p_name, i - 1) FROM generate_series(2, length(p_name)) i
                              WHERE substr(p_name, i, 1) = '-'), p_name)
 $$;
+-- A subject names one principal, in one of three forms: an operator stem
+-- with a handle and a goatnet, a machine key stem, or an exact name.
+CREATE OR REPLACE FUNCTION goat_netbird_subject_valid(p_stem text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(p_stem ~ '^peer-[^-[:space:]]+(-[^-[:space:]]+)+$'
+               OR p_stem ~ '^machine-[^-[:space:]]+(-[^-[:space:]]+)*$'
+               OR p_stem ~ '^=[^[:space:]]+$', false)
+$$;
 -- The standing subject a name belongs to, or NULL.
 CREATE OR REPLACE FUNCTION goat_netbird_subject_of(p_name text) RETURNS text
 LANGUAGE sql STABLE AS $$
   SELECT r.subject_id FROM public.goat_revocations r
    WHERE p_name IS NOT NULL AND r.kind = 'netbird.subject' AND r.action = 'revoke'
      AND r.subject_id = ANY (goat_netbird_name_stems(p_name) || ('=' || p_name))
+     AND goat_netbird_subject_valid(r.subject_id)
      AND goat_revoked('netbird.subject', r.subject_id)
    ORDER BY length(r.subject_id) DESC LIMIT 1
-$$;
--- A subject names one principal, in one of three forms: an operator stem
--- with a handle and a goatnet, a machine key stem, or an exact name.
-CREATE OR REPLACE FUNCTION goat_netbird_subject_valid(p_subject text) RETURNS boolean
-LANGUAGE sql IMMUTABLE AS $$
-  SELECT coalesce(p_subject ~ '^peer-[^-[:space:]]+(-[^-[:space:]]+)+$'
-               OR p_subject ~ '^machine-[^-[:space:]]+(-[^-[:space:]]+)*$'
-               OR p_subject ~ '^=[^[:space:]]+$', false)
 $$;
 -- Whether a name belongs to a subject.
 CREATE OR REPLACE FUNCTION goat_netbird_name_in_subject(p_name text, p_subject text) RETURNS boolean
@@ -440,12 +441,13 @@ LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE WHEN left(p_subject, 1) = '=' THEN p_name = substr(p_subject, 2)
               ELSE p_name = p_subject OR left(p_name, length(p_subject) + 1) = p_subject || '-' END
 $$;
--- A subject row names one principal, however it arrives (local, replicated
--- or imported): a row naming 'peer' would cut every operator. NOT VALID, as
--- the kind check.
+-- A subject revoke names one principal, however it arrives (local,
+-- replicated or imported): a row naming 'peer' would cut every operator.
+-- NOT VALID, as the kind check; a row from before it is not acted on (the
+-- apply and the guard skip it) and can still be reinstated.
 ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_subject_check;
 ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_subject_check
-  CHECK (kind <> 'netbird.subject' OR goat_netbird_subject_valid(subject_id)) NOT VALID;
+  CHECK (kind <> 'netbird.subject' OR action <> 'revoke' OR goat_netbird_subject_valid(subject_id)) NOT VALID;
 
 -- Records the subject's revocation, once, and cuts its peers and keys at
 -- this site. Recording a standing subject again re-runs the cut. Returns 1
@@ -453,6 +455,9 @@ ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_subject_chec
 CREATE OR REPLACE FUNCTION goat_revoke_netbird_subject(p_stem text, p_actor text) RETURNS integer
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'record a NetBird subject in a READ COMMITTED transaction: under %, the cut cannot see keys and peers that commit while it waits', current_setting('transaction_isolation');
+  END IF;
   IF NOT goat_netbird_subject_valid(p_stem) THEN
     RAISE EXCEPTION 'NetBird subject % names no one principal: give peer-<handle>[-<org tag>]-<goatnet>, machine-<handle>, or =<exact name>', quote_literal(coalesce(p_stem, ''));
   END IF;
@@ -505,7 +510,7 @@ BEGIN
         PERFORM set_config('goat.revocation_applying', 'off', true);
       END IF;
     WHEN 'netbird.subject' THEN
-      IF goat_netbird_names_exist() THEN
+      IF goat_netbird_names_exist() AND goat_netbird_subject_valid(p_subject) THEN
         -- Wait for peers and keys being written to commit, and hold new ones
         -- off until this commits; the guard then sees the subject.
         LOCK TABLE public.peers, public.setup_keys IN SHARE ROW EXCLUSIVE MODE;
