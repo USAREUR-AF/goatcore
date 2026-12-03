@@ -1583,6 +1583,33 @@ def self_test():
     fd = {"founder_sub": {"sets": ["default"]}}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b"]) == {"sess": 2}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b", "x"]) == {"audit": 5, "sess": 2}
+    # A run that creates a subscription again says so before it drops or
+    # creates it: a create that commits and is then lost to the run (a
+    # dropped connection) must not leave the next run without it.
+    class SubSide:
+        def __init__(self):
+            self.sql = []
+
+        def q(self, db, sql):
+            self.sql.append(sql)
+            if "pg_replication_slots" in sql:
+                return [["lost", "false", "false"]]
+            if "sub_create" in sql:
+                raise RuntimeError("psql in kratos failed: the connection to the server was lost")
+            return []
+
+        def one(self, db, sql):
+            self.sql.append(sql)
+            return "1" if "count(*)" in sql else "host=founder dbname=kratos"
+    told = []
+    side = SubSide()
+    try:
+        recreate(side, side, "kratos", {"sub": "sub_a_to_b", "slot": "spk_a_b", "sets": ["default"], "forward_origins": []},
+                 "the node's", before=lambda: told.append(len([x for x in side.sql if "sub_drop" in x or "sub_create" in x])))
+        raise AssertionError("the create did not fail")
+    except RuntimeError as err:
+        assert "connection" in str(err), err
+    assert told == [0], told
     print("spock-reseed: self-test ok")
     return 0
 
