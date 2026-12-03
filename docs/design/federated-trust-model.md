@@ -175,7 +175,7 @@ Three mechanisms:
    replaces a bundle the refresh already advanced (`roles/goat-peering-spire/tasks/bundle-import.yml`).
    The SPIRE server a partner federates with is the founder's (ADR 1164): a `peering_spire_server_host`
    whose own values put it at a joining site (`goatnet_founder: false`, or `join_founder_site` set,
-   whichever the other says) is refused with GB-493, built, by federate's plan
+   whichever the other says), or that is not in the inventory, is refused with GB-493, built, by federate's plan
    (`crates/goatbuilder/src/federate/hostfw.rs`, a BLOCKED readiness row) and by goat-peering-spire
    before any task reaches that host (`roles/goat-peering-spire/tasks/server-host-site.yml`,
    tested in `tests/test_peering_spire_server_host_site.py`).
