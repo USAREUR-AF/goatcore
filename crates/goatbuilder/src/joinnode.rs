@@ -4318,6 +4318,8 @@ mod tests {
         let gv = t.path().join("ops/ansible/group_vars");
         std::fs::create_dir_all(gv.join("zagros_b_hosts")).unwrap();
         std::fs::write(gv.join("zagros_b_hosts/vars.yml"), "goatnet_founder: false\njoin_founder_site: zagros\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
+        // Its key service is a standby (GB-485).
+        std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: true\n").unwrap();
         // The site's leaf-cert manifest: the router and one service leaf.
         let m = t.path().join("ops/enrollment/manifests");
         std::fs::create_dir_all(&m).unwrap();
@@ -4838,7 +4840,30 @@ mod tests {
     #[test]
     fn a_joiners_core_node_runs_its_key_service_in_standby() {
         let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
         let core = || plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let refused = || plan(t.path(), &opts("zagros-b", "core", "zagros")).err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string()))).expect("refused");
+        // The standby is the site's declared state, in its own group_vars, so
+        // every later run of the play keeps it: refused when absent, false, or
+        // set in group_vars/all (which would make the founder's a standby too).
+        std::fs::remove_file(gv.join("zagros_b_hosts/grant_keyd.yml")).unwrap();
+        let (c, m) = refused();
+        assert_eq!(c, "GB-485", "{m}");
+        assert!(m.contains("grant_keyd_standby: true") && m.contains("group_vars/zagros_b_hosts"), "{m}");
+        std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: false\n").unwrap();
+        let (c, m) = refused();
+        assert_eq!(c, "GB-485", "{m}");
+        assert!(m.contains("designed, not built"), "{m}");
+        std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: true\n").unwrap();
+        std::fs::write(gv.join("all.yml"), "grant_keyd_standby: true\n").unwrap();
+        let (c, m) = refused();
+        assert_eq!(c, "GB-485", "{m}");
+        assert!(m.contains("group_vars/all"), "{m}");
+        std::fs::remove_file(gv.join("all.yml")).unwrap();
+        // Only the core node runs the key service, so only its plan is judged.
+        std::fs::remove_file(gv.join("zagros_b_hosts/grant_keyd.yml")).unwrap();
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).is_ok());
+        std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: true\n").unwrap();
         // No image known to carry standby: a SKIP line naming what to pin, and
         // the join goes on to the steps after it.
         let ph = core();
@@ -4846,23 +4871,33 @@ mod tests {
         assert!(ph[skip].label.contains("grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby"), "{}", ph[skip].label);
         assert!(ph.iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
         assert!(ph[skip + 1..].iter().any(|p| p.cmd.contains("goat-coredns.yml")), "the join continues");
+        // A list that cannot be read is refused, not read as empty (GB-486).
+        std::fs::create_dir_all(t.path().join("ops/goatbuilder")).unwrap();
+        for bad in ["grant-keyd: [\n", "grant-keyd:\n  standby:\n    images: sha256:abc\n", "grant-keyd:\n  standby:\n    images: [7]\n"] {
+            std::fs::write(t.path().join("ops/goatbuilder/image-features.yaml"), bad).unwrap();
+            let (c, m) = refused();
+            assert_eq!(c, "GB-486", "{bad:?}: {m}");
+            assert!(m.contains("ops/goatbuilder/image-features.yaml"), "{m}");
+        }
         // The list names an image, and the group pins another: still skipped, naming both.
         let (old, new) = ("1".repeat(64), "2".repeat(64));
-        std::fs::create_dir_all(t.path().join("ops/goatbuilder")).unwrap();
         std::fs::write(t.path().join("ops/goatbuilder/image-features.yaml"), format!("grant-keyd:\n  standby:\n    images: [\"sha256:{new}\"]\n")).unwrap();
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/pins.yml"), format!("grant_keyd_image: \"ghcr.io/example-org/grant-keyd@sha256:{old}\"\n")).unwrap();
         let ph = core();
         let skip = ph.iter().find(|p| p.kind == "SKIP" && p.label.starts_with("[key service]")).expect("skip line");
         assert!(skip.label.contains(&format!(">= grant-keyd@sha256:{new}")) && skip.label.contains(&format!("pins sha256:{old}")), "{}", skip.label);
         // Pinned to an image that knows standby: the step runs after the router
-        // and the site's own SPIRE server, limited to the node.
+        // and the site's own SPIRE server, limited to the node, with the site's
+        // declared state and no extra-var that would outrank it.
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/pins.yml"), format!("grant_keyd_image: \"ghcr.io/{{{{ ghcr_org }}}}/grant-keyd@sha256:{new}\"\n")).unwrap();
         let ph = core();
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
         let (spire, router, keyd) = (at("spire-deploy.yml -e target=zagros_b_hosts"), at("zenoh-deploy.yml"), at("grant-keyd-deploy.yml"));
         assert!(spire < router && router < keyd, "{spire} {router} {keyd}");
         assert_eq!((ph[keyd].n, ph[keyd].kind), (13, "A"));
-        assert!(ph[keyd].cmd.contains("grant-keyd-deploy.yml -e target=zagros_b_hosts -l node-x -e grant_keyd_standby=true"), "{}", ph[keyd].cmd);
+        assert!(ph[keyd].cmd.ends_with("grant-keyd-deploy.yml -e target=zagros_b_hosts -l node-x"), "{}", ph[keyd].cmd);
+        assert!(!ph[keyd].cmd.contains("grant_keyd_standby"), "{}", ph[keyd].cmd);
+        assert!(ph[keyd].label.contains("grant_keyd_standby: true in group_vars/zagros_b_hosts"), "{}", ph[keyd].label);
         assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
     }
 
