@@ -489,8 +489,8 @@ END $$;
 -- unexpired session of, so the cleanup records nothing; any other delete
 -- records. The test reads the client's whole statement text
 -- (current_query()), the form Kratos sends: a delete of only expired rows
--- run inside a function or a script that does not name expires_at is
--- recorded, and a revoke-all over only expired rows whose text names
+-- run inside a function, or in a script whose text does not name
+-- expires_at, is recorded, and a revoke-all over only expired rows whose text names
 -- expires_at elsewhere (a comment) is not. A single session is ended by
 -- setting active = false. A delete made
 -- by the re-apply records nothing. Installed where sessions has the columns
