@@ -18,6 +18,75 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// The goat-zenoh role's `zenoh_identity_model` for a core that renders its
+/// whole access control from the role's template (no org fragment).
+pub const SLOT_POOL: &str = "per-uuid-slot-pool";
+
+/// The diff an `ansible-playbook --check --diff` run printed for the file
+/// `path`: every block from its `--- before: <path>` line up to the task's
+/// result line (`changed:`, `ok:`, `fatal:` ...), the next task or the next
+/// diff, with colour codes and trailing blank lines taken out. Ansible names
+/// the rendered side by a temporary path that differs on every run, so its
+/// `+++ after: <path>` line is kept as `+++ after` alone: the same inputs
+/// give the same text. Empty when the run would not change the file.
+pub fn file_diff(output: &str, path: &str) -> String {
+    let colour = regex::Regex::new("\x1b\\[[0-9;]*m").expect("regex");
+    let clean = colour.replace_all(output, "");
+    let start = format!("--- before: {path}");
+    let ends = |l: &str| {
+        let l = l.trim_start();
+        [
+            "changed: [",
+            "ok: [",
+            "fatal: [",
+            "failed: [",
+            "skipping: [",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p))
+            || l.starts_with("TASK [")
+            || l.starts_with("RUNNING HANDLER [")
+            || l.starts_with("PLAY ")
+            || l.starts_with("--- before")
+    };
+    let mut out = String::new();
+    let mut block: Option<Vec<&str>> = None;
+    for line in clean.lines() {
+        if let Some(b) = block.as_mut() {
+            if !ends(line) {
+                let line = line.trim_end_matches('\r');
+                b.push(if b.len() == 1 && line.starts_with("+++ after") {
+                    "+++ after"
+                } else {
+                    line
+                });
+                continue;
+            }
+            while b.last().is_some_and(|l| l.trim().is_empty()) {
+                b.pop();
+            }
+            for l in b.drain(..) {
+                out.push_str(l);
+                out.push('\n');
+            }
+            block = None;
+        }
+        if line.trim_end() == start {
+            block = Some(vec![line.trim_end()]);
+        }
+    }
+    if let Some(mut b) = block {
+        while b.last().is_some_and(|l| l.trim().is_empty()) {
+            b.pop();
+        }
+        for l in b {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// The core router as the goat-zenoh role's declarations give it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoleCore {
@@ -215,17 +284,41 @@ impl RoleCore {
     /// The role's play on the core group, from `ops/ansible`, as admission's
     /// dry run (`check`) or restart.
     pub fn play_cmd(&self, repo: &Path, check: bool) -> String {
+        self.play_cmd_with(repo, check, None)
+    }
+
+    /// The role's dry run (`--check --diff`) with the variables in `vars`
+    /// given as extra variables (`-e @<vars>`), which override what the
+    /// group's own files set: what the play would render once they are placed.
+    pub fn check_cmd_with_vars(&self, repo: &Path, vars: &Path) -> String {
+        self.play_cmd_with(repo, true, Some(vars))
+    }
+
+    fn play_cmd_with(&self, repo: &Path, check: bool, vars: Option<&Path>) -> String {
         let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         format!(
-            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}",
+            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}{}",
             q(&repo.join("ops/ansible").display().to_string()),
             q(&crate::settings::aws_profile(repo)),
             q(&self.inventory),
             q(&self.group),
             q(&self.site_id),
+            vars.map(|v| format!("-e {} ", q(&format!("@{}", v.display()))))
+                .unwrap_or_default(),
             q(&self.play),
             if check { " --check --diff" } else { "" }
         )
+    }
+
+    /// Whether the role runs this core in per-uuid-slot-pool mode
+    /// (`zenoh_identity_model`, the group's own value, else the role's
+    /// default). Such a core keeps no org fragment: the role renders its whole
+    /// access control from config.json5.j2, each partner's rules from
+    /// `zenoh_sovereign_peerings`. A value that does not resolve to a plain
+    /// one is not taken to be this mode.
+    pub fn slot_pool(&self, repo: &Path) -> bool {
+        self.role_value(repo, "zenoh_identity_model")
+            .is_ok_and(|v| v.trim().trim_matches(['"', '\'']) == SLOT_POOL)
     }
 
     /// A variable as the role resolves it for this group: the group's own
@@ -509,6 +602,33 @@ fn one_owner(repo: &Path, group: &str, file: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The file of the group's group_vars whose `zenoh_sovereign_peerings` lists
+/// `them` (an entry whose `sovereign` is that id), if any: where the core
+/// declares the partner, whoever wrote it.
+pub fn declaring_file(repo: &Path, group: &str, them: &str) -> Option<PathBuf> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files: Vec<PathBuf> = vec![
+        gv.join(format!("{group}.yml")),
+        gv.join(format!("{group}.yaml")),
+    ];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.into_iter().find(|f| {
+        std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+            .and_then(|d| d.get("zenoh_sovereign_peerings").cloned())
+            .and_then(|l| l.as_sequence().cloned())
+            .is_some_and(|l| {
+                l.iter()
+                    .any(|e| e.get("sovereign").and_then(|v| v.as_str()) == Some(them))
+            })
+    })
 }
 
 /// `group_vars/<group>/peerings.yml` without this partner's entry, for the
@@ -1255,5 +1375,81 @@ mod tests {
             assert!(e.contains("(GB-237)") && e.contains("Nothing was written"), "{why}: {e}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), body, "{why}: unchanged");
         }
+    }
+
+    #[test]
+    fn a_slot_pool_core_is_read_from_the_groups_own_value_else_the_roles_default() {
+        let core = |gv: &str| {
+            let r = checkout(&[INV, ("ops/ansible/group_vars/core_router/zenoh.yml", gv)]);
+            let c = find(r.path(), "zagros_core").unwrap().unwrap();
+            c.slot_pool(r.path())
+        };
+        let base = "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: zagros\n";
+        assert!(
+            !core(base),
+            "the role's default (none here) is not slot-pool"
+        );
+        assert!(core(&format!(
+            "{base}zenoh_identity_model: per-uuid-slot-pool\n"
+        )));
+        assert!(core(&format!(
+            "{base}zenoh_identity_model: \"per-uuid-slot-pool\"\n"
+        )));
+        assert!(!core(&format!("{base}zenoh_identity_model: per-vendor\n")));
+        assert!(
+            !core(&format!(
+                "{base}zenoh_identity_model: \"{{{{ model }}}}\"\n"
+            )),
+            "a templated value is not guessed"
+        );
+        // The role's default decides when the group sets none.
+        let r = checkout(&[
+            INV,
+            GV,
+            (
+                "ops/ansible/roles/goat-zenoh/defaults/main.yml",
+                "zenoh_router_image: \"x\"\nzenoh_identity_model: \"per-uuid-slot-pool\"\n",
+            ),
+        ]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        assert!(c.slot_pool(r.path()));
+    }
+
+    #[test]
+    fn the_dry_run_vars_go_before_the_play_and_override_the_groups_files() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        let cmd = c.check_cmd_with_vars(r.path(), Path::new("/w/admission/run/vars.json"));
+        assert!(
+            cmd.ends_with(
+                "-e site_id='zagros' -e '@/w/admission/run/vars.json' 'zenoh-deploy.yml' --check --diff"
+            ),
+            "{cmd}"
+        );
+        assert_eq!(
+            c.play_cmd(r.path(), true),
+            cmd.replace("-e '@/w/admission/run/vars.json' ", "")
+        );
+    }
+
+    #[test]
+    fn the_diff_of_one_file_is_taken_from_a_check_run_and_nothing_else() {
+        let out = "PLAY [all] ****\n\nTASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****\n--- before: /etc/xaa-zenoh/tls/router-cert.pem\n+++ after: /w/core.pem\n@@ -1 +1 @@\n-old\n+new\n\nchanged: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n\x1b[0;31m--- before: /etc/xaa-zenoh/config.json5\x1b[0m\n+++ after: /repo/ops/ansible/roles/goat-zenoh/templates/config.json5.j2\n@@ -10,3 +10,4 @@\n   rules: [\n+    { id: \"sovereign-xab\" },\n   ],\n\n\x1b[0;33mchanged: [xaa-core]\x1b[0m\n\nRUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\n";
+        assert_eq!(
+            file_diff(out, "/etc/xaa-zenoh/config.json5"),
+            "--- before: /etc/xaa-zenoh/config.json5\n+++ after\n@@ -10,3 +10,4 @@\n   rules: [\n+    { id: \"sovereign-xab\" },\n   ],\n"
+        );
+        assert_eq!(
+            file_diff(
+                "TASK [x] ****\nok: [xaa-core]\n",
+                "/etc/xaa-zenoh/config.json5"
+            ),
+            ""
+        );
+        assert_eq!(
+            file_diff(out, "/etc/xaa-zenoh/config.json"),
+            "",
+            "the whole path, not a prefix"
+        );
     }
 }

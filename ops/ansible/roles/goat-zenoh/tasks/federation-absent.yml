@@ -17,7 +17,15 @@
 #
 # A core configured by this role from zenoh_sovereign_peerings admits the partner as
 # sovereign-<partner> ids: that is the deployment's configuration and is reported, never
-# edited. A core with no seed/org split (slot-pool mode) cannot be proven and is refused.
+# edited. A core with no seed/org split (slot-pool mode) cannot be proven and is refused,
+# unless the driver says it is a slot-pool core of this role (below).
+#
+# peering_backout_core_slot_pool: true (goatbuilder federate backout sets it on a goat-zenoh
+# role core whose zenoh_identity_model is per-uuid-slot-pool): the role renders that core's
+# whole access control from its declarations and keeps no org fragment, so no fragment block
+# is spliced. This file writes one row saying so and reads nothing on the core host; the
+# driver takes the partner out of zenoh_sovereign_peerings and runs the role's play, which
+# renders the configuration without the partner and restarts the router.
 #
 # peering_backout_core_by_driver: true (goatbuilder federate backout sets it when
 # admission placed the core's fragment from the driver, through FED_CORE_ACL_ORG,
@@ -116,8 +124,20 @@
             if (_declared | bool) else []) }}
   when: peering_backout_core_by_driver | default(false) | bool
 
+- name: core | absent | a slot-pool core of the role keeps no org fragment
+  ansible.builtin.set_fact:
+    _pb_rows: >-
+      {{ _pb_rows + [{'component': 'core admission', 'resource': 'org fragment',
+                      'state': 'absent', 'action': 'none',
+                      'note': 'per-uuid-slot-pool: the goat-zenoh role renders the whole access control from zenoh_sovereign_peerings; nothing is spliced, and the driver takes the entry out and runs the role play'}] }}
+  when:
+    - not (peering_backout_core_by_driver | default(false) | bool)
+    - peering_backout_core_slot_pool | default(false) | bool
+
 - name: core | absent | survey and back out the core here
-  when: not (peering_backout_core_by_driver | default(false) | bool)
+  when:
+    - not (peering_backout_core_by_driver | default(false) | bool)
+    - not (peering_backout_core_slot_pool | default(false) | bool)
   block:
     - name: core | absent | where the core keeps its configuration
       ansible.builtin.set_fact:

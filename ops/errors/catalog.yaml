@@ -3432,6 +3432,7 @@ entries:
     causes:
       - the assembled configuration does not pass the core's play in check mode
       - the slot list in the repository is behind the registry
+      - "on a goat-zenoh role core in per-uuid-slot-pool mode: the role's dry run before approval failed (nothing was placed), or the dry run after placing changes the core configuration otherwise than the one approved"
     fixes:
       - "run the dry run by hand to read why (the message prints it)"
       - "regenerate the slot list with ops/scripts/sync-slot-anchors.py, commit it, deploy the core, then run phase 10 again"
