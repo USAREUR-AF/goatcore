@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""A login that owns a database cannot make a psql run as postgres call its code.
+"""In a database a login owns, a psql run as postgres resolves names only from pg_catalog.
 
 A store's login owns its database: it can set the database's search_path to
 `public, pg_catalog` and create objects in public whose names match what a query

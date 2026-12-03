@@ -241,8 +241,8 @@ admin; a divergence between sites raises an alert.
 - `spock-drift-watch` (role `spock-drift-watch`, ADR 1084 D5) gains every replicated table of
   `portal`, `console`, `orgs` in `spock_drift_watch_tables`, and every site gets its peers in
   `spock_drift_watch_peers`. It reads each watched table as `public.<table>` in a session
-  whose search_path is `pg_catalog, pg_temp` (built), so a login that owns a watched
-  database decides nothing about the query drift-watch runs there.
+  whose search_path is `pg_catalog, pg_temp` (built), so the names in the query drift-watch
+  runs in a watched database resolve only from pg_catalog.
 - drift-watch also counts, per peer, the rows of `goat_ceiling_refused` in the `kratos`
   database: the platform-admin grants that peer's guard applied without `PLATFORM-ADMIN`
   (ADR 1205 D10). It runs `goat_ceiling_refused_stamp()` first, when its user may, and

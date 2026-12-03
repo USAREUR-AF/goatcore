@@ -210,7 +210,7 @@ jobs:
           cache-from: type=gha,scope=postgres-spock
           cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
 
-      - name: A login that owns a database cannot make those commands run its code
+      - name: In a login-owned database, the names those commands use resolve only from pg_catalog
         env:
           PSQL_SEARCH_PATH_SPOCK_IMAGE: postgres-spock:psql-search-path
         run: python3 ops/ansible/tests/psql-search-path/test_login_owned_database.py
