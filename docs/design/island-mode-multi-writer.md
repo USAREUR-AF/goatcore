@@ -288,6 +288,13 @@ is the way back.
    the option unless its database is listed in `ops/ci/postgres-search-path-databases.yaml`
    (databases postgres owns, each checked by the role that creates it), and
    `ops/ansible/tests/psql-search-path/` runs the commands in a login-owned database.
+   Built: those commands turn a table's row into text with `format('%s', <row>)`, which
+   reads no cast (the check refuses a whole row cast to text); `postgres-encoding-migrate`'s
+   capture, counts and key sets, `spock-drift-watch` and the seed comparison read tables
+   in sessions that also start with `restrict_nonsystem_relation_kind=view,foreign-table`,
+   so a view or foreign table in place of a table is refused; and phase 5 of
+   `postgres-encoding-migrate` restores each data and post-data entry that a role other
+   than postgres owns over that role's own connection (`files/pg-restore-owners.py`).
 3. Rehearsal on the dev goatnet: import, export, byte-compare table dumps.
 4. Cut over per goatnet: dev, preprod, prod, each after the previous has soaked. The
    pin moves through `ops/scripts/rc.sh`; the copy and the switch are one driver,
