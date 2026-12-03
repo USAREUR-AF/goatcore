@@ -903,6 +903,27 @@ def marked_for_copy(side, db, sub, table):
                               AND format('%I.%I', ls.sync_nspname, ls.sync_relname)::regclass = {lit(table)}::regclass;""") != "0"
 
 
+MARKER = "public.goat_reseed_copy"
+
+
+def has_marker(side, db):
+    """True where the platform-admin guard (hub-authority/kratos.sql) keeps
+    its copy markers: a database whose identities it guards."""
+    return is_true(side.one(db, f"SELECT to_regclass({lit(MARKER)}) IS NOT NULL;"))
+
+
+def founder_is_hub(node, db, founder):
+    """True when the node's guard takes `founder` to be the hub."""
+    if not is_true(node.one(db, "SELECT to_regprocedure('goat_is_hub_node(text)') IS NOT NULL;")):
+        return False
+    return is_true(node.one(db, f"SELECT goat_is_hub_node({lit(founder)});"))
+
+
+def admin_ids(side, db):
+    return {r[0] for r in side.q(db, """SELECT id::text FROM public.identities
+                                        WHERE coalesce(metadata_public -> 'groups', '[]'::jsonb) ? 'PLATFORM-ADMIN';""")}
+
+
 def step_reseed(node, site, peers, j, a):
     dbs = lost_dbs(j)
     quiet(node, [d["db"] for d in dbs])
@@ -981,6 +1002,11 @@ def step_reseed(node, site, peers, j, a):
             for r in stale_copy_roles(side, prefix):
                 drop_copy_role(side, r)
                 print(f"reseed: at the {label}: the copy role {r} an earlier run left was there: dropped")
+    # So is a copy marker: this run writes its own, when its founder is the hub.
+    for d in dbs:
+        if has_marker(node, d["db"]):
+            for r in node.q(d["db"], f"DELETE FROM {MARKER} RETURNING sub_name, copy_user, at;"):
+                print(f"reseed: {d['db']}: a copy marker an earlier run left: {r[0]} (role {r[1]}, {r[2]}): deleted")
     byname = {}
     for p in peers.values():
         for d in dbs:
@@ -1065,6 +1091,17 @@ def step_reseed(node, site, peers, j, a):
             members = copy_members(node, site, db, fsub, state)
             copy_checks(node, site, db, members, copy, state)
             roles += make_copy_roles(node, site, db, members, local_node(node, db), d["site_node"], copy)
+            # Where the platform-admin guard runs, the copy's rows come from
+            # the founder only while a marker names the subscription and its
+            # role (hub-authority/kratos.sql), and only the hub's grants pass.
+            if has_marker(node, db):
+                if founder_is_hub(node, db, d["site_node"]):
+                    user = dsn_role(node, db, fsub, "sub_target_if")
+                    node.q(db, f"""INSERT INTO {MARKER} (sub_name, copy_user) VALUES ({lit(fsub)}, {lit(user)})
+                                   ON CONFLICT (sub_name) DO UPDATE SET copy_user = EXCLUDED.copy_user, at = clock_timestamp();""")
+                    print(f"reseed: {db}: the founder {d['site_node']} is the hub: the copy keeps the platform admins it holds (marker for {fsub}, role {user})")
+                else:
+                    print(f"reseed: {db}: the founder {d['site_node']} is not the hub: the copy carries no platform admin (the guard strips and logs each)")
             if marked:
                 # An earlier run truncated and marked these, and stopped before
                 # the subscription was enabled: they are not truncated again
@@ -1128,6 +1165,22 @@ def step_synced(node, site, peers, j, a):
                               + ("; the subscription from the founder is disabled, so nothing copies: run the reseed step again, which resumes the copy" if off else ""))
             time.sleep(2)
         print(f"synced: {db} {sub}: replicating, every table copied")
+        # The copy is over: its marker goes, and the node's platform admins
+        # must be the hub's; one the hub does not hold is refused, not
+        # stripped.
+        if has_marker(node, db):
+            if node.q(db, f"DELETE FROM {MARKER} WHERE sub_name = {lit(sub)} RETURNING sub_name;"):
+                print(f"synced: {db}: the copy is over: its marker for {sub} deleted")
+            if founder_is_hub(node, db, d["site_node"]):
+                while True:
+                    extra = sorted(admin_ids(node, db) - admin_ids(site, db))
+                    if not extra:
+                        break
+                    if time.time() > deadline:
+                        raise Refused("GB-349", f"{db}: {len(extra)} identities hold PLATFORM-ADMIN at the node and not at the hub {d['site_node']}: {', '.join(extra)}; "
+                                      "only the hub makes a platform admin: remove the group from each at the node, or grant it at the hub, then run this step again")
+                    time.sleep(2)
+                print(f"synced: {db}: the node's platform admins are the hub's")
         # The copy is over: each side's copy role is dropped, found by its
         # name, not the journal; a step run again after a stop drops the rest.
         for label, side in (("node", node), ("founder", site)):
