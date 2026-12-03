@@ -574,7 +574,8 @@ run_scenario() { # run_scenario <file>
   fi
 }
 
-mapfile -t files < <(select_scenarios "$@")
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(select_scenarios "$@")
 [[ ${#files[@]} -gt 0 ]] || { echo "no scenario selected" >&2; exit 2; }
 for f in "${files[@]}"; do run_scenario "$f"; done
 
