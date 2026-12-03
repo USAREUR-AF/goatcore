@@ -9,5 +9,7 @@ reaches phase 13, the relay tier is run with `relay_renewal_proof_later=true` an
 the same proof runs as `ops/ansible/relay-renewal-proof.yml` in the background,
 from the end of the relay tier; it is joined before phase 13, and a failed proof
 stops the run there with GB-500, before acceptance. A run that ends before phase
-13 proves renewal inside the relay tier, as before. `--mode sequential` joins the
+13 proves renewal inside the relay tier, as before, and a resume from phase 8 to 12
+runs the proof again. A run that stops before the join (a failed phase, the
+person's step, Ctrl-C) stops the proof with it. `--mode sequential` joins the
 proof where it starts.

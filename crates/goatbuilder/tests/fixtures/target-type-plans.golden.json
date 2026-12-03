@@ -16614,7 +16614,7 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside phases 8 to 12 (joined before phase 13) ==="
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
     },
     {
       "name": "cmd",

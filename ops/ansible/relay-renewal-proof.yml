@@ -20,6 +20,22 @@
   gather_facts: false
 
   tasks:
+    # A stand-up stopped before the join kills its local ansible run, but the
+    # dry run it started here runs on under async until it ends (at most its
+    # async limit). certbot allows one instance at a time, so a resumed run
+    # waits for that one to finish rather than fail on certbot's lock.
+    - name: Wait for a certbot already running on the relay to finish
+      ansible.builtin.command: pgrep -x certbot
+      register: relay_certbot_running
+      changed_when: false
+      failed_when: relay_certbot_running.rc not in [0, 1]
+      until: relay_certbot_running.rc == 1
+      retries: 40
+      delay: 15
+      when:
+        - relay_cert_dns01 | default(false) | bool
+        - nb_relay_auth_secret is defined and nb_relay_auth_secret | length > 0
+
     - name: Prove unattended renewal actually works (certbot --dry-run)
       ansible.builtin.command: certbot renew --dry-run --non-interactive
       register: relay_le_dryrun

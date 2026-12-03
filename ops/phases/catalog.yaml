@@ -1152,6 +1152,8 @@ phases:
     it is joined before phase 13.
     Phase 7's relay tier then leaves the proof to it (relay_renewal_proof_later=true).
     When the run does not reach phase 13, the relay tier runs the proof itself, as before.
+    A resume from phase 8 to 12 runs the proof again from its first step.
+    The proof runs in its own process group; a run that stops before the join kills it.
   why: The round trip takes minutes; running it while phases 8 to 12 run takes it off the run's critical path.
   changes: Nothing on the relay; certbot's dry run writes and removes its own DNS challenge record.
   verify: the join before phase 13 prints the tail of its log, ending in certbot's congratulations line

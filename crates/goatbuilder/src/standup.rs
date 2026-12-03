@@ -715,13 +715,15 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g} -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
         // The relay's renewal proof (a full ACME round trip, minutes) runs
         // beside phases 8 to 12 when the run reaches acceptance, which joins
-        // it; a run that stops earlier keeps it inside the relay tier.
-        let renewal = in_range(7, o) && o.to >= 13;
-        let later = if renewal { " -e relay_renewal_proof_later=true" } else { "" };
+        // it; a run that stops earlier keeps it inside the relay tier. A
+        // resume from 8 to 12 proves it again from its first step: a run that
+        // stopped in those phases took its proof with it.
+        let renewal = o.from <= 12 && o.to >= 13;
+        let later = if renewal && in_range(7, o) { " -e relay_renewal_proof_later=true" } else { "" };
         ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
         if renewal {
             ev.push(Event::RenewalStart {
-                label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside phases 8 to 12 (joined before phase 13)".into(),
+                label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)".into(),
                 cmd: format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}'"),
                 log: format!("{}/standup-{site}-relay-renewal.log", s.state_dir),
             });
@@ -1546,6 +1548,54 @@ fn envrc_export(repo: &Path, name: &str) -> Option<String> {
 /// standup's phase catalog, the one the runner recorded it under: a phase
 /// number, `image-pull` or `observability-leg-<leg>`. None when the catalog has
 /// no such step.
+/// A background step (the relay's renewal proof) in its own process group,
+/// with a watcher in that group. Dropped before its join (the run stopped in
+/// phases 8 to 12, or at the person's step), it kills the whole group; and the
+/// watcher kills the group once `owner` (goatbuilder) is gone, by a signal or a
+/// closed terminal, which no destructor sees. Nothing the step started
+/// outlives the run on this machine.
+struct Background {
+    child: Option<std::process::Child>,
+    watcher: Option<std::process::Child>,
+}
+
+impl Background {
+    fn spawn(mut c: crate::runner::Cmd, owner: u32) -> std::io::Result<Background> {
+        c.process_group(0);
+        let child = c.spawn()?;
+        let pgid = child.id() as i32;
+        let watcher = crate::runner::Cmd::new("bash")
+            .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 2; done; kill -s TERM 0", "background-watch", &owner.to_string()])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .process_group(pgid)
+            .spawn()
+            .ok();
+        Ok(Background { child: Some(child), watcher })
+    }
+
+    /// The step, for its join; the watcher is stopped, the group left alone.
+    fn take(&mut self) -> Option<std::process::Child> {
+        if let Some(mut w) = self.watcher.take() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+        self.child.take()
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let group = format!("-{}", c.id());
+            let _ = crate::runner::Cmd::new("sh").args(["-c", "kill -s TERM -- \"$1\" 2>/dev/null", "kill", &group]).stdin(Stdio::null()).status();
+            let _ = c.wait();
+        }
+        if let Some(mut w) = self.watcher.take() {
+            let _ = w.wait();
+        }
+    }
+}
+
 fn interpreted(key: &str, log: Option<&str>) -> Option<Check> {
     crate::explain_phase::interpreted("standup", key, log)
 }
@@ -1911,7 +1961,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
 
     let mut legs: BTreeMap<&'static str, (std::process::Child, String)> = BTreeMap::new();
     let mut pulling: Option<(std::process::Child, String)> = None;
-    let mut renewing: Option<(std::process::Child, String)> = None;
+    let mut renewing: Option<(Background, String)> = None;
     let mut timings: Vec<(u32, String, u64)> = Vec::new();
     let dag = load_dag(repo);
     let mut queue: Vec<Queued> = Vec::new();
@@ -2037,15 +2087,18 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 }
                 let f = std::fs::File::create(log).map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?;
                 crate::runner::phase("relay-renewal-proof", label, "");
-                let child = site_phase_command(repo, &s, cmd, &rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
-                renewing = Some((child, log.clone()));
+                let mut c = site_phase_command(repo, &s, cmd, &rs);
+                c.current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log);
+                let bg = Background::spawn(c, std::process::id()).map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+                renewing = Some((bg, log.clone()));
             }
             Event::RenewalJoin { at } => {
                 if o.dry_run {
                     checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} ===")));
                     continue;
                 }
-                let Some((mut child, log)) = renewing.take() else { continue };
+                let Some((mut bg, log)) = renewing.take() else { continue };
+                let Some(mut child) = bg.take() else { continue };
                 checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
                 crate::runner::background_done(&log, status.code());
@@ -3765,7 +3818,7 @@ mod tests {
         let pidf = t.path().join("a.pid");
         let mut c = crate::runner::Cmd::new("bash");
         c.args(["-c", &format!("sleep 300 & echo $! > '{}'; wait", pidf.display())]).stdin(Stdio::null());
-        let bg = Background::spawn(c).unwrap();
+        let bg = Background::spawn(c, std::process::id()).unwrap();
         let pid = pid_in(&pidf);
         assert!(alive(&pid));
         drop(bg);
@@ -3774,15 +3827,14 @@ mod tests {
         // The watcher: the "run" here is a short sleep; once it is gone, so is the group.
         let mut run = crate::runner::Cmd::new("sleep").arg("1").spawn().unwrap();
         let pidf = t.path().join("b.pid");
-        let cmd = watched(&format!("sleep 300 & echo $! > '{}'; wait", pidf.display()), run.id());
         let mut c = crate::runner::Cmd::new("bash");
-        c.args(["-c", &cmd]).stdin(Stdio::null()).process_group(0);
-        let mut leader = c.spawn().unwrap();
+        c.args(["-c", &format!("sleep 300 & echo $! > '{}'; wait", pidf.display())]).stdin(Stdio::null());
+        let mut bg = Background::spawn(c, run.id()).unwrap();
         let pid = pid_in(&pidf);
         assert!(alive(&pid));
         run.wait().unwrap();
         assert!(gone_within(&pid, 8), "the step's sleep {pid} outlived the run");
-        let _ = leader.wait();
+        let _ = bg.take().map(|mut ch| ch.wait());
     }
 
     /// Phase 12's ACL is one ansible-playbook run: the groups play, then the

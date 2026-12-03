@@ -780,17 +780,30 @@ RECOVER
 # run reaches acceptance, phase 7's relay tier leaves it
 # (relay_renewal_proof_later=true), it starts right after that step, and it is
 # joined before phase 13, so its result still stops the run before acceptance.
+# A resume from 8 to 12 proves it again from its first step. The proof runs in
+# its own process group, and leaving the run before the join (a failed phase, the
+# person's step, Ctrl-C, a closed terminal) kills that group.
 RENEWAL_LOG="$STATE_DIR/standup-$SITE-relay-renewal.log"; RENEWAL_PID=""
-RENEWAL_LATER=""
+RENEWAL_ON=0; RENEWAL_LATER=""
+if [ "$FROM" -le 12 ] && [ "$TO" -ge 13 ]; then RENEWAL_ON=1; fi
 if [ "$FROM" -le 7 ] && [ "$TO" -ge 13 ]; then RENEWAL_LATER=" -e relay_renewal_proof_later=true"; fi
+renewal_kill() {
+  case "$RENEWAL_PID" in ''|planned) ;; *) kill -s TERM -- "-$RENEWAL_PID" 2>/dev/null || true ;; esac
+  RENEWAL_PID=""
+}
 renewal_start() {  # renewal_start <label> <command...>  — background, logged
   local label="$1"; shift
-  [ -n "$RENEWAL_LATER" ] || return 0
+  [ "$RENEWAL_ON" = 1 ] || return 0
   printf '\n=== Relay renewal proof [A ∥] %s ===\n    %s\n    (log: %s)\n' "$label" "$*" "$RENEWAL_LOG"
   if [ "$PLAN" = 1 ]; then RENEWAL_PID=planned
   else
+    set -m
     ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$RENEWAL_LOG" 2>&1 &
     RENEWAL_PID=$!
+    set +m
+    trap renewal_kill EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
   fi
   # Sequential: the proof is joined where it starts, before the next step.
   [ "$PARALLEL" = 1 ] || renewal_join 13
@@ -1198,7 +1211,7 @@ if [ "$PROFILE" = internet ]; then
 # shell expands nothing and no value is written to a file or an argument list.
 step 7 A "[internet] relay tier (coturn + rathole + TLS renewal)" \
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}'$RENEWAL_LATER"
-renewal_start "the relay's unattended TLS renewal proven (certbot --dry-run), beside phases 8 to 12 (joined before phase 13)" \
+renewal_start "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)" \
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}'"
 fi
 
