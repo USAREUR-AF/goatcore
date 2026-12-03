@@ -259,19 +259,20 @@ func (s *Server) resolvePrincipal(ctx context.Context, token string) (*Principal
 	if out != legacyMatch {
 		return nil, nil
 	}
-	// Learn the digest so this key never pays for bcrypt here again. A failure
-	// here is not an auth failure — the caller proved the credential; we just
-	// stay slow for them until the next successful attempt.
-	if err := s.reg.LearnAPIKeyDigest(ctx, legacy.ID, digest); err != nil {
-		slog.Warn("api-key digest backfill failed; this key keeps paying bcrypt per request",
-			"vendor", hintPrefix, "err", err)
-	}
 	v, err = s.reg.GetVendor(ctx, hintPrefix)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	// Learn the digest so this key never pays for bcrypt here again. A failure
+	// here is not an auth failure — the caller proved the credential; we just
+	// stay slow for them until the next successful attempt. The log names the
+	// vendor by its stored prefix, never by text taken from the token.
+	if err := s.reg.LearnAPIKeyDigest(ctx, legacy.ID, digest); err != nil {
+		slog.Warn("api-key digest backfill failed; this key keeps paying bcrypt per request",
+			"vendor", v.Prefix, "err", err)
 	}
 	return &Principal{Vendor: v.Prefix}, nil
 }
