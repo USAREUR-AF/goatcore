@@ -13,7 +13,11 @@ lookup, with the role's defaults loaded) and reads the JSON.
 
 Checked:
   - standby, with a portal URL set: "standby": true, no portal fields, no prefix needed;
-  - not standby: "standby": false and the portal fields as before;
+  - not standby: no "standby" key (an image that does not know it refuses the
+    config) and the portal fields as before;
+  - the role's first check (tasks/standby-matches-site.yml): the key service is
+    a standby exactly when the site is not the founder (goatnet_founder), else
+    the deploy stops with GB-492 before anything is changed;
   - the role's portal-token tasks (tasks/deploy.yml, every task whose condition
     reads the portal URL or the portal probe), run by ansible-playbook with their
     own conditions and registers, their commands stubbed: in standby with the
@@ -84,9 +88,51 @@ class StandbyConfig(unittest.TestCase):
 
     def test_not_standby_keeps_the_portal(self):
         cfg = self.render({"portal_cert_sign_uri_prefix": "urn:goat:zagros:org="})
-        self.assertIs(cfg["standby"], False)
+        # The key is written only in standby: an image that does not know it
+        # refuses the config, and the founder's writer runs such an image.
+        self.assertNotIn("standby", cfg)
         self.assertEqual(cfg["portal_url"], "http://goat-zenoh-portal:8090")
+        for off in (False, "false", "no"):
+            self.assertNotIn("standby", self.render({"grant_keyd_standby": off}))
         self.assertEqual(cfg["portal_uri_prefix"], "urn:goat:zagros:org=")
+
+
+class StandbyMatchesSite(unittest.TestCase):
+    """GB-492: standby on exactly when the site is not the founder."""
+
+    def setUp(self):
+        require_ansible_playbook(self)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def run_with(self, v):
+        play = self.tmp / "play.yml"
+        play.write_text(json.dumps([{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                                     "vars": {"site_id": "zagros-b", **v},
+                                     "tasks": [{"ansible.builtin.import_tasks": str(ROLE / "tasks/standby-matches-site.yml")}]}]))
+        return subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)],
+                              env=dict(os.environ, ANSIBLE_NOCOLOR="1"), capture_output=True, text=True)
+
+    def test_the_founder_writes_and_a_joining_site_stands_by(self):
+        for v in ({}, {"goatnet_founder": True}, {"grant_keyd_standby": False},
+                  {"goatnet_founder": False, "grant_keyd_standby": True},
+                  {"goatnet_founder": "false", "grant_keyd_standby": "yes"}):
+            r = self.run_with(v)
+            self.assertEqual(r.returncode, 0, f"{v}: {r.stdout}")
+
+    def test_a_disagreement_stops_the_deploy(self):
+        for v, words in (({"goatnet_founder": False}, "joining site"),
+                         ({"goatnet_founder": False, "grant_keyd_standby": False}, "joining site"),
+                         ({"grant_keyd_standby": True}, "founder"),
+                         ({"goatnet_founder": True, "grant_keyd_standby": "yes"}, "founder")):
+            r = self.run_with(v)
+            self.assertNotEqual(r.returncode, 0, f"{v}: {r.stdout}")
+            self.assertIn("GB-492", r.stdout, v)
+            self.assertIn(words, r.stdout, v)
+
+    def test_it_runs_before_anything_else_in_the_deploy(self):
+        tasks = yaml.safe_load((ROLE / "tasks/deploy.yml").read_text())
+        self.assertEqual(tasks[0].get("ansible.builtin.import_tasks"), "standby-matches-site.yml", tasks[0])
 
 
 class StandbyPortalTasks(unittest.TestCase):

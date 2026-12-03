@@ -4887,6 +4887,15 @@ mod tests {
         let (c, m) = refused();
         assert_eq!(c, "GB-487", "{m}");
         assert!(m.contains("designed, not built"), "{m}");
+        assert!(m.contains("true, yes, on or 1"), "the values Ansible reads as true are named: {m}");
+        // What Ansible's bool reads as true is a standby here too.
+        for yes in ["true", "True", "yes", "\"YES\"", "on", "'1'", "1"] {
+            std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), format!("grant_keyd_standby: {yes}\n")).unwrap();
+            assert!(plan(t.path(), &opts("zagros-b", "core", "zagros")).is_ok(), "grant_keyd_standby: {yes}");
+        }
+        std::fs::write(gv.join("all.yml"), "grant_keyd_standby: \"yes\"\n").unwrap();
+        assert_eq!(refused().0, "GB-487", "yes in group_vars/all");
+        std::fs::remove_file(gv.join("all.yml")).unwrap();
         std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: true\n").unwrap();
         std::fs::write(gv.join("all.yml"), "grant_keyd_standby: true\n").unwrap();
         let (c, m) = refused();
@@ -4901,11 +4910,15 @@ mod tests {
         // the join goes on to the steps after it.
         let ph = core();
         let skip = ph.iter().position(|p| p.kind == "SKIP" && p.label.starts_with("[key service]")).expect("skip line");
-        assert!(ph[skip].label.contains("grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby"), "{}", ph[skip].label);
+        assert!(ph[skip].label.contains("grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout)"), "{}", ph[skip].label);
         assert!(ph.iter().all(|p| !p.cmd.contains("grant-keyd-deploy.yml")));
         assert!(ph[skip + 1..].iter().any(|p| p.cmd.contains("goat-coredns.yml")), "the join continues");
-        // A list that cannot be read is refused, not read as empty (GB-486).
         std::fs::create_dir_all(t.path().join("ops/goatbuilder")).unwrap();
+        std::fs::write(t.path().join("ops/goatbuilder/image-features.yaml"), "grant-keyd:\n  standby:\n    images: []\n").unwrap();
+        let ph = core();
+        let skip = ph.iter().find(|p| p.kind == "SKIP" && p.label.starts_with("[key service]")).expect("skip line");
+        assert!(skip.label.contains("(ops/goatbuilder/image-features.yaml lists none yet)"), "{}", skip.label);
+        // A list that cannot be read is refused, not read as empty (GB-486).
         for bad in ["grant-keyd: [\n", "grant-keyd:\n  standby:\n    images: sha256:abc\n", "grant-keyd:\n  standby:\n    images: [7]\n"] {
             std::fs::write(t.path().join("ops/goatbuilder/image-features.yaml"), bad).unwrap();
             let (c, m) = refused();
