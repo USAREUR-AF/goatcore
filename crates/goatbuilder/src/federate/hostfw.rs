@@ -1251,12 +1251,26 @@ mod tests {
                 "{text}"
             );
         }
+        // A server host not in this inventory: whether it is at the founder's
+        // site cannot be read.
+        let spire = f
+            .repo
+            .path()
+            .join("ops/ansible/group_vars/velmara_core/spire.yml");
+        write(
+            spire.clone(),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-z\n",
+        );
+        let got = spire_server_at_joining_site(&c, "velmara_core");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("core-z") && got[0].contains("is not in this inventory"),
+            "{got:?}"
+        );
         // SPIRE off at the peering: no server host is used, so none is judged.
         write(hv.clone(), "goatnet_founder: false\n");
         write(
-            f.repo
-                .path()
-                .join("ops/ansible/group_vars/velmara_core/spire.yml"),
+            spire,
             "peering_spire_enabled: false\npeering_spire_server_host: core-a\n",
         );
         assert!(spire_server_at_joining_site(&c, "velmara_core").is_empty());

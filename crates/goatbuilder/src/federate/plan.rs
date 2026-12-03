@@ -2785,6 +2785,22 @@ mod tests {
             row.detail.contains("core-b") && row.detail.contains("join_founder_site"),
             "the GB-493 row does not name core-b and join_founder_site"
         );
+        // A server host not in this inventory blocks the plan too.
+        std::fs::write(
+            gv.join("spire.yml"),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-z\n",
+        )
+        .unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows
+            .iter()
+            .find(|x| x.code.as_deref() == Some("GB-493"))
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(
+            row.detail.contains("core-z") && row.detail.contains("is not in this inventory"),
+            "the GB-493 row does not say core-z is not in this inventory"
+        );
     }
 
     /// `federate plan` (and `deploy`'s recheck, through the same function)
