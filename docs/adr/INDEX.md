@@ -264,7 +264,7 @@ linked to its authoritative upstream source.
 | 1009 | [Ory Kratos / Hydra shared-`nid` pre-seed for Spock multi-master replication](1009-ory-shared-network-nid-preseed.md) | Accepted | |
 | 1010 | [Operating Ory (Kratos + Hydra) mindfully on Spock multi-master](1010-ory-on-spock-mindful-operation.md) | Accepted | |
 | 1011 | [Findings register — durable home for "things we discovered"](1011-findings-register.md) | Accepted | goat core | — |
-| 1012 | [Load testing as a required pre-production test class](1012-load-testing-discipline.md) | Proposed | |
+| 1012 | [Load testing as a required pre-production test class](1012-load-testing-discipline.md) | Proposed — built in part: Zenoh load harness `ops/loadtest/`; no gate enforces it | |
 | 1013 | [Continuous architectural chaos](1013-continuous-architectural-chaos.md) | Proposed | |
 | 1014 | [`[fail-small]` Codex pattern: ADR-to-enforced-lint](1014-codex-pattern-adr-to-enforced-lint.md) | Proposed — built in part: secret scanning, Hydra client check; INDEX Enforcement column and rules 1–4 not built | Multi | — |
 | 1015 | [Code-review discipline for completed blocks (3-tier scaffold)](1015-code-review-discipline.md) | Accepted | Multi | — |
