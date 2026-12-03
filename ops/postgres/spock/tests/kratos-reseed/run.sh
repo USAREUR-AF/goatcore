@@ -141,11 +141,6 @@ node_of() { # node_of <site> <db>
 }
 for s in $SITES; do
   q "$s" postgres "CREATE ROLE replicator WITH SUPERUSER REPLICATION LOGIN PASSWORD '$PW';"
-  # The SET makes goat.hub_site a known name in the session, which ALTER
-  # SYSTEM needs (as the ory-narrow-repset role writes it).
-  docker exec "$PFX-$s" psql -U postgres -v ON_ERROR_STOP=1 -q \
-    -c "SET goat.hub_site = '';" -c "ALTER SYSTEM SET goat.hub_site = 'site_a';"
-  q "$s" postgres "SELECT pg_reload_conf();" >/dev/null
   docker exec --user root "$PFX-$s" bash -c \
     "echo 'host all replicator 0.0.0.0/0 scram-sha-256' >> /etc/postgresql/pg_hba.conf"
   q "$s" postgres "SELECT pg_reload_conf();" >/dev/null

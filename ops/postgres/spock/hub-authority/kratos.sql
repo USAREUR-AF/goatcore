@@ -219,7 +219,7 @@ BEGIN
       RETURN NEW;  -- no Spock node here: a goatnet of one site
     END IF;
     IF hub IS NULL THEN
-      RAISE EXCEPTION 'platform admin refused at %: goat_hub_site names no hub at this site; set goatnet_hub_site and run the ory-narrow-repset role, which writes goat.hub_site', me
+      RAISE EXCEPTION 'platform admin refused at %: goat_hub_site names no hub at this site; set goatnet_hub_site and run the ory-narrow-repset role, which writes goat_hub_site', me
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF goat_is_hub_node(me) THEN

@@ -460,22 +460,29 @@ check "each stripped copy grant is logged, reason not_hub" \
 
 # A session that is not a superuser cannot read the marker: even one whose
 # role the marker names, with the copy's name and an origin session, is not
-# taken for the copy.
+# taken for the copy, and the guard strips and logs its grant. It may write
+# the log, so the case tells a strip from a refused write.
 qd copytest "CREATE ROLE copy_login LOGIN; GRANT SELECT, INSERT ON identities TO copy_login;
+             GRANT SELECT, INSERT, UPDATE ON goat_ceiling_refused TO copy_login;
              GRANT EXECUTE ON FUNCTION pg_replication_origin_session_setup(text) TO copy_login;"
 marker sub_a_to_b copy_login
 check "copy_login connects and sets up the origin session" \
   "$(docker exec -i "$C" psql -U copy_login -d copytest -tAXq -c "SELECT pg_replication_origin_session_setup('unit_copy'); SELECT session_user;" 2>&1 | tail -n1)" copy_login
 qd copytest "DELETE FROM goat_hub_site; INSERT INTO goat_hub_site (name) VALUES ('zagros_a');" >/dev/null
+logged() { qd copytest "SELECT count(*) FROM goat_ceiling_refused WHERE origin = 'unknown' AND reason = 'not_hub';"; }
+before="$(logged)"
 nsu="$(docker exec -i "$C" psql -U copy_login -d copytest -tAXq -c "SET application_name = 'sub_a_to_b_copy';
        SELECT pg_replication_origin_session_setup('unit_copy');
        INSERT INTO identities (metadata_public) VALUES ('{\"groups\":[\"PLATFORM-ADMIN\"]}') RETURNING id;" 2>/dev/null | grep -E '^[0-9a-f-]{36}$' || true)"
-if [[ -n "$nsu" ]] && [[ "$(qd copytest "SELECT metadata_public -> 'groups' ? 'PLATFORM-ADMIN' FROM identities WHERE id = '$nsu';")" == t ]]; then
+if [[ -z "$nsu" ]]; then
+  nsu=refused
+elif [[ "$(qd copytest "SELECT metadata_public -> 'groups' ? 'PLATFORM-ADMIN' FROM identities WHERE id = '$nsu';")" == t ]]; then
   nsu=kept
 else
-  nsu="not kept"
+  nsu=stripped
 fi
-check "a session that is not a superuser, the marker naming its role" "$nsu" "not kept"
+check "a session that is not a superuser, the marker naming its role" "$nsu" stripped
+check "  its stripped grant is logged, origin unknown" "$(( $(logged) - before ))" 1
 
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
