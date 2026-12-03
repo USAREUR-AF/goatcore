@@ -494,6 +494,7 @@ def main():
 
         sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','ops','');", fail=True)
         sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','','fixture-operator');", fail=True)
+        sql(G, "SELECT goat_reinstate_identity_group('00000000-0000-4000-8000-0000000000ff','ops','fixture-operator');", fail=True)
         assert groups_of(IDENTITY) == '[7, "new"]', "a reinstatement wrote a group"
         assert sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','ops','fixture-operator');") == "t"
         assert groups_of(IDENTITY) == '[7, "new"]', "a reinstatement wrote a group"
@@ -544,6 +545,30 @@ def main():
                 assert result.returncode!=0,"deleted identity silently reinstated"
                 assert sql("kratos","SELECT count(*) FROM goat_revocations;")==before,"refused recovery appended a decision"
 
+                # --group lifts one group's removal and writes no group.
+                sql("kratos", "ALTER TABLE identities ADD COLUMN metadata_public jsonb;")
+                sql("kratos", guards["kratos"])
+                sql("kratos", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+                sql("kratos", f"""INSERT INTO identities VALUES ('{ACTIVE}','active',now(),'{{"groups":["ops","eng"]}}');""")
+                sql("kratos", f"""UPDATE identities SET metadata_public='{{"groups":["eng"]}}' WHERE id='{ACTIVE}';""")
+                group_command = command[:command.index("--identity")] + ["--identity",ACTIVE,"--actor","fixture-operator",
+                                                                        "--reason","group returned","--group","ops"]
+                result = subprocess.run(group_command,text=True,capture_output=True,timeout=40)
+                assert result.returncode==0,result.stdout+result.stderr
+                assert json.loads(result.stdout)=={"id":ACTIVE,"group":"ops","actor":"fixture-operator","reinstated":True}
+                assert sql("kratos",f"SELECT metadata_public->'groups' FROM identities WHERE id='{ACTIVE}';")=='["eng"]',"the helper wrote a group"
+                check("kratos",f"state='active' FROM identities WHERE id='{ACTIVE}'","the group helper changed activation")
+                sql("kratos",f"""UPDATE identities SET metadata_public='{{"groups":["eng","ops"]}}' WHERE id='{ACTIVE}';""")
+                assert sql("kratos",f"SELECT metadata_public->'groups' FROM identities WHERE id='{ACTIVE}';")=='["eng", "ops"]',\
+                    "a grant after the group helper was stripped"
+                before=sql("kratos","SELECT count(*) FROM goat_revocations;")
+                result=subprocess.run(group_command,text=True,capture_output=True,timeout=40)
+                assert result.returncode!=0 and "nothing was reinstated" in result.stderr,"a group not held reported as reinstated"
+                bad=group_command[:-1]+["ops\nadmin"]
+                result=subprocess.run(bad,text=True,capture_output=True,timeout=40)
+                assert result.returncode!=0 and "single lines" in result.stderr,"a multi-line group was accepted"
+                assert sql("kratos","SELECT count(*) FROM goat_revocations;")==before,"a refused group reinstatement appended a decision"
+
                 # The removal step above took the role kinds out of live; this site's only peer is itself.
                 sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
                 sql("fixture_nb_role", "INSERT INTO users(id, role) VALUES ('helper-user','admin');")
@@ -583,7 +608,8 @@ def main():
                 assert json.loads(result.stdout)=={"user":"helper-block","actor":"fixture-operator","reinstated":0,"unblocked":1,"owner":False}
                 sql("fixture_nb_role","UPDATE users SET blocked=false WHERE id='helper-block';")
                 check("fixture_nb_role","NOT blocked FROM users WHERE id='helper-block'","an unblock after --unblock was undone")
-            print("PASS privileged reinstatement is attributed, activation separate and deleted recovery refused",flush=True)
+            print("PASS privileged reinstatement is attributed, activation separate and deleted recovery refused; "
+                  "--group lifts one group's removal, writes no group, and names a group not held",flush=True)
             print("PASS privileged NetBird role reinstatement lifts the cap, writes no role, and names a user with no cap; "
                   "set-owner repairs an account with no owner and is refused while it has one",flush=True)
 

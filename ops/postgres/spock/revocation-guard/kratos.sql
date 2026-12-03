@@ -534,6 +534,8 @@ BEGIN
   IF p_group IS NULL OR btrim(p_group) = '' THEN
     RAISE EXCEPTION 'a group is required';
   END IF;
+  PERFORM 1 FROM public.identities WHERE id = p_identity FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'identity does not exist'; END IF;
   PERFORM goat_reinstate('kratos.identity.group', goat_group_subject(p_identity, p_group), p_actor);
   RETURN NOT goat_revoked('kratos.identity.group', goat_group_subject(p_identity, p_group));
 END $$;
