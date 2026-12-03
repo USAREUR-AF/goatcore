@@ -17,11 +17,7 @@
 - name: Ensure base packages present
   become: true
   ansible.builtin.apt:
-    name:
-      - git
-      - auditd
-      - golang-go
-      - acl
+    name: "{{ ca_signing_host_packages }}"
     state: present
     update_cache: true
     cache_valid_time: 3600
@@ -55,6 +51,7 @@
     mode: "0755"
 
 - name: Copy encrypted CA blob to workdir
+  diff: false
   become: true
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../enrollment/ca/dev/ca.key.age"

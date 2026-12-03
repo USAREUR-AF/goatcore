@@ -63,6 +63,26 @@ func main() {
 		}, log))
 	}
 
+	// Which site of the goatnet this runner works for, and the goatnet's hub
+	// (design island-mode-multi-writer.md §9.1 P5). The runner only states them:
+	// the console it polls decides which work this site owns.
+	site, err := siteIdentityFromEnv()
+	if err != nil {
+		log.Error("refusing to start: " + err.Error())
+		os.Exit(2)
+	}
+	site.Log(log)
+	// The write classes open at every site (design §9.2). The runner writes
+	// through the console, which refuses a write whose class is closed at
+	// this site; the runner reads the setting to state it and to refuse a
+	// value it cannot read.
+	classes, err := writeClassesFromEnv()
+	if err != nil {
+		log.Error("refusing to start: " + err.Error())
+		os.Exit(2)
+	}
+	logWriteClasses(log, site, classes)
+
 	if *portalURL == "" {
 		log.Error("missing --portal (or PORTAL_URL) — the cert-mint leg needs the portal endpoint")
 		os.Exit(2)

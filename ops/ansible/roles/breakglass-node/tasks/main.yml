@@ -23,7 +23,7 @@
 
     - name: breakglass-node | tailscale installed
       ansible.builtin.apt:
-        name: tailscale
+        name: "{{ breakglass_node_packages }}"
         state: present
         update_cache: true
 
@@ -87,7 +87,7 @@
   block:
     - name: breakglass-node | htpdate installed
       ansible.builtin.apt:
-        name: htpdate
+        name: "{{ breakglass_node_packages_htpdate }}"
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -139,7 +139,7 @@
   block:
     - name: breakglass-node | fake-hwclock installed (cold boot starts at last-known-good)
       ansible.builtin.apt:
-        name: fake-hwclock
+        name: "{{ breakglass_node_packages_fake_hwclock }}"
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -267,6 +267,11 @@
           DNSOverTLS=yes
           FallbackDNS=
       notify: breakglass restart resolved
+
+# ---- 4. the out-of-band interface's route metric (ADR 1114 §5) --------------
+- name: breakglass-node | out-of-band route metric
+  ansible.builtin.include_tasks: oob-route-metric.yml
+  when: breakglass_oob_interface | default('') | length > 0
 
 # CVE-2026-98432 (IPv4 TCP request-socket use-after-free, CVSS 9.8). The
 # published exploit needs an MPTCP listener, and Go 1.24+ listeners request
