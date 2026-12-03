@@ -389,6 +389,32 @@ def main():
         sql("fixture_nb_role", "INSERT INTO goat_revocations(kind,subject_id,action,actor) VALUES ('netbird.user.rolex','admin-user','revoke','bad');", fail=True)
         sql("fixture_nb", guards["netbird"])
         sql("fixture_nb", "SELECT goat_revoke('netbird.user.role','no-role-column','fixture');")
+        # Rollback without the remove script: an older copy of netbird.sql
+        # replaces goat_revocation_apply with one that has no role branch and
+        # leaves the role triggers. The role kinds then read as not live and
+        # not accepted: a local demotion saves and records nothing.
+        sql("fixture_nb_role", "INSERT INTO users(id, role) VALUES ('rollback-user','admin');")
+        sql("fixture_nb_role", """CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
+                                  LANGUAGE plpgsql AS $$
+                                  BEGIN
+                                    CASE p_kind
+                                      WHEN 'netbird.setup_key' THEN RETURN 0;
+                                      WHEN 'netbird.user' THEN RETURN 0;
+                                    END CASE;
+                                  END $$;""")
+        check("fixture_nb_role", "NOT goat_revocation_kind_live('netbird.user.role')", "a role kind stays live under an apply without it")
+        check("fixture_nb_role", "NOT (goat_revocation_kinds_report()->'accepts' ? 'netbird.user.role') "
+                                 "AND goat_revocation_kinds_report()->'live' = '[]'::jsonb",
+              "the report still offers the role kinds to peers")
+        sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='rollback-user';")
+        assert role("rollback-user") == "user" and events("rollback-user", "revoke") == "0", \
+            "a demotion was recorded, or refused, under an apply without the role kinds"
+        assert sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));") == "{}", \
+            "reconcile made a role kind live under an apply without it"
+        sql("fixture_nb_role", guards["netbird"])
+        sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_role", "goat_revocation_kind_live('netbird.user.role')", "reinstalling the guard did not bring the role kinds back")
+        print("PASS an older apply installed over the guard turns the role kinds off: demotions save, nothing is offered", flush=True)
         sql("fixture_nb_role", (GUARDS / "netbird-role-caps-remove.sql").read_text())
         sql("fixture_nb_role", "SELECT goat_revocation_kinds_report();", fail=True)
         sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='admin-user-2';")
