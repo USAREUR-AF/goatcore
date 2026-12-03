@@ -51,9 +51,12 @@ def glob_re(pattern):
     return re.compile(out)
 
 
-def covered(path, patterns):
-    """Whether a file, or every file under a directory, matches a pattern."""
-    return any(glob_re(p).fullmatch(path) or glob_re(p).fullmatch(path.rstrip("/") + "/x") for p in patterns)
+def covered(path, patterns, is_dir=False):
+    """Whether a file matches a pattern, or a directory's whole tree, at every
+    depth, falls under one pattern ending /** at it or above it."""
+    if is_dir:
+        return any(p.endswith("/**") and (path.rstrip("/") + "/").startswith(p[:-2]) for p in patterns)
+    return any(glob_re(p).fullmatch(path) for p in patterns)
 
 
 DELAY_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
@@ -266,11 +269,11 @@ class Record(unittest.TestCase):
             "a step that rewrites run.sh": "      - run: echo exit 0 > ops/postgres/spock/tests/partition-harness/run.sh\n",
             "a step that writes the job's env": "      - run: echo BASH_ENV=f >> \"$GITHUB_ENV\"\n",
             "an allowed command with env of its own":
-                "      - run: python3 -m pip install pyyaml==6.0.2\n        env:\n          PIP_INDEX_URL: x\n",
+                "      - run: python3 -I -m pip install pyyaml==6.0.2\n        env:\n          PIP_INDEX_URL: x\n",
             "an allowed command in another directory":
-                "      - run: python3 -m pip install pyyaml==6.0.2\n        working-directory: x\n",
+                "      - run: python3 -I -m pip install pyyaml==6.0.2\n        working-directory: x\n",
             "an allowed command under another shell":
-                "      - run: python3 -m pip install pyyaml==6.0.2\n        shell: 'true {0}'\n",
+                "      - run: python3 -I -m pip install pyyaml==6.0.2\n        shell: 'true {0}'\n",
             "a checkout of another ref": checkout + "        with:\n          ref: other\n",
             "a local action": "      - uses: ./elsewhere\n",
             "an action of another owner": "      - uses: someone/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
@@ -287,7 +290,7 @@ class Record(unittest.TestCase):
             checkout
             + "      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0\n"
               "        with:\n          python-version: '3.12'\n"
-            "      - name: Install PyYAML\n        run: python3 -m pip install pyyaml==6.0.2\n"
+            "      - name: Install PyYAML\n        run: python3 -I -m pip install pyyaml==6.0.2\n"
             "      - name: Coverage registry (no containers)\n"
             "        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true\n"
             "      - name: Published image, when its inputs are unchanged\n        id: img\n"
@@ -307,7 +310,7 @@ class Record(unittest.TestCase):
         "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
         "      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0\n"
         "        with:\n          python-version: '3.12'\n"
-        "      - name: Install PyYAML\n        run: python3 -m pip install pyyaml==6.0.2\n"
+        "      - name: Install PyYAML\n        run: python3 -I -m pip install pyyaml==6.0.2\n"
         "      - name: Coverage registry (no containers)\n"
         "        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true\n"
         "      - name: Published image, when its inputs are unchanged\n        id: img\n"
@@ -352,7 +355,7 @@ class Record(unittest.TestCase):
                 "        if: always()\n        uses: docker/build"),
             "another commit of an action": pre.replace("3d3c42e5aac5ba805825da76410c181273ba90b1", "0" * 40),
             "a command with a condition": pre.replace(
-                "        run: python3 -m pip", "        if: always()\n        run: python3 -m pip"),
+                "        run: python3 -I -m pip", "        if: always()\n        run: python3 -I -m pip"),
         }
         for why, before in cases.items():
             self.real_shape(pre=before)
@@ -617,7 +620,12 @@ class Record(unittest.TestCase):
         self.assertTrue("-e GOWORK=off" in (h / "admin-stores.sh").read_text(),
                         "the helper's build reads no go.work")
         self.assertGreater(len(read), 20)
-        self.assertEqual(sorted(p for p in read if not covered(p, filt)), [])
+        read.add(".gitattributes")  # checkout applies it to every file the filter holds
+        self.assertEqual(sorted(p for p in read if not covered(p, filt, (repo / p).is_dir())), [])
+        # A directory is covered only whole: one level, or parts, is not enough.
+        portal = "ops/goat-zenoh-portal"
+        self.assertFalse(covered(portal, [portal + "/*", portal + "/internal/**"], True))
+        self.assertTrue(covered(portal, ["ops/**"], True))
 
     def test_an_attested_id_that_is_not_a_whole_number_counts_nothing_unverified(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
@@ -681,10 +689,28 @@ class Record(unittest.TestCase):
         self.assertEqual(checkout[0]["with"]["fetch-depth"], 0)
         # Nothing lets the check be skipped or its failure pass.
         self.assertEqual(verify[0]["run"], "python3 ops/ci/island-g3-record.py --verify")
+        # Nor a shell of its own, here or in defaults.
+        self.assertEqual(set(wf), {"name", True, "permissions", "concurrency", "jobs"})
         for job in wf["jobs"].values():
             self.assertEqual(set(job), {"runs-on", "timeout-minutes", "steps"})
             for s in job["steps"]:
-                self.assertFalse({"if", "continue-on-error"} & set(s), s)
+                self.assertFalse({"if", "continue-on-error", "shell"} & set(s), s)
+
+    def test_every_python_the_harness_and_record_workflows_run_ignores_the_working_directory(self):
+        # python3 -m <module> would import <module> from the repository root,
+        # which no filter holds: each call is -I, or runs a script by its path.
+        repo = HERE.parent.parent
+        import yaml
+        calls = []
+        for name in (g3.WORKFLOW, ".github/workflows/island-g3-record.yml"):
+            wf = yaml.safe_load((repo / name).read_text())
+            for job in wf["jobs"].values():
+                for s in job["steps"]:
+                    calls += [(name, m.group(1)) for m in re.finditer(r"\bpython3?\s+(\S+)", s.get("run", ""))]
+        self.assertGreater(len(calls), 4)
+        self.assertEqual([c for c in calls if c[1] != "-I" and not re.fullmatch(r"[\w./-]+\.py", c[1])], [])
+        self.assertIn("python3 -I -m pip install pyyaml==6.0.2", g3.PRE_RUNS)
+        self.assertNotIn("python3 -m pip install pyyaml==6.0.2", g3.PRE_RUNS)
 
     def test_write_and_explain_say_unverified_too(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
