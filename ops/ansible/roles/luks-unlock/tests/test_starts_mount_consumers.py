@@ -89,7 +89,8 @@ class StartsMountConsumers(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("systemctl start docker.service", calls)
         self.assertIn("systemctl start containerd.service", calls)
-        self.assertEqual(recap_changed(out), 2, out)
+        # The recap counts a changed task once, whatever its loop started.
+        self.assertEqual(recap_changed(out), 1, out)
 
     def test_an_active_service_is_left_alone(self):
         rc, out, calls = run({"docker.service": "active"})
