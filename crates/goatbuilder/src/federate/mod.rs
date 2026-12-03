@@ -1147,7 +1147,14 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let Some(dir) = e.result.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| goat_errors::coded("GB-184", format!("cannot create the working folder {} for the edge result: {e}", dir.display())))?;
             }
-            let _ = std::fs::remove_file(&e.result);
+            // A play that writes nothing must not leave an earlier run's
+            // result to be confirmed: the old one goes first, or nothing runs.
+            match std::fs::remove_file(&e.result) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(goat_errors::coded("GB-184", format!("cannot remove the earlier edge result {} before phase {} runs ({err}); nothing ran on the edge: remove it, then run the same command again", e.result.display(), ph.n)).into());
+                }
+                _ => {}
+            }
             match &ph.verb {
                 Some((env, words)) if ph.n == 3 => {
                     let mut env = env.clone();

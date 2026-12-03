@@ -269,6 +269,9 @@ test, reading the edge driver's own output. It is never in the file, and never
 in anything that travels with the file. The controller checks the file against
 it once on import, and again each time it reads the file.
 
+- Before its play or half runs, the edge run removes the result file an
+  earlier run left, so a run that writes nothing confirms no old file. When
+  that file cannot be removed, the run is refused (GB-184) and nothing runs.
 - The edge run prints the confirm code: the first 32 hex digits of the
   result's sha256, in groups of four. In its JSON the code is the member
   `confirm_code` of the way-back object, and it is filled into `import`. That
