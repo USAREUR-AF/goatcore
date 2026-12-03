@@ -10,6 +10,8 @@ group, every parent group and all. It refuses:
     (every entry when the founder's trust domain could not be read), or a list
     of federated edges, live or retired, that is not empty; a templated value
     is counted;
+  - GB-467: the founder's entry carrying bundle_b64, or naming no
+    bootstrap_from (its bundle is read on the founder's own server);
   - GB-468: federation switched on (spire_federation_enabled, as Ansible's bool
     reads it, or templated) when a site's trust domain could not be read;
   - and stops, undecided, when the node's values cannot be read.
@@ -84,6 +86,19 @@ class EffectiveValues(unittest.TestCase):
             self.refused("GB-482", "partner.example.org", mode=())
             (self.ans / rel).unlink()
 
+    def test_a_founder_entry_with_a_pasted_bundle_or_no_source_is_refused_from_every_source(self):
+        pasted = f"spire_federates_with:\n  - trust_domain: {FOUNDER_TD}\n    bundle_b64: \"AAAA\"\n"
+        bare = f"spire_federates_with:\n  - trust_domain: {FOUNDER_TD}\n"
+        for text, words in ((pasted, "bundle_b64"), (bare, "bootstrap_from")):
+            for rel in ("host_vars/node-x.yml", "group_vars/zagros_b_hosts/spire.yml", "group_vars/mgmt_hosts.yml",
+                        "group_vars/all.yml"):
+                self.put(rel, text)
+                self.refused("GB-467", words, FOUNDER_TD)
+                (self.ans / rel).unlink()
+        self.write_inventory(f"node-x spire_federates_with='[{{\"trust_domain\": \"{FOUNDER_TD}\", "
+                             "\"bootstrap_from\": \"mgmt-zagros-01\", \"bundle_b64\": \"AAAA\"}]'")
+        self.refused("GB-467", "bundle_b64")
+
     def test_a_partner_entry_on_the_inventory_line_is_refused(self):
         self.write_inventory("node-x spire_trust_sync_federated_edges='[\"edge-1\"]'")
         self.refused("GB-482", "spire_trust_sync_federated_edges")
@@ -102,7 +117,8 @@ class EffectiveValues(unittest.TestCase):
         self.put("group_vars/mgmt_hosts.yml", FOUNDER)
         self.refused("GB-482", "cannot be shown to be the founder's", mode=unread)
         for rel, on in (("host_vars/node-x.yml", "true"), ("group_vars/mgmt_hosts.yml", "\"yes\""),
-                        ("group_vars/all.yml", "\"{{ federate }}\"")):
+                        ("group_vars/all.yml", "\"{{ federate }}\""), ("host_vars/node-x.yml", "\"y\""),
+                        ("host_vars/node-x.yml", "\"t\""), ("host_vars/node-x.yml", "1")):
             for f in self.ans.rglob("*.yml"):
                 f.unlink()
             self.put(rel, f"spire_federation_enabled: {on}\n")
@@ -112,6 +128,10 @@ class EffectiveValues(unittest.TestCase):
         self.put("group_vars/all.yml", "spire_federation_enabled: true\n")
         self.put("host_vars/node-x.yml", "spire_federation_enabled: false\n")
         self.assertEqual(self.run_check(*unread).returncode, 0, "the node's own false wins, as Ansible resolves it")
+        # Ansible's bool reads these as false, and the role renders no federation for them.
+        for off in ("\"enabled\"", "\"n\"", "\"off\"", "0"):
+            self.put("host_vars/node-x.yml", f"spire_federation_enabled: {off}\n")
+            self.assertEqual(self.run_check(*unread).returncode, 0, off)
 
     def test_a_node_the_inventory_does_not_hold_is_undecided_and_stops(self):
         self.write_inventory("node-y")
