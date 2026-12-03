@@ -1,0 +1,40 @@
+---
+# goat-zenoh-portal-store / hub-record.yml: this site's own record of the
+# goatnet's hub in the registry database (design island-mode-multi-writer.md
+# §5.2). Included from postgres-db.yml with portal_pg_env, the superuser's
+# 0600 env file.
+#
+# Installs installer/hub.sql as the superuser, then writes its one row from
+# goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
+# unset. The portal reads the hub only from this
+# record (schema version 11), never from a setting, and its own login can
+# neither read nor write the table.
+- name: goat-zenoh-portal-store | postgres — record the hub in the registry database
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - --env-file
+      - "{{ portal_pg_env.path }}"
+      - "{{ portal_db_container }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - "{{ portal_db_name }}"
+      - -v
+      - ON_ERROR_STOP=1
+      - -v
+      - "hub={{ goatnet_hub_site | default('') }}"
+      - -v
+      - "epoch={{ goatnet_hub_epoch | default('') }}"
+      - -q
+    stdin: |
+      {{ lookup('ansible.builtin.file', portal_hub_installer_sql) }}
+      BEGIN;
+      DELETE FROM goat_installer.hub;
+      INSERT INTO goat_installer.hub (site, epoch)
+        SELECT :'hub', nullif(:'epoch', '') WHERE :'hub' <> '';
+      COMMIT;
+  changed_when: true

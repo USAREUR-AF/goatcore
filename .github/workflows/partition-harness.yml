@@ -15,6 +15,7 @@ on:
     paths:
       - 'ops/postgres/spock/**'
       - 'ops/goat-zenoh-portal/internal/registry/**'
+      - 'ops/goat-zenoh-portal/installer/**'
       - 'ops/goat-zenoh-portal/internal/pgstore/**'
       - 'ops/goat-zenoh-portal/go.mod'
       - 'ops/goat-zenoh-portal/go.sum'
