@@ -134,7 +134,7 @@ export FED_CA_KEY_AGE=""  # SECRET
 # ops/federation/standup/mint-peering-leaves.sh
 export FED_CA_KEY_FROM_AGE=""  # SECRET
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CA_KEY_TMP=""  # SECRET
 
 # ops/federation/standup/mint-peering-leaves.sh
@@ -161,7 +161,7 @@ export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
 
-# ops/scripts/ansible-preflight.sh
+# ops/ci/ansible-collections.sh, ops/scripts/ansible-preflight.sh
 export GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
@@ -551,6 +551,9 @@ export AMTOOL=""
 
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
+
+# ops/ci/ansible-collections.sh
+export ANSIBLE_COLLECTIONS_PULL_WAIT=""
 
 # ops/ci/check-playbooks-parse.sh
 export ANSIBLE_DIR=""
@@ -1122,7 +1125,7 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
 # ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/preflight.py
@@ -1248,11 +1251,26 @@ export FED_PL_TEMPLATE=""
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_WAIT_STEP=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AGREEMENT=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AS=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_CORE_CONFIG=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_FAR_CA=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_REST=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_ZID=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_GROUP_VARS=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_REST=""
@@ -1260,11 +1278,29 @@ export FED_PROBE_IMPERSONATE_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_ZID=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_ISSUED_RECORD=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER_OURS=""
+
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_PROBE_OUR_NAMES=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PARTNER_CORE_CN=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PKI=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PL=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_SHM=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_REST=""
@@ -1272,8 +1308,11 @@ export FED_PROBE_THEIRS_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_ZID=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/mint-peering-leaves.sh
 export FED_PROBE_TTL=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_US=""
 
 # ops/federation-e2e/live-host.sh
 export FED_REPUBLISHER_IMAGE=""
@@ -1384,10 +1423,22 @@ export FOUNDER_BG_MB=""
 export FOUNDER_BOX_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_BOX_WIRE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_FB_MB=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_HOOK=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_LAPTOP_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NET=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NJ_MB=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_NODE_MB=""
@@ -1396,7 +1447,13 @@ export FOUNDER_NODE_MB=""
 export FOUNDER_OBS_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_SB_MB=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_SEGMENT_PORT=""
+
+# ops/e2e/vm/two-goatnets.sh
+export FOUNDER_SH=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_SSH_PORT=""
@@ -1425,7 +1482,7 @@ export GHCR_ORG=""
 # ops/scripts/external-service-finish.py, ops/scripts/repo-slug.sh
 export GH_REPO=""
 
-# .github/actions/apt-failover/action.yml
+# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh
 export GITHUB_ACTOR=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
@@ -2556,6 +2613,9 @@ export PG_USER=""
 # ops/vm-image/zero-saas/laptop-phase11.sh
 export PHASE10_AVENUE=""
 
+# ops/e2e/vm/laptop-overlay.sh
+export PHASES=""
+
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
 
@@ -2652,7 +2712,7 @@ export PROVENANCE_ENFORCE=""
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
 
-# .github/commit-identity/check.py
+# .github/commit-identity/check.py, .github/workflows/leak-gate.yml
 export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
@@ -3072,6 +3132,12 @@ export STATE_DIR=""
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
 
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_SLEEP=""
+
 # ops/relay/update-stun-config.sh
 export STUN_IPS=""
 
@@ -3101,6 +3167,15 @@ export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
 export TAP_COUNT_ROOT=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_ID=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_MARGIN=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_SSH=""
 
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
