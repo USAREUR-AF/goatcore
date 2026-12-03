@@ -272,7 +272,7 @@ linked to its authoritative upstream source.
 | 1017 | [Substrate-invariant test class — combinatorial-invariant tests as a sibling of soak + load](1017-substrate-invariant-test-class.md) | Proposed | Multi | — |
 | 1018 | [Augmented Design-Driven Development (ADDD) — agentic-speed spec authoring as repo canon](1018-augmented-design-driven-development.md) | Accepted (steward @contributorc) | Multi | — |
 | 1019 | [`goat-cli` unifies the everyday-operator surface as a single Rust binary on `panoscope-core`](1019-goat-cli-unified-operator-binary.md) | Accepted | |
-| 1020 | [Zenoh federated peering trust model: canonical goat↔goat + third-party quarantine](1020-zenoh-federated-peering-trust-model.md) | Proposed | Amended by [ADR 1251](1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md) (a pod's session may write the slots its carriage rules cover) |
+| 1020 | [Zenoh federated peering trust model: canonical goat↔goat + third-party quarantine](1020-zenoh-federated-peering-trust-model.md) | Proposed — built in part: ACL ingress/egress split + v0 ingress gateway (no role); rest not built | Amended by [ADR 1251](1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md) (a pod's session may write the slots its carriage rules cover) |
 | 1022 | [Zenoh write-denial observability](1022-zenoh-denial-observability.md) | Proposed | |
 | 1023 | [REST→native-mTLS Zenoh publish bridge for non-Rust publishers](1023-zenoh-rest-pub-bridge-for-non-rust-publishers.md) | Accepted | goat core | — |
 | 1024 | [goat-cli internationalization: English-arbiter catalogs, locale-invariant machine surface](1024-goat-cli-internationalization.md) | Proposed | |
