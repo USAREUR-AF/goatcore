@@ -13,19 +13,31 @@ session with
 (a startup option, which wins over the database's own setting) and names every object
 outside pg_catalog with its schema (public.accounts, spock.subscription).
 
-This check reads every file under ops/ansible and ops/postgres (not tests/ directories,
-not *.md) and refuses a psql command run as postgres that:
+This check reads every file under ops/ansible, ops/postgres, ops/scripts, ops/relay,
+ops/e2e and ops/goat-id-console/scripts (not tests/ directories, test_*.py or *.md) and refuses a
+psql command run as postgres that:
   - names a database (-d, --dbname or the first positional argument) other than
     postgres, template1 or a database listed in ops/ci/postgres-search-path-databases.yaml
     for its cluster, or names one through a variable, or
   - is a wrapper that names no database because its callers add one: a shell function
     or bash array, a command ending in "$@", or a YAML list kept in a variable,
 and does not carry the option in the same command: a PGOPTIONS=... assignment or
-docker exec -e argument, or a docker exec --env-file whose file the same source writes
-with that line.
+docker exec -e argument (text inside the SQL does not count), or a docker exec --env-file
+whose file the same source writes with that line (a comment does not count).
 
-"Run as postgres": -U postgres (or --username), PGUSER=postgres, docker exec -u postgres
-with no -U, or a user given by a variable (which may be postgres).
+It also refuses, whatever the option:
+  - a psql run as postgres that reads a pg_restore or pg_dump stream: a restore
+    switches (\\connect) to each database it creates and loads its data as postgres. Such a
+    command is accepted only where the database list's `restores` names its file.
+  - an Ansible community.postgresql module run as postgres (login_user postgres, a
+    variable, or none given) in a database that is not listed, unless its task's
+    environment sets PGOPTIONS with the option.
+
+"Run as postgres": -U postgres (or --username), PGUSER=postgres (also from the env file),
+docker exec -u postgres, sudo -u postgres or an Ansible become_user postgres with no -U,
+or a user given by a variable (which may be postgres). A variable user that the code
+itself refuses to be postgres carries a `psql-search-path: not postgres — <reason>`
+comment; that comment is ignored on a command that names postgres literally.
 
 A command is one YAML argv list, one Python list, or one shell command (backslash
 continuations joined, up to the next |, ;, &&, || or closing parenthesis).
@@ -45,11 +57,15 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SCOPE = ("ops/ansible", "ops/postgres")
+SCOPE = ("ops/ansible", "ops/postgres", "ops/scripts", "ops/relay", "ops/e2e", "ops/goat-id-console/scripts")
 DATABASES_FILE = "ops/ci/postgres-search-path-databases.yaml"
 ALWAYS_ALLOWED = {"postgres", "template1"}
 OPTION_VALUE = "search_path=pg_catalog,pg_temp"
 OPTION_RE = re.compile(r"PGOPTIONS=.*" + re.escape(OPTION_VALUE))
+# The option as a line of an env file: a line of its own, in the source's text.
+ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=-c " + re.escape(OPTION_VALUE) + r"(?:\\n|[\"']|$)")
+ENV_FILE_USER = re.compile(r"(?:^|\\n|[\s\"'])PGUSER=postgres(?:\\n|[\"']|$)")
+RESTORE_WORDS = ("pg_restore", "pg_dump", "pg_dumpall")
 VAR = "\x00V\x00"  # stands for any templated or shell-expanded value
 
 
@@ -195,8 +211,16 @@ def commands_in_text(text: str) -> list[dict]:
             m += 1
         array = len(before) == 2 and before[1] == "(" and before[0].endswith("=")
         func = any(b == "{" for b in before) and "()" in text
+        # the command feeding this one through a pipe, up to the previous operator
+        piped = []
+        if start > 0 and toks[start - 1] == ("op", "|"):
+            b = start - 2
+            while b >= 0 and not (toks[b][0] == "op" and toks[b][1] not in ("<", ">", ">>", "|")):
+                if toks[b][0] == "w":
+                    piped.append(toks[b][1])
+                b -= 1
         found.append({"prefix": prefix, "args": args, "wrapper_hint": array, "func_hint": func,
-                      "offset": text.count("\n", 0, starts[k])})
+                      "piped": piped, "offset": text.count("\n", 0, starts[k])})
     return found
 
 
@@ -290,27 +314,58 @@ def docker_exec_opts(prefix: list[str]) -> dict:
     return res
 
 
+def code_lines(text: str) -> str:
+    """The source without its comment lines."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def sudo_user(prefix: list[str]) -> str | None:
+    if "sudo" not in prefix:
+        return None
+    rest = prefix[prefix.index("sudo") + 1:]
+    for i, p in enumerate(rest):
+        if p in ("-u", "--user") and i + 1 < len(rest):
+            return rest[i + 1]
+        if p.startswith("--user="):
+            return p.split("=", 1)[1]
+        if p.startswith("-u") and len(p) > 2:
+            return p[2:]
+    return "root"
+
+
 def judge(prefix: list[str], args: list[str], wrapper: bool, source_text: str,
-          allowed: dict[str, set[str]]) -> tuple[bool, str, str]:
+          allowed: dict[str, set[str]], become: str | None = None,
+          piped: list[str] | None = None) -> tuple[bool, str, str]:
     """(applies, verdict, database) for one psql command. verdict is '' when it passes."""
     p = parse_psql_args(args)
     dx = docker_exec_opts(prefix)
     env = dx["env"] + [a for a in prefix if a.startswith("PGUSER=") or a.startswith("PGOPTIONS=")]
+    code = code_lines(source_text)
     user = p["user"]
     if user is None:
         for e in env:
             if e.startswith("PGUSER="):
                 user = e.split("=", 1)[1]
+    if user is None and dx["env_file"] and ENV_FILE_USER.search(code):
+        user = "postgres"
     if user is None and dx["user"] is not None:
         user = dx["user"]
+    if user is None:
+        user = sudo_user(prefix)
+    if user is None and become is not None:
+        user = become
     if user is None:
         return False, "", ""
     if not (user == "postgres" or is_var(user)):
         return False, "", ""
-    carries = any(OPTION_RE.search(e) for e in env + prefix + args)
-    if not carries and dx["env_file"] and OPTION_RE.search(source_text):
+    # the option counts only where it reaches the session: an environment
+    # assignment or docker exec -e, never text inside the SQL argument
+    carries = any(OPTION_RE.search(e) for e in env)
+    if not carries and dx["env_file"] and ENV_FILE_LINE.search(code):
         carries = True
     db = p["db"]
+    if any(Path(w).name in RESTORE_WORDS for w in piped or []):
+        return True, "a restore stream (each database's data loads as postgres)", "(restore)"
     cluster_dbs = allowed.get(cluster_of(dx["container"]), set())
     if db is None:
         if wrapper or p["passthrough"]:
@@ -349,6 +404,11 @@ def load_databases(repo: Path) -> dict[str, set[str]]:
         out[name] = dbs
     if not any(c[3] for c in _CLUSTERS):
         raise ValueError(f"{DATABASES_FILE}: no cluster is marked default")
+    RESTORES.clear()
+    for path, why in (doc.get("restores") or {}).items():
+        if not isinstance(why, str) or not why.strip():
+            raise ValueError(f"{DATABASES_FILE}: restores.{path} has no reason")
+        RESTORES[path] = why.strip()
     return out
 
 
@@ -364,8 +424,13 @@ def yaml_loader():
     return L
 
 
+PG_MODULE = re.compile(r"^(?:community\.postgresql\.)?postgresql_\w+$")
+
+
 def scan_yaml(text: str):
-    """(line, kind, payload, key) for every psql list and every string naming psql."""
+    """(line, prefix, args, wrapper, extra) for every psql list and every string naming
+    psql; extra carries become_user, the pipe feeding the command, and for a
+    community.postgresql module its task's settings."""
     import yaml
     try:
         roots = list(yaml.compose_all(text, Loader=yaml_loader()))
@@ -375,39 +440,56 @@ def scan_yaml(text: str):
         yield from scan_text(text)
         return
 
-    def walk(node, key):
+    def scalar(node):
+        return node.value if isinstance(node, yaml.ScalarNode) else (VAR if node is not None else None)
+
+    def walk(node, key, become):
         if isinstance(node, yaml.MappingNode):
+            keys = {getattr(k, "value", None): v for k, v in node.value}
+            if "become_user" in keys:
+                bu = scalar(keys["become_user"])
+                become = var_sub(bu) if isinstance(bu, str) else VAR
             for k, v in node.value:
-                walk(v, getattr(k, "value", None))
+                name = getattr(k, "value", None)
+                if isinstance(name, str) and PG_MODULE.match(name) and isinstance(v, yaml.MappingNode):
+                    margs = {getattr(a, "value", None): scalar(b) for a, b in v.value}
+                    env = keys.get("environment")
+                    env_text = yaml.serialize(env) if env is not None else ""
+                    modules.append((v.start_mark.line + 1, name, margs, env_text, become))
+                walk(v, name, become)
         elif isinstance(node, yaml.SequenceNode):
             items = [i.value if isinstance(i, yaml.ScalarNode) else VAR for i in node.value]
             if any(isinstance(i, str) and Path(i).name == "psql" for i in items):
-                yield_list.append((node.start_mark.line + 1, items, key))
+                yield_list.append((node.start_mark.line + 1, items, key, become))
             for i in node.value:
-                walk(i, key)
+                walk(i, key, become)
         elif isinstance(node, yaml.ScalarNode) and isinstance(node.value, str):
             if PSQL_WORD.search(node.value) and node.tag != "tag:yaml.org,2002:null":
-                yield_text.append((node.start_mark.line + 1, node.value, node.style))
+                yield_text.append((node.start_mark.line + 1, node.value, node.style, become))
     yield_list: list = []
     yield_text: list = []
+    modules: list = []
     for r in roots:
         if r is not None:
-            walk(r, None)
-    for line, items, key in yield_list:
+            walk(r, None, None)
+    for line, items, key, become in yield_list:
         items = [var_sub(i) if isinstance(i, str) else VAR for i in items]
         k = next(n for n, i in enumerate(items) if Path(i).name == "psql")
-        yield line, items[:k], items[k + 1:], key != "argv"
-    for line, value, style in yield_text:
+        yield line, items[:k], items[k + 1:], key != "argv", {"become": become}
+    for line, value, style, become in yield_text:
         first = line + (1 if style in ("|", ">") else 0)
         for cmd in commands_in_text(JINJA_STMT.sub("", var_sub(value))):
             yield first + (cmd["offset"] if style == "|" else 0), cmd["prefix"], cmd["args"], \
-                cmd["wrapper_hint"] or cmd["func_hint"]
+                cmd["wrapper_hint"] or cmd["func_hint"], {"become": become, "piped": cmd["piped"]}
+    for line, name, margs, env_text, become in modules:
+        yield line, None, None, False, {"module": name, "margs": margs, "env": env_text, "become": become}
 
 
 def scan_text(text: str):
     clean = JINJA_STMT.sub("", var_sub(text))
     for cmd in commands_in_text(clean):
-        yield 1 + cmd["offset"], cmd["prefix"], cmd["args"], cmd["wrapper_hint"] or cmd["func_hint"]
+        yield 1 + cmd["offset"], cmd["prefix"], cmd["args"], cmd["wrapper_hint"] or cmd["func_hint"], \
+            {"piped": cmd["piped"]}
 
 
 def scan_python(text: str):
@@ -422,31 +504,49 @@ def scan_python(text: str):
                      for e in node.elts]
             if "psql" in items:
                 k = items.index("psql")
-                yield node.lineno, items[:k], items[k + 1:], False
+                yield node.lineno, items[:k], items[k + 1:], False, {}
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and PSQL_WORD.search(node.value):
             for cmd in commands_in_text(node.value):
-                yield node.lineno + cmd["offset"], cmd["prefix"], cmd["args"], cmd["wrapper_hint"] or cmd["func_hint"]
+                yield node.lineno + cmd["offset"], cmd["prefix"], cmd["args"], cmd["wrapper_hint"] or cmd["func_hint"], \
+                    {"piped": cmd["piped"]}
 
 
 def files_in_scope(repo: Path):
     for top in SCOPE:
         for dirpath, dirnames, files in os.walk(repo / top):
-            dirnames[:] = sorted(d for d in dirnames if d != "tests")
+            dirnames[:] = sorted(d for d in dirnames if d not in ("tests", "node_modules"))
             for f in sorted(files):
-                if f.endswith(".md"):
+                if f.endswith(".md") or (f.startswith("test_") and f.endswith(".py")):
                     continue
                 yield Path(dirpath) / f
 
 
+def judge_module(extra: dict, allowed: dict[str, set[str]]) -> tuple[bool, str, str]:
+    """A community.postgresql module task: login_user defaults to postgres."""
+    m = extra["margs"]
+    user = m.get("login_user") or m.get("login") or extra.get("become") or "postgres"
+    if not (user == "postgres" or is_var(user)):
+        return False, "", ""
+    db = m.get("db") or m.get("login_db") or m.get("database")
+    if db is None:
+        return True, "", "(default)"
+    shown = "(variable)" if is_var(db) else db
+    if not is_var(db) and (db in ALWAYS_ALLOWED or db in allowed.get(cluster_of(""), set())):
+        return True, "", shown
+    carries = bool(re.search(r"PGOPTIONS['\"]?\s*[:=].*" + re.escape(OPTION_VALUE), extra.get("env", "")))
+    return True, "" if carries else f"{extra['module']} in database {shown}", shown
+
+
 def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
     allowed = load_databases(repo)
+    restores = RESTORES.copy()
     problems, seen = [], 0
     for f in files_in_scope(repo):
         try:
             text = f.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        if not PSQL_WORD.search(text):
+        if not PSQL_WORD.search(text) and "postgresql_" not in text:
             continue
         rel = f.relative_to(repo)
         if f.suffix in (".yml", ".yaml"):
@@ -456,13 +556,24 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
         else:
             cmds = scan_text(text)
         lines = text.splitlines()
-        for line, prefix, args, wrapper in cmds:
-            applies, verdict, db = judge(prefix, args, wrapper, text, allowed)
+        for line, prefix, args, wrapper, extra in cmds:
+            if "module" in extra:
+                applies, verdict, db = judge_module(extra, allowed)
+                prefix = []
+            else:
+                applies, verdict, db = judge(prefix, args, wrapper, text, allowed,
+                                             become=extra.get("become"), piped=extra.get("piped"))
             if not applies:
                 continue
             seen += 1
             state = "FAIL" if verdict else "ok"
-            if verdict:
+            if verdict and db == "(restore)":
+                if str(rel) in restores:
+                    verdict, state = "", "ok (restores: " + restores[str(rel)] + ")"
+            elif verdict and args is not None and not literal_postgres(prefix, args, extra) \
+                    and not_postgres_marker(lines, line):
+                verdict, state = "", "ok (marker: not postgres)"
+            if verdict and db != "(restore)":
                 named = marker_dbs(lines, line, f.suffix in (".yml", ".yaml"))
                 if named is not None:
                     cluster = allowed.get(cluster_of(docker_exec_opts(prefix)["container"]), set())
@@ -477,13 +588,37 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
                         verdict, state = "", "ok (marker: only " + ", ".join(named) + ")"
             if report:
                 print(f"  {rel}:{line}: {db}: {state}")
-            if verdict:
+            if verdict and db == "(restore)":
+                problems.append(f"{rel}:{line}: psql as postgres reading a pg_restore or pg_dump stream: "
+                                f"it loads each database's data as postgres; the file is not under "
+                                f"`restores` in {DATABASES_FILE}")
+            elif verdict:
                 problems.append(f"{rel}:{line}: psql as postgres, {verdict}, without "
                                 f"PGOPTIONS=-c {OPTION_VALUE} in the same command")
     return problems, seen
 
 
 MARKER = re.compile(r"psql-search-path:\s*only\s+([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)?")
+NOT_POSTGRES = re.compile(r"psql-search-path:\s*not postgres\b\s*\S")
+RESTORES: dict[str, str] = {}
+
+
+def literal_postgres(prefix: list[str], args: list[str], extra: dict) -> bool:
+    """The command names postgres itself, not through a variable."""
+    return (parse_psql_args(args)["user"] == "postgres" or docker_exec_opts(prefix)["user"] == "postgres"
+            or "PGUSER=postgres" in prefix or sudo_user(prefix) == "postgres"
+            or extra.get("become") == "postgres")
+
+
+def not_postgres_marker(lines: list[str], line: int) -> bool:
+    """A `psql-search-path: not postgres — <reason>` comment in the lines above the
+    command, up to the nearest blank line."""
+    i = min(line, len(lines)) - 1
+    while 0 <= i and lines[i].strip():
+        if lines[i].lstrip().startswith("#") and NOT_POSTGRES.search(lines[i]):
+            return True
+        i -= 1
+    return False
 TASK_START = re.compile(r"^\s*-\s+name:")
 
 
@@ -599,6 +734,30 @@ def self_test() -> int:
          "#!/bin/bash\n# psql-search-path: only netbird — x\ndocker exec postgres-a psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 0),
         ("marker beyond a blank line", "r/files/a.sh",
          "#!/bin/bash\n# psql-search-path: only netbird — x\n\ndocker exec postgres-a psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 1),
+        ("community.postgresql module as postgres", "r/tasks/a.yml",
+         "- community.postgresql.postgresql_query:\n    login_user: postgres\n    db: portal_registry\n    query: SELECT 1\n", 1),
+        ("community.postgresql module, no login_user (postgres)", "r/tasks/a.yml",
+         "- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n", 1),
+        ("community.postgresql module with the option in its environment", "r/tasks/a.yml",
+         f"- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n  environment:\n    PGOPTIONS: '-c {OPTION_VALUE}'\n", 0),
+        ("community.postgresql module as another login", "r/tasks/a.yml",
+         "- community.postgresql.postgresql_query:\n    login_user: portal\n    db: portal_registry\n    query: SELECT 1\n", 0),
+        ("become_user postgres", "r/tasks/a.yml",
+         "- become: true\n  become_user: postgres\n  ansible.builtin.command:\n    argv: [psql, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("sudo -u postgres", "r/files/a.sh",
+         "#!/bin/bash\nsudo -u postgres psql -d portal_registry -c 'SELECT 1'\n", 1),
+        ("PGUSER=postgres from the env file", "r/tasks/a.yml",
+         "- ansible.builtin.copy:\n    dest: /x\n    content: \"PGUSER=postgres\\n\"\n- ansible.builtin.command:\n    argv: [docker, exec, --env-file, /x, c, psql, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("the option only inside the SQL", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, c, psql, -U, postgres, -d, portal_registry, -c, \"SELECT '{opt}'\"]\n", 1),
+        ("env file, the option only in a comment", "r/tasks/a.yml",
+         f"# {opt}\n- ansible.builtin.copy:\n    dest: /x\n    content: \"PGPASSWORD=x\\n\"\n- ansible.builtin.command:\n    argv: [docker, exec, --env-file, /x, c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("a restore stream into template1", "r/tasks/a.yml",
+         "- ansible.builtin.shell:\n    cmd: pg_restore --create -f - < d.dump | docker exec -i -u postgres c psql -U postgres -d template1\n", 1),
+        ("a variable user marked not postgres", "r/files/a.sh",
+         "#!/bin/bash\n# psql-search-path: not postgres — the script refuses postgres above\ndocker exec c psql -U \"$u\" -d \"$db\" -c 'SELECT 1'\n", 0),
+        ("not postgres marked on a literal postgres", "r/files/a.sh",
+         "#!/bin/bash\n# psql-search-path: not postgres — wrong\ndocker exec c psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 1),
         ("under tests/ is not read", "r/tests/a.sh",
          "#!/bin/bash\ndocker exec c psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 0),
         ("a .md file is not read", "r/README.md",
@@ -625,12 +784,22 @@ def self_test() -> int:
             failures.append("a listed database with no reason: accepted")
         except ValueError:
             pass
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        (repo / "ops/ci").mkdir(parents=True)
+        (repo / DATABASES_FILE).write_text(DB_LIST + "restores:\n  ops/ansible/roles/r/tasks/a.yml: listed\n")
+        f = repo / "ops/ansible/roles/r/tasks/a.yml"
+        f.parent.mkdir(parents=True)
+        f.write_text("- ansible.builtin.shell:\n    cmd: pg_restore -f - < d | psql -U postgres -d template1\n")
+        problems, _ = check(repo)
+        if problems:
+            failures.append(f"a restore stream in a file under restores: {problems}")
     for f in failures:
         print(f"  FAIL {f}")
     if failures:
         print(f"check-postgres-psql-search-path: self-test FAILED ({len(failures)})")
         return 1
-    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 1} cases)")
+    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 2} cases)")
     return 0
 
 

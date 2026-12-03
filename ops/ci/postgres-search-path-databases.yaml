@@ -29,3 +29,10 @@ clusters:
     # (roles/operator-idp-postgres/templates/init-databases.sh.j2), so a psql run as postgres
     # into either carries the option.
     databases: {}
+
+# Files with a psql run as postgres that reads a pg_restore or pg_dump stream. A restore
+# switches to each database it creates and loads its data as postgres, so a CHECK
+# constraint on a login's table runs as postgres during the load; the option does not
+# change that. Each entry says why the file is accepted today.
+restores:
+  ops/ansible/roles/postgres-encoding-migrate/tasks/reinit.yml: restores every database of the node it migrates, as postgres; loading each table's data over its owner's own connection is designed, not built.

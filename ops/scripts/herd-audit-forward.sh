@@ -27,7 +27,9 @@ BATCH="${HERD_AUDIT_BATCH:-200}"
 GOAT="${GOAT_BIN:-goat}"
 CONTEXT="${GOAT_CONTEXT:-${ENV_NAME}-op}"
 
-psql() { docker exec -i "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
+# HERD_PG_USER may be postgres: names resolve only from pg_catalog, and the
+# table is named with its schema.
+psql() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
 
 # Oldest first: an audit trail read in order is worth more than a fast one, and
 # a partial batch should leave the OLDEST unforwarded rows behind, not a random
@@ -35,7 +37,7 @@ psql() { docker exec -i "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@
 rows=$(psql -c "
   SELECT id, COALESCE(actor,''), COALESCE(action,''), COALESCE(target,''),
          COALESCE(outcome,''), COALESCE(\"errorMsg\",''), COALESCE(\"argsDigest\",'')
-  FROM \"AuditLog\"
+  FROM public.\"AuditLog\"
   WHERE \"forwardedAt\" IS NULL AND actor IS NOT NULL AND actor <> ''
   ORDER BY \"createdAt\" ASC
   LIMIT ${BATCH};" | sed 's/\r$//')
@@ -56,7 +58,7 @@ while IFS='|' read -r id actor action target outcome errmsg digest; do
     # Marked ONLY here. A row that failed to emit stays unforwarded and is
     # retried on the next tick — at-least-once, because a duplicated audit
     # record is recoverable and a dropped one is not.
-    psql -c "UPDATE \"AuditLog\" SET \"forwardedAt\" = now() WHERE id = '${id}';" >/dev/null
+    psql -c "UPDATE public.\"AuditLog\" SET \"forwardedAt\" = now() WHERE id = '${id}';" >/dev/null
     sent=$((sent + 1))
   else
     failed=$((failed + 1))
