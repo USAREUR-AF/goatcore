@@ -348,7 +348,8 @@ def attestation_names(a, verify, token, paths=()):
         job = fetch_job(a["job_id"], token)
         run = fetch_run(a["run_id"], token)
         text, others = workflow_at(a["head_sha"]), other_workflows_at(a["head_sha"])
-        if not text or not on_main(a["head_sha"]) or not tree_equal(a["head_sha"], paths):
+        if not text or not on_main(a["head_sha"]) or not tree_equal(a["head_sha"], paths) \
+                or symlinks_at(a["head_sha"], paths):
             return set()
         steps = read_delay_steps(text)
         doc = yaml.load(text, Loader=StrictLoader)
@@ -443,6 +444,39 @@ def on_main(sha):
     return git("merge-base", "--is-ancestor", sha, "refs/remotes/origin/main").returncode == 0
 
 
+def glob_re(pattern):
+    """A workflow paths-filter pattern as a regex: **/ any directories or none,
+    ** any path, * one name."""
+    out = ""
+    for part in re.split(r"(\*\*/|\*\*|\*)", pattern):
+        out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+    return re.compile(out)
+
+
+def symlinks_at(rev, paths):
+    """Every symlink (git mode 120000) at commit `rev` where the filter `paths`
+    reads: a path the filter matches, or a directory a pattern names or lies
+    under (a directory a filter like dir/** names whole is one of these). git compares a symlink by its target's
+    name, so what one points at could change while the tree stays equal."""
+    r = git("ls-tree", "-r", "-z", "--full-tree", rev)
+    if r.returncode != 0:
+        raise OSError(r.stderr)
+    pats = [glob_re(p) for p in paths]
+    above = set()
+    for p in paths:
+        parts = re.split(r"\*", p)[0].split("/")
+        above |= {"/".join(parts[:i]) for i in range(1, len(parts))}
+    found = []
+    for entry in r.stdout.split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        if meta.split()[0] == "120000" and (
+                path in above or any(q.fullmatch(path) for q in pats)):
+            found.append(path)
+    return found
+
+
 def tree_equal(sha, paths):
     """Whether every path in `paths` (workflow filter globs) is the same at
     `sha` as at HEAD."""
@@ -477,6 +511,14 @@ def attested_names(verify, token):
     if not isinstance(entries, list):
         raise Refused(f"{ATTESTATIONS} has no attestations list")
     paths = decisive_paths((ROOT / WORKFLOW).read_text()) if verify and entries else []
+    if paths:
+        try:
+            linked = symlinks_at("HEAD", paths)
+        except OSError as e:
+            raise Refused(f"the tree at HEAD cannot be listed: {e}")
+        if linked:
+            raise Refused(f"{', '.join(linked)} is a symlink where {WORKFLOW}'s filter reads: a delay run "
+                          f"is attested only for files that are their own content")
     names = set()
     for a in entries:
         names |= attestation_names(a, verify, token, paths)

@@ -28,7 +28,7 @@ on:
       - 'ops/validation/identity-roundtrip.sh'
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
-      - '.gitattributes'
+      - '**/.gitattributes'
   # A run on main can attest a delay scenario for the G3 record
   # (ops/ci/island-g3-record.py), which reads this filter: keep both the same.
   push:
@@ -49,7 +49,7 @@ on:
       - 'ops/validation/identity-roundtrip.sh'
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
-      - '.gitattributes'
+      - '**/.gitattributes'
   workflow_dispatch:
 
 concurrency:
