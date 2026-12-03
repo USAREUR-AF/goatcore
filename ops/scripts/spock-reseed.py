@@ -1672,6 +1672,11 @@ def self_test():
     except RuntimeError as err:
         assert "connection" in str(err), err
     assert told == [0], told
+    # The guard tells the copy by its application_name, <sub>_copy, which
+    # Postgres cuts at 63 bytes: a longer one could match another
+    # subscription's copy.
+    assert copy_name_fits("s" * 58) and not copy_name_fits("s" * 59)
+    assert not copy_name_fits("\u00e9" * 29 + "s")
     print("spock-reseed: self-test ok")
     return 0
 

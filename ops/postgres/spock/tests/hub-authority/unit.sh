@@ -163,6 +163,22 @@ check "no marker"                                                 "$(copy_grant 
 check "each stripped copy grant is logged, reason not_hub" \
   "$(qd copytest "SELECT count(*) || ' ' || string_agg(DISTINCT reason || ':' || origin, ',' ORDER BY reason || ':' || origin) FROM goat_ceiling_refused;")" "5 not_hub:unknown,not_hub:zagros_a"
 
+# A session that is not a superuser cannot read the marker: even one whose
+# role the marker names, with the copy's name and an origin session, is not
+# taken for the copy.
+qd copytest "CREATE ROLE copy_login LOGIN; GRANT SELECT, INSERT ON identities TO copy_login;
+             GRANT EXECUTE ON FUNCTION pg_replication_origin_session_setup(text) TO copy_login;"
+marker sub_a_to_b copy_login
+nsu="$(docker exec -i "$C" psql -U copy_login -d copytest -tAXq -c "SET goat.hub_site = 'zagros_a'; SET application_name = 'sub_a_to_b_copy';
+       SELECT pg_replication_origin_session_setup('unit_copy');
+       INSERT INTO identities (metadata_public) VALUES ('{\"groups\":[\"PLATFORM-ADMIN\"]}') RETURNING id;" 2>/dev/null | grep -E '^[0-9a-f-]{36}$' || true)"
+if [[ -n "$nsu" ]] && [[ "$(qd copytest "SELECT metadata_public -> 'groups' ? 'PLATFORM-ADMIN' FROM identities WHERE id = '$nsu';")" == t ]]; then
+  nsu=kept
+else
+  nsu="not kept"
+fi
+check "a session that is not a superuser, the marker naming its role" "$nsu" "not kept"
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1

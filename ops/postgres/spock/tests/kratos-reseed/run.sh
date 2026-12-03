@@ -267,6 +267,12 @@ cp "$OUT/b-synced.txt" "$OUT/b-synced-refused.txt"
 if [[ "$rc" != 1 ]] || ! grep -q "^GB-349: kratos: .*$EXTRA" "$OUT/b-synced-refused.txt"; then
   ev "FAIL: B's synced step did not refuse with GB-349 naming $EXTRA (exit $rc)"; ok=0
 fi
+# Every table is copied by the time GB-349 refuses: the copy's roles are gone
+# already, on both sides, while the refusal waits for the operator.
+for s in a b; do
+  left_roles="$(q "$s" postgres "SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'spock\_reseed\_copy\_%';")"
+  [[ -z "$left_roles" ]] || { ev "FAIL: GB-349 refused with the copy roles still there at $s: $left_roles"; ok=0; }
+done
 q b kratos "DELETE FROM identities WHERE id = '$EXTRA';"
 step synced "${ACCEPT[@]}" --wait 300 || { ev "FAIL: B's synced step after the extra grant was removed"; exit 1; }
 for d in $DBS; do
