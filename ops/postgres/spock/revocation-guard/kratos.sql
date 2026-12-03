@@ -83,8 +83,11 @@ LANGUAGE sql IMMUTABLE AS $$
                'kratos.sessions']          -- all of an identity's sessions ended
 $$;
 ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_kind_check;
+-- NOT VALID: the ledger keeps every row, so a copy installed over a ledger
+-- that holds a kind it does not list (a rollback) must not check old rows.
+-- New rows are checked.
 ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_kind_check
-  CHECK (kind = ANY (goat_revocation_kinds()));
+  CHECK (kind = ANY (goat_revocation_kinds())) NOT VALID;
 
 -- Staged kinds: recorded at this site only while live here. Local to the
 -- site, never in a replication set. Same contract as netbird.sql.

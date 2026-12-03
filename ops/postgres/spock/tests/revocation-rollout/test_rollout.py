@@ -668,6 +668,15 @@ def main():
         check(S, "goat_revocation_kind_live('kratos.sessions')", "reinstalling the guard did not bring the session kind back")
         print("PASS an older apply installed over the guard turns the session kind off", flush=True)
 
+        # A copy installed over a ledger that holds a kind it does not list (a
+        # rollback after a newer copy recorded it) installs: the ledger keeps
+        # every row, and the check refuses only new rows of that kind.
+        sql(S, """ALTER TABLE goat_revocations DROP CONSTRAINT goat_revocations_kind_check;
+                  INSERT INTO goat_revocations(kind,subject_id,action,actor) VALUES ('kratos.future','x','revoke','newer');""")
+        sql(S, guards["kratos"])
+        sql(S, "INSERT INTO goat_revocations(kind,subject_id,action,actor) VALUES ('kratos.future','y','revoke','newer');", fail=True)
+        print("PASS a guard installs over a ledger holding a newer kind and refuses new rows of it", flush=True)
+
         sql(S, (GUARDS / "kratos-sessions-remove.sql").read_text())
         check(S, "NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='goat_capture_sessions')",
               "the removal script left the session capture")
