@@ -30,6 +30,8 @@ class ServerHostSite(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
 
     def run_with(self, server_vars=None, group_vars=None, half="both", extra=None):
+        for d in ("host_vars", "group_vars"):
+            shutil.rmtree(self.tmp / d, ignore_errors=True)
         (self.tmp / "inventory.ini").write_text(
             "[peering_edges]\nedge-a ansible_connection=local\n\n"
             "[zagros_b_hosts]\ncore-b ansible_connection=local\n")
@@ -65,6 +67,7 @@ class ServerHostSite(unittest.TestCase):
         self.passes(server_vars={"goatnet_founder": True})
         self.passes(server_vars={"goatnet_founder": "yes", "join_founder_site": ""})
         self.passes(group_vars={"join_founder_site": None})
+        self.passes(server_vars={"goatnet_founder": None})
 
     def test_a_server_at_a_joining_site_is_refused(self):
         self.refused("goatnet_founder", server_vars={"goatnet_founder": False})
