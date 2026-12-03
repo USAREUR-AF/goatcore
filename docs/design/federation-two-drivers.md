@@ -492,9 +492,9 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   Each new stop at phase 13 drops the earlier import, so even at the same commit and carried set
   it needs a new edge run and import (the edge's address and forwards are live state). A per-stop
   value in the hand-off object, which the edge stamps into its result and the import compares, is
-  designed, not built. An import
-  that is gone, changed or no longer held: it runs no play, says why the import is not used, and
-  makes a new hand-off bound to what is here now. Then it runs the play with
+  designed, not built. When the import is gone, changed or no longer held, `--from 13` runs no
+  play, says why the import is not used, and makes a new hand-off bound to what is here now.
+  Otherwise it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
   no facts in the core half, and every task it runs is delegated to our SPIRE server host or runs
   on the controller, so it never reaches the edge host: the partner's bundle imported unless ours
