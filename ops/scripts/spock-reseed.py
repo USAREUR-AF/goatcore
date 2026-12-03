@@ -917,8 +917,9 @@ def step_reseed(node, site, peers, j, a):
     # the founder changed since was not truncated, and its change comes
     # through the subscription).
     copied = j.get("reseed").get("copied", {})
-    # The databases whose subscription from the founder a run created again
-    # after their truncate, journaled as soon as it is created: until the
+    # The databases whose subscription from the founder a run creates again
+    # after their truncate, journaled just before it is dropped or created
+    # (recreate()'s hook): until the
     # tables to copy again are journaled, what the founder changed since the
     # truncate is in no slot, and a run that stopped in between must still
     # copy it.
