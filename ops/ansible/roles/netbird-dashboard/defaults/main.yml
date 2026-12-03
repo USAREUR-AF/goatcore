@@ -32,6 +32,7 @@ netbird_mgmt_admin_groups:
 # Stable per-site (one client per site, per Block 21D.1). Same client_id
 # OK across sites because each site has its own Hydra issuer + nid.
 netbird_dashboard_oidc_client_id: "netbird-dashboard"
+netbird_dashboard_oidc_client_name: "netbird-dashboard ({{ site_id }})"
 # The audience the dashboard asks Hydra for (AUTH_AUDIENCE) and the one its
 # client whitelists. NetBird management accepts a token only when its audience
 # equals the site's `auth_audience` (management.json.j2 AuthAudience), so the
