@@ -111,6 +111,27 @@ def test_permission_denied_inside_the_remote_line_is_not_a_code():
         "unexpected status code 500 Internal Server Error: permission denied reading blob\n"
     )
 
+
+def test_release_pins_are_not_scanned_as_images(tmp_path=None):
+    # A release component pins OWNER/REPO@TAG@sha256:..., a GitHub release, not
+    # an image. Scanned as one, each is a scan error and the job fails.
+    import tempfile
+    digest = "a" * 64
+    with tempfile.TemporaryDirectory() as d:
+        pins = pathlib.Path(d) / "fleet-pins.yaml"
+        pins.write_text(
+            "components:\n"
+            f"  image-one:\n    fleet: ghcr.io/{{{{ ghcr_org }}}}/fixture@sha256:{digest}\n"
+            f"  tagged:\n    fleet: example/fixture:v1.2.3@sha256:{digest}\n"
+            f"  release-one:\n    artifact_type: release\n    fleet: \"EXAMPLE-ORG/fixture@runner-v0.1.0@sha256:{digest}\"\n"
+            "  none:\n    fleet: null\n",
+            encoding="utf-8",
+        )
+        assert trivy_scan.load_fleet_pins(pins) == [
+            f"ghcr.io/usareur-af/fixture@sha256:{digest}",
+            f"example/fixture:v1.2.3@sha256:{digest}",
+        ]
+
 if __name__ == "__main__":
     # Standalone, so the Trivy workflow can run it without installing pytest.
     cases = [fn for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]

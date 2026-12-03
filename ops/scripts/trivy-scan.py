@@ -129,6 +129,10 @@ GHCR_ORG_DEFAULT = "usareur-af"
 # The value itself carries spaces while templated ({{ ghcr_org }}), so capture
 # the whole line value and validate after rendering.
 FLEET_PIN_RE = re.compile(r"^\s*fleet:\s*(.+?)\s*$", re.MULTILINE)
+# A release component (artifact_type: release) pins OWNER/REPO@TAG@sha256:...,
+# a GitHub release and the digest of its checksums file. It is not a container
+# image, so Trivy's image scan cannot read it and would report an error.
+RELEASE_PIN_RE = re.compile(r"[^@\s]+@[^@\s]+@sha256:[0-9a-f]{64}")
 
 
 def load_fleet_pins(path: Path) -> list[str]:
@@ -146,6 +150,8 @@ def load_fleet_pins(path: Path) -> list[str]:
             # A variable this scan does not render; a garbage ref would reach
             # Trivy as a parse error wearing the pin's name.
             print(f"Skipping fleet pin with an unrendered variable: {raw}", file=sys.stderr)
+            continue
+        if RELEASE_PIN_RE.fullmatch(ref):
             continue
         if ref not in refs:
             refs.append(ref)
