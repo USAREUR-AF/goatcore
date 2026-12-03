@@ -35,7 +35,9 @@ verify)
 esac
 SH
   chmod 755 "$bin/ansible-galaxy"
-  export PATH="$bin:$PATH" GALAXY_ATTEMPT_SECONDS=1
+  # Long enough that no attempt is cut off by a slow runner; the test of a cut
+  # off attempt sets its own short bound.
+  export PATH="$bin:$PATH" GALAXY_ATTEMPT_SECONDS=30
 }
 
 @test "a clean install is verified and passes" {
@@ -53,7 +55,7 @@ SH
 }
 
 @test "an attempt cut off by its bound is followed by a forced install" {
-  INSTALL_HANG=1 run "${BASH_UNDER_TEST:-/bin/bash}" "$SUBJECT" -r requirements.yml
+  GALAXY_ATTEMPT_SECONDS=5 INSTALL_HANG=1 run "${BASH_UNDER_TEST:-/bin/bash}" "$SUBJECT" -r requirements.yml
   [ "$status" -eq 0 ]
   [ "$(sed -n 1p "$CALLS")" = "collection install --timeout 60 -r requirements.yml" ]
   [ "$(sed -n 2p "$CALLS")" = "collection install --timeout 60 --force-with-deps -r requirements.yml" ]
