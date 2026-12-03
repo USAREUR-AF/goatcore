@@ -831,7 +831,7 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     let carry = phase_13_carry(work, edge_group).map_err(|c| c.detail)?;
     let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
     if carried_digest(&pairs) != rec.handoff_carried {
-        return Err("what phase 9 rendered for the edge group changed here since phase 13's stop: run --from 13 again for a new hand-off".into());
+        return Err(format!("what phase 9 rendered for the edge group {edge_group} is not what phase 13's stop carried: it changed here since, or the stop named another group (give the --edge-group the stop printed); run --from 13 again for a new hand-off"));
     }
     if doc["commit"].as_str() != Some(rec.handoff_commit.as_str()) {
         return Err(format!("it was made at commit {}, and phase 13's stop names {}: it is not this hand-off's result", doc["commit"], rec.handoff_commit));
@@ -840,6 +840,23 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
         return Err(format!("it was made from a carried set with digest {}, and phase 13's stop carried {}: it is another hand-off's result", doc["carried"], rec.handoff_carried));
     }
     Ok(())
+}
+
+/// Whether phase 13's imported result `doc` may be used by this run's
+/// `--from 13`: phase 13 is still the stop it was imported for (waiting on
+/// the edge driver), the checkout is still at that stop's commit, and the
+/// result is still bound to it ([`phase_13_bound`]). Anything else is the
+/// reason a new hand-off is made instead.
+pub fn phase_13_current(doc: &serde_json::Value, state: &super::state::State, work: &Path, repo: &Path, edge_group: &str) -> Result<(), String> {
+    let rec = state.phases.get(&13).ok_or("no phase 13 is journaled here")?;
+    if rec.outcome != super::state::Outcome::Stopped || !rec.detail.starts_with(WAITING) {
+        return Err("phase 13 is no longer the stop it was imported for (it ran or passed since)".into());
+    }
+    let commit = clean_commit(repo).map_err(|c| c.detail)?;
+    if commit != rec.handoff_commit {
+        return Err(format!("the checkout is at commit {commit}, and phase 13's stop names {}", rec.handoff_commit));
+    }
+    phase_13_bound(doc, state, work, edge_group)
 }
 
 /// Whether `doc` is phase 13's edge result for `with`, and where the edge

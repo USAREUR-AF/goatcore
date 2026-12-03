@@ -992,7 +992,19 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // --over-ssh ... --side core|edge`), their report on stderr.
         let mut half: Option<HalfWords> = None;
         if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
-            if let Some((file, bound)) = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n)) {
+            let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
+            // Phase 13's import is used only for the stop it was imported
+            // for; otherwise a new hand-off is made below, bound to what is
+            // here now.
+            if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+                if let Ok(doc) = handoff::check_imported(Path::new(&work), 13, file, bound) {
+                    if let Err(why) = handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group) {
+                        checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                        imported = None;
+                    }
+                }
+            }
+            if let Some((file, bound)) = imported {
                 match handoff::check_imported(Path::new(&work), ph.n, &file, &bound) {
                     // Measured here, phase 3 has no core half: refused below.
                     Ok(_) if ph.n == 3 && ph.verb.is_none() => {}

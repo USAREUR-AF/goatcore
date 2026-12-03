@@ -445,7 +445,11 @@ alone, and `both`, the default, runs everything as with one driver.
   holds the result to the stop: the commit and carried digest the stop journaled, and what phase 9
   rendered for the edge group still that carried set. Anything else is GB-277, and nothing is
   placed or recorded. Phase 13 does not pass at the import.
-- **`then`** (`--from 13`) hashes the imported file again, reads it again, and runs the play with
+- **`then`** (`--from 13`) hashes the imported file again, reads it again, and uses it only for
+  the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
+  the stop's commit, and the result still held to the stop as at the import
+  (`phase_13_current`). Otherwise it runs no play, says why the import is not used, and makes a
+  new hand-off bound to what is here now. Then it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
   no facts in the core half, and every task it runs is delegated to our SPIRE server host or runs
   on the controller, so it never reaches the edge host: the partner's bundle imported unless ours
@@ -456,7 +460,7 @@ alone, and `both`, the default, runs everything as with one driver.
   stops. Phase 13 passes when the core half does.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
-`phase_13_edge_result`, `phase_13_bound`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
+`phase_13_edge_result`, `phase_13_bound`, `phase_13_current`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,
 `the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks`,
 `a_phase_13_edge_result_that_does_not_hold_is_not_imported`,
