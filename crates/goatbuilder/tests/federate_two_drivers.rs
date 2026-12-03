@@ -3103,3 +3103,24 @@ fn an_imported_phase_13_result_is_used_only_for_the_stop_it_was_imported_for() {
         assert_eq!(st["phases"]["13"]["handoff_carried"], carried_digest(h).as_str(), "{why}: {st}");
     }
 }
+
+/// Before its play runs, the edge driver removes the result the play is to
+/// write, so a play that writes nothing is never confirmed with an earlier
+/// run's file. When the old result cannot be removed, the run is refused
+/// (GB-184): no play runs and nothing is confirmed.
+#[test]
+fn the_edge_driver_refuses_when_its_old_result_cannot_be_removed() {
+    let w = world();
+    let h = at_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    let stuck = edge_work.join("handoff/13/edge.json");
+    std::fs::create_dir_all(stuck.join("left-behind")).unwrap();
+    w.clear_log();
+    let (out, v) = run_edge_command(&w, &h, &edge_work);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("GB-184"), "{all}");
+    assert!(v["handoff"]["confirm_code"].is_null(), "a result was confirmed: {all}");
+    assert!(!w.log().contains("play "), "a play ran: {}", w.log());
+}
