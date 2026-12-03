@@ -4,7 +4,7 @@
 # record changes, replaces it on a re-run, empties it when goatnet_hub_site is
 # unset, lets only portal_db_user call the readers, leaves the login that owns
 # the database unable to read or write the table, and fails where that login
-# made the schema first. Each case's own result is checked.
+# made the schema first, and resolves names only through pg_catalog. Each case's own result is checked.
 set -u
 cd "$(dirname "$0")" || exit 1
 DOCKER="$(command -v docker)" || { echo "SKIP: no docker"; exit 0; }
@@ -18,6 +18,17 @@ for _ in $(seq 60); do "$DOCKER" exec "$PG" pg_isready -h 127.0.0.1 -U postgres 
 sql() { "$DOCKER" exec -i "$PG" psql -U "${2:-postgres}" -d portal_registry -tAXq -c "$1" 2>&1; }
 "$DOCKER" exec "$PG" psql -U postgres -qc "CREATE ROLE portal LOGIN" -c "CREATE ROLE other LOGIN" \
   -c "CREATE DATABASE portal_registry OWNER portal" -c "CREATE DATABASE portal_early OWNER portal" >/dev/null || exit 1
+# The portal's login owns portal_registry. It points the database's
+# search_path at public first and puts a function there with the name of one
+# the record task calls; the task's session must never call it.
+"$DOCKER" exec -i "$PG" psql -U portal -d portal_registry -v ON_ERROR_STOP=1 -q >/dev/null <<'SQL' || exit 1
+CREATE TABLE public.goat_t_calls (name text);
+CREATE FUNCTION public.to_regprocedure(p text) RETURNS regprocedure LANGUAGE sql AS $f$
+  INSERT INTO public.goat_t_calls VALUES ('to_regprocedure');
+  SELECT NULL::regprocedure;
+$f$;
+ALTER DATABASE portal_registry SET search_path = public, pg_catalog;
+SQL
 fail=0
 check() { # check <name> <want> <got>
   if [[ "$3" == "$2" ]]; then echo "  ok   $1"; else echo "  FAIL $1: got [$3], want [$2]"; fail=1; fi
@@ -49,5 +60,6 @@ elif grep -q 'owned by portal' "$PG.log"; then
 else
   echo "  FAIL the task failed, but not on the owner"; sed -n '1,120p' "$PG.log"; fail=1
 fi
+check "the task's session called nothing in public" "0" "$(sql 'SELECT count(*) FROM public.goat_t_calls')"
 rm -f "$PG.log"
 exit "$fail"

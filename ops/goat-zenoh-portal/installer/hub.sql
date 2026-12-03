@@ -1,6 +1,6 @@
 -- The portal registry's own record of the goatnet's hub at this site (design
 -- island-mode-multi-writer.md §5.2), installed into portal_registry by the
--- goat-zenoh-portal-store role as the database superuser
+-- goat-zenoh-portal-store role as the database's postgres role
 -- (tasks/hub-record.yml), which then writes the one row from goatnet_hub_site
 -- and goatnet_hub_epoch and lets the portal's login call the two readers.
 --
@@ -15,27 +15,13 @@
 --
 -- Idempotent: the installer runs it on every apply.
 
-DO $$
-DECLARE o record;
-BEGIN
-  FOR o IN
-    SELECT 'schema goat_installer' AS what, nspowner AS owner
-      FROM pg_namespace WHERE nspname = 'goat_installer'
-    UNION ALL
-    SELECT 'object goat_installer.' || c.relname, c.relowner
-      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'goat_installer'
-    UNION ALL
-    SELECT 'function goat_installer.' || p.proname, p.proowner
-      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'goat_installer'
-  LOOP
-    IF o.owner <> (SELECT oid FROM pg_roles WHERE rolname = current_user) THEN
-      RAISE EXCEPTION USING ERRCODE = 'insufficient_privilege',
-        MESSAGE = format('%s is owned by %s, not by %s; the hub record is installed only into objects its installer made',
-                         o.what, pg_get_userbyid(o.owner), current_user),
-        HINT = 'drop the goat_installer schema as the database superuser and run the goat-zenoh-portal-store role again';
-    END IF;
-  END LOOP;
-END $$;
+-- The installer runs this inside a database the portal's login owns, so
+-- nothing here may resolve a name through a schema that login can write: the
+-- search_path is pg_catalog alone, and every name outside it is qualified.
+-- One transaction: a schema another role makes while this runs conflicts
+-- with it, and the owner check runs after the CREATEs.
+SET search_path = pg_catalog, pg_temp;
+BEGIN;
 
 CREATE SCHEMA IF NOT EXISTS goat_installer;
 REVOKE ALL ON SCHEMA goat_installer FROM PUBLIC;
@@ -61,3 +47,28 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, goat_installe
 $$;
 
 REVOKE ALL ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch() FROM PUBLIC;
+
+-- Every object in the schema is the installer's; otherwise nothing above is kept.
+DO $$
+DECLARE o record;
+BEGIN
+  FOR o IN
+    SELECT 'schema goat_installer' AS what, nspowner AS owner
+      FROM pg_catalog.pg_namespace WHERE nspname = 'goat_installer'
+    UNION ALL
+    SELECT 'object goat_installer.' || c.relname, c.relowner
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'goat_installer'
+    UNION ALL
+    SELECT 'function goat_installer.' || p.proname, p.proowner
+      FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'goat_installer'
+  LOOP
+    IF o.owner <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) THEN
+      RAISE EXCEPTION USING ERRCODE = 'insufficient_privilege',
+        MESSAGE = pg_catalog.format('%s is owned by %s, not by %s; the hub record is installed only into objects its installer made',
+                         o.what, pg_catalog.pg_get_userbyid(o.owner), current_user),
+        HINT = 'drop the goat_installer schema as the postgres role and run the goat-zenoh-portal-store role again';
+    END IF;
+  END LOOP;
+END $$;
+
+COMMIT;

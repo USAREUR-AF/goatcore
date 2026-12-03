@@ -2,7 +2,7 @@
 -- the installer keeps at this site (design island-mode-multi-writer.md §5.2).
 --
 -- The goat-zenoh-portal-store role installs ops/goat-zenoh-portal/installer/hub.sql
--- into this database as the database superuser and writes its one row from
+-- into this database as the database's postgres role and writes its one row from
 -- goatnet_hub_site and goatnet_hub_epoch. That record is in its own schema,
 -- goat_installer, which the installer owns: no other role reads or writes the
 -- table, and only the portal's login calls its two readers. The functions
@@ -15,16 +15,16 @@
 -- (spock_mesh_schema_floor).
 
 -- True when the reader named exists, runs as its owner, and both it and its
--- schema belong to a superuser: the installer. A reader any other role made
--- is not read.
+-- schema belong to the installer: the database's bootstrap role (oid 10), the
+-- postgres role goat-zenoh-portal-store connects as. A reader any other role
+-- made is not read.
 CREATE FUNCTION portal_hub_reader_is_installed(p_reader text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
   SELECT EXISTS (
     SELECT 1 FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
-      JOIN pg_roles fo ON fo.oid = p.proowner
-      JOIN pg_roles so ON so.oid = n.nspowner
-     WHERE p.oid = to_regprocedure(p_reader) AND p.prosecdef AND fo.rolsuper AND so.rolsuper)
+     WHERE p.oid = to_regprocedure(p_reader) AND p.prosecdef
+       AND p.proowner = 10::oid AND n.nspowner = 10::oid)
 $$;
 
 CREATE OR REPLACE FUNCTION portal_hub_site() RETURNS text

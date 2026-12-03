@@ -435,11 +435,11 @@ while any site is below version 11 (`spock_mesh_schema_floor`).
 - **Version 11, the hub from the installer's record.** `portal_hub_site()` and
   `portal_hub_epoch()` read only the record in `goat_installer.hub`
   (`ops/goat-zenoh-portal/installer/hub.sql`), which the `goat-zenoh-portal-store` role
-  installs as the database superuser and writes from `goatnet_hub_site` and
+  installs as the database's postgres role and writes from `goatnet_hub_site` and
   `goatnet_hub_epoch` (`tasks/hub-record.yml`), emptying it when `goatnet_hub_site` is
   unset. The schema, the table and the readers belong to the installer and are in no
   replication set. `hub.sql` refuses to install over any of them that another role made,
-  and the portal reads a reader only when a superuser owns it and its schema. Only
+  and the portal reads a reader only when the installer owns it and its schema. Only
   `portal_db_user` may call the readers; it can neither read nor write the table. The
   portal no longer reads the server setting `goat.hub_site`; its hub-only refusals name
   the missing record and the role that writes it. Where the installer has not

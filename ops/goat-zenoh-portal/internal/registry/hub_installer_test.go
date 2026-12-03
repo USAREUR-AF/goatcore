@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -302,8 +303,18 @@ func TestTheInstallerRefusesObjectsItDidNotMake(t *testing.T) {
 func TestOnlyTheNamedLoginCallsTheReaders(t *testing.T) {
 	dsn := registrytest.DSN(t)
 	portal, pdsn := newLogin(t, dsn, false)
-	_, odsn := newLogin(t, dsn, false)
+	other, odsn := newLogin(t, dsn, false)
 	registrytest.InstallHub(t, dsn, "site_a", "", portal)
+	// The other login gets the schema's USAGE, so that what refuses it is the
+	// readers' own EXECUTE grant.
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(t.Context(), `GRANT USAGE ON SCHEMA goat_installer TO `+other); err != nil {
+		t.Fatal(err)
+	}
+	_ = admin.Close()
 	for _, c := range []struct {
 		who, dsn string
 		allowed  bool
@@ -345,5 +356,64 @@ func TestHubOnlyWritesRefusedWithNoRecordedHub(t *testing.T) {
 			strings.Contains(err.Error(), "goat.hub_site") {
 			t.Errorf("installer schema present %v: slot ranges at site_a with no recorded hub: %v; want a refusal naming no recorded hub", installed, err)
 		}
+	}
+}
+
+// The installer's session resolves names through pg_catalog alone: a function
+// of the same name in the public schema of the database, which the portal's
+// login owns, is never what it calls, even with the database's search_path
+// set to look in public first.
+func TestTheInstallerResolvesNamesThroughPgCatalog(t *testing.T) {
+	dsn := registrytest.DSN(t)
+	_, ldsn := newLogin(t, dsn, true)
+	db, err := sql.Open("pgx", ldsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), `
+CREATE TABLE public.goat_t_calls (name text);
+CREATE FUNCTION public.to_regprocedure(p text) RETURNS regprocedure LANGUAGE sql AS $f$
+  INSERT INTO public.goat_t_calls VALUES ('to_regprocedure');
+  SELECT NULL::regprocedure;
+$f$;
+DO $d$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_catalog', current_database()); END $d$;`); err != nil {
+		t.Fatalf("the login's own objects: %v", err)
+	}
+
+	ddl, err := os.ReadFile("../../installer/hub.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close() }()
+	conn, err := admin.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(t.Context(), string(ddl)); err != nil {
+		t.Fatalf("install hub.sql: %v", err)
+	}
+	var path string
+	if err := conn.QueryRowContext(t.Context(), `SHOW search_path`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if path != "pg_catalog, pg_temp" {
+		t.Fatalf("search_path after hub.sql: %q, want pg_catalog, pg_temp", path)
+	}
+	var found bool
+	if err := conn.QueryRowContext(t.Context(), `SELECT to_regprocedure('goat_installer.hub_site()') IS NOT NULL`).Scan(&found); err != nil || !found {
+		t.Fatalf("the installer's session finding its reader: %v, %v", found, err)
+	}
+	var calls int
+	if err := admin.QueryRowContext(t.Context(), `SELECT count(*) FROM public.goat_t_calls`).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("the installer's session called the public schema's to_regprocedure %d times", calls)
 	}
 }

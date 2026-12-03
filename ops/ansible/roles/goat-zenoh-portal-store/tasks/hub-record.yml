@@ -1,16 +1,18 @@
 ---
 # goat-zenoh-portal-store / hub-record.yml: this site's own record of the
 # goatnet's hub in the registry database (design island-mode-multi-writer.md
-# §5.2). Included from postgres-db.yml with portal_pg_env, the superuser's
+# §5.2). Included from postgres-db.yml with portal_pg_env, the postgres role's
 # 0600 env file.
 #
-# Installs installer/hub.sql as the superuser, then writes its one row from
+# Installs installer/hub.sql as the postgres role, then writes its one row from
 # goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
 # unset. The portal reads the hub only from this
 # record (schema version 11), never from a setting. Only portal_db_user may
 # call the two readers; it can neither read nor write the table. hub.sql
 # refuses to install over objects another role made, and the task fails
-# unless the superuser owns the schema, the table and both readers.
+# unless the postgres role owns the schema, the table and both readers. Its
+# session resolves names through pg_catalog alone (its first statement),
+# never through the public schema the portal's login owns.
 - name: goat-zenoh-portal-store | postgres — record the hub in the registry database
   ansible.builtin.command:
     argv:
@@ -35,6 +37,7 @@
       - "login={{ portal_db_user }}"
       - -qtA
     stdin: |
+      SET search_path = pg_catalog, pg_temp;
       SELECT to_regprocedure('goat_installer.hub_site()') IS NOT NULL AS hub_installed \gset
       \if :hub_installed
       SELECT 'state=' || coalesce((SELECT site || '|' || coalesce(epoch, '') FROM goat_installer.hub), '') || '|' ||
@@ -58,7 +61,7 @@
                    WHERE n.nspname = 'goat_installer'
         UNION ALL SELECT p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                    WHERE n.nspname = 'goat_installer') x
-        JOIN pg_roles r ON r.oid = x.o WHERE NOT r.rolsuper;
+        WHERE x.o <> (SELECT r.oid FROM pg_roles r WHERE r.rolname = current_user);
   register: gzps_hub_record
   changed_when: >-
     (gzps_hub_record.stdout_lines | select('match', '^state=') | list | unique | length) > 1
