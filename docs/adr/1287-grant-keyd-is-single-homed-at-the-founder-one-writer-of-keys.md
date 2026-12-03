@@ -1,4 +1,4 @@
-# ADR 1285 — grant-keyd is single-homed at the founder: one writer of keys/** per goatnet
+# ADR 1287 — grant-keyd is single-homed at the founder: one writer of keys/** per goatnet
 
 | Field | Value |
 |---|---|

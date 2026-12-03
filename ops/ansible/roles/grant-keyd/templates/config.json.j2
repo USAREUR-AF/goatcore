@@ -16,7 +16,7 @@
 {% endif %}
   "poll_interval_secs": {{ grant_keyd_poll_interval_secs }},
 {# Written only in standby: an image that does not know the key refuses the
-   config, and the founder's writer may run such an image (ADR 1285). #}
+   config, and the founder's writer may run such an image (ADR 1287). #}
 {% if grant_keyd_standby | default(false) | bool %}
   "standby": true,
 {% endif %}
