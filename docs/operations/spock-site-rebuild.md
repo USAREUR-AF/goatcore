@@ -82,7 +82,9 @@ GB-387 while any slot is lost.
 
 It also names any copy role a reseed left on the site or at the founder
 (`spock_reseed_copy_<hash>_<database oid>`), as the rebuild's step 1 (`lost`)
-does.
+does. Step 1 also deletes and names a copy marker a reseed left in a
+database with the platform-admin guard (`goat_reseed_copy`), unless that
+subscription's copy is still under way.
 
 ### 2. Stop the site's writers
 
