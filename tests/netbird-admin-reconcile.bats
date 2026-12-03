@@ -108,6 +108,8 @@ JSON
   [[ "$output" != *"PROMOTED writer@example.test"* ]]
   [ "$(metric netbird_admin_reconcile_promoted_last_run)" = 3 ]
   [ "$(metric netbird_admin_reconcile_held_by_revocation)" = 1 ]
+  # A held row is not written: each write would replicate on every tick.
+  ! grep -q '^id-nbadmin ' "$WORK/updates.txt"
 }
 
 @test "metrics: entitled, auditors, pending, promoted" {

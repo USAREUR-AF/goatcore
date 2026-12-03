@@ -321,6 +321,8 @@ def main():
         check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','na-user')", "a demotion the guard lowered was not recorded at the role asked for")
         replica("UPDATE users SET role='network_admin' WHERE id='na-user';")
         assert role("na-user") == "user"
+        assert sql("fixture_nb_role", "SELECT goat_netbird_role_ceiling('na-user');") == "user", "the ceiling is not the meet of the caps"
+        assert sql("fixture_nb_role", "SELECT goat_netbird_role_ceiling('admin-user-2') IS NULL;") == "t", "an uncapped user has a ceiling"
         # A cap lowers an account's only owner too, so the demotion holds; the
         # account is reported and repaired only by goat_netbird_set_owner.
         sql("fixture_nb_role", "SELECT goat_revoke('netbird.user.role','solo-owner','fixture');")

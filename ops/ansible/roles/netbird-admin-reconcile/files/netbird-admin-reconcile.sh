@@ -179,6 +179,11 @@ fi
 promoted=0
 pending=0
 held=0
+# Rule X6: with the revocation guard installed, a user whose role a cap holds
+# below the entitled role is left unwritten. A write would be lowered anyway,
+# and it would replicate on every tick.
+has_caps=$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$NB_DB" -tAc \
+  "SELECT to_regprocedure('public.goat_netbird_role_ceiling(text)') IS NOT NULL;" 2>/dev/null | tr -d '[:space:]')
 for row in "${want[@]}"; do
   sub="${row%%$'\t'*}"
   rest="${row#*$'\t'}"
@@ -201,8 +206,16 @@ for row in "${want[@]}"; do
       log "owner ${email:-$sub} left as owner (never demoted)"
       ;;
     user|auditor)
+      capped=""
+      if [ "$has_caps" = t ]; then
+        capped=$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$NB_DB" -tAc \
+          "SELECT NOT goat_netbird_role_le('${target}', c) FROM (SELECT goat_netbird_role_ceiling('${sub}') c) x WHERE c IS NOT NULL;" 2>/dev/null | tr -d '[:space:]')
+      fi
       if [ "$(rank "$current")" -ge "$(rank "$target")" ]; then
         : # already at or above the entitled role
+      elif [ "$capped" = t ]; then
+        held=$((held + 1))
+        log "HELD ${email:-$sub} at ${current} by a revocation cap (entitled to ${target}); only an explicit reinstatement re-grants: goat-reinstate-netbird-role --user ${sub} --actor <you> --reason <why> on a NetBird site host"
       else
         # The WHERE re-states the ladder so a row that changed under us (to
         # owner, say) is never overwritten.

@@ -281,6 +281,20 @@ BEGIN
   RETURN n;
 END $$;
 
+-- The greatest role every standing cap on the user allows, or NULL when no
+-- cap stands. netbird-admin-reconcile reads it to leave a held row unwritten.
+CREATE OR REPLACE FUNCTION goat_netbird_role_ceiling(p_user text) RETURNS text
+LANGUAGE plpgsql STABLE AS $$
+DECLARE k text; c text;
+BEGIN
+  FOREACH k IN ARRAY goat_netbird_role_kinds() LOOP
+    IF goat_revoked(k, p_user) THEN
+      c := CASE WHEN c IS NULL THEN goat_netbird_role_cap(k) ELSE goat_netbird_role_meet(c, goat_netbird_role_cap(k)) END;
+    END IF;
+  END LOOP;
+  RETURN c;
+END $$;
+
 -- Role caps act where users has the role and account_id columns NetBird
 -- gives it.
 CREATE OR REPLACE FUNCTION goat_netbird_users_have_roles() RETURNS boolean
