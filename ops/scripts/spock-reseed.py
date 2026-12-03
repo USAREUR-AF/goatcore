@@ -1124,17 +1124,25 @@ def self_test():
     assert dsn_user("postgresql://replicator:pw@host/netbird") == "replicator"
     assert dsn_user("postgres://host/netbird?user=rep%20l&sslmode=require") == "rep l"
     assert dsn_user("postgresql://host/netbird") == ""
+    # A service file names the user elsewhere: not read here (None); an empty
+    # user= is empty. The URI scheme is matched in any case, + is not a space,
+    # and an empty ?user= wins over the userinfo, as in libpq.
+    assert dsn_user("service=rep") is None and dsn_user("host=x user=rep service=x") is None
+    assert dsn_user("host=x user=") == ""
+    assert dsn_user("POSTGRESQL://u@h/db") == "u"
+    assert dsn_user("postgresql://h/db?user=a+b") == "a+b"
+    assert dsn_user("postgresql://u@h/db?user=") == ""
     # psql -tA prints a boolean as t or f, never true or false.
     assert is_true("t") and not is_true("f") and not is_true("true") and not is_true("")
 
     class Roles:
         """A side as psql answers it: rolsuper is t, f or no row."""
-        def __init__(self, roles):
-            self.roles = roles
+        def __init__(self, roles, target="host=node dbname=netbird user=replicator password=secret"):
+            self.roles, self.target = roles, target
 
         def one(self, db, sql):
             if "sub_target_if" in sql:
-                return "host=node dbname=netbird user=replicator password=secret"
+                return self.target
             if "sub_origin_if" in sql:
                 return "host=site dbname=netbird user='replicator' password=secret"
             if "rolsuper" in sql:
@@ -1155,6 +1163,14 @@ def self_test():
     except RuntimeError as err:
         assert "nothing was truncated" in str(err) and "secret" not in str(err)
     assert said == []
+    # A connection string whose role cannot be read here stops the step before
+    # the truncate: the copy would run as a role no one checked.
+    for dsn in ("host=node service=rep", "host=node user=", "host=node dbname=netbird"):
+        try:
+            copy_members(Roles({"replicator": "f"}, target=dsn), Roles({"replicator": "f"}), "netbird", "s")
+            raise AssertionError(f"{dsn}: a connection string naming no role was not refused")
+        except RuntimeError as err:
+            assert "nothing was truncated" in str(err), err
     assert copy_privileges("founder", ['public."a TO b"']) == ['SELECT ON TABLE public."a TO b"']
     assert copy_privileges("node", ["public.parent"]) == [
         "EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_setup(text)",
@@ -1194,6 +1210,14 @@ def self_test():
         assert side_file(A, ".export.json").endswith("join-node-x-reseed.export.json")
         write_private(os.path.join(d, "e.json"), {"x": 1})
         assert os.stat(os.path.join(d, "e.json")).st_mode & 0o777 == 0o600
+        # A temporary file a stopped run left at the same name does not pass
+        # its mode on.
+        stale = os.path.join(d, "s.json")
+        with open(f"{stale}.{os.getpid()}.tmp", "w") as f:
+            f.write("{}")
+        os.chmod(f"{stale}.{os.getpid()}.tmp", 0o644)
+        write_private(stale, {"x": 1})
+        assert os.stat(stale).st_mode & 0o777 == 0o600
         # The journal is written 0600 too.
         jp = os.path.join(d, "journal.json")
         Journal(jp).put("lost", ok=True)

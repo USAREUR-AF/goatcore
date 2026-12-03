@@ -41,6 +41,9 @@
 # synced: no copy role is left on any site, a grant the role held before the
 # rebuild is still held, a copy role left by a stopped run is dropped and
 # named, and none is made at A while the role is a superuser there.
+# Also: with an ENABLE ALWAYS trigger on a copied table, B's reseed step
+# refuses with GB-485 and empties nothing; run again after its truncate, the
+# reseed step keeps the accepted export, and so does the export step.
 # 1 otherwise.
 #
 #   IMAGE      postgres-spock image built from ops/postgres/spock (required)
@@ -270,7 +273,34 @@ ev "B's export: $N_REPLAY rows to replay, $N_REVIEW for review, digest $DIGEST"
 EMPTIED="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["databases"]["netbird"]["plan"], sort_keys=True))' "$EXPORT")"
 ev "B's copy plan: $EMPTIED"
 [[ "$EMPTIED" == '{"copy": ["child", "parent"], "emptied": {"sess": 5}, "same": ["nets"]}' ]] || { ev "FAIL: B's plan is not: copy child and parent, empty sess (5 rows), leave nets"; ok=0; }
-for st in export size reseed synced replay converged; do
+for st in export size; do
+  step b "$st" --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's $st step"; exit 1; }
+done
+# A trigger that fires during the copy even in replica mode (ENABLE ALWAYS),
+# as the revocation and hub-authority guards do, runs as the copy's role: the
+# reseed step must refuse before the truncate (GB-485), emptying nothing.
+q b "$DB" "CREATE FUNCTION guard_probe() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN PERFORM 1 FROM sess LIMIT 1; RETURN NEW; END \$\$;
+           CREATE TRIGGER guard_probe BEFORE INSERT ON parent FOR EACH ROW EXECUTE FUNCTION guard_probe();
+           ALTER TABLE parent ENABLE ALWAYS TRIGGER guard_probe;"
+B_PARENTS="$(q b "$DB" "SELECT count(*) FROM parent;")"
+rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused.txt"
+if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe' "$OUT/b-reseed-refused.txt"; then ev "FAIL: B's reseed did not refuse with GB-485 for parent's ALWAYS trigger (exit $rc)"; exit 1; fi
+[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+  || { ev "FAIL: B's reseed emptied a table before refusing with GB-485"; ok=0; }
+q b "$DB" "DROP TRIGGER guard_probe ON parent; DROP FUNCTION guard_probe();"
+step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's reseed step"; exit 1; }
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-first.txt"
+# The reseed step run again after its truncate: the node no longer holds its
+# own rows, so the accepted export must stand (no GB-388), and the export step
+# run again must keep the export file the replay step reads.
+EXPORT_SHA="$(sha256sum < "$EXPORT")"
+step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's reseed step run again after its truncate"; exit 1; }
+grep -q "truncated by an earlier run of this step" "$OUT/b-reseed.txt" \
+  || { ev "FAIL: B's reseed step run again did not say the tables were truncated already"; ok=0; }
+step b export --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's export step run again after the truncate"; exit 1; }
+[[ "$(sha256sum < "$EXPORT")" == "$EXPORT_SHA" ]] || { ev "FAIL: B's export file was written again after the truncate"; ok=0; }
+for st in synced replay converged; do
   step b "$st" --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's $st step"; exit 1; }
 done
 ev "B rebuilt in $(( $(date +%s) - R0 ))s"
@@ -316,14 +346,14 @@ grep -q "^slots: at the node: a copy role a reseed left: $STALE" "$OUT/b-slots-b
   || { ev "FAIL: the detector on B did not name the copy role a stopped run left"; ok=0; }
 grep -q "^lost: at the node: a copy role a reseed left: $STALE" "$OUT/b-lost.txt" \
   || { ev "FAIL: B's lost step did not name the copy role a stopped run left"; ok=0; }
-grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed.txt" \
+grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed-refused.txt" \
   || { ev "FAIL: B's reseed step did not drop and name the copy role a stopped run left"; ok=0; }
 for side in node founder; do
-  grep -q "for the copy, at the $side: role spock_reseed_copy_.* made, replicator a member of it" "$OUT/b-reseed.txt" \
+  grep -q "for the copy, at the $side: role spock_reseed_copy_.* made, replicator a member of it" "$OUT/b-reseed-first.txt" \
     || { ev "FAIL: B's reseed step made no copy role at the $side"; ok=0; }
-  grep -q "the copy is over, at the $side: role spock_reseed_copy_.* dropped" "$OUT/b-synced.txt" \
-    || { ev "FAIL: B's synced step did not drop the copy role at the $side"; ok=0; }
 done
+grep -q "the copy is over, at the node: role spock_reseed_copy_.* dropped" "$OUT/c-synced.txt" \
+  || { ev "FAIL: C's synced step did not drop the copy role on C"; ok=0; }
 grep -q "for the copy, at the node: role spock_reseed_copy_" "$OUT/c-reseed.txt" \
   || { ev "FAIL: C's reseed step made no copy role on C"; ok=0; }
 ! grep -q "for the copy, at the founder" "$OUT/c-reseed.txt" \
