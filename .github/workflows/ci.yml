@@ -709,6 +709,7 @@ jobs:
             ops/ci/check-ssh-scope-one-door.sh \
             ops/ci/check-standup-golden-path.py \
             ops/ci/check-table-header-alignment.py \
+            ops/ci/test_check_table_header_alignment.py \
             ops/ci/check-zenoh-trust-anchors.sh \
             ops/ci/check-zid-derivation-leading-zero.sh \
             ops/ci/test-warrant-narrowing.py
