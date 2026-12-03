@@ -1182,22 +1182,26 @@ def step_synced(node, site, peers, j, a):
             role = copy_role_name(side, db, name)
             if drop_copy_role(side, role):
                 print(f"synced: {db}: the copy is over, at the {label}: role {role} dropped")
-        # The copy is over: its marker goes, and the node's platform admins
-        # must be the hub's; one the hub does not hold is refused, not
-        # stripped.
-        if has_marker(node, db):
-            if node.q(db, f"DELETE FROM {MARKER} WHERE sub_name = {lit(sub)} RETURNING sub_name;"):
-                print(f"synced: {db}: the copy is over: its marker for {sub} deleted")
-            if founder_is_hub(node, db, d["site_node"]):
-                while True:
-                    extra = sorted(admin_ids(node, db) - admin_ids(site, db))
-                    if not extra:
-                        break
-                    if time.time() > deadline:
-                        raise Refused("GB-349", f"{db}: {len(extra)} identities hold PLATFORM-ADMIN at the node and not at the hub {d['site_node']}: {', '.join(extra)}; "
-                                      "only the hub makes a platform admin: remove the group from each at the node, or grant it at the hub, then run this step again")
-                    time.sleep(2)
-                print(f"synced: {db}: the node's platform admins are the hub's")
+        # The copy is over: its marker goes.
+        if has_marker(node, db) and node.q(db, f"DELETE FROM {MARKER} WHERE sub_name = {lit(sub)} RETURNING sub_name;"):
+            print(f"synced: {db}: the copy is over: its marker for {sub} deleted")
+    # Every copy is over, its marker and its roles gone: the node's platform
+    # admins must be the hub's; one the hub does not hold is refused, not
+    # stripped, before the node's other subscriptions send anything on.
+    for d in lost_dbs(j):
+        db = d["db"]
+        if has_marker(node, db) and founder_is_hub(node, db, d["site_node"]):
+            while True:
+                extra = sorted(admin_ids(node, db) - admin_ids(site, db))
+                if not extra:
+                    break
+                if time.time() > deadline:
+                    raise Refused("GB-349", f"{db}: {len(extra)} identities hold PLATFORM-ADMIN at the node and not at the hub {d['site_node']}: {', '.join(extra)}; "
+                                  "only the hub makes a platform admin: remove the group from each at the node, or grant it at the hub, then run this step again")
+                time.sleep(2)
+            print(f"synced: {db}: the node's platform admins are the hub's")
+    for d in lost_dbs(j):
+        db = d["db"]
         waits = [(node, s["sub"], "the node's") for s in d["other_in"] if f"{db}:{s['sub']}" in paused]
         for _, s, _ in waits:
             node.q(db, f"SELECT spock.sub_enable({lit(s)}, immediate := true);")
