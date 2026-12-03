@@ -6,11 +6,14 @@
 # role checks it here too, so every path that runs the role at a joining site
 # (deploy-component.sh spire, a plain spire-deploy.yml) refuses it. main.yml
 # imports this second, before server.conf is rendered or any bundle is read or
-# set. Values are the play's own, as Ansible resolves them. A founder
-# (goatnet_founder true or unset) is not judged here.
+# set. Values are the play's own, as Ansible resolves them. A site is judged
+# when goatnet_founder is false or join_founder_site names a founder, whichever
+# the other says (founders never set join_founder_site); a founder is not.
 
 - name: spire | a joining site federates with its founder alone
-  when: not (goatnet_founder | default(true) | bool)
+  when: >-
+    not (goatnet_founder | default(true) | bool)
+    or (join_founder_site | default('', true) | string | trim | length > 0)
   vars:
     spire_jsf_group: "{{ (join_founder_site | default('')) | replace('-', '_') }}_hosts"
     spire_jsf_host: "{{ (groups[spire_jsf_group] | default([]) | first) | default('', true) }}"
@@ -50,6 +53,7 @@
         that:
           - spire_jsf_entries | selectattr('bundle_b64', 'defined') | list | length == 0
           - spire_jsf_entries | rejectattr('bootstrap_from', 'defined') | list | length == 0
+          - spire_jsf_entries | map(attribute='bootstrap_from') | map('default', '', true) | map('string') | map('trim') | select('equalto', '') | list | length == 0
         fail_msg: >-
           GB-467: {{ site_id | default(inventory_hostname) }} is a joining site, and its spire_federates_with
           entry for its founder must name bootstrap_from, the founder's SPIRE server host its bundle is read
