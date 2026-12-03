@@ -1699,6 +1699,48 @@ def self_test():
     # subscription's copy.
     assert copy_name_fits("s" * 58) and not copy_name_fits("s" * 59)
     assert not copy_name_fits("\u00e9" * 29 + "s")
+    # The reseed step refuses a founder subscription from the hub whose copy
+    # name Postgres would cut (GB-489) before it changes anything, whatever
+    # the export planned: here no export plan, and the plan read at this step
+    # copies a and b.
+    class RecSide:
+        def __init__(self):
+            self.sql = []
+
+        def q(self, db, sql):
+            self.sql.append(sql)
+            return []
+
+        def one(self, db, sql):
+            self.sql.append(sql)
+            return ""
+    stubs = {"quiet": lambda n, dbs: None, "stale_copy_roles": lambda side, prefix: [], "local_node": lambda side, db: "zagros_b",
+             "has_marker": lambda side, db: True, "founder_is_hub": lambda side, db, f: True, "recreate": lambda *x, **k: False,
+             "plan_copy": lambda n, st, d: {"copy": ["a", "b"], "emptied": {}, "same": []}, "export_all": lambda *x: {},
+             "rows_digest": lambda x: "r", "copy_members": lambda *x: [], "copy_checks": lambda *x: None,
+             "make_copy_roles": lambda *x: [], "fk_order": lambda side, db, t: list(t), "dsn_role": lambda *x: "replicator",
+             "emptied_by": lambda *x: {}, "marked_for_copy": lambda *x: False}
+    saved = {k: globals()[k] for k in stubs}
+    globals().update(stubs)
+    try:
+        for long_name, want in (("s" * 60, "GB-489"), ("sub_a_to_b", None)):
+            jd = Journal(None)
+            jd.put("lost", ok=True, dbs=[{"db": "kratos", "founder_sub": {"sub": long_name, "sets": ["default"]}, "site_node": "zagros_a",
+                                          "other_in": [], "lost_in": [], "out_founder": None, "out_peers": []}])
+            jd.put("export", ok=True, rows_digest="r")
+            n_side, s_side = RecSide(), RecSide()
+            got = None
+            try:
+                step_reseed(n_side, s_side, {}, jd, argparse.Namespace(accept=None, journal=None))
+            except Refused as err:
+                got = err.code
+            assert got == want, (long_name, got)
+            truncates = [x for x in n_side.sql if "TRUNCATE" in x]
+            assert bool(truncates) == (want is None), (long_name, truncates)
+            if want:
+                assert not n_side.sql or all(x.lstrip().startswith("SELECT") and "sub_" not in x for x in n_side.sql), n_side.sql
+    finally:
+        globals().update(saved)
     print("spock-reseed: self-test ok")
     return 0
 
