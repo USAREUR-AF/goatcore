@@ -68,6 +68,8 @@ while [ $# -gt 0 ]; do
     --remote) REMOTE="$2"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --quiet) QUIET=1; shift ;;
+    # goatbuilder passes --release-tag only to a script with this arm as
+    # written (a line starting "--release-tag)"): keep its form.
     --release-tag) TAG="$2"; shift 2 ;;
     -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;

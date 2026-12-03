@@ -342,6 +342,9 @@ fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
     // the trunk remote (C3).
     let tag = crate::fresh::release_tag();
     if branch.is_empty() && crate::fresh::at_release_tag(repo) {
+        if !crate::fresh::script_takes_release_tag(repo) {
+            return ok("checkout", format!("on the release tag {tag}, the release of this goatbuilder, but this checkout's ops/scripts/fresh-source.sh predates the release-tag option, so a run is judged against the trunk remote's main, not the tag (C3)"));
+        }
         return ok("checkout", format!("on the release tag {tag}, the release of this goatbuilder: a run is judged against the tag, not origin/main (C3)"));
     }
     if branch != "main" && branch != "master" {

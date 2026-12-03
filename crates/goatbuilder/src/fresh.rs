@@ -53,6 +53,13 @@ pub fn command(repo: &Path) -> Cmd {
     command_naming_tag(repo).0
 }
 
+/// Whether HEAD was read to be at this build's release tag, and whether the
+/// command names it (HEAD at the tag and the script takes the option).
+struct TagState {
+    at_tag: bool,
+    named: bool,
+}
+
 /// [`command`], and whether it names this build's release tag. The tag goes
 /// as an argument (arguments reach no child, so the plays the run starts and
 /// the script avenue stay judged against main; the pinned trunk carries the
@@ -61,20 +68,22 @@ pub fn command(repo: &Path) -> Cmd {
 /// the option, with HEAD exactly at the tag. Every other checkout gets main's
 /// command line: a script from before the option (the goatbuilder/v0.10.0 tag
 /// is one) refuses an option it does not know.
-fn command_naming_tag(repo: &Path) -> (Cmd, bool) {
+fn command_naming_tag(repo: &Path) -> (Cmd, TagState) {
     let mut cmd = Cmd::new(repo.join("ops/scripts/fresh-source.sh"));
     cmd.args(["--repo".as_ref(), repo.as_os_str()]);
-    let named = release_tag_probe(repo).is_some_and(tag_at_head);
+    let at_tag = release_tag_probe(repo).is_some_and(tag_at_head);
+    let named = at_tag && script_takes_release_tag(repo);
     if named {
         cmd.args(["--release-tag".to_string(), release_tag()]);
     }
-    (cmd, named)
+    (cmd, TagState { at_tag, named })
 }
 
 /// Whether the checkout's own fresh-source.sh takes `--release-tag`: an arm of
-/// its option list. Read from the file the run is about to start, not from a
-/// version, so a script from before the option is never handed it.
-fn script_takes_release_tag(repo: &Path) -> bool {
+/// its option list, a line starting `--release-tag)`. Read from the file the
+/// run is about to start, not from a version, so a script from before the
+/// option is never handed it.
+pub fn script_takes_release_tag(repo: &Path) -> bool {
     std::fs::read_to_string(repo.join("ops/scripts/fresh-source.sh"))
         .is_ok_and(|s| s.lines().any(|l| l.trim_start().starts_with("--release-tag)")))
 }
@@ -109,28 +118,32 @@ fn tag_read(repo: &Path) -> Option<Cmd> {
 }
 
 /// The read a run makes before its fresh-source command, which it decides:
-/// [`tag_read`], only for a plain checkout whose script takes the option
-/// (None otherwise, and the command is main's). A dry run prints it before
-/// the fresh-source line.
+/// [`tag_read`], only for a plain checkout (None for an assembled tree, whose
+/// command is main's). A dry run prints it before the fresh-source line.
 pub fn release_tag_probe(repo: &Path) -> Option<Cmd> {
-    if !matches!(marker(repo), Ok(None)) || !script_takes_release_tag(repo) {
+    if !matches!(marker(repo), Ok(None)) {
         return None;
     }
     tag_read(repo)
 }
 
 /// The line a refusal adds when the binary did not name its release tag to
-/// the script: the two checkouts a run may go from, and that this one was
-/// judged against the trunk (HEAD is not at the tag, or it is but its script
-/// predates the option).
-fn rule_line(detail: &str) -> Option<String> {
+/// the script. HEAD not at the tag: the two checkouts a run may go from. HEAD
+/// at the tag (its script predates the option): why it was judged against
+/// the trunk.
+fn rule_line(detail: &str, at_tag: bool) -> Option<String> {
     let trunk = detail
         .split_once("is behind ")
         .and_then(|(_, r)| r.split_whitespace().next())
         .map(str::to_string)
         .or_else(|| detail.split_once("could not fetch ").and_then(|(_, r)| r.split_whitespace().next()).map(|r| format!("{r}/main")))
         .or_else(|| detail.split_once("fetched ").and_then(|(_, r)| r.split([',', ' ']).next()).map(|r| format!("{r}/main")))?;
-    Some(format!("  A run goes from a checkout exactly at {} (the release of this goatbuilder) or from one current with {trunk}; this checkout was judged against {trunk}.", release_tag()))
+    let tag = release_tag();
+    Some(if at_tag {
+        format!("  HEAD is at {tag}, the release of this goatbuilder, but this checkout's ops/scripts/fresh-source.sh predates the release-tag option, so it was judged against {trunk}.")
+    } else {
+        format!("  A run goes from a checkout exactly at {tag} (the release of this goatbuilder) or from one current with {trunk}; this checkout was judged against {trunk}.")
+    })
 }
 
 /// Run the check for `repo`. `GOAT_DEPLOY_OFFLINE=1` (`--offline`) and an
@@ -160,7 +173,7 @@ fn check_with(repo: &Path, set: &[(&str, &str)], unset: &[&str]) -> Result<Fresh
             });
         }
     }
-    let (mut cmd, named) = command_naming_tag(repo);
+    let (mut cmd, tag) = command_naming_tag(repo);
     let plain = matches!(marker(repo), Ok(None));
     for (k, v) in set {
         cmd.env(k, v);
@@ -195,8 +208,8 @@ fn check_with(repo: &Path, set: &[(&str, &str)], unset: &[&str]) -> Result<Fresh
         // option) the binary adds the line. An assembled tree's refusal is
         // about its marker's commits, where the tag does not apply: no line.
         let code = detail.lines().any(|l| l.starts_with("GB-064 REFUSE") || l.starts_with("GB-065 REFUSE"));
-        if code && plain && !named {
-            if let Some(line) = rule_line(&detail) {
+        if code && plain && !tag.named {
+            if let Some(line) = rule_line(&detail, tag.at_tag) {
                 detail.push('\n');
                 detail.push_str(&line);
             }
