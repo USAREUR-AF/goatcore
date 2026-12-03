@@ -242,4 +242,5 @@
       the portal log line "operator keys changed".
   when:
     - (grant_keyd_portal_url | default('', true) | trim) | length > 0
+    - not (grant_keyd_standby | default(false) | bool)
     - grant_keyd_portal_probe.stdout | default('') != '200'
