@@ -269,20 +269,16 @@ done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
 echo "  replicating: ${DBS[*]}"
-# Each site's own configuration names the hub (ADR 1205 D8), as the server
-# setting goat.hub_site, written as ory-narrow-repset writes it from
-# goatnet_hub_site; never a replicated row. Set after the subscriptions, so
-# the scenarios also show that running apply workers read it after a reload.
+# Each site's own configuration names the hub (ADR 1205 D8), in the table
+# goat_hub_site, written as ory-narrow-repset writes it from goatnet_hub_site;
+# never a replicated row. Set after the subscriptions, so the scenarios also
+# show that running apply workers read it.
 for s in a b; do
-  printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" "SELECT pg_reload_conf();" \
-    | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
+  q "$s" kratos "DELETE FROM goat_hub_site; INSERT INTO goat_hub_site (name) VALUES ('site_a');" >/dev/null
+  [[ "$(q "$s" kratos "SELECT goat_hub_name();")" == site_a ]] \
+    || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
-sleep 1
-for s in a b; do
-  [[ "$(q "$s" kratos "SELECT current_setting('goat.hub_site', true);")" == site_a ]] \
-    || { echo "::error::$PFX-$s does not read goat.hub_site"; exit 1; }
-done
-echo "  goat.hub_site = site_a at both sites"
+echo "  goat_hub_site = site_a at both sites"
 
 # Every site's slots have confirmed the other's current WAL, twice: once for
 # the writes, once for what the guard's re-apply triggers wrote on arrival.

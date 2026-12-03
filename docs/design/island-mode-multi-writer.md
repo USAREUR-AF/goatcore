@@ -179,8 +179,8 @@ How the D10 trigger decides. It reads only `metadata_public->'groups'`, the
 admin-managed groups (ADR 1182). A grant is a row whose groups hold `PLATFORM-ADMIN`
 where the site's previous row did not, or a new row that holds it; a removal is never
 touched. A local grant is allowed at the hub and at a site with no Spock node, and raises
-an error at any other site, and at a Spock site with no `goat.hub_site`; the error names
-the role that writes the setting. A replicated grant is applied as is only when its
+an error at any other site, and at a Spock site whose `goat_hub_site` names no hub; the
+error names the role that writes it. A replicated grant is applied as is only when its
 sending node is the hub, read from the Spock apply backend's server-set `backend_type`
 and the subscription's `sub_origin`. Otherwise it is applied with `PLATFORM-ADMIN` taken
 out and the other groups kept, so the rest of the row still replicates, and logged in
@@ -188,9 +188,11 @@ out and the other groups kept, so the rest of the row still replicates, and logg
 as received and the commit timestamp of the sending site's commit. The trigger enforces
 D9's empty `forward_origins` itself: while any subscription at the site forwards origins,
 the sending node is not always the node that made the commit, so every replicated grant
-there is treated as not from the hub. `goat.hub_site` is cluster-wide, written with
-`ALTER SYSTEM` and reloaded, so running apply workers read a new value without a restart.
-It holds `goatnet_hub_site`, the hub's node name as `spock-mesh-peering` names it; in the
+there is treated as not from the hub. The hub's name is the one row of `goat_hub_site`
+(ADR 1285), in no replication set, which only the installer may write; `ory-narrow-repset`
+writes it, and every check reads it through `goat_hub_name()`, so a session cannot change
+it for its own writes and running apply workers read a new value at once. It holds
+`goatnet_hub_site`, the hub's node name as `spock-mesh-peering` names it; in the
 `kratos` database the same site's node is `<name>_kratos`, and the trigger accepts either
 name by equality only (`goat_is_hub_node`): `<name>_other`, a prefix or a pattern is not the
 hub. `ops/postgres/spock/tests/hub-authority/unit.sh` checks that, in CI before the harness.

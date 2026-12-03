@@ -21,10 +21,11 @@
 -- every grant, local or replicated. Removing PLATFORM-ADMIN is never
 -- touched: it is a revocation, which any site may make (ADR 1165 class 3).
 --
--- The hub's name is read from this site's own configuration, the server
--- setting goat.hub_site, which the ory-narrow-repset role writes from
--- goatnet_hub_site with ALTER SYSTEM (ADR 1205 D8), never from a replicated
--- row. goatnet_hub_site is the hub's Spock node name as spock-mesh-peering
+-- The hub's name is read from this site's own configuration, the table
+-- goat_hub_site, which the ory-narrow-repset role writes from
+-- goatnet_hub_site as the installer (ADR 1205 D8): in no replication set,
+-- and no other role may write it (a session setting would be settable by any
+-- session). goatnet_hub_site is the hub's Spock node name as spock-mesh-peering
 -- names it; ory-narrow-repset names the same site's node in this database
 -- <name>_<database>, so either name, exactly, is the hub here
 -- (goat_is_hub_node).
@@ -58,6 +59,20 @@ CREATE TABLE IF NOT EXISTS public.goat_ceiling_refused (
   committed_at    timestamptz
 );
 
+-- This site's name for the hub (ADR 1205 D8): one row, in no replication
+-- set, written only by the installer (ory-narrow-repset). Read through
+-- goat_hub_name(), which runs as the installer.
+CREATE TABLE IF NOT EXISTS public.goat_hub_site (
+  one  boolean PRIMARY KEY DEFAULT true CHECK (one),
+  name text    NOT NULL CHECK (name <> '')
+);
+REVOKE ALL ON public.goat_hub_site FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION goat_hub_name() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT name FROM public.goat_hub_site;
+$$;
+
 -- Copies each refused grant's commit timestamp into committed_at once its
 -- transaction has committed. Returns the number of rows stamped.
 CREATE OR REPLACE FUNCTION goat_ceiling_refused_stamp() RETURNS integer
@@ -79,7 +94,7 @@ END $$;
 -- from, or NULL for a local write, or 'unknown' when the apply backend's
 -- subscription cannot be read.
 CREATE OR REPLACE FUNCTION goat_sending_node() RETURNS text
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE
   btype text;
   sub   text;
@@ -99,8 +114,10 @@ BEGIN
 END $$;
 
 -- This site's own Spock node name, or NULL where Spock has no node here.
--- SECURITY DEFINER, owned by the installer: every identity write runs it,
--- and the role Kratos writes as needs no access to schema spock.
+-- SECURITY DEFINER, owned by the installer, as goat_sending_node and
+-- goat_forwards_origins are: every identity write runs them, and the role
+-- Kratos writes as needs no access to schema spock or to replication
+-- origins.
 CREATE OR REPLACE FUNCTION goat_local_node() RETURNS text
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE
@@ -113,19 +130,24 @@ BEGIN
   RETURN node;
 END $$;
 
--- True when node is the hub as this site's goat.hub_site names it: exactly
--- the hub's name, or exactly <hub>_<this database>. Equality only, never a
--- pattern, prefix or suffix, so <hub>_other or a name holding <hub> is not
--- the hub. False when goat.hub_site is unset.
+-- True when node is site's node in this database: exactly site, or exactly
+-- <site>_<this database>. Equality only, never a pattern, prefix or suffix,
+-- so <site>_other or a name holding <site> is not that site.
+CREATE OR REPLACE FUNCTION goat_node_is_site(node text, site text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
+  SELECT coalesce(node = site OR node = site || '_' || current_database(), false);
+$$;
+
+-- True when node is the hub as this site's goat_hub_site names it. False
+-- when no hub is named.
 CREATE OR REPLACE FUNCTION goat_is_hub_node(node text) RETURNS boolean
-LANGUAGE sql STABLE AS $$
-  SELECT coalesce(node = h OR node = h || '_' || current_database(), false)
-    FROM (SELECT nullif(current_setting('goat.hub_site', true), '') AS h) s;
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
+  SELECT goat_node_is_site(node, goat_hub_name());
 $$;
 
 -- True when any subscription at this site forwards origins.
 CREATE OR REPLACE FUNCTION goat_forwards_origins() RETURNS boolean
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE
   f boolean;
 BEGIN
@@ -140,7 +162,7 @@ END $$;
 CREATE OR REPLACE FUNCTION goat_platform_admin_ceiling() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  hub    text    := nullif(current_setting('goat.hub_site', true), '');
+  hub    text    := goat_hub_name();
   had    boolean := TG_OP = 'UPDATE'
                     AND coalesce(OLD.metadata_public -> 'groups', '[]'::jsonb) ? 'PLATFORM-ADMIN';
   has    boolean := coalesce(NEW.metadata_public -> 'groups', '[]'::jsonb) ? 'PLATFORM-ADMIN';
@@ -159,7 +181,7 @@ BEGIN
       RETURN NEW;  -- no Spock node here: a goatnet of one site
     END IF;
     IF hub IS NULL THEN
-      RAISE EXCEPTION 'platform admin refused at %: goat.hub_site is not set at this site; set goatnet_hub_site and run the ory-narrow-repset role, which writes goat.hub_site', me
+      RAISE EXCEPTION 'platform admin refused at %: goat_hub_site names no hub at this site; set goatnet_hub_site and run the ory-narrow-repset role, which writes goat.hub_site', me
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF goat_is_hub_node(me) THEN
@@ -202,7 +224,7 @@ ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
 --
 -- The owner is metadata_admin.owner_site, a Spock node name as
 -- spock-mesh-peering names the site; an identity with none recorded is the
--- hub's (goat.hub_site). A site is the owner when its node here is exactly
+-- hub's (goat_hub_site). A site is the owner when its node here is exactly
 -- that name or exactly <name>_<this database> (goat_is_this_node), as
 -- goat_is_hub_node reads the hub.
 --
@@ -249,8 +271,7 @@ ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
 
 CREATE OR REPLACE FUNCTION goat_is_this_node(name text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
-  SELECT coalesce(me = name OR me = name || '_' || current_database(), false)
-    FROM (SELECT goat_local_node() AS me) s;
+  SELECT goat_node_is_site(goat_local_node(), name);
 $$;
 
 -- A metadata column as an object: SQL NULL, jsonb null and any non-object
@@ -264,7 +285,7 @@ $$;
 -- hub, else NULL.
 CREATE OR REPLACE FUNCTION goat_identity_owner(md jsonb) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
-  SELECT coalesce(nullif(md ->> 'owner_site', ''), nullif(current_setting('goat.hub_site', true), ''));
+  SELECT coalesce(nullif(md ->> 'owner_site', ''), goat_hub_name());
 $$;
 
 -- This site's name as an owner_site holds it: its node name here, without
@@ -281,7 +302,7 @@ CREATE OR REPLACE FUNCTION goat_owner_refusal(p_identity uuid, p_owner text, p_w
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN
   IF p_owner IS NULL THEN
-    RAISE EXCEPTION 'identity % has no owner_site and goat.hub_site is not set at %; set goatnet_hub_site and run the ory-narrow-repset role', p_identity, goat_local_node()
+    RAISE EXCEPTION 'identity % has no owner_site and goat_hub_site names no hub at %; set goatnet_hub_site and run the ory-narrow-repset role', p_identity, goat_local_node()
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RAISE EXCEPTION 'identity % is owned by %: % is refused at %; make it at %, or from the hub by a directive (ADR 1205 D6)',
@@ -452,4 +473,135 @@ BEGIN
   CREATE CONSTRAINT TRIGGER goat_owner_creds AFTER DELETE ON public.identity_credentials
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION goat_owner_creds();
+END $$;
+
+-- ADR 1205 D6 at the receiving site. Kratos saves an identity by rewriting
+-- its whole row and deleting and inserting every credential row, and Spock
+-- keeps the last commit of a row. So a write a non-owner may make (a
+-- password change, a group removal, a deactivation) carries that site's
+-- copy of the fields only the owner changes, and could put an older copy
+-- back over the owner's edit. Two ALWAYS triggers, which fire only inside
+-- Spock's apply (goat_sending_node() is not NULL) for a row whose sending
+-- node is not the identity's owner as this site holds it:
+--
+--   goat_owner_receive        BEFORE UPDATE on identities: keeps this site's
+--                             traits, metadata_admin and metadata_public
+--                             other than its groups; takes the groups, the
+--                             state and every other column as received.
+--   goat_owner_receive_creds  BEFORE INSERT on identity_credentials: drops a
+--                             credential of a type the identity did not hold
+--                             here when the transaction began (a second
+--                             factor its owner reset, saved again by the
+--                             other site), and the identifiers of a dropped
+--                             credential. A type held here is taken.
+--
+-- A row from the owner, or from any site while the owner is this site's
+-- own unknown (no owner_site and no hub named), is taken as received.
+-- 'unknown' as the sending node, or a subscription that forwards origins
+-- (ADR 1205 D9), is not the owner.
+
+CREATE OR REPLACE FUNCTION goat_from_owner(md jsonb) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
+  SELECT CASE WHEN goat_identity_owner(goat_meta_object(md)) IS NULL THEN true
+              WHEN goat_forwards_origins() THEN false
+              ELSE goat_node_is_site(goat_sending_node(), goat_identity_owner(goat_meta_object(md))) END;
+$$;
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.identities'::regclass AND NOT attisdropped
+         AND attname IN ('traits', 'metadata_public', 'metadata_admin')) < 3 THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_owner_receive() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  DECLARE
+    op jsonb := goat_meta_object(OLD.metadata_public::jsonb);
+    np jsonb := goat_meta_object(NEW.metadata_public::jsonb);
+  BEGIN
+    IF goat_sending_node() IS NULL OR goat_local_node() IS NULL
+       OR goat_from_owner(OLD.metadata_admin::jsonb) THEN
+      RETURN NEW;
+    END IF;
+    NEW.traits := OLD.traits;
+    NEW.metadata_admin := OLD.metadata_admin;
+    IF (op - 'groups') IS DISTINCT FROM (np - 'groups') THEN
+      NEW.metadata_public := (op - 'groups')
+        || CASE WHEN np ? 'groups' THEN jsonb_build_object('groups', np -> 'groups') ELSE '{}'::jsonb END;
+    END IF;
+    RETURN NEW;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_receive ON public.identities;
+  CREATE TRIGGER goat_owner_receive BEFORE UPDATE ON public.identities
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_receive();
+  ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_owner_receive;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('public.identity_credentials') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.identities'::regclass
+                      AND attname = 'metadata_admin' AND NOT attisdropped) THEN
+    RETURN;
+  END IF;
+  -- The credential types an identity held before this transaction deleted
+  -- them, kept for the transaction in goat.creds_held as ' <identity>:<type>'.
+  CREATE OR REPLACE FUNCTION goat_owner_receive_held() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  BEGIN
+    IF goat_sending_node() IS NOT NULL THEN
+      PERFORM set_config('goat.creds_held',
+        coalesce(current_setting('goat.creds_held', true), '') || ' ' || OLD.identity_id || ':' || OLD.identity_credential_type_id, true);
+    END IF;
+    RETURN OLD;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_receive_held ON public.identity_credentials;
+  CREATE TRIGGER goat_owner_receive_held BEFORE DELETE ON public.identity_credentials
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_receive_held();
+  ALTER TABLE public.identity_credentials ENABLE ALWAYS TRIGGER goat_owner_receive_held;
+
+  CREATE OR REPLACE FUNCTION goat_owner_receive_creds() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  DECLARE
+    md jsonb;
+  BEGIN
+    IF goat_sending_node() IS NULL OR goat_local_node() IS NULL THEN
+      RETURN NEW;
+    END IF;
+    SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = NEW.identity_id;
+    IF NOT FOUND OR goat_from_owner(md) THEN
+      RETURN NEW;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.identity_credentials
+                WHERE identity_id = NEW.identity_id
+                  AND identity_credential_type_id = NEW.identity_credential_type_id)
+       OR position(' ' || NEW.identity_id || ':' || NEW.identity_credential_type_id || ' '
+                   IN coalesce(current_setting('goat.creds_held', true), '') || ' ') > 0 THEN
+      RETURN NEW;
+    END IF;
+    PERFORM set_config('goat.creds_dropped',
+      coalesce(current_setting('goat.creds_dropped', true), '') || ' ' || NEW.id, true);
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_receive_creds ON public.identity_credentials;
+  CREATE TRIGGER goat_owner_receive_creds BEFORE INSERT ON public.identity_credentials
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_receive_creds();
+  ALTER TABLE public.identity_credentials ENABLE ALWAYS TRIGGER goat_owner_receive_creds;
+
+  IF to_regclass('public.identity_credential_identifiers') IS NOT NULL THEN
+    CREATE OR REPLACE FUNCTION goat_owner_receive_idents() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+    BEGIN
+      IF goat_sending_node() IS NOT NULL
+         AND position(' ' || NEW.identity_credential_id || ' '
+                      IN coalesce(current_setting('goat.creds_dropped', true), '') || ' ') > 0 THEN
+        RETURN NULL;  -- its credential was dropped above
+      END IF;
+      RETURN NEW;
+    END $f$;
+    DROP TRIGGER IF EXISTS goat_owner_receive_idents ON public.identity_credential_identifiers;
+    CREATE TRIGGER goat_owner_receive_idents BEFORE INSERT ON public.identity_credential_identifiers
+      FOR EACH ROW EXECUTE FUNCTION goat_owner_receive_idents();
+    ALTER TABLE public.identity_credential_identifiers ENABLE ALWAYS TRIGGER goat_owner_receive_idents;
+  END IF;
 END $$;
