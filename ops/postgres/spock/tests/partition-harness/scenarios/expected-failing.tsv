@@ -28,3 +28,5 @@ portal-x3-quota-both-sides	inventory rule X3 not built for the portal: the machi
 portal-x3-remove-last-admins-both-sides	inventory rule X3 not built for the portal: the last govern admin is not a query in a value_collisions view
 portal-x5-revoke-at-a-mint-at-b	inventory rule X5 not built: no ledger kind netbird.subject
 portal-x9-runtime-write-vs-rekey	inventory rule X9 not built for the portal: no portal_local table for runtime writes
+kratos-c2-owner-edit-at-a-save-at-b	the owner's re-assert after heal (island-mode-write-inventory.md §11, rule for owner-held fields and credentials) is designed, not built
+kratos-c2-reset-2fa-at-a-save-at-b	the owner's re-assert after heal (island-mode-write-inventory.md §11, rule for owner-held fields and credentials) is designed, not built
