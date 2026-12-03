@@ -23,4 +23,3 @@
 # format: <adr-number>   # note
 
 1033   # `goat health` network-health surface exists
-1129   # `goat warrant` exists (ACL generated from ops/warrant/)
