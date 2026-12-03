@@ -403,7 +403,7 @@ class Record(unittest.TestCase):
         real_git, git answers all but the API."""
         real_run = {"id": 22, "name": "partition harness", "event": "push", "path": g3.WORKFLOW,
                     "head_repository": {"full_name": "o/r"}, "head_branch": "main", "head_sha": "a" * 40,
-                    "run_attempt": 1}
+                    "run_attempt": 1, "conclusion": "success"}
         if isinstance(run, dict):
             real_run.update(run)
         real_job = {"id": 11, "run_id": 22, "run_attempt": 1, "head_sha": "a" * 40, "name": "harness", "head_branch": "main",
@@ -595,7 +595,9 @@ class Record(unittest.TestCase):
         for sh in [*h.glob("*.sh"), *(h / "scenarios").glob("*.sh"), *(h.parent / "lib").glob("*.sh")]:
             read |= set(re.findall(r'\$\{?REPO\}?/([A-Za-z0-9_./-]+)', sh.read_text()))
         py = (h / "harness.py").read_text()
-        read |= set(re.findall(r'REPO / "([^"]+)"', py))
+        # ROLES = REPO / "ops/ansible/roles" names where role reads start, not a read.
+        read |= {m for line in py.splitlines() if not line.startswith("ROLES =")
+                 for m in re.findall(r'REPO / "([^"]+)"', line)}
         read |= {"ops/ansible/roles/" + m for m in re.findall(r'ROLES / "([^"]+)"', py)}
         read |= set(re.findall(r'\("(ops/[^"]+)", "', py))
         mod = "github.com/usareur-af/goatcore/ops/goat-zenoh-portal/"
@@ -609,9 +611,11 @@ class Record(unittest.TestCase):
         self.assertIn("ops/goat-zenoh-portal/internal/acl", seen)
         read |= seen | {"ops/goat-zenoh-portal/go.mod", "ops/goat-zenoh-portal/go.sum",
                         "ops/goat-zenoh-portal/Dockerfile"}
-        # A directory other read paths start from (ROLES, the portal module the
-        # helper is built in) is a base, not a read of everything under it.
-        read = {p for p in read if not any(q.startswith(p + "/") for q in read)}
+        # The schema helper is built in a copy of the whole portal module, so
+        # the module is read whole; go.work outside the module is not read.
+        self.assertTrue("ops/goat-zenoh-portal" in read, "the portal module is read whole")
+        self.assertTrue("-e GOWORK=off" in (h / "admin-stores.sh").read_text(),
+                        "the helper's build reads no go.work")
         self.assertGreater(len(read), 20)
         self.assertEqual(sorted(p for p in read if not covered(p, filt)), [])
 
@@ -651,6 +655,14 @@ class Record(unittest.TestCase):
         self.assertEqual(c["1"], [], "a later attempt whose job is that attempt's")
         c, _ = self.verified(job={"run_attempt": None})
         self.assertTrue(c["1"], "a job with no attempt")
+        for why, kw in {
+            "an attempt true against 1": {"job": {"run_attempt": True}},
+            "an attempt 1.0 against 1": {"run": {"run_attempt": 1.0}},
+            "a run attempt that failed": {"run": {"conclusion": "failure"}},
+            "a run attempt not finished": {"run": {"conclusion": None}},
+        }.items():
+            c, _ = self.verified(**kw)
+            self.assertTrue(c["1"], why)
 
     def test_the_record_check_runs_on_every_pull_request_and_push_to_main(self):
         # Any later change to what decided a run re-checks the record, so the
@@ -667,6 +679,12 @@ class Record(unittest.TestCase):
         self.assertEqual([s for s in steps if "GITHUB_TOKEN" in (s.get("env") or {})], verify)
         checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
         self.assertEqual(checkout[0]["with"]["fetch-depth"], 0)
+        # Nothing lets the check be skipped or its failure pass.
+        self.assertEqual(verify[0]["run"], "python3 ops/ci/island-g3-record.py --verify")
+        for job in wf["jobs"].values():
+            self.assertEqual(set(job), {"runs-on", "timeout-minutes", "steps"})
+            for s in job["steps"]:
+                self.assertFalse({"if", "continue-on-error"} & set(s), s)
 
     def test_write_and_explain_say_unverified_too(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
