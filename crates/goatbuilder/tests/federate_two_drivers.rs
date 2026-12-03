@@ -3183,3 +3183,140 @@ fn phase_13s_import_refuses_an_ipv6_listen_address() {
     assert!(!w.work.join("handoff/13/edge.json").exists(), "placed");
     assert_eq!(w.state(), journal, "the journal changed");
 }
+
+/// A world at phase 13's stop whose edge result was run on the edge driver
+/// and imported here. Returns the stop's object.
+fn imported_at_13(w: &World, body: &str) -> serde_json::Value {
+    let h = at_phase_13(w, body);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(w, &h, &edge_work);
+    let (out, v) = run_edge_command(w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let written = edge_work.join("handoff/13/edge.json");
+    let code = v["handoff"]["confirm_code"].as_str().unwrap().to_string();
+    let a = argv_of(&h, "import", written.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, _) = w.run(&rest);
+    assert!(out.status.success(), "the import: {}", says(&out));
+    h
+}
+
+/// `--from 13` that must make a new stop and run no play.
+fn stops_again_at_13(w: &World, why: &str) {
+    w.clear_log();
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    let all = says(&out);
+    assert!(!w.log().contains("play "), "{why}: a play ran on an earlier stop's import: {}", w.log());
+    assert!(out.status.success(), "{why}: {all}");
+    assert_eq!(v["handoff"]["phase"], 13, "{why}: no new hand-off: {all}");
+    let st = w.state();
+    assert_eq!(st["phases"]["13"]["outcome"], "stopped", "{why}: {st}");
+    assert!(!st["phases"]["13"]["handoff_carried"].as_str().unwrap_or_default().is_empty(), "{why}: the new stop is not bound: {st}");
+}
+
+/// A new stop at phase 13 needs a new edge run and import, even when the
+/// commit and the carried files are the same as the last stop's: after phase
+/// 13 passed, and after its core half failed, a stop is made, and the
+/// `--from 13` after it still runs no play on the earlier import.
+#[test]
+fn a_new_phase_13_stop_never_runs_on_an_earlier_stops_import() {
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    // After a pass.
+    let w = world();
+    imported_at_13(&w, &good);
+    let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
+    assert!(out.status.success(), "then: {}", says(&out));
+    assert_eq!(w.state()["phases"]["13"]["outcome"], "passed", "{}", w.state());
+    stops_again_at_13(&w, "after a pass, the first run");
+    stops_again_at_13(&w, "after a pass, the run after the new stop");
+    // After the core half failed.
+    let w = world();
+    imported_at_13(&w, &good);
+    federate_world::exe(&w.repo.join("ops/scripts/ansible-preflight.sh"), &format!("#!/bin/sh\necho \"play failing args: $*\" >> '{}'\nexit 2\n", w.log.display()));
+    let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
+    assert!(!out.status.success(), "the core half was to fail: {}", says(&out));
+    assert_eq!(w.state()["phases"]["13"]["outcome"], "failed", "{}", w.state());
+    stops_again_at_13(&w, "after a failed core half, the first run");
+    stops_again_at_13(&w, "after a failed core half, the run after the new stop");
+}
+
+/// An imported phase 13 result that is gone or changed on the controller
+/// does not hold the run at a stop it cannot leave: `--from 13` says why and
+/// makes a new, bound hand-off, and runs no play.
+#[test]
+fn a_phase_13_import_that_is_gone_or_changed_gives_a_new_hand_off() {
+    for (why, gone) in [("the imported file removed", true), ("the imported file changed", false)] {
+        let w = world();
+        imported_at_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+        let placed = w.work.join("handoff/13/edge.json");
+        if gone {
+            std::fs::remove_file(&placed).unwrap();
+        } else {
+            std::fs::write(&placed, "{}").unwrap();
+        }
+        stops_again_at_13(&w, why);
+        stops_again_at_13(&w, &format!("{why}, again"));
+    }
+}
+
+/// Phase 13's import reads each value as the edge's play does, highest
+/// first: what phase 9 rendered, then the edge host's host_vars, the edge
+/// group's group_vars, group_vars/all, then the role's default; and it reads
+/// them at the stop's commit, so a checkout moved since is refused. A bundle
+/// port set in all.yml is the port the inbound forward must listen on; an
+/// outbound listen address declared in all.yml or in the edge host's
+/// host_vars holds the edge's; a declared `peering_spire_enabled: true`
+/// refuses an edge result that says SPIRE is off. Each refusal is GB-277,
+/// with nothing placed or recorded.
+#[test]
+fn phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit() {
+    let try_import = |w: &World, h: &serde_json::Value, body: &str| {
+        let body = stamped(h, body);
+        let f = w.root.path().join("as-ansible-13.json");
+        std::fs::write(&f, &body).unwrap();
+        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
+    };
+    let refused = |w: &World, h: &serde_json::Value, body: &str, why: &str| {
+        let journal = w.state();
+        let (out, _) = try_import(w, h, body);
+        let all = says(&out);
+        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    };
+    let with_port = |port: u16| {
+        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", "192.0.2.10", true)).unwrap();
+        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
+        v.to_string()
+    };
+    // The bundle port from group_vars/all.yml.
+    let w = world();
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/all.yml"), "peering_spire_bundle_port: 9443\n");
+    let h = at_phase_13(&w, &with_port(9443));
+    refused(&w, &h, &with_port(8443), "the role's default port, with 9443 in all.yml");
+    let (out, _) = try_import(&w, &h, &with_port(9443));
+    assert!(out.status.success(), "the port from all.yml: {}", says(&out));
+    // An outbound listen address declared in all.yml, then in host_vars.
+    for (file, why) in [("ops/ansible/group_vars/all.yml", "all.yml"), ("ops/ansible/host_vars/edge-1.yml", "the edge host's host_vars")] {
+        let w = world();
+        federate_world::write(&w.repo.join(file), "peering_spire_outbound_listen: 192.0.2.10\n");
+        let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+        let h = at_phase_13(&w, &good);
+        let mut v: serde_json::Value = serde_json::from_str(&good).unwrap();
+        v["outbound_listen"] = "192.0.2.11".into();
+        v["forwards"]["out"]["listen"] = "192.0.2.11:18443".into();
+        refused(&w, &h, &v.to_string(), &format!("another outbound listen than the one declared in {why}"));
+    }
+    // SPIRE declared on for the edge, and the edge says it is off.
+    let w = world();
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/spire-on.yml"), "peering_spire_enabled: true\n");
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": false}).to_string();
+    refused(&w, &h, &off, "SPIRE off at the edge, declared on");
+    // The checkout moved after the stop.
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/later.yml"), "peering_spire_bundle_port: 9443\n");
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "later"]);
+    refused(&w, &h, &good, "a checkout moved since the stop");
+}
