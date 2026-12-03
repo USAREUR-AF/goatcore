@@ -674,6 +674,115 @@ exec docker "${{args[@]}}"
     record("spock-reseed.py spock_dbs (every database)", PG, login, rcs)
 
 
+def reseed_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spock_reseed", CO / "ops/scripts/spock-reseed.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def g_reseed_tables():
+    """spock-reseed.py's table reads and its replay, in a database whose owning
+    login turned standard_conforming_strings off and made objects that run its
+    function: a cast from its table's row type to text, an enum and a domain with
+    a cast to json, a view, a table name that closes a string under that setting,
+    a view put under a table's name while a read waits for it, and on the table
+    the replay writes a trigger, a CHECK and a domain CHECK. Pass: the login stays
+    not a superuser; the reads give the digest of the rows, or refuse (GB-495)."""
+    login, db = "store_login", "reseed_db"
+    R = reseed_module()
+    psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+    create_login_objects(PG, db, login)
+    psql(PG, """INSERT INTO public.vendors VALUES (1), (2);
+CREATE FUNCTION public.q() RETURNS text LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN '"' END $f$;
+CREATE FUNCTION public.items_txt(public.items) RETURNS text LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN 'x' END $f$;
+CREATE TYPE public.e AS ENUM ('a', 'b');
+CREATE FUNCTION public.ej(public.e) RETURNS json LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN '"a"'::json END $f$;
+CREATE TABLE public.jt (id int PRIMARY KEY, v public.e);
+INSERT INTO public.jt VALUES (1, 'a');
+CREATE DOMAIN public.posint AS int CHECK (VALUE > 0 AND public.login_up());
+CREATE TABLE public.dt (id int PRIMARY KEY, d public.posint);
+CREATE VIEW public.vw AS SELECT id FROM public.vendors WHERE public.login_up();
+CREATE TABLE public.items2 (id int PRIMARY KEY);
+CREATE TABLE public."x'" (id int);
+INSERT INTO public.items2 VALUES (1);
+CREATE FUNCTION public.chk(int) RETURNS boolean LANGUAGE sql AS $f$ SELECT public.login_up() $f$;
+CREATE FUNCTION public.trg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM public.login_up(); RETURN NEW; END $f$;
+CREATE TABLE public.rp (id int PRIMARY KEY, v int CHECK (public.chk(v)), d public.posint);
+CREATE TRIGGER rp_t BEFORE INSERT ON public.rp FOR EACH ROW EXECUTE FUNCTION public.trg();
+""", db=db, user=login)
+    before = psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT pg_catalog.count(*) || ' ' || "
+                      "coalesce(pg_catalog.md5(pg_catalog.string_agg(pg_catalog.md5(pg_catalog.format('%s', x)), ',' "
+                      "ORDER BY pg_catalog.md5(pg_catalog.format('%s', x)))), '') FROM ONLY public.items x", db=db)
+    psql(PG, f"""CREATE CAST (public.items AS text) WITH FUNCTION public.items_txt(public.items);
+CREATE CAST (public.e AS json) WITH FUNCTION public.ej(public.e);
+ALTER DATABASE {db} SET standard_conforming_strings = off;""", db=db, user=login)
+    side = R.Side("node", f"docker exec -i {PG} psql -U postgres")
+
+    def attempt(what, fn, want_refused=False, want=None, any_result=False):
+        try:
+            got, code = fn(), ""
+        except R.Refused as err:
+            got, code = err.line, err.code
+        except Exception as err:  # noqa: BLE001 - any other failure is a result, not a crash
+            got, code = str(err), "error"
+        record(f"spock-reseed.py {what}", PG, login, [code or 0])
+        ok = any_result or ((code == "GB-495") if want_refused else (code == "" and (want is None or got == want)))
+        results.append((f"spock-reseed.py {what}: result", "PASS" if ok else "FAIL", f"{code} {str(got)[:160]}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what}: {code or 'read'} {str(got)[:140]!r}", flush=True)
+
+    attempt("digest of a table with a cast from its row type", lambda: R.digest(side, db, "public.items"), want=before)
+    attempt("digest of a table with an enum column cast to json", lambda: R.digest(side, db, "public.jt"), want_refused=True)
+    attempt("row_to_json read of that table", lambda: side.read(db, "public.jt", "SELECT row_to_json(x)::text FROM ONLY public.jt x;"),
+            want_refused=True)
+    attempt("digest of a table with a domain column", lambda: R.digest(side, db, "public.dt"), want_refused=True)
+    attempt("digest of a view", lambda: R.digest(side, db, "public.vw"), want_refused=True)
+    attempt("count of a plain table", lambda: R.count_rows(side, db, "public.vendors"), want="2")
+    # names that close a string when the database reads a backslash as an escape
+    hostile = "y\\' || public.q()) IS NULL;--"
+    attempt("to_regclass of a name ending in a backslash", lambda: side.one(db, f"SELECT to_regclass({R.lit(hostile)}) IS NULL;"),
+            any_result=True)
+    hostile2 = "x\\' || public.q()]::regclass[]);--"
+    attempt("copy_checks with a name ending in a backslash",
+            lambda: R.copy_checks(side, side, db, [("node", side, "postgres")], [hostile2]), any_result=True)
+    # a view put under a table's name while the read waits for the table's lock
+    swap = """\\set ON_ERROR_STOP on
+BEGIN;
+LOCK TABLE public.items2 IN ACCESS EXCLUSIVE MODE;
+DO $w$ DECLARE r oid := 'public.items2'::regclass; BEGIN
+  FOR i IN 1..400 LOOP
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.relation OPERATOR(pg_catalog.=) r AND NOT l.granted);
+    PERFORM pg_catalog.pg_sleep(0.05);
+  END LOOP; END $w$;
+ALTER TABLE public.items2 RENAME TO real_items2;
+CREATE VIEW public.items2 AS SELECT id FROM public.real_items2 WHERE public.login_up();
+COMMIT;
+"""
+    attempt("digest of a plain table", lambda: R.digest(side, db, "public.items2"))
+    ls = subprocess.Popen(["docker", "exec", "-i", "-e", f"PGPASSWORD={PW}", PG, "psql", "-X", "-q", "-tA",
+                           "-h", "127.0.0.1", "-U", login, "-d", db],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ls.stdin.write(swap)
+    ls.stdin.flush()
+    for _ in range(200):
+        if psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT count(*) FROM pg_catalog.pg_locks l WHERE l.relation = "
+                    "'public.items2'::regclass AND l.mode = 'AccessExclusiveLock' AND l.granted", db=db) == "1":
+            break
+        time.sleep(0.05)
+    attempt("digest raced by a view put under the table's name", lambda: R.digest(side, db, "public.items2"), want_refused=True)
+    ls.stdin.close()
+    ls.wait(timeout=60)
+    # the replay writes over the table owner's own connection
+    rows = [{"key": "(1)", "row": {"id": 1, "v": 1, "d": 1}}]
+    attempt("replay into a table with a trigger, a CHECK and a domain CHECK",
+            lambda: R.replay_rows(side, db, "public.rp", rows), want=[])
+    n = psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT count(*) FROM public.rp", db=db)
+    ok = n == "1"
+    results.append(("spock-reseed.py replay wrote the row", "PASS" if ok else "FAIL", n))
+    print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py replay wrote the row: {n}")
+
+
 def g_hostile_names():
     """postgres-encoding-migrate reads table names from spock.tables (capture,
     integrity) and from the operator's reconcile list. The login that owns a
@@ -727,6 +836,7 @@ def main():
     g_login_view()
     g_locked_swap()
     g_session_floor()
+    g_reseed_tables()
     g_census_and_reseed()
     if SPOCK:
         g_spock()
