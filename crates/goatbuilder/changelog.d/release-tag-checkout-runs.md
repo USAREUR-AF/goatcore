@@ -11,10 +11,12 @@ as behind origin/main (GB-064), or, from a shallow clone, as having no main to
 judge against (GB-065). Now doctor's checkout row passes on that tag, and the
 fresh-source check of `deploy`, `rollback`, `standup` and `join-node` judges the
 checkout against the tag on the trunk remote in place of main. With `--offline`,
-the local tag must be the annotated release tag, on the cached main when one
-exists, at a commit whose goatbuilder version is the tag's. A checkout at any
-other commit, including one whose fresh-source check predates this release, is
-run exactly as before. Any other detached HEAD or tag is refused as before, and the GB-064 and
+the local tag must be an annotated tag, on the cached main when one exists, at a
+commit whose goatbuilder version is the tag's; an annotated tag of that name made
+locally on a main commit at that version is trusted offline, while online the
+remote's tag decides. An assembled tree, and a checkout whose fresh-source check
+predates this release (including one at an earlier release tag), are run exactly
+as before. Any other detached HEAD or tag is refused as before, and the GB-064 and
 GB-065 refusals name both checkouts a run may go from: exactly at the release
 tag of this goatbuilder, or current with main.
 
