@@ -191,7 +191,7 @@ linked to its authoritative upstream source.
 | 0801 | [PostgreSQL Spock multi-master per site](0801-postgresql-spock-multi-master.md) | Accepted | goat core | 📊 |
 | 0802 | [pgBackRest paired stanzas — per-site sovereign backup](0802-pgbackrest-paired-stanzas.md) | Accepted | |
 | 0803 | [No cross-site PITR; Spock for site-loss durability](0803-no-cross-site-pitr.md) | Accepted | goat core | — |
-| 0804 | [Three-tier NTP — GNSS + TM1000A + NTS + adaptive](0804-three-tier-ntp.md) | Accepted | |
+| 0804 | [Three-tier NTP — GNSS + TM1000A + NTS + adaptive](0804-three-tier-ntp.md) | Accepted; built in part (tier 2 and ntp-health-agent) | |
 | 0805 | [Per-site policy engine](0805-policy-engine-active-passive.md) | Accepted | goatPolicy | 📊 |
 | 0806 | [Egress proxy 5-tier cascade](0806-egress-proxy-cascade.md) | Accepted | goatPolicy | 📊 |
 | 0807 | [Internal mesh microsegmentation](0807-mesh-microsegmentation.md) | Accepted | goatPolicy | — |
