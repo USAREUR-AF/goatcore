@@ -1508,14 +1508,9 @@ const EVERYTHING_SECRETS: [(&str, &str); 3] = [
 /// dashboard, and, with island write class 1 open, the admin surfaces), and a
 /// run from phase 1 builds every service the end-state model marks present
 /// on gamma-core-1 by a play it ran, with no operator step. Each client the
-/// site's surfaces need is written at the hub (alpha) first.
-///
-/// The one open item: gamma's own SPIRE server and agents (ADR 1164) are
-/// designed, not built, so the run names them. This test is expected to fail
-/// naming exactly those two; when the SPIRE stack is built it passes, and
-/// the `should_panic` comes off.
+/// site's surfaces need is written at the hub (alpha) first. gamma's own SPIRE
+/// server and agent (ADR 1164) are among them.
 #[test]
-#[should_panic(expected = "declared at gamma-core-1 and not built: [\"spire\", \"spire-agent\"]")]
 fn gamma_declares_everything_and_the_run_builds_all_of_it() {
     let s = site();
     declare_everything_at_gamma(&s.checkout);
@@ -1566,6 +1561,8 @@ fn gamma_declares_everything_and_the_run_builds_all_of_it() {
         ("minio", "minio-bootstrap.yml"),
         ("audit-subscriber", "audit-subscriber-deploy.yml"),
         ("zenoh-router", "zenoh-deploy.yml"),
+        ("spire", "spire-deploy.yml"),
+        ("spire-agent", "spire-deploy.yml"),
         ("admit-audit", "bootstrap"),
         ("prometheus", "obs.yml"),
         ("alertmanager", "obs.yml"),
