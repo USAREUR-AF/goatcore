@@ -4287,6 +4287,72 @@ mod tests {
         assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).is_ok());
     }
 
+    /// A joining site whose federation entries are in `group_vars/all` is
+    /// judged as one whose entries are in its own group: with the founder's
+    /// trust domain readable, an entry for another trust domain is refused
+    /// (GB-482); with it templated, every entry is refused (GB-482), since none
+    /// can be shown to be the founder's, and the switch alone in `all` is
+    /// refused (GB-468) like the switch in the site's group.
+    #[test]
+    fn a_joiners_federation_declared_in_all_is_judged_as_its_own() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        let partner = "spire_federation_enabled: true\nspire_federates_with:\n  - trust_domain: partner.example.org\n    bundle_b64: \"AAAA\"\n";
+        let founder = "spire_federates_with:\n  - trust_domain: zagros.zagros.example.org\n    endpoint_spiffe_id: \"spiffe://zagros.zagros.example.org/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: mgmt-zagros-01\n";
+        for (founder_vars, why) in [
+            ("site_id: zagros\nsite_dns_zone: zagros.example.org\n", "the founder's trust domain readable"),
+            ("site_id: zagros\nspire_trust_domain: \"{{ goatnet_name }}.zagros.lan\"\n", "the founder's trust domain templated"),
+        ] {
+            std::fs::write(gv.join("zagros_hosts/vars.yml"), founder_vars).unwrap();
+            std::fs::write(gv.join("all.yml"), partner).unwrap();
+            let (c, m) = code(core()).unwrap_or_else(|| panic!("a partner entry in all, {why}: not refused"));
+            assert_eq!(c, "GB-482", "{why}: {m}");
+            assert!(m.contains("group_vars/all"), "{why}: {m}");
+        }
+        // The founder's trust domain templated: its own entry cannot be judged its founder's.
+        std::fs::write(gv.join("all.yml"), founder).unwrap();
+        assert_eq!(code(core()).map(|c| c.0).as_deref(), Some("GB-482"), "an entry beside a templated founder name");
+        // The switch alone in all, the founder's trust domain templated: GB-468, as in the site's group.
+        std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
+        let (c, m) = code(core()).expect("the switch in all: not refused");
+        assert_eq!(c, "GB-468", "{m}");
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_federation_enabled: true\n").unwrap();
+        std::fs::remove_file(gv.join("all.yml")).unwrap();
+        assert_eq!(code(core()).map(|c| c.0).as_deref(), Some("GB-468"), "the switch in the site's group");
+        // The site's own false wins over all, and nothing is declared: not judged, a SKIP.
+        std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_federation_enabled: false\n").unwrap();
+        assert!(core().unwrap().iter().any(|p| p.kind == "SKIP" && p.label.contains("not federated by this run")));
+    }
+
+    /// A sibling's federation entry takes its bundle from `bootstrap_from`
+    /// alone: an entry that also carries `bundle_b64` is refused (GB-467) in
+    /// either site's group_vars.
+    #[test]
+    fn a_sibling_entry_carrying_a_pasted_bundle_is_refused() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let decl = |td: &str, host: &str, extra: &str| format!("spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{{{ mesh_ip_a }}}}\"\nspire_federates_with:\n  - trust_domain: {td}\n    endpoint_spiffe_id: \"spiffe://{td}/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: {host}\n{extra}");
+        let code = || plan(t.path(), &opts("zagros-b", "core", "zagros")).err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-zagros-01", "")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x", "")).unwrap();
+        assert_eq!(code(), None, "declared on both sides: planned");
+        for (file, td, host) in [("zagros_b_hosts", "zagros.zagros.example.org", "mgmt-zagros-01"), ("zagros_hosts", "zagros-b.zagros.example.org", "node-x")] {
+            std::fs::write(gv.join(format!("{file}/spire.yml")), decl(td, host, "    bundle_b64: \"AAAA\"\n")).unwrap();
+            let (c, m) = code().unwrap_or_else(|| panic!("bundle_b64 in {file}: not refused"));
+            assert_eq!(c, "GB-467", "{file}: {m}");
+            assert!(m.contains("bundle_b64") && m.contains(&format!("group_vars/{file}")), "{file}: {m}");
+            std::fs::write(gv.join(format!("{file}/spire.yml")), decl(td, host, "")).unwrap();
+        }
+    }
+
     /// ADR 1164 D2: a joining site's SPIRE server and its founder's recognise
     /// each other by federation. With both trust domains readable, the plan
     /// is refused (GB-467) until both sites' group_vars declare it, naming
