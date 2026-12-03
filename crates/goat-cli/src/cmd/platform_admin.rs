@@ -1735,7 +1735,34 @@ async fn step_ory(
                 // returns a transport error. Read the plane back before calling it failed: an
                 // operator who is told a revoke failed re-runs it, and one who
                 // is told it succeeded when it did not leaves the access up.
+                // The console's own read-back failed after Kratos accepted the
+                // change: it landed (sessions revoked as asked), unread.
+                let landed_unread = e.error_code() == Some("landed_unread");
                 let msg = super::vendor::map_onboard_err(&env.portal, e).to_string();
+                if landed_unread {
+                    return match read_ory(ctx, &env.name, email).await {
+                        Ok(after) if after.groups == *groups => done(
+                            "ory",
+                            format!(
+                                "login groups [{}]: landed; the console's read-back failed, this read shows \
+                                 exactly this set",
+                                after.groups.join(", ")
+                            ),
+                        ),
+                        Ok(after) => failed(
+                            "ory",
+                            format!(
+                                "landed, read-back failed at the console; the identity now reads [{}], not [{}]: {msg}",
+                                after.groups.join(", "),
+                                groups.join(", ")
+                            ),
+                        ),
+                        Err(re) => failed(
+                            "ory",
+                            format!("landed, read-back failed: {msg}; this read failed too: {re}"),
+                        ),
+                    };
+                }
                 match read_ory(ctx, &env.name, email).await {
                     Ok(after) if after.groups == *groups => notes.push(format!(
                         "login groups [{}] (the console call returned `{}`, but the identity \
@@ -3474,6 +3501,107 @@ mod tests {
             NbRoleAction::None
         );
         assert_eq!(nb_role_action(None, Direction::Grant), NbRoleAction::NoUser);
+    }
+
+    // The console answers landed_unread when Kratos accepted the group change
+    // and its own read-back failed: the step reports the change as landed with
+    // the read-back failed, never as refused or held. Here this read fails too
+    // (no Ory config in the profile). A held group's 409 keeps the console's
+    // message, which names the reinstatement.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ory_groups_landed_unread_reads_as_landed() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let held = "group change did not persist for PLATFORM-ADMIN: the stored identity lacks it. A recorded earlier \
+                    removal holds a group until it is lifted with goat-reinstate-identity --group on the management host";
+        let unread = "Kratos accepted the group change, but reading the identity back failed: 503";
+        for (status, code, message, needle) in [
+            (502, "landed_unread", unread, "landed, read-back failed"),
+            (502, "error", unread, "set groups:"),
+            (409, "conflict", held, "goat-reinstate-identity --group"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/users/groups"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(
+                    serde_json::json!({"error": {
+                        "code": code,
+                        "message": message
+                    }}),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = super::super::Ctx {
+                profile: crate::profile::Profile::resolve(
+                    Some(dir.path().to_str().unwrap()),
+                    Some("fixture"),
+                )
+                .unwrap(),
+                output: crate::output::OutputContext::from_env(crate::output::ColorChoice::Never),
+                narrate: false,
+                narrate_json: false,
+                uuid: false,
+            };
+            let env = Env {
+                name: "fixture".into(),
+                portal: PortalClient::new(server.uri(), "synthetic".into()),
+                nb: NetbirdClient::new(server.uri(), "synthetic".into()),
+                site_prefix: "FIXTURE".into(),
+                repo_root: None,
+                console_base: server.uri(),
+                mesh_governed: false,
+            };
+            let target = Target {
+                email: "person@example.test".into(),
+                env: "fixture".into(),
+                handle: None,
+                org_prefix: None,
+                peers: vec![],
+                no_1password: true,
+                json: true,
+            };
+            let snapshot = Snapshot {
+                ory: Ok(OryState::default()),
+                ory_status: OryStatus::default(),
+                handles: vec![],
+                github: None,
+                nb_user: Ok(Some(user("user", false))),
+                peers: vec![],
+                groups: vec![],
+                setup_key_status: AccessStatus::default(),
+                fabric_status: AccessStatus::default(),
+                sponsorship_status: AccessStatus::default(),
+                ssh_status: AccessStatus::default(),
+                ssh_rows: vec![],
+                ssh_keys: vec![],
+                ssh_grant_keys: vec![],
+                github_login_source: "none",
+                github_keys_read_ok: false,
+                github_key_count: 0,
+                console_rows_any_status: 0,
+                pubkey_files: 0,
+                github_note: None,
+                op_keys: vec![],
+                onepassword: OnePassword::NotAUser,
+                site_admins_listed: Some(false),
+                read_errors: vec![],
+                mesh_read_errors: vec![],
+            };
+            let mut plan = Plan::build(&snapshot, Direction::Grant, &env);
+            plan.ory_groups = Some(vec!["PLATFORM-ADMIN".into()]);
+            plan.ory_reactivate = false;
+            plan.ory_deactivate = false;
+            let result = step_ory(&ctx, &target, &env, Direction::Grant, &plan).await;
+            assert_eq!(result.outcome, "failed", "{}", result.detail);
+            assert!(result.detail.contains(needle), "{}", result.detail);
+            if code == "landed_unread" {
+                assert!(!result.detail.contains("set groups:"), "{}", result.detail);
+            }
+        }
     }
 
     // A revocation cap (rule X6) lowers a role as NetBird writes it, and the PUT
