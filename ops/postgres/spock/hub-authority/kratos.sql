@@ -204,10 +204,16 @@ ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
 -- that name or exactly <name>_<this database> (goat_is_this_node), as
 -- goat_is_hub_node reads the hub.
 --
---   goat_owner_stamp      BEFORE INSERT: a new identity with no owner_site
---                         gets this site's name (D5: the creating site owns
---                         it).
---   goat_owner_only       BEFORE UPDATE: at any site but the owner, a change
+--   goat_owner_stamp      BEFORE INSERT: a new identity gets this site's
+--                         name as owner_site, whatever the insert named (D5:
+--                         the creating site owns it).
+--   goat_owner_only       BEFORE UPDATE: at the owner, owner_site moves only
+--                         through goat_transfer_owner (D5: the hub's
+--                         transfer_owner directive, which the owner's
+--                         spock-hub-directives carries out); an update that
+--                         drops or empties owner_site keeps it (a Kratos PUT
+--                         without metadata_admin), and one naming another
+--                         site is refused. At any site but the owner, a change
 --                         of traits or metadata_admin is refused, naming the
 --                         owner, and so is a change of metadata_public other
 --                         than removing groups (a removal is a revocation,
@@ -217,7 +223,10 @@ ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
 --                         (D10, goat_platform_admin_ceiling above), whoever
 --                         owns the identity. Every other column (state, the
 --                         ADR 1193 guard's; available_aal; updated_at) is
---                         left to Kratos and the guard.
+--                         left to Kratos and the guard. SQL NULL, jsonb
+--                         null and {} are the same metadata (Kratos reads an
+--                         absent column as null and writes it back so), and
+--                         groups hold strings only.
 --   goat_owner_creds      a constraint trigger, deferred to commit, AFTER
 --                         DELETE of a credential: at any site but the owner,
 --                         a transaction that leaves the identity without a
@@ -240,6 +249,13 @@ CREATE OR REPLACE FUNCTION goat_is_this_node(name text) RETURNS boolean
 LANGUAGE sql STABLE AS $$
   SELECT coalesce(me = name OR me = name || '_' || current_database(), false)
     FROM (SELECT goat_local_node() AS me) s;
+$$;
+
+-- A metadata column as an object: SQL NULL, jsonb null and any non-object
+-- read as {}.
+CREATE OR REPLACE FUNCTION goat_meta_object(md jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN jsonb_typeof(md) = 'object' THEN md ELSE '{}'::jsonb END;
 $$;
 
 -- The owner of an identity with metadata_admin md: its owner_site, else the
@@ -281,11 +297,10 @@ BEGIN
   CREATE OR REPLACE FUNCTION goat_owner_stamp() RETURNS trigger
   LANGUAGE plpgsql AS $f$
   BEGIN
-    IF goat_local_node() IS NULL OR nullif(NEW.metadata_admin::jsonb ->> 'owner_site', '') IS NOT NULL THEN
-      RETURN NEW;
+    IF goat_local_node() IS NULL THEN
+      RETURN NEW;  -- no Spock node here: a goatnet of one site
     END IF;
-    NEW.metadata_admin := (CASE WHEN jsonb_typeof(NEW.metadata_admin::jsonb) = 'object'
-                                THEN NEW.metadata_admin::jsonb ELSE '{}'::jsonb END)
+    NEW.metadata_admin := goat_meta_object(NEW.metadata_admin::jsonb)
                           || jsonb_build_object('owner_site', goat_this_site());
     RETURN NEW;
   END $f$;
@@ -297,22 +312,34 @@ BEGIN
   LANGUAGE plpgsql AS $f$
   DECLARE
     owner  text;
-    op     jsonb := coalesce(OLD.metadata_public::jsonb, '{}'::jsonb);
-    np     jsonb := coalesce(NEW.metadata_public::jsonb, '{}'::jsonb);
+    op     jsonb := goat_meta_object(OLD.metadata_public::jsonb);
+    np     jsonb := goat_meta_object(NEW.metadata_public::jsonb);
+    oa     jsonb := goat_meta_object(OLD.metadata_admin::jsonb);
+    na     jsonb := goat_meta_object(NEW.metadata_admin::jsonb);
+    os     text  := nullif(oa ->> 'owner_site', '');
+    ns     text  := nullif(na ->> 'owner_site', '');
     og     jsonb;
     ng     jsonb;
   BEGIN
     IF goat_local_node() IS NULL THEN
       RETURN NEW;  -- no Spock node here: a goatnet of one site
     END IF;
-    owner := goat_identity_owner(OLD.metadata_admin::jsonb);
+    owner := goat_identity_owner(oa);
     IF owner IS NOT NULL AND goat_is_this_node(owner) THEN
+      IF ns IS NULL THEN
+        IF os IS NOT NULL THEN
+          NEW.metadata_admin := na || jsonb_build_object('owner_site', os);  -- dropped: kept
+        END IF;
+      ELSIF ns IS DISTINCT FROM owner
+            AND current_setting('goat.owner_transfer', true) IS DISTINCT FROM OLD.id::text THEN
+        PERFORM goat_owner_refusal(OLD.id, owner, format('moving owner_site to %s', ns));
+      END IF;
       RETURN NEW;
     END IF;
     IF OLD.traits::jsonb IS DISTINCT FROM NEW.traits::jsonb THEN
       PERFORM goat_owner_refusal(OLD.id, owner, 'a change of traits');
     END IF;
-    IF OLD.metadata_admin::jsonb IS DISTINCT FROM NEW.metadata_admin::jsonb THEN
+    IF oa IS DISTINCT FROM na THEN
       PERFORM goat_owner_refusal(OLD.id, owner, 'a change of metadata_admin');
     END IF;
     IF (op - 'groups') IS DISTINCT FROM (np - 'groups') THEN
@@ -327,6 +354,9 @@ BEGIN
     END IF;
     og := coalesce(op -> 'groups', '[]'::jsonb);
     ng := coalesce(np -> 'groups', '[]'::jsonb);
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(og || ng) e WHERE jsonb_typeof(e) <> 'string') THEN
+      PERFORM goat_owner_refusal(OLD.id, owner, 'a change of metadata_public');  -- @> would match inside an element
+    END IF;
     IF og @> ng THEN
       RETURN NEW;  -- groups removed, or none changed: a revocation
     END IF;
@@ -340,6 +370,27 @@ BEGIN
   DROP TRIGGER IF EXISTS goat_owner_only ON public.identities;
   CREATE TRIGGER goat_owner_only BEFORE UPDATE ON public.identities
     FOR EACH ROW EXECUTE FUNCTION goat_owner_only();
+
+  -- D5: move an identity to another owner. Called by spock-hub-directives at
+  -- the current owner to carry out the hub's transfer_owner directive; at any
+  -- other site goat_owner_only refuses it as a change of metadata_admin.
+  CREATE OR REPLACE FUNCTION goat_transfer_owner(p_identity uuid, p_site text) RETURNS void
+  LANGUAGE plpgsql AS $f$
+  BEGIN
+    IF nullif(p_site, '') IS NULL THEN
+      RAISE EXCEPTION 'goat_transfer_owner: identity %: no site to transfer it to', p_identity
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM set_config('goat.owner_transfer', p_identity::text, true);
+    UPDATE public.identities
+       SET metadata_admin = goat_meta_object(metadata_admin::jsonb) || jsonb_build_object('owner_site', p_site)
+     WHERE id = p_identity;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'goat_transfer_owner: identity % is not here', p_identity
+        USING ERRCODE = 'no_data_found';
+    END IF;
+    PERFORM set_config('goat.owner_transfer', '', true);
+  END $f$;
 END $$;
 
 DO $$

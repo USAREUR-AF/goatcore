@@ -12,8 +12,9 @@
 #      refused_origin and counted in the alert metric;
 #   2. sever_site / restore_site disable / enable this site's subscriptions
 #      from the named node in every Spock database;
-#   3. identity_* and transfer_owner are carried out through this site's
-#      Kratos admin API, only when this site owns the identity
+#   3. identity_* are carried out through this site's Kratos admin API, and
+#      transfer_owner through goat_transfer_owner in its Kratos database,
+#      only when this site owns the identity
 #      (metadata_admin.owner_site; none recorded = the hub). Otherwise the row
 #      is recorded as not_owner and left to the owner.
 #
@@ -71,11 +72,11 @@ set_subs() { # set_subs <provider node> <enable|disable>
 owner_of() { # owner_of <identity id>  -> owner node, or empty when the identity is not here
   local row
   row=$(kratos GET "/admin/identities/$1" 2>/dev/null) || return 0
-  jq -r --arg hub "$HUB_DIRECTIVES_HUB" '.metadata_admin.owner_site // $hub' <<<"$row"
+  jq -r --arg hub "$HUB_DIRECTIVES_HUB" '(.metadata_admin.owner_site // "") | if . == "" then $hub else . end' <<<"$row"
 }
 
 identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout
-  local kind="$1" id="$2" body="$3" cur put
+  local kind="$1" id="$2" body="$3"
   case "$kind" in
     identity_edit)
       kratos PATCH "/admin/identities/$id" "$(jq -c .patch <<<"$body")" >/dev/null
@@ -89,12 +90,9 @@ identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout
       # same-email collision receives them as fresh inserts.
       echo "identity_resave: $(sql kratos "SELECT goat_identity_resave($(lit "$id")::uuid);") row(s) re-issued" ;;
     transfer_owner)
-      cur=$(kratos GET "/admin/identities/$id")
-      put=$(jq -c --arg site "$(jq -r '.site // empty' <<<"$body")" '
-        {schema_id, traits, state, metadata_public,
-         metadata_admin: (if $site == "" then .metadata_admin
-                          else ((.metadata_admin // {}) + {owner_site: $site}) end)}' <<<"$cur")
-      kratos PUT "/admin/identities/$id" "$put" >/dev/null
+      # Through goat_transfer_owner (hub-authority/kratos.sql): the store
+      # keeps owner_site against any other update, a Kratos PUT included.
+      sql kratos "SELECT goat_transfer_owner($(lit "$id")::uuid, $(lit "$(jq -r '.site // empty' <<<"$body")"));" >/dev/null
       echo "$kind" ;;
   esac
 }
