@@ -14,14 +14,19 @@ machine attests, and passes only when:
   (b) that rule is tcp, the port alone (no other port, no range), and one-way;
       and no rule reaches toward a network-jump peer (GB-431 stands).
 
+With --absent, for a site whose switch is off, it passes only when no enabled
+accept rule lets this site's network-jump peers reach the server on the port:
+turning the switch off removes the rule as well as the bind (c).
+
     spire-mesh-rule-check.py SITE --url https://<mgmt> --token-env VAR
         --jump-ip <mesh ip> [--jump-ip ...] --server-ip <mesh ip> [--port 8081]
+        [--absent]
 
 Peers are matched by their mesh address. Read-only: three GETs (/api/peers,
 /api/groups, /api/policies). The token is read from the environment variable
 named by --token-env; it is never an argument and never printed.
 
-Exit 0 = the rule is as required, 1 = it is not (GB-491), 2 = could not decide
+Exit 0 = the rule is as required (or, with --absent, gone), 1 = it is not (GB-491), 2 = could not decide
 (no token, an API error, an address no peer holds).
 """
 from __future__ import annotations
@@ -73,8 +78,8 @@ def _covers(r: dict, port: int) -> bool:
     return any(int(g.get("start", 0)) <= port <= int(g.get("end", 0)) for g in ranges)
 
 
-def judge(peers, groups, policies, jump_ips, server_ip, port=8081) -> list[str]:
-    """The problems with the live policy; empty when the path is as required."""
+def _resolver(peers, groups):
+    """A function from a rule's group references (and resource) to mesh addresses."""
     ip_of = {p["id"]: p.get("ip", "") for p in peers}
     group = {g["id"]: g for g in groups}
 
@@ -87,51 +92,77 @@ def judge(peers, groups, policies, jump_ips, server_ip, port=8081) -> list[str]:
         if resource and resource.get("type") == "peer":
             out.add(ip_of.get(resource.get("id"), ""))
         return out - {""}
+    return ips
+
+
+def _accept_rules(policies):
+    """(where, rule) for each enabled accept rule of an enabled policy."""
+    for pol in policies:
+        if not pol.get("enabled"):
+            continue
+        for r in pol.get("rules") or []:
+            if r.get("enabled") and r.get("action") == "accept":
+                yield f"rule '{r.get('name', '')}' of policy '{pol.get('name', '')}'", r
+
+
+def judge_absent(peers, groups, policies, jump_ips, server_ip, port=8081) -> list[str]:
+    """With the switch off: each rule still letting a network-jump peer reach
+    the server on the port; empty when the rule is gone."""
+    ips, jump = _resolver(peers, groups), set(jump_ips)
+    problems = []
+    for where, r in _accept_rules(policies):
+        src = ips(r.get("sources"), r.get("sourceResource"))
+        dst = ips(r.get("destinations"), r.get("destinationResource"))
+        reaches = (src & jump and server_ip in dst) or (r.get("bidirectional") and dst & jump and server_ip in src)
+        if reaches and _covers(r, port):
+            problems.append(f"{where} still lets this site's network-jump peers reach the SPIRE server "
+                            f"{server_ip} on tcp {port}, while spire_server_bind_on_mesh is off")
+    return problems
+
+
+def judge(peers, groups, policies, jump_ips, server_ip, port=8081) -> list[str]:
+    """The problems with the live policy; empty when the path is as required."""
+    group = {g["id"]: g for g in groups}
+    ips = _resolver(peers, groups)
 
     def names(refs):
         return {group[_id(ref)]["name"] for ref in refs or [] if _id(ref) in group}
 
     jump = set(jump_ips)
     problems, good = [], []
-    for pol in policies:
-        if not pol.get("enabled"):
+    for where, r in _accept_rules(policies):
+        src = ips(r.get("sources"), r.get("sourceResource"))
+        dst = ips(r.get("destinations"), r.get("destinationResource"))
+        both = src | dst if r.get("bidirectional") else dst
+        # (b) nothing reaches toward a network-jump peer.
+        toward = sorted(both & jump)
+        if toward:
+            problems.append(f"{where} reaches toward the network-jump peer(s) {', '.join(toward)}; "
+                            "nothing may reach NETWORK-JUMP (GB-431)")
+        reach_server = server_ip in (src | dst if r.get("bidirectional") else dst)
+        if not (reach_server and _covers(r, port)):
             continue
-        for r in pol.get("rules") or []:
-            if not r.get("enabled") or r.get("action") != "accept":
-                continue
-            where = f"rule '{r.get('name', '')}' of policy '{pol.get('name', '')}'"
-            src = ips(r.get("sources"), r.get("sourceResource"))
-            dst = ips(r.get("destinations"), r.get("destinationResource"))
-            both = src | dst if r.get("bidirectional") else dst
-            # (b) nothing reaches toward a network-jump peer.
-            toward = sorted(both & jump)
-            if toward:
-                problems.append(f"{where} reaches toward the network-jump peer(s) {', '.join(toward)}; "
-                                "nothing may reach NETWORK-JUMP (GB-431)")
-            reach_server = server_ip in (src | dst if r.get("bidirectional") else dst)
-            if not (reach_server and _covers(r, port)):
-                continue
-            # (a) whatever reaches the server's port is scoped to this site.
-            wide = sorted((names(r.get("sources")) | names(r.get("destinations"))) & PROGRAM_WIDE)
-            if wide:
-                problems.append(f"{where} names the program-wide group(s) {', '.join(wide)}; the rule is "
-                                "scoped to this site's network-jump and SPIRE server peers")
-            others = sorted((src | (dst if r.get("bidirectional") else set())) - jump - {server_ip})
-            if others:
-                problems.append(f"{where} lets {', '.join(others)}, not this site's network-jump peers, "
-                                f"reach the SPIRE server {server_ip} on tcp {port}")
-            if src and src <= jump and dst == {server_ip} and not wide:
-                if r.get("bidirectional"):
-                    problems.append(f"{where} is bidirectional; the attestation rule is one-way")
-                elif (r.get("protocol") or "").lower() != "tcp" or [str(p) for p in r.get("ports") or []] != [str(port)] \
-                        or r.get("port_ranges"):
-                    problems.append(f"{where} must admit tcp {port} alone (no other port, no range, no other protocol)")
-                else:
-                    good.append(where)
-            elif src and src <= jump and not wide and dst != {server_ip}:
-                extra = sorted(dst - {server_ip})
-                problems.append(f"{where} reaches {', '.join(extra)} beside the SPIRE server {server_ip}; "
-                                "its destination is the server peer alone")
+        # (a) whatever reaches the server's port is scoped to this site.
+        wide = sorted((names(r.get("sources")) | names(r.get("destinations"))) & PROGRAM_WIDE)
+        if wide:
+            problems.append(f"{where} names the program-wide group(s) {', '.join(wide)}; the rule is "
+                            "scoped to this site's network-jump and SPIRE server peers")
+        others = sorted((src | (dst if r.get("bidirectional") else set())) - jump - {server_ip})
+        if others:
+            problems.append(f"{where} lets {', '.join(others)}, not this site's network-jump peers, "
+                            f"reach the SPIRE server {server_ip} on tcp {port}")
+        if src and src <= jump and dst == {server_ip} and not wide:
+            if r.get("bidirectional"):
+                problems.append(f"{where} is bidirectional; the attestation rule is one-way")
+            elif (r.get("protocol") or "").lower() != "tcp" or [str(p) for p in r.get("ports") or []] != [str(port)] \
+                    or r.get("port_ranges"):
+                problems.append(f"{where} must admit tcp {port} alone (no other port, no range, no other protocol)")
+            else:
+                good.append(where)
+        elif src and src <= jump and not wide and dst != {server_ip}:
+            extra = sorted(dst - {server_ip})
+            problems.append(f"{where} reaches {', '.join(extra)} beside the SPIRE server {server_ip}; "
+                            "its destination is the server peer alone")
     if not good and not problems:
         problems.append(f"no enabled rule admits this site's network-jump peers ({', '.join(sorted(jump))}) "
                         f"to the SPIRE server {server_ip} on tcp {port}, one-way")
@@ -149,6 +180,8 @@ def main() -> int:
     ap.add_argument("--jump-ip", action="append", required=True, help="a network-jump machine's mesh address")
     ap.add_argument("--server-ip", required=True, help="the SPIRE server's mesh address")
     ap.add_argument("--port", type=int, default=8081)
+    ap.add_argument("--absent", action="store_true",
+                    help="the switch is off: pass only when no rule lets the network-jump peers reach the port")
     a = ap.parse_args()
     head = f"GB-491: {a.site}'s mesh attestation path"
     token = os.environ.get(a.token_env, "")
@@ -168,6 +201,17 @@ def main() -> int:
     if missing:
         print(f"{head}: undecided, no NetBird peer holds {', '.join(missing)}", file=sys.stderr)
         return 2
+    if a.absent:
+        problems = judge_absent(peers, groups, policies, a.jump_ip, a.server_ip, a.port)
+        if problems:
+            print(f"{head} is still open with spire_server_bind_on_mesh off:", file=sys.stderr)
+            for p in problems:
+                print(f"  - {p}", file=sys.stderr)
+            print("Remove the rule from ops/warrant/rule-intents/ and apply it, or turn the switch back on.",
+                  file=sys.stderr)
+            return 1
+        print(f"{a.site}: no rule lets the network-jump peers reach {a.server_ip} on tcp {a.port}")
+        return 0
     problems = judge(peers, groups, policies, a.jump_ip, a.server_ip, a.port)
     if problems:
         print(f"{head} is not limited as ADR 1164 requires:", file=sys.stderr)
