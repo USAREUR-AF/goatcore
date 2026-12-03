@@ -3583,3 +3583,72 @@ fn phase_13s_import_reads_vars_as_the_commit_holds_them() {
     }
     assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Phase 13's import reads only a narrow shape of inventory and vars, and
+/// refuses everything else with GB-277 naming the file (and the key, where it
+/// is set), never the value, with nothing placed or recorded: a host line
+/// before the first section, a host or token that is not a plain name or
+/// `key=value` (a port, a range, quotes), a vars file with a merge key, an
+/// anchor or alias, both `group_vars/<g>/` and `group_vars/<g>.yml`, the
+/// role's vars or the play's vars setting a key it checks, and
+/// `peering_spire_enabled` spelled other than true or false.
+#[test]
+fn phase_13s_import_accepts_only_the_shape_it_reads() {
+    type Setup = Box<dyn Fn(&World)>;
+    const INV: &str = "ops/ansible/inventory/peering-edges.ini";
+    let with_port = |port: u16| {
+        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", "192.0.2.10", true)).unwrap();
+        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
+        v.to_string()
+    };
+    let write = |path: &'static str, body: &'static str| -> Setup { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
+    let inventory = |f: fn(&str) -> String| -> Setup {
+        Box::new(move |w: &World| {
+            let p = w.repo.join(INV);
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, f(&text)).unwrap();
+        })
+    };
+    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": false}).to_string();
+    let port = Some("peering_spire_bundle_port");
+    let cases: Vec<(&str, Setup, String, &str, Option<&str>)> = vec![
+        ("a host line before the first section", inventory(|t| format!("edge-1 peering_spire_bundle_port=9443\n{t}")), with_port(8443), "peering-edges.ini", None),
+        ("a quoted key=value on a host line", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-1 ansible_host=192.0.2.10 'peering_spire_bundle_port=9443'")), with_port(8443), "peering-edges.ini", None),
+        ("a host with a port", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-1:22 ansible_host=192.0.2.10")), with_port(8443), "peering-edges.ini", None),
+        ("a host range", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-[1:2]")), with_port(8443), "peering-edges.ini", None),
+        ("a merge key", write("ops/ansible/group_vars/hello-ally_edge/port.yml", "x: &b {peering_spire_bundle_port: 9443}\n<<: *b\n"), with_port(8443), "group_vars/hello-ally_edge/port.yml", None),
+        ("an anchor and alias", write("ops/ansible/group_vars/hello-ally_edge/port.yml", "x: &p 9443\npeering_spire_bundle_port: *p\n"), with_port(8443), "group_vars/hello-ally_edge/port.yml", None),
+        ("a group_vars folder and a .yml for one group", Box::new(move |w: &World| {
+            write("ops/ansible/group_vars/hello-ally_edge.yml", "peering_spire_bundle_port: 8443\n")(w);
+            write("ops/ansible/group_vars/all.yml", "peering_spire_bundle_port: 9443\n")(w);
+        }), with_port(8443), "group_vars/hello-ally_edge.yml", None),
+        ("the role's vars", write("ops/ansible/roles/goat-peering-spire/vars/main.yml", "peering_spire_bundle_port: 9443\n"), with_port(8443), "roles/goat-peering-spire/vars/main.yml", port),
+        ("the play's vars", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  vars:\n    peering_spire_bundle_port: 9443\n  roles:\n    - role: goat-peering-spire\n"), with_port(8443), "peering-spire.yml", port),
+        ("a role parameter in the play", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  roles:\n    - role: goat-peering-spire\n      peering_spire_bundle_port: 9443\n"), with_port(8443), "peering-spire.yml", port),
+        ("the play's vars_files", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  vars_files: [more.yml]\n  roles:\n    - role: goat-peering-spire\n"), with_port(8443), "peering-spire.yml", None),
+        ("SPIRE on spelled on", write("ops/ansible/group_vars/hello-ally_edge/spire.yml", "peering_spire_enabled: on\n"), off.clone(), "group_vars/hello-ally_edge/spire.yml", Some("peering_spire_enabled")),
+        ("SPIRE on spelled yes", write("ops/ansible/group_vars/hello-ally_edge/spire.yml", "peering_spire_enabled: yes\n"), off.clone(), "group_vars/hello-ally_edge/spire.yml", Some("peering_spire_enabled")),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (why, setup, result, file, key) in cases {
+        let w = world();
+        setup(&w);
+        let h = at_phase_13(&w, &result);
+        let journal = w.state();
+        let body = stamped(&h, &result);
+        let f = w.root.path().join("shape-13.json");
+        std::fs::write(&f, &body).unwrap();
+        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+        let all = says(&out);
+        if out.status.success() || !all.contains("GB-277") {
+            wrong.push(format!("{why}: not refused"));
+        } else if !all.contains(file) || key.is_some_and(|k| !all.contains(k)) {
+            wrong.push(format!("{why}: the refusal does not name {file} {key:?}: {}", all.lines().filter(|l| l.contains("GB-277")).collect::<Vec<_>>().join(" ")));
+        } else if all.contains("9443") {
+            wrong.push(format!("{why}: the refusal shows the value"));
+        } else if w.work.join("handoff/13/edge.json").exists() || w.state() != journal {
+            wrong.push(format!("{why}: placed or recorded"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
