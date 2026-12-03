@@ -864,13 +864,87 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     Ok(())
 }
 
+/// The files under ops/ansible that `commit` holds, relative to the checkout
+/// (`git ls-tree`): what the edge's clean checkout at that commit has, so a
+/// gitignored or untracked file on either side is never read.
+fn files_at(repo: &Path, commit: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    let out = crate::runner::Cmd::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-tree", "-r", "-z", "--name-only", commit, "--", "ops/ansible"])
+        .output()
+        .map_err(|e| format!("git ls-tree cannot run in {} ({e})", repo.display()))?;
+    if !out.status.success() {
+        return Err(format!("git ls-tree cannot list commit {commit} in {}: {}", repo.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).to_string()).collect())
+}
+
+/// Where an inventory sets a variable inline: on a host's line, or in a
+/// group's `[<group>:vars]` section.
+enum Inline {
+    Host(String),
+    Group(String),
+}
+
+/// Every variable the peering inventory files at the commit (`files`:
+/// inventory/peering-edges.ini and inventory/peering-*.ini) set inline, as
+/// (file, where, key).
+fn inline_vars(repo: &Path, files: &std::collections::BTreeSet<String>) -> Vec<(String, Inline, String)> {
+    let mut out = Vec::new();
+    for f in files.iter().filter(|f| {
+        f.strip_prefix("ops/ansible/inventory/").is_some_and(|n| !n.contains('/') && n.starts_with("peering-") && n.ends_with(".ini"))
+    }) {
+        let text = std::fs::read_to_string(repo.join(f)).unwrap_or_default();
+        let mut section: Option<(String, String)> = None;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('[') {
+                let name = rest.split(']').next().unwrap_or_default().trim();
+                section = Some(match name.split_once(':') {
+                    Some((g, k)) => (g.to_string(), k.to_string()),
+                    None => (name.to_string(), String::new()),
+                });
+                continue;
+            }
+            let Some((g, kind)) = &section else { continue };
+            let body = line.split(" #").next().unwrap_or(line);
+            match kind.as_str() {
+                "" => {
+                    let mut words = body.split_whitespace();
+                    let Some(host) = words.next() else { continue };
+                    for w in words {
+                        if let Some((k, _)) = w.split_once('=') {
+                            out.push((f.clone(), Inline::Host(host.to_string()), k.to_string()));
+                        }
+                    }
+                }
+                "vars" => {
+                    if let Some((k, _)) = body.split_once('=') {
+                        out.push((f.clone(), Inline::Group(g.clone()), k.trim().to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// `key` as the edge's play reads it, highest first: what phase 9 rendered
 /// (`carry`, which the play loads with include_vars), the host_vars of the
 /// edge group's hosts, the edge group's group_vars, the group_vars of its
 /// parent groups in the peering inventory (the play runs on `peering_edges`),
 /// then group_vars/all; with the value and where it was read. Hosts, or
-/// files of one level, that set it differently are refused.
-fn as_played(work: &Path, repo: &Path, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
+/// files of one level, that set it differently are refused. Only the files
+/// `commit` holds are read ([`files_at`]). What the import does not read as
+/// Ansible does is refused, naming the file and `key`: `key` set inline in
+/// the inventory for the edge's hosts, its group, a parent group or all, or
+/// in a vars file of those ending .json or with no extension.
+fn as_played(work: &Path, repo: &Path, commit: &str, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
     let one = |files: Vec<(PathBuf, String)>| -> Result<Option<(String, String)>, String> {
         let mut found: Option<(String, String)> = None;
         for (path, shown) in files {
@@ -886,22 +960,71 @@ fn as_played(work: &Path, repo: &Path, edge_group: &str, carry: &[Carry], key: &
     if let Some(v) = one(carry.iter().map(|c| (work.join(&c.file), c.file.clone())).collect())? {
         return Ok(Some(v));
     }
-    let ansible = repo.join("ops/ansible");
-    let yaml_in = |dir: &str, name: &str| -> Vec<(PathBuf, String)> {
-        let base = ansible.join(dir);
-        let mut out: Vec<PathBuf> = std::fs::read_dir(base.join(name))
-            .map(|it| it.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect())
-            .unwrap_or_default();
-        for ext in ["yml", "yaml"] {
-            out.push(base.join(format!("{name}.{ext}")));
+    let tracked = files_at(repo, commit)?;
+    let hosts: Vec<String> = super::plan::inventory_hosts(repo, edge_group).into_iter().map(|(h, _)| h).collect();
+    let mut groups = vec![edge_group.to_string()];
+    groups.extend(super::plan::parent_groups(repo, edge_group));
+    groups.push("all".into());
+    for (file, at, k) in inline_vars(repo, &tracked) {
+        let ours = match &at {
+            Inline::Host(h) => hosts.contains(h),
+            Inline::Group(g) => groups.contains(g),
+        };
+        if ours && k == key {
+            let whose = match at {
+                Inline::Host(h) => format!("host {h}'s line"),
+                Inline::Group(g) => format!("[{g}:vars]"),
+            };
+            return Err(format!("{key} is set inline in {file} ({whose}), which the import does not read: move it to a .yml file in host_vars or group_vars"));
         }
-        out.retain(|f| matches!(f.extension().and_then(|e| e.to_str()), Some("yml" | "yaml")));
+    }
+    // The vars files Ansible loads for `name` under `dir` at the commit: the
+    // .yml and .yaml ones are read; one ending .json or with no extension
+    // that sets `key`, or does not parse, is refused.
+    let yaml_in = |dir: &str, name: &str| -> Result<Vec<(PathBuf, String)>, String> {
+        let file = format!("ops/ansible/{dir}/{name}");
+        let inside = format!("{file}/");
+        let mut out = Vec::new();
+        for f in tracked.iter().filter(|f| f.starts_with(&inside) || f.strip_prefix(&file).is_some_and(|r| r.is_empty() || r == ".yml" || r == ".yaml" || r == ".json")) {
+            let base = f.rsplit('/').next().unwrap_or(f);
+            if base.starts_with('.') {
+                continue;
+            }
+            match Path::new(base).extension().and_then(|e| e.to_str()) {
+                Some("yml" | "yaml") => out.push((repo.join(f), f.strip_prefix("ops/ansible/").unwrap_or(f).to_string())),
+                ext @ (Some("json") | None) => {
+                    let text = std::fs::read_to_string(repo.join(f)).unwrap_or_default();
+                    let parsed: Option<serde_yaml::Value> = if ext.is_some() {
+                        serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| serde_yaml::to_value(v).ok())
+                    } else {
+                        serde_yaml::from_str(&text).ok()
+                    };
+                    match parsed {
+                        Some(v) if v.get(key).is_none() => {}
+                        Some(_) => return Err(format!("{key} is set in {f}, a vars file ending .json or with no extension, which the import does not read: move it to a .yml file")),
+                        None => return Err(format!("{f} is a vars file the import cannot read, and {key} may be set there: make it a .yml file")),
+                    }
+                }
+                _ => {}
+            }
+        }
         out.sort();
-        out.into_iter().map(|f| { let shown = f.strip_prefix(repo).unwrap_or(&f).display().to_string(); (f, shown) }).collect()
+        Ok(out)
     };
-    let hosts: Vec<(PathBuf, String)> = super::plan::inventory_hosts(repo, edge_group).iter().flat_map(|(h, _)| yaml_in("host_vars", h)).collect();
-    let parents: Vec<(PathBuf, String)> = super::plan::parent_groups(repo, edge_group).iter().flat_map(|g| yaml_in("group_vars", g)).collect();
-    for files in [hosts, yaml_in("group_vars", edge_group), parents, yaml_in("group_vars", "all")] {
+    let mut levels: Vec<Vec<(PathBuf, String)>> = Vec::new();
+    let mut host_files = Vec::new();
+    for h in &hosts {
+        host_files.extend(yaml_in("host_vars", h)?);
+    }
+    levels.push(host_files);
+    levels.push(yaml_in("group_vars", edge_group)?);
+    let mut parent_files = Vec::new();
+    for g in super::plan::parent_groups(repo, edge_group) {
+        parent_files.extend(yaml_in("group_vars", &g)?);
+    }
+    levels.push(parent_files);
+    levels.push(yaml_in("group_vars", "all")?);
+    for files in levels {
         if let Some(v) = one(files)? {
             return Ok(Some(v));
         }
@@ -918,12 +1041,13 @@ fn as_played(work: &Path, repo: &Path, edge_group: &str, carry: &[Carry], key: &
 /// and `peering_spire_bundle_port`; and, when `peering_spire_outbound_listen`
 /// is set, that address, which the core half would otherwise be given from
 /// the edge over it.
-fn phase_13_rendered(doc: &serde_json::Value, work: &Path, repo: &Path, edge_group: &str) -> Result<(), String> {
+fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work: &Path, repo: &Path, edge_group: &str) -> Result<(), String> {
     let carry = phase_13_carry(work, edge_group).map_err(|c| c.detail)?;
+    let commit = state.phases.get(&13).map(|r| r.handoff_commit.clone()).unwrap_or_default();
     let defaults = repo.join("ops/ansible/roles/goat-peering-spire/defaults/main.yml");
     let value = |keys: &[&str], default: bool| -> Result<Option<String>, String> {
         for k in keys {
-            if let Some((v, at)) = as_played(work, repo, edge_group, &carry, k)? {
+            if let Some((v, at)) = as_played(work, repo, &commit, edge_group, &carry, k)? {
                 if v.contains("{{") {
                     return Err(format!("{k} is the template {v} in {at}, which the import cannot resolve"));
                 }
@@ -1790,7 +1914,7 @@ fn place(
             .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
         let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
         phase_13_bound(&doc, &state, work, repo, &edge_group)
-            .and_then(|_| phase_13_rendered(&doc, work, repo, &edge_group))
+            .and_then(|_| phase_13_rendered(&doc, &state, work, repo, &edge_group))
             .map_err(|why| unimportable(format!("import: {} is not phase 13's edge result for {}: {why}", a.result.display(), a.with)))?;
     }
     let rel = result_of(a.phase);

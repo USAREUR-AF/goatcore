@@ -453,7 +453,13 @@ alone, and `both`, the default, runs everything as with one driver.
   (`as_played`): what phase 9 rendered (the play loads it with include_vars), the host_vars of the
   edge group's hosts, the edge group's group_vars, the group_vars of its parent groups in the
   peering inventory (`[<parent>:children]`; the play runs on `peering_edges`), group_vars/all,
-  then the goat-peering-spire role's default. Held so: SPIRE on at the edge when
+  then the goat-peering-spire role's default. It reads only the files the stop's commit holds
+  (`git ls-tree`), so a gitignored or untracked vars file on either side is never read
+  (`phase_13s_import_never_reads_a_file_the_commit_does_not_hold`). A value it does not read as
+  Ansible does is refused with GB-277 naming the file and the key: one set inline in the peering
+  inventory for the edge's hosts, its group, a parent group or all, or in a vars file of those
+  ending .json or with no extension (`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`).
+  Held so: SPIRE on at the edge when
   `peering_spire_enabled` is true; the partner it names (`peering_spire_partner_id`, else
   `goat_peering_partner_sovereign`); the inbound forward on our link address
   (`peering_spire_local_link_ip`, else `goat_peering_local_link_ip`) and
@@ -464,7 +470,9 @@ alone, and `both`, the default, runs everything as with one driver.
   the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
   the stop's commit, and the result still held to the stop as at the import (`phase_13_current`).
   Each new stop at phase 13 drops the earlier import, so even at the same commit and carried set
-  it needs a new edge run and import (the edge's address and forwards are live state). An import
+  it needs a new edge run and import (the edge's address and forwards are live state). A per-stop
+  value in the hand-off object, which the edge stamps into its result and the import compares, is
+  designed, not built. An import
   that is gone, changed or no longer held: it runs no play, says why the import is not used, and
   makes a new hand-off bound to what is here now. Then it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
