@@ -177,7 +177,13 @@ func (s *Server) applyGroupChange(w http.ResponseWriter, r *http.Request, idpKey
 	}
 
 	after, err := cli.PatchGroups(ctx, id, newGroups)
-	if err != nil {
+	// A group held by a recorded removal (rule X6): the rest of the change
+	// landed, so it is finished as stored (sessions, audit, email) and the
+	// request is then refused, naming the reinstatement step.
+	var held *kratos.GroupsHeldError
+	if errors.As(err, &held) && after != nil {
+		newGroups = after.Groups()
+	} else if err != nil {
 		s.emitAudit(r, actor, "patch_groups", before, idpKey, beforeGroups, newAfter(), stepUpVerified, "error", err.Error())
 		return nil, &groupChangeError{http.StatusBadGateway, "Kratos patch failed: " + err.Error()}
 	}
@@ -201,13 +207,20 @@ func (s *Server) applyGroupChange(w http.ResponseWriter, r *http.Request, idpKey
 		}
 	}
 
+	result, reason := "ok", ""
+	if held != nil {
+		result, reason = "refused", held.Error()
+	}
 	s.emitAudit(r, actor, "patch_groups", before, idpKey, beforeGroups,
-		map[string]interface{}{"groups": newGroups, "revoked_sessions": opts.revokeSessions}, stepUpVerified, "ok", "")
+		map[string]interface{}{"groups": newGroups, "revoked_sessions": opts.revokeSessions}, stepUpVerified, result, reason)
 
 	// Role-change email (best-effort): the person whose access changed gets an
 	// upgrade-framed, complete reference for their new role — never a
 	// new-provisioning welcome, never silence. No-op on an effective no-change.
 	s.sendAccessChangeEmail(r, idpKey, before, newGroups)
 
+	if held != nil {
+		return nil, &groupChangeError{http.StatusConflict, held.Error()}
+	}
 	return after, nil
 }
