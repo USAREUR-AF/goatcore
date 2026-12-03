@@ -14,8 +14,9 @@ import (
 )
 
 // legacyRows writes what the start fills repair: an unlabelled synthetic org,
-// and a machine grant plus a custody stamp keyed by a handle whose live slot
-// gives it an anchor. It returns the anchor.
+// and a machine grant, a custody stamp and a leaf's custodian (an unexpired
+// leaf on a free slot, which the quota counts as quarantined) keyed by a
+// handle whose live slot gives it an anchor. It returns the anchor.
 func legacyRows(t *testing.T, r *registry.Registry) string {
 	t.Helper()
 	ctx := t.Context()
@@ -45,7 +46,23 @@ func legacyRows(t *testing.T, r *registry.Registry) string {
 		    affiliation = 'unit-alpha', enrolled_at = 1 WHERE slot_id = $1`, machine.SlotID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO slot_leaves (slot_id, generation, serial, not_before, not_after, issued_for_custodian, issued_at)
+		 SELECT slot_id, 1, 'ab', 1, $1, 'erin-ops', 1 FROM slots WHERE assigned_to IS NULL ORDER BY idx LIMIT 1`,
+		registry.SlotLeafClock().Unix()+86400); err != nil {
+		t.Fatal(err)
+	}
 	return custodian.SlotID
+}
+
+// leafCustodian is the custodian legacyRows' leaf names.
+func leafCustodian(t *testing.T, r *registry.Registry) string {
+	t.Helper()
+	var c string
+	if err := r.DB().GetContext(t.Context(), &c, `SELECT issued_for_custodian FROM slot_leaves WHERE issued_for_custodian <> ''`); err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func state(t *testing.T, r *registry.Registry) (fidelity, custodian string, stamps int) {
@@ -82,6 +99,9 @@ func TestStartFillsDoNotRunAwayFromTheHub(t *testing.T) {
 	if fid != "" || cust != "erin-ops" || stamps != 1 {
 		t.Fatalf("rows changed at site_b: fidelity %q, custodian %q, handle stamps %d", fid, cust, stamps)
 	}
+	if c := leafCustodian(t, r); c != "erin-ops" {
+		t.Fatalf("leaf custodian changed at site_b: %q", c)
+	}
 }
 
 func TestStartFillsRunAtTheHubOnceOnly(t *testing.T) {
@@ -104,6 +124,9 @@ func TestStartFillsRunAtTheHubOnceOnly(t *testing.T) {
 	fid, cust, stamps := state(t, r)
 	if fid != "notional" || cust != anchor || stamps != 0 {
 		t.Fatalf("after the hub's fills: fidelity %q, custodian %q (want %q), handle stamps %d", fid, cust, anchor, stamps)
+	}
+	if c := leafCustodian(t, r); c != anchor {
+		t.Fatalf("leaf custodian after the hub's fills = %q, want the anchor %q", c, anchor)
 	}
 	// A second start writes nothing: every value is already right.
 	if n, err := r.RunStartFills(ctx); err != nil || n != (registry.StartFills{}) {
@@ -150,6 +173,9 @@ func TestStartFillsWaitWhileTheSitesDisagreeOnTheHub(t *testing.T) {
 	if fid, cust, _ := state(t, r); fid != "" || cust != "erin-ops" {
 		t.Fatalf("rows changed: fidelity %q, custodian %q", fid, cust)
 	}
+	if c := leafCustodian(t, r); c != "erin-ops" {
+		t.Fatalf("leaf custodian changed while the sites disagree: %q", c)
+	}
 }
 
 // The custody stamps are part of a slot's enrolment record (schema version
@@ -158,7 +184,7 @@ func TestStartFillsWaitWhileTheSitesDisagreeOnTheHub(t *testing.T) {
 func TestStartFillsLeaveStampsWithoutAnEpoch(t *testing.T) {
 	r, _ := openWithHub(t, "site_a")
 	ctx := t.Context()
-	legacyRows(t, r)
+	anchor := legacyRows(t, r)
 	if err := r.SetSite(ctx, "site_a"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,5 +197,10 @@ func TestStartFillsLeaveStampsWithoutAnEpoch(t *testing.T) {
 	}
 	if n.Grants != 1 || n.Stamps != 0 {
 		t.Fatalf("start fills at a hub with no epoch = %+v, want the grant rekeyed and no stamp", n)
+	}
+	// A leaf's custodian is not part of the enrolment record: it is rekeyed
+	// with the grants.
+	if c := leafCustodian(t, r); c != anchor {
+		t.Fatalf("leaf custodian at a hub with no epoch = %q, want the anchor %q", c, anchor)
 	}
 }
