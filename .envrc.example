@@ -1447,6 +1447,9 @@ export FOUNDER_NET=""
 export FOUNDER_NJ_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_NODE_LINK_PORT=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_NODE_MB=""
 
 # ops/e2e/vm/founder.sh
@@ -1469,6 +1472,15 @@ export FOUNDER_STEP_TIMEOUT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_TAP_FAREND=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_MODE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_PORTS=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_WATCHDOG_MODULE=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_TP_MB=""
@@ -1499,6 +1511,9 @@ export GH_REPO=""
 
 # .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh …
 export GITHUB_ACTOR=""
+
+# ops/ci/island-g3-record.py
+export GITHUB_API_URL=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
 export GITHUB_BASE_REF=""
