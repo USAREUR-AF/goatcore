@@ -4997,7 +4997,9 @@ mod tests {
         let gv = gvd.join("zagros_b_hosts/vars.yml");
         let text = format!("{}obs_colocated_site_zones:\n  zagros-b: zagros.example.org\nsite_id: zagros-b\n", std::fs::read_to_string(&gv).unwrap());
         std::fs::create_dir_all(gvd.join("zagros_hosts")).unwrap();
-        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        // No zone for the founder: its SPIRE trust domain is not read, so the
+        // two sites' federation (D2, its own test) is not judged here.
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
         fake_model(
             t.path(),
             r#"{
