@@ -441,6 +441,72 @@ mod tests {
         drop(root);
     }
 
+    /// The release tag that exists today was cut before `--release-tag`: a
+    /// checkout exactly at a tag of this build's name whose own script does
+    /// not take the option is judged as main judges it (no argument, no exit
+    /// 2), plain and assembled.
+    #[test]
+    fn a_checkout_at_the_tag_whose_script_predates_the_option_is_judged_as_on_main() {
+        let (root, a, _b) = pair("reltag-oldtag");
+        crate::test_support::executable(&a.join("ops/scripts/fresh-source.sh"), OLDER_SCRIPT);
+        let tag = release_commit(&a);
+        git(&a, &["push", "-q", "origin", "main", &format!("refs/tags/{tag}")]);
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        let full = root.join("full");
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        assert!(at_release_tag(&full));
+        assert!(!command(&full).line().contains("--release-tag"), "{}", command(&full).line());
+        let f = run(&full);
+        assert!(!f.refused(), "{}", f.check.detail);
+
+        let head = String::from_utf8(Command::new("git").current_dir(&full).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string();
+        fs::write(full.join(MARKER), format!("goatcore_ref={head}\noverlay_commit=0123456789abcdef0123456789abcdef01234567\n")).unwrap();
+        fs::create_dir_all(full.join("ops/scripts/lib")).unwrap();
+        fs::write(full.join(SOURCE_OF_RECORD), "").unwrap();
+        assert!(!command(&full).line().contains("--release-tag"), "{}", command(&full).line());
+        let f = run(&full);
+        assert!(!f.refused(), "assembled: {}", f.check.detail);
+        drop(root);
+    }
+
+    /// An assembled tree is judged by its marker's commits, never by the tag:
+    /// at the tag, with a script that takes the option, it gets no argument,
+    /// and its refusals carry no line about the release tag.
+    #[test]
+    fn an_assembled_tree_at_the_tag_gets_no_release_tag_and_no_rule_line() {
+        let (root, a, _b) = pair("reltag-assembled");
+        let tag = release_commit(&a);
+        git(&a, &["push", "-q", "origin", "main", &format!("refs/tags/{tag}")]);
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        let full = root.join("full");
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        let head = String::from_utf8(Command::new("git").current_dir(&full).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string();
+        fs::write(full.join(MARKER), format!("goatcore_ref={head}\noverlay_commit=0123456789abcdef0123456789abcdef01234567\n")).unwrap();
+        fs::create_dir_all(full.join("ops/scripts/lib")).unwrap();
+        // The source-of-record check refuses as it does for an overlay behind its trunk.
+        fs::write(full.join(SOURCE_OF_RECORD), "import sys\nsys.stderr.write(\"fresh-source: GB-064 REFUSE \\u2014 this tree's overlay commit 0123456 is behind the overlay's origin/main in what a deploy reads\\n\")\nsys.exit(1)\n").unwrap();
+        assert!(!command(&full).line().contains("--release-tag"), "{}", command(&full).line());
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        assert!(!f.check.detail.contains("(the release of this goatbuilder)"), "{}", f.check.detail);
+        drop(root);
+    }
+
+    /// The rule line follows from the refusal, not from what the commits it
+    /// lists are called: a listed commit whose subject names the tag does not
+    /// hide it.
+    #[test]
+    fn a_listed_commit_naming_the_tag_does_not_hide_the_rule_line() {
+        let (root, a, b) = pair("reltag-subject");
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", &format!("docs(gate): row measured against {}", release_tag())]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let f = run(&b);
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        assert!(f.check.detail.contains("(the release of this goatbuilder)"), "{}", f.check.detail);
+        drop(root);
+    }
+
     /// Offline, a hand-made annotated tag of this build's name on an older
     /// main commit (on the cached main, but not the release: its Cargo.toml
     /// is not at this version) is refused as the same HEAD without a tag is.
