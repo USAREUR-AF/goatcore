@@ -250,12 +250,18 @@ grep -q "^reseed: other: the founder other_a is not the hub" "$OUT/b-reseed.txt"
   || { ev "FAIL: B's reseed step did not name other's founder as not the hub"; ok=0; }
 [[ "$(q b other "SELECT count(*) FROM goat_reseed_copy;" 2>/dev/null)" == 0 ]] || { ev "FAIL: a copy marker was written in other, or other has none"; ok=0; }
 
-# In the copy's window, a session at B that looks like the copy grants
-# PLATFORM-ADMIN to an identity the hub does not hold.
+# In the copy's window, a session at B that is the copy in every way the
+# guard can see (the subscription's role, application_name <sub>_copy, an
+# origin session) grants PLATFORM-ADMIN to an identity the hub does not hold.
+# The guard keeps it, as it keeps the copy's rows; the synced step must catch
+# it.
 q b kratos "SELECT pg_replication_origin_create('harness_window');" >/dev/null
-EXTRA="$(q b kratos "SET application_name = 'sub_a_to_b_copy'; SELECT pg_replication_origin_session_setup('harness_window');
-                     INSERT INTO identities (metadata_public) VALUES ('$admin') RETURNING id;" | grep -E '^[0-9a-f-]{36}$')"
-ev "granted in the copy's window at B: $EXTRA"
+EXTRA="$(docker exec -e PGPASSWORD="$PW" "$PFX-b" psql -h 127.0.0.1 -U replicator -d kratos -v ON_ERROR_STOP=1 -tAXq \
+  -c "SET application_name = 'sub_a_to_b_copy'; SELECT pg_replication_origin_session_setup('harness_window');
+      INSERT INTO identities (metadata_public) VALUES ('$admin') RETURNING id;" | grep -E '^[0-9a-f-]{36}$')"
+ev "granted in the copy's window at B, as the copy's role: $EXTRA"
+[[ "$(q b kratos "SELECT metadata_public -> 'groups' ? 'PLATFORM-ADMIN' FROM identities WHERE id = '$EXTRA';")" == t ]] \
+  || { ev "FAIL: the grant made as the copy in its window was not kept, so the synced step's check is not exercised"; ok=0; }
 rc=0; step synced "${ACCEPT[@]}" --wait 60 || rc=$?
 cp "$OUT/b-synced.txt" "$OUT/b-synced-refused.txt"
 if [[ "$rc" != 1 ]] || ! grep -q "^GB-349: kratos: .*$EXTRA" "$OUT/b-synced-refused.txt"; then
