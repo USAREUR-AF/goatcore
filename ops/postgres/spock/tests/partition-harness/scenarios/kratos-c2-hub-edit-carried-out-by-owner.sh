@@ -15,7 +15,7 @@ write_a() {
   directive a identity_edit "$(cat "$SCRATCH/id")" \
     '{"patch":[{"op":"replace","path":"/traits/name","value":"H2 set by the hub"}]}' > "$SCRATCH/dir"
   directive a identity_edit "$(cat "$SCRATCH/id")" \
-    '{"patch":[{"op":"replace","path":"/no_such_field","value":"x"}]}' > "$SCRATCH/dir-bad"
+    '{"patch":[{"op":"test","path":"/traits/name","value":"H2 not this name"}]}' > "$SCRATCH/dir-bad"
   apply_directives a
 }
 after_heal() { apply_directives b; }
