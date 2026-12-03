@@ -161,7 +161,7 @@ export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
 
-# ops/ci/ansible-collections.sh, ops/scripts/ansible-preflight.sh
+# ops/ci/ansible-collections.sh, ops/ci/peering-fixtures.sh …
 export GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
@@ -469,6 +469,9 @@ export X_PASS=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs
 export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_KRATOS_ADMIN_TOKEN=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs
 export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
@@ -1140,10 +1143,10 @@ export FED_DECLARATION=""
 # ops/scripts/peering-standup.sh
 export FED_DIRECTORY_URL=""
 
-# ops/federation/standup/acceptance_surfaces.py
+# ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/edge-trace.sh
 export FED_EDGE_GROUP=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_EDGE_LOG_OURS=""
 
 # ops/federation/standup/acceptance.sh
@@ -1332,7 +1335,7 @@ export FED_SPIRE_OURS=""
 # ops/federation/standup/acceptance.sh
 export FED_SPIRE_THEIRS=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_SSH_KNOWN_HOSTS=""
 
 # ops/federation/standup/acceptance_sig_double.py
@@ -1479,7 +1482,7 @@ export GHCR_ORG=""
 # ops/scripts/external-service-finish.py, ops/scripts/repo-slug.sh
 export GH_REPO=""
 
-# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh
+# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh …
 export GITHUB_ACTOR=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
@@ -1692,7 +1695,7 @@ export GOAT_RC_ROLE_CHECK=""
 # ops/goatbuilder/endstate/endstate.py, ops/scripts/ansible-preflight.sh
 export GOAT_REFERENCES_ONLY=""
 
-# ops/scripts/with-secrets
+# ops/scripts/join-site-secrets.py, ops/scripts/newsite-secret-store.py …
 export GOAT_REFS_DIR=""
 
 # ops/scripts/goat-image-import.sh
@@ -2577,6 +2580,9 @@ export PAYLOAD_BYTES=""
 # ops/ansible/roles/luks-unlock/files/tpm2-enroll-helper.sh
 export PCRS=""
 
+# ops/ci/peering-fixtures.sh
+export PEERING_FIXTURES_PULL_WAIT=""
+
 # ops/relay/metrics-publish.sh
 export PEERS_WINDOW_MIN=""
 
@@ -2723,6 +2729,9 @@ export PR_READINESS_MAX_LINES=""
 
 # ops/scripts/offboard_driver.py
 export PUBLIC_DOOR_KANIDM_URL=""
+
+# ops/ci/test_peering_fixtures.py
+export PULL_FAILS=""
 
 # ops/loadtest/benchmark-ceiling.sh
 export PUTHIST=""
@@ -3128,6 +3137,9 @@ export STATE_DIR=""
 
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
+
+# ops/federation/standup/test_edge_trace_half.py
+export STUB_SSH_RC=""
 
 # ops/federation/standup/test_probe_identities.py
 export STUB_START_RC=""
