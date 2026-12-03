@@ -288,6 +288,20 @@ is the way back.
    the option unless its database is listed in `ops/ci/postgres-search-path-databases.yaml`
    (databases postgres owns, each checked by the role that creates it), and
    `ops/ansible/tests/psql-search-path/` runs the commands in a login-owned database.
+   The pin does not cover code the login attaches to its own objects, so: the cutover
+   count gates count a name only when it is a plain table the store's login owns, and
+   refuse a view (built); `postgres-encoding-migrate` passes table and column names as
+   psql variables, never inside SQL text, and its reconcile reads only plain tables
+   (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
+   database postgres does not own (built). Comparing rows by their text without the
+   row type's casts, and restoring each table's data over its owner's own connection
+   in `postgres-encoding-migrate` reinit: designed, not built.
+   The databases postgres owns keep their own path, guarded by an owner check on each
+   host before its own tasks. `spock-mesh-peering` also reads each peer's
+   `goat_revocation_kinds_report()` with that path, relying on the check the peer
+   made on its own run; a peer outside the play, or whose check failed in this run, is
+   still read (built, as described). Changing a database's owner takes a superuser, so
+   a login cannot make a postgres-owned database its own between the check and the read.
 3. Rehearsal on the dev goatnet: import, export, byte-compare table dumps.
 4. Cut over per goatnet: dev, preprod, prod, each after the previous has soaked. The
    pin moves through `ops/scripts/rc.sh`; the copy and the switch are one driver,
