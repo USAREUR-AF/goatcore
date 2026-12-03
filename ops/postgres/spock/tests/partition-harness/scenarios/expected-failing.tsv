@@ -2,4 +2,24 @@
 # Each still runs and is reported FAILING; the job fails if one passes while listed here,
 # or if a scenario fails that is not listed.
 portal-c1-topic-create-both-sides	design §3.1 class 1 not built: topics.id is a per-site integer sequence, so B refuses its first topic while cut off with a duplicate key on an id A used
-console-c2-claim-both-runners	inventory C7: the claim has no owner_site filter (design §3.1 class 2 not built), so each site's runner claims and mints the shared proposal
+console-c1-reactivation-request-both-sides	inventory C21 key not built: the request id is random and (peer_id, hold_entered_at) only a unique index, so each site keeps its own row and the other's is refused on arrival
+console-c4-same-email-both-sides	design §3.1 class 4 not built: no value_collisions view in the console's onboarding store, so two live proposals for one email reach no queue
+console-c4-org-slug-both-sides	design §3.1 class 4 not built: no value_collisions view in the console's org store; last-write-wins keeps one org's facts and the other's reach no queue
+console-c4-ssh-key-both-sides	design §3.1 class 4 not built: no value_collisions view in the console's onboarding store; each site keeps its own ssh_keys row for the pair
+portal-c2-vendor-edit-owner-only	design §3.1 class 2 not built for the portal (gate row I1): vendors has no owner_site, so B's edit is accepted and last-write-wins keeps it at both sites
+portal-c2-budget-edit-owner-only	design §3.1 class 2 not built for the portal (gate row I1): topic_budgets has no owner_site, so B's edit is accepted and last-write-wins keeps it at both sites
+portal-c2-decide-off-owner-refused	design §3.1 class 2 not built for the portal (gate row I1): data_access_requests and probation have no owner_site, so B's decisions are accepted and last-write-wins keeps them at both sites
+portal-c1-schema-upload-both-sides	design §3.1 class 1 and §5 B4 not built: topic_schemas.id is a per-site identity, so B refuses its upload while cut off with a duplicate key on an id A used, and the schema bytes are a file on the uploading site's disk, not in the row
+portal-c4-prefix-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; last-write-wins keeps one org's facts and the other's reach no queue
+portal-c4-probation-hold-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; each site keeps its own open hold for the ref and refuses the other's
+netbird-x6-role-demote-at-a-login-at-b	inventory rule X6 not built for NetBird roles: no ledger kind netbird.user.role and no guard
+kratos-x6-group-remove-at-a-edit-at-b	inventory rule X6 not built for Kratos groups: no ledger kind kratos.identity.group and no guard
+kratos-x11-session-revoke-reaches-b	inventory rule X11 not built for Kratos sessions: no ledger kind kratos.sessions
+portal-c2-slot-claim-both-sides	design §3.1 class 2 not built for the portal (gate row I1): no slot_ranges, so both sites claim the lowest free slot, last-write-wins keeps one assignment and the other person holds no slot
+portal-c2-machine-enroll-both-sides	design §3.1 class 2 not built for the portal (gate row I1): no slot_ranges, so both enrolments claim the lowest free slot, last-write-wins keeps one and the other machine holds no slot
+portal-c2-collect-once-both-sides	design §3.1 class 2 not built for the portal (gate row I1): slots has no owner_site, so B hands out a second credential and last-write-wins keeps B's key hash at both sites
+portal-c4-alias-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; both sites claim a slot for the alias and the queue has no entry
+portal-c3-offboard-at-a-edit-at-b	design §3.1 class 3 not built for the portal: portal_registry has no goat_revocations ledger, so the offboard is a hard delete with no ledger kind portal.vendor
+portal-c3-grant-revoke-both-sides	design §3.1 class 3 not built for the portal: portal_registry has no goat_revocations ledger, so the two revocations leave no ledger kind portal.grant rows
+portal-c5-slot-pool-init-once	inventory P36 not built: the portal bakes the slot pool at every site's boot, so a site started while cut off bakes its own copy and heal records insert_exists for every slot
+portal-c5-boot-migration-once	inventory P37 not built: the portal runs normalizeMachineCustodians at every site's boot, so two sites restarted while cut off both rewrite a legacy grant's key and heal logs each rewrite as an exception at the other site

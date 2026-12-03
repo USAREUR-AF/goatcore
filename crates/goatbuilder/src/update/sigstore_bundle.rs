@@ -554,6 +554,126 @@ mod tests {
         assert_eq!(verify_component(b"other\n", FEEDS, Format::Sigstore, &FEEDS_C, &root).unwrap_err().check, "signature");
     }
 
+    // open-billie 0.3.0 (gate J17), signed by its release workflow: one SHA256SUMS for
+    // the platform's .deb and the kid bundles, as both public rows pin it.
+    const BILLIE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/open-billie-v0.3.0/SHA256SUMS");
+    const BILLIE: &str = include_str!("../../tests/fixtures/signature/open-billie-v0.3.0/SHA256SUMS.sigstore.json");
+    const BILLIE_C: Component = Component {
+        repo: "USAREUR-AF/open-billie",
+        tag: "v0.3.0",
+        signer: "https://github.com/USAREUR-AF/open-billie/.github/workflows/release.yml",
+    };
+
+    #[test]
+    fn item_9_open_billie_published_bundle_is_accepted_at_both_public_rows_pin() {
+        let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
+        let v = verify_component(BILLIE_SUMS, BILLIE, Format::Sigstore, &BILLIE_C, &root).unwrap();
+        assert_eq!(v.identity, format!("{}@refs/tags/v0.3.0", BILLIE_C.signer));
+        // The fixture is the file both rows pin, and each row's files are lines of it.
+        let pins: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../ops/pins/fleet-pins.yaml")).unwrap();
+        let sums = String::from_utf8_lossy(BILLIE_SUMS);
+        for name in ["billie-platform", "billie-kid-weather-station-bite"] {
+            let row = &pins["components"][name];
+            assert_eq!(row["fleet"].as_str().unwrap(), format!("USAREUR-AF/open-billie@v0.3.0@sha256:{}", hex(&Sha256::digest(BILLIE_SUMS))), "{name}");
+            assert_eq!(row["release"]["bundle"].as_str(), Some("sigstore"), "{name}");
+            assert_eq!(row["release"]["signer"].as_str(), Some(BILLIE_C.signer), "{name}");
+            assert_eq!(row["opt_in"].as_bool(), Some(true), "{name}: no goatnet runs it unless it opts in");
+            for arch in ["amd64", "arm64"] {
+                let file = row["release"]["files"][arch].as_str().unwrap();
+                assert!(sums.lines().any(|l| l.split_whitespace().nth(1) == Some(file)), "{name} {arch}: {file} is not a line of the signed SHA256SUMS");
+            }
+        }
+        // Another tag, another workflow of the repository, or other bytes are refused.
+        assert_eq!(verify_component(BILLIE_SUMS, BILLIE, Format::Sigstore, &Component { tag: "v0.2.1", ..BILLIE_C }, &root).unwrap_err().check, "identity");
+        let other = Component { signer: "https://github.com/USAREUR-AF/open-billie/.github/workflows/ci.yml", ..BILLIE_C };
+        assert_eq!(verify_component(BILLIE_SUMS, BILLIE, Format::Sigstore, &other, &root).unwrap_err().check, "identity");
+        assert_eq!(verify_component(b"other\n", BILLIE, Format::Sigstore, &BILLIE_C, &root).unwrap_err().check, "signature");
+    }
+
+    // goatrope 0.3.0 (gate J21), the network tap's own software, signed by its release
+    // workflow with cosign's older bundle over SHA256SUMS: the file the public row pins.
+    const GOATROPE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/goatrope-v0.3.0/SHA256SUMS");
+    const GOATROPE: &str = include_str!("../../tests/fixtures/signature/goatrope-v0.3.0/SHA256SUMS.cosign-bundle");
+    const GOATROPE_C: Component = Component {
+        repo: "USAREUR-AF/goatrope",
+        tag: "goatrope-v0.3.0",
+        signer: "https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml",
+    };
+
+    #[test]
+    fn item_9_goatrope_published_bundle_is_accepted_at_the_public_rows_pin() {
+        let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
+        let v = verify_component(GOATROPE_SUMS, GOATROPE, Format::Cosign, &GOATROPE_C, &root).unwrap();
+        assert_eq!(v.identity, format!("{}@refs/tags/goatrope-v0.3.0", GOATROPE_C.signer));
+        // The fixture is the file the public row pins; its one archive serves both
+        // architectures, and its play runs from that archive (`release.play`).
+        let pins: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../ops/pins/fleet-pins.yaml")).unwrap();
+        let row = &pins["components"]["goatrope"];
+        assert_eq!(
+            row["fleet"].as_str().unwrap(),
+            format!("USAREUR-AF/goatrope@goatrope-v0.3.0@sha256:{}", hex(&Sha256::digest(GOATROPE_SUMS)))
+        );
+        assert_eq!(row["var"].as_str(), Some("goatrope_release"));
+        assert_eq!(row["artifact_type"].as_str(), Some("release"));
+        assert_eq!(row["opt_in"].as_bool(), Some(true), "no goatnet runs it unless it opts in");
+        assert!(row["release"]["bundle"].is_null(), "goatrope signs with cosign's older bundle, the default");
+        assert_eq!(row["release"]["signer"].as_str(), Some(GOATROPE_C.signer));
+        assert_eq!(row["release"]["play"].as_str(), Some("deploy/ansible/goatrope-deploy.yml"));
+        assert!(row["deploy_playbook"].is_null(), "its play is the archive's, not goatcore's");
+        let sums = String::from_utf8_lossy(GOATROPE_SUMS);
+        for arch in ["amd64", "arm64"] {
+            let file = row["release"]["files"][arch].as_str().unwrap();
+            assert_eq!(file, "goatrope-0.3.0.tar.gz", "{arch}");
+            assert!(sums.lines().any(|l| l.split_whitespace().nth(1) == Some(file)), "{arch}: {file} is not a line of the signed SHA256SUMS");
+        }
+        // Another tag, another workflow of the repository, or other bytes are refused.
+        assert_eq!(verify_component(GOATROPE_SUMS, GOATROPE, Format::Cosign, &Component { tag: "goatrope-v0.2.0", ..GOATROPE_C }, &root).unwrap_err().check, "identity");
+        let other = Component { signer: "https://github.com/USAREUR-AF/goatrope/.github/workflows/ci.yml", ..GOATROPE_C };
+        assert_eq!(verify_component(GOATROPE_SUMS, GOATROPE, Format::Cosign, &other, &root).unwrap_err().check, "identity");
+        // Another file under the same bundle is refused before any identity.
+        assert_ne!(verify_component(b"other\n", GOATROPE, Format::Cosign, &GOATROPE_C, &root).unwrap_err().check, "identity");
+    }
+
+    // The vendor bridges' picogrid-ecn 0.1.0 (gate J19), signed by vendor-bridges'
+    // bridge-release.yml at its tag, as the public table pins it.
+    const BRIDGE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/picogrid-ecn-v0.1.0/SHA256SUMS");
+    const BRIDGE: &str = include_str!("../../tests/fixtures/signature/picogrid-ecn-v0.1.0/SHA256SUMS.sigstore.json");
+    const BRIDGE_C: Component = Component {
+        repo: "USAREUR-AF/vendor-bridges",
+        tag: "picogrid-ecn-v0.1.0",
+        signer: "https://github.com/USAREUR-AF/vendor-bridges/.github/workflows/bridge-release.yml",
+    };
+
+    #[test]
+    fn item_9_vendor_bridge_published_bundle_is_accepted_at_the_public_tables_pin() {
+        let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
+        let v = verify_component(BRIDGE_SUMS, BRIDGE, Format::Sigstore, &BRIDGE_C, &root).unwrap();
+        assert_eq!(v.identity, format!("{}@refs/tags/picogrid-ecn-v0.1.0", BRIDGE_C.signer));
+        // The fixture is the file the public table pins, and each archive is a line of it.
+        let pins: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../ops/pins/fleet-pins.yaml")).unwrap();
+        let row = &pins["components"]["vendor-bridge-picogrid-ecn"];
+        assert_eq!(
+            row["fleet"].as_str().unwrap(),
+            format!("USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:{}", hex(&Sha256::digest(BRIDGE_SUMS)))
+        );
+        assert_eq!(row["release"]["bundle"].as_str(), Some("sigstore"));
+        assert_eq!(row["release"]["signer"].as_str(), Some(BRIDGE_C.signer));
+        assert_eq!(row["opt_in"].as_bool(), Some(true), "no goatnet runs it unless it opts in");
+        let sums = String::from_utf8_lossy(BRIDGE_SUMS);
+        for arch in ["amd64", "arm64"] {
+            let file = row["release"]["files"][arch].as_str().unwrap();
+            assert!(sums.lines().any(|l| l.split_whitespace().nth(1) == Some(file)), "{arch}: {file} is not a line of the signed SHA256SUMS");
+        }
+        // Another bridge's tag, another workflow of the repository, or other bytes are refused.
+        assert_eq!(verify_component(BRIDGE_SUMS, BRIDGE, Format::Sigstore, &Component { tag: "picogrid-ecn-v0.0.9", ..BRIDGE_C }, &root).unwrap_err().check, "identity");
+        let other = Component { signer: "https://github.com/USAREUR-AF/vendor-bridges/.github/workflows/ci.yml", ..BRIDGE_C };
+        assert_eq!(verify_component(BRIDGE_SUMS, BRIDGE, Format::Sigstore, &other, &root).unwrap_err().check, "identity");
+        assert_eq!(verify_component(b"other\n", BRIDGE, Format::Sigstore, &BRIDGE_C, &root).unwrap_err().check, "signature");
+    }
+
     #[test]
     fn item_9_a_bundle_for_another_file_tag_or_signer_is_refused() {
         assert_eq!(real(b"other\n", REAL, "runner-v0.8.0").unwrap_err().check, "signature");

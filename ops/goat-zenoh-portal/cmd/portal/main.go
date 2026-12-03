@@ -37,6 +37,7 @@ import (
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/kratosadmin"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/schemastore"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/siteid"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/zenohproxy"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/web"
 )
@@ -133,6 +134,23 @@ func cmdServe(args []string) error {
 	if err := cfg.CanonicalizeVendorBundleDir(); err != nil {
 		return err
 	}
+	// Which site of the goatnet this portal serves, and the goatnet's hub
+	// (design island-mode-multi-writer.md §9.1 P5). Stated once at start;
+	// nothing in the portal acts on it yet.
+	site, err := siteid.FromEnv()
+	if err != nil {
+		return err
+	}
+	site.Log(slog.Default())
+	// The write classes open at every site (design §9.2). None of the
+	// portal's write classes is built for two writers, so away from the hub
+	// the portal refuses every write, whatever the list holds
+	// (siteid.RefuseWritesAwayFromHub below).
+	classes, err := siteid.WriteClassesFromEnv()
+	if err != nil {
+		return err
+	}
+	siteid.LogWriteClasses(slog.Default(), site, classes)
 
 	reg, err := registry.Open(cfg.DBDSN)
 	if err != nil {
@@ -250,7 +268,7 @@ func cmdServe(args []string) error {
 
 	httpSrv := &http.Server{
 		Addr:    cfg.Listen,
-		Handler: srv.Routes(),
+		Handler: siteid.RefuseWritesAwayFromHub(site, srv.Routes()),
 		// Block 50A.1 timeout discipline.
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
