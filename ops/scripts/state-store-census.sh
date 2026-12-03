@@ -52,6 +52,24 @@ for c in postgres-a postgres postgres-b; do
   $DOCKER inspect "$c" >/dev/null 2>&1 && { pg_container="$c"; break; }
 done
 
+# The session options above need Postgres 16.4 (server_version_num 160004) or later.
+pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres database
+  local v
+  v="$("${@:2}" -d postgres -tAq -c "SELECT current_setting('server_version_num') || '|' || current_setting('server_version')" </dev/null)" \
+    || { echo "$0: cannot read the server version of $1" >&2; return 1; }
+  case "${v%%|*}" in ''|*[!0-9]*) echo "$0: cannot read the server version of $1" >&2; return 1 ;; esac
+  [ "${v%%|*}" -ge 160004 ] && return 0
+  echo "GB-490: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
+  return 1
+}
+floor_failed=0
+# $DOCKER is two words (sudo docker), as everywhere in this script.
+# shellcheck disable=SC2086
+if [ -n "$pg_container" ] && ! pg_floor "$pg_container" $DOCKER exec "$pg_container" psql -X -U postgres; then
+  floor_failed=1
+  pg_container=""
+fi
+
 stanza_count=0
 if [ -n "$pg_container" ]; then
   stanza_count=$($DOCKER exec "$pg_container" pgbackrest info 2>/dev/null | grep -c '^stanza:')
@@ -134,7 +152,7 @@ if [ "$MODE" = "json" ]; then
     printf "%s    {\"engine\":\"%s\",\"name\":\"%s\",\"location\":\"%s\",\"bytes\":%s,\"contents\":\"%s\",\"backed_up\":\"%s\",\"note\":\"%s\"}",
       (n++?",\n":""), $1,$2,$3,($4==""?0:$4),$5,$6,$7 }'
   printf '\n  ]\n}\n'
-  exit 0
+  exit "$floor_failed"
 fi
 
 echo "state-store census — $(hostname)"
@@ -159,4 +177,5 @@ if [ "$MODE" = "check" ] && { [ "$unbacked" -gt 0 ] || [ "$stanza_count" = "0" ]
   echo "       exposure discovered only when a restore is needed."
   exit 1
 fi
-exit 0
+# A Postgres older than 16.4 was named above (GB-490) and not read.
+exit "$floor_failed"

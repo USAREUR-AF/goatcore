@@ -94,6 +94,25 @@ def log(m):
 _CARD_COLS = ["name", "id", "aff", "ip", "os", "host", "seen", "conn"]
 
 
+# The session options fetch_peers starts with need Postgres 16.4 or later.
+SESSION_FLOOR = 160004
+
+
+def check_floor():
+    """Stop with GB-490, naming the server and its version, below 16.4."""
+    out = subprocess.check_output(
+        ["docker", "exec", PG_C, "psql", "-X", "-U", PG_U, "-d", "postgres", "-tA", "-c",
+         "SELECT current_setting('server_version_num') || '|' || current_setting('server_version')"],
+        text=True, timeout=30,
+    ).strip()
+    num, _, ver = out.partition("|")
+    if not num.isdigit():
+        sys.exit(f"relay-peer-names: cannot read the server version of {PG_C}")
+    if int(num) < SESSION_FLOOR:
+        sys.exit(f"GB-490: the Postgres server {PG_C} runs version {ver} (server_version_num {num}); "
+                 "this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later")
+
+
 def fetch_peers():
     """Return {relay_hex_id: {name,id,aff,ip,os,host,seen,conn}} — the baseball-card
     fields for every peer with a pubkey. Affiliation is the peer's NetBird groups
@@ -265,6 +284,7 @@ def _all_unread(cards, why, at):
 
 
 if __name__ == "__main__":
+    check_floor()
     names = fetch_peers()
     if not names:
         log("no peers resolved — refusing to publish an empty map")
