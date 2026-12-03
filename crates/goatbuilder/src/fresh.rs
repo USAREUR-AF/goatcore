@@ -316,7 +316,7 @@ mod tests {
     fn a_checkout_at_this_builds_release_tag_runs_against_the_tag() {
         let (root, a, _b) = pair("reltag");
         let tag = release_tag();
-        git(&a, &["tag", &tag]);
+        git(&a, &["tag", "-a", "-m", "release", &tag]);
         git(&a, &["push", "-q", "origin", &format!("refs/tags/{tag}")]);
         fs::write(a.join("ops/ansible/x"), "2").unwrap();
         git(&a, &["commit", "-qam", "role change after the release"]);
@@ -332,6 +332,10 @@ mod tests {
         assert_eq!(f.trunk, head, "the tag's commit is the commit the plays are judged against");
         assert!(f.check.detail.contains(&tag), "{}", f.check.detail);
 
+        let f = check_with(&full, &[("GOAT_ANSIBLE_TRUNK_REMOTE", "origin"), ("GOAT_DEPLOY_OFFLINE", "1")], &[TRUNK_ENV]).unwrap();
+        assert!(!f.refused(), "the release tag is an ancestor of the cached main: {}", f.check.detail);
+        assert_eq!(f.trunk, head);
+
         let url = format!("file://{}", bare.display());
         git(&root, &["clone", "-q", "--depth", "1", "--branch", &tag, &url, "shallow"]);
         let shallow = root.join("shallow");
@@ -346,13 +350,96 @@ mod tests {
         drop(root);
     }
 
+    /// The script run with no tag argument: what the script avenue and the
+    /// binary's child plays start.
+    fn script_alone(b: &Path, env: &[(&str, &str)]) -> std::process::Output {
+        let mut c = Command::new(b.join("ops/scripts/fresh-source.sh"));
+        c.args(["--repo", b.to_str().unwrap()]).env("GOAT_ANSIBLE_TRUNK_REMOTE", "origin").env_remove(TRUNK_ENV).env_remove("GOAT_DEPLOY_OFFLINE");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    }
+
+    /// The release tag reaches the script only as the argument the binary
+    /// adds: a variable in the operator's environment widens nothing, so the
+    /// script avenue and every child play stay judged against main.
+    #[test]
+    fn the_release_tag_comes_from_the_binary_not_the_environment() {
+        let (root, a, _b) = pair("reltag-env");
+        let tag = release_tag();
+        git(&a, &["tag", "-a", "-m", "release", &tag]);
+        git(&a, &["push", "-q", "origin", &format!("refs/tags/{tag}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        let full = root.join("full");
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        for var in ["GOAT_FRESH_SOURCE_RELEASE_TAG", "GOAT_RELEASE_TAG"] {
+            let o = script_alone(&full, &[(var, tag.as_str())]);
+            assert_eq!(o.status.code(), Some(1), "{var} exported: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(String::from_utf8_lossy(&o.stderr).contains("GB-064"), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+        drop(root);
+    }
+
+    /// Offline, only the release tag passes: an annotated tag whose commit is
+    /// on the cached main. A local tag of that name on a commit off main (a
+    /// lightweight one, or an annotated one) is refused as the same HEAD
+    /// without a tag is.
+    #[test]
+    fn offline_a_local_tag_off_main_is_refused() {
+        let (root, a, b) = pair("reltag-forged");
+        let tag = release_tag();
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change on main"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        // b is behind main and makes a commit of its own, off main.
+        fs::write(b.join("ops/ansible/y"), "local").unwrap();
+        git(&b, &["add", "-A"]);
+        git(&b, &["commit", "-qm", "local change"]);
+        git(&b, &["fetch", "-q", "origin"]);
+        git(&b, &["checkout", "-q", "--detach"]);
+        let offline = |b: &Path| check_with(b, &[("GOAT_ANSIBLE_TRUNK_REMOTE", "origin"), ("GOAT_DEPLOY_OFFLINE", "1")], &[TRUNK_ENV]).unwrap();
+        for annotated in [false, true] {
+            if annotated {
+                git(&b, &["tag", "-f", "-a", "-m", "not the release", &tag]);
+            } else {
+                git(&b, &["tag", "-f", &tag]);
+            }
+            let f = offline(&b);
+            assert!(f.refused() && f.check.detail.contains("GB-064"), "annotated={annotated}: {}", f.check.detail);
+        }
+        drop(root);
+    }
+
+    /// The trunk remote does not answer: the refusal says the tag could not be
+    /// checked, not that HEAD is neither.
+    #[test]
+    fn an_unreachable_remote_says_the_tag_could_not_be_checked() {
+        let (root, a, _b) = pair("reltag-down");
+        let tag = release_tag();
+        git(&a, &["tag", "-a", "-m", "release", &tag]);
+        git(&a, &["push", "-q", "origin", &format!("refs/tags/{tag}")]);
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        let full = root.join("full");
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        git(&full, &["remote", "set-url", "origin", root.join("gone.git").to_str().unwrap()]);
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-065"), "{}", f.check.detail);
+        assert!(f.check.detail.contains(&tag) && f.check.detail.contains("could not be checked"), "{}", f.check.detail);
+        assert!(!f.check.detail.contains("is neither"), "{}", f.check.detail);
+        drop(root);
+    }
+
     /// Any other tag is judged as before, and the refusal names the rule: the
     /// release tag equal to this build's version, or current main.
     #[test]
     fn a_checkout_at_another_tag_is_refused_naming_the_rule() {
         let (root, a, _b) = pair("othertag");
         let other = "goatbuilder/v0.0.1";
-        git(&a, &["tag", other]);
+        git(&a, &["tag", "-a", "-m", "release", other]);
         git(&a, &["push", "-q", "origin", &format!("refs/tags/{other}")]);
         fs::write(a.join("ops/ansible/x"), "2").unwrap();
         git(&a, &["commit", "-qam", "role change after the release"]);

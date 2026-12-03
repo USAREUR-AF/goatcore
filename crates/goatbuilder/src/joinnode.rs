@@ -2155,6 +2155,13 @@ fn unacked_service(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
 }
 
 /// The plan and the run, once the environment, site and class are known.
+/// A phase's command line, as join-node starts it.
+fn phase_bash(repo: &Path, cmd: &str, _trunk: Option<&str>) -> Cmd {
+    let mut bash = Cmd::new("bash");
+    bash.args(["-euo", "pipefail", "-c", cmd]).current_dir(repo);
+    bash
+}
+
 fn execute(repo: &Path, o: &Options) -> Result<Report> {
     if !VIAS.contains(&o.via) {
         return Err(goat_errors::coded("GB-242", format!("--via '{}' is not a transport; known: {} (mesh = this machine is on the goatnet's mesh; door = through its env door, docs/design/env-doors.md)", o.via, VIAS.join(", "))).into());
@@ -4765,6 +4772,24 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
         assert!(ph.iter().all(|p| p.kind != "SKIP"));
         assert!(ph.iter().any(|p| p.cmd.contains("utility-host-bootstrap.yml -e target=zagros_obs_hosts")));
+    }
+
+    /// join-node is judged by the fresh-source check once, before its first
+    /// play, as standup is: a dry run names the check, and every phase runs
+    /// with the trunk it pinned, so a checkout at this build's release tag is
+    /// judged against the tag at every play too.
+    #[test]
+    fn join_node_runs_the_fresh_source_check_first_and_pins_its_trunk() {
+        let t = joiner_checkout();
+        let o = Options { address: Some("192.0.2.9"), ..opts("zagros-b", "core", "zagros") };
+        let r = execute(t.path(), &o).unwrap();
+        let probe = r.checks.iter().position(|c| c.name == "probe" && c.detail.contains("fresh-source.sh --repo"));
+        let first = r.checks.iter().position(|c| c.name == "phase");
+        assert!(probe.is_some() && probe < first, "{:?}", r.checks.iter().map(|c| format!("{} {}", c.name, c.detail)).collect::<Vec<_>>());
+        let c = phase_bash(t.path(), "true", Some("0123456789abcdef0123456789abcdef01234567"));
+        assert!(c.get_envs().any(|(k, v)| k == crate::fresh::TRUNK_ENV && v == Some(std::ffi::OsStr::new("0123456789abcdef0123456789abcdef01234567"))));
+        let c = phase_bash(t.path(), "true", None);
+        assert!(!c.get_envs().any(|(k, _)| k == crate::fresh::TRUNK_ENV));
     }
 
     /// Phase 2 probes key auth + NOPASSWD sudo first and seeds only when the
