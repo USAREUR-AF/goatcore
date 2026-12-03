@@ -100,6 +100,9 @@ const EXPECTED: &[(&str, &str)] = &[
     ("join_node_unknown_class", "GB-247"),
     ("join_node_unknown_env", "GB-241"),
     ("plan_needs_out", "GB-242"),
+    ("progress_json_refusal", "GB-276"),
+    ("progress_json_show_setup_key", "GB-434"),
+    ("progress_json_usage", "GB-242"),
     ("promote_abandon_needs_reason", "GB-242"),
     ("release_from_preprod_rows_needs_tag", "GB-018"),
     ("release_from_prod_needs_tag", "GB-018"),
@@ -115,10 +118,13 @@ const EXPECTED: &[(&str, &str)] = &[
     ("update_unknown_site", "GB-072"),
     ("update_unknown_site_json", "GB-072"),
     ("update_verify_release_nothing_to_verify", "GB-261"),
+    ("standup_show_setup_key_needs_a_terminal", "GB-434"),
+    ("usage_bad_level_env", "GB-433"),
     ("usage_bad_output_format", "GB-242"),
     ("usage_join_node_needs_class", "GB-242"),
     ("usage_mock_on_a_verb_that_reads_the_checkout", "GB-276"),
     ("usage_no_verb", "GB-242"),
+    ("usage_quiet_and_verbose", "GB-242"),
     ("usage_release_bad_from", "GB-018"),
     ("usage_standup_needs_site", "GB-243"),
     ("usage_unknown_verb", "GB-242"),
@@ -323,10 +329,6 @@ fn every_refusal_case_names_its_catalog_code() {
 #[test]
 fn the_lists_name_cases_and_catalog_codes() {
     let names: Vec<String> = cases().into_iter().map(|(n, _)| n).collect();
-    let catalog = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/errors/catalog.yaml"),
-    )
-    .unwrap();
     for (v, _) in VERDICTS.iter().chain(pending()) {
         assert!(
             names.iter().any(|n| n == v),
@@ -338,12 +340,11 @@ fn the_lists_name_cases_and_catalog_codes() {
             names.iter().any(|n| n == c),
             "{c} is not a case in tests/cmd"
         );
-        let entry = catalog
-            .split("\n  - code: ")
-            .find(|e| e.starts_with(&format!("{code}\n")))
-            .unwrap_or_else(|| panic!("{code} ({c}) is not in ops/errors/catalog.yaml"));
+        // The embedded catalog: ops/errors/catalog.yaml and catalog.d/ (ADR 1281).
+        let entry = goat_errors::explain(code)
+            .unwrap_or_else(|| panic!("{code} ({c}) is not in the error catalog"));
         assert!(
-            entry.contains("\n    fixes:\n      - "),
+            !entry.fixes.is_empty(),
             "{code} ({c}) has no fix in the catalog"
         );
     }

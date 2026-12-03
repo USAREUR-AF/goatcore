@@ -131,6 +131,18 @@ def cat048(sac, sic, t, tgt, with_track, sim=True):
 # Either way each record leaves with the feed's declared SAC/SIC (`expect_sac`/`expect_sic`) and the
 # SIM bit clear. Positions are "lat,lon[,height_m]" in an environment variable the deployment sets
 # from the secret store, never in a profile or in code.
+#
+# Height datum (radar reshape). I048/110 is a height above mean sea level ("The height shall use mean
+# sea level as the zero reference level", CAT048 edition 1.32). I062/130 is a height above the WGS-84
+# ellipsoid ("Vertical distance between the target and the projection of its position on the earth's
+# ellipsoid, as defined by WGS84", CAT062 edition 1.21). The two differ by the geoid undulation N at
+# the place: mean sea level height = ellipsoid height - N. A radar reshape names
+# `"geoid_undulation_env": "<ENV>"`, an environment variable holding N in metres for the feed's
+# area, and N is subtracted from every I062/130 height before it is written to I048/110. With no
+# undulation declared, a height from I062/130 is NOT written (the report leaves without I048/110
+# and `heights_withheld` counts it on the status): a wrong datum reads as a valid height tens of
+# metres off, and nothing downstream can tell. A height from I062/136, a flight level, is written
+# as before: it is not an ellipsoid height. Like a position, N is never in a profile and never shown.
 CAT062_FIXED = {1: 2, 3: 1, 4: 3, 5: 8, 6: 6, 7: 4, 8: 2, 9: 2, 10: 7, 12: 2, 15: 1, 17: 2, 18: 2, 19: 2,
                 20: 2, 23: 1, 25: 2}
 CAT062_COMPOUND = {   # FRN: octets of each subfield (None: a repetition count, then that many fixed units)
@@ -209,6 +221,18 @@ def position_from_env(name):
     return lat, lon, h
 
 
+def undulation_from_env(name):
+    """The geoid undulation in metres from an environment variable."""
+    raw = os.environ.get(name or "", "").strip()
+    try:
+        n = float(raw)
+    except ValueError:
+        raise ValueError(f"environment variable {name!r} does not hold a geoid undulation in metres") from None
+    if not -110 <= n <= 90:   # EGM96 undulations lie between about -107 m and +86 m
+        raise ValueError(f"environment variable {name!r} holds no geoid undulation of the earth")
+    return n
+
+
 class SeenTrack:
     """One CAT062 track seen from a site: the attributes cat048() reads from a Target."""
 
@@ -226,12 +250,16 @@ class SeenTrack:
         self.track_no = int.from_bytes(items[12], "big") if 12 in items else 0
         self.ssr = 9 in items
         self.mode3a = int.from_bytes(items[9], "big") & 0x0FFF if self.ssr else 0
+        # height_ref says what height3d is measured from: "ellipsoid" or "flight-level".
         if 18 in items:                                              # I062/130 geometric altitude, 6.25 ft
             self.height3d = int.from_bytes(items[18], "big", signed=True) * 6.25 * FT_M
+            self.height_ref = "ellipsoid"
         elif 17 in items:                                            # else I062/136 measured flight level, 1/4 FL
             self.height3d = int.from_bytes(items[17], "big", signed=True) / 4 * 100 * FT_M
+            self.height_ref = "flight-level"
         else:
             self.height3d = None
+            self.height_ref = None
         self.alt = self.height3d or 0.0
         self.confirmed = not (13 in items and items[13][0] & 0x02)   # I062/080 CNF: 1 = tentative
 
@@ -268,6 +296,23 @@ class Reshape:
         self.dropped = 0   # records not tracks: no position, the 0,0 status record some sensors emit, or out of range
         env = spec.get("position_env") if self.to == "radar" else spec.get("reference_env")
         self.site = position_from_env(env) if (env or self.to == "radar") else None
+        # radar: the geoid undulation that turns an I062/130 ellipsoid height into the mean sea level
+        # height I048/110 holds. Named and unreadable refuses to start; not named withholds such heights.
+        env = spec.get("geoid_undulation_env") if self.to == "radar" else None
+        self.undulation = undulation_from_env(env) if env else None
+        self.heights_withheld = 0
+
+    def seen(self, r):
+        """The track of one record for a radar reshape, its height above mean sea level or none."""
+        tk = SeenTrack(r, self.site)
+        if tk.height_ref == "ellipsoid":
+            if self.undulation is None:
+                tk.height3d = None
+                self.heights_withheld += 1
+            else:
+                tk.height3d -= self.undulation
+            tk.alt = tk.height3d or 0.0
+        return tk
 
     def is_track(self, r):
         """False for a record with no position, or at 0,0 (the status record some sensors send as a track)."""
@@ -286,7 +331,7 @@ class Reshape:
         self.dropped += len(recs) - len(kept)
         recs = kept
         if self.to == "radar":
-            out = [cat048(self.sac, self.sic, tod_epoch(r, now), SeenTrack(r, self.site), True, sim=self.simulated)
+            out = [cat048(self.sac, self.sic, tod_epoch(r, now), self.seen(r), True, sim=self.simulated)
                    for r in recs]
             return block(48, out) if out else None
         out = []
@@ -597,52 +642,14 @@ def sim_status_doc(feed, declared):
     return doc
 
 
-class Feed:
+class _FeedOperations:
+    """Shared transport, accounting and status for independently initialized feeds."""
+
     data_class = "synthetic"
     connect_error = None   # set by _udp_connect: None when connected, else why not (tried again on send)
 
     def _udp_connect(self, dest):
         self.connect_error = udp_connect(self.sock, dest)
-
-    def __init__(self, name, sac, dest, rnd, profiles, transport="udp", generate=True):
-        if not generate:   # relayed and fabric feeds forward real data and set up their own state
-            return
-        p = profiles[name]
-        self.name, self.p, self.sac, self.sic, self.rnd = name, p, sac, p["sic"], rnd
-        if dest is not None and p.get("dest_port"):   # the receiver takes this feed on its own port
-            dest = (dest[0], int(p["dest_port"]))
-        self.dest, self.transport = dest, transport
-        self.sock, self.src_port, self.backoff, self.next_retry = None, None, 1.0, 0.0
-        # A fixed source port (profile `src_port`) lets the receiver's firewall pin each feed;
-        # without one the kernel picks a port, which changes on every restart.
-        self.fixed_src_port = p.get("src_port")
-        if transport == "udp":
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            if self.fixed_src_port:
-                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                self.sock.bind((local_addr_for(dest), int(self.fixed_src_port)))
-            self._udp_connect(dest)  # connected UDP: an ICMP port-unreachable surfaces as ECONNREFUSED
-            self.src_port = self.sock.getsockname()[1]
-        self.next_tn = 1
-        self.targets = []
-        for kind, n in p["mix"].items():
-            for _ in range(n):
-                self.targets.append(self._new(kind))
-        self.next_salvo = time.time() + rnd.uniform(5, 20) if p["salvo"] else None
-        self.lock = threading.Lock()
-        self.total = {"datagrams": 0, "bytes": 0, "cat034": 0, "detections": 0, "tracks": 0,
-                      "send_errors": 0, "refused": 0, "dropped": 0}
-        self.by_kind = {}
-        self.minutes = {}   # epoch-minute -> counts
-        self.state = "starting"
-        self.last_error = None
-        self.last_send = None
-        self.last_refused = None
-
-    def _new(self, kind, **kw):
-        t = Target(kind, self.next_tn, self.rnd, self.p["max_nm"], **kw)
-        self.next_tn = self.next_tn % 4095 + 1
-        return t
 
     def _observe(self, data):
         """Record the SAC/SIC of each block (call with self.lock held)."""
@@ -793,43 +800,6 @@ class Feed:
                 self.state = "send-error"
                 self.last_error = str(e)
 
-    def scan(self):
-        p, t0 = self.p, time.time()
-        self.send(block(34, [cat034(self.sac, self.sic, t0, 1, rot_s=p["period"])]))
-        with self.lock:
-            self._count("cat034")
-        if p["salvo"] and t0 >= self.next_salvo:
-            lo, hi, nmin, nmax = p["salvo"]
-            az = self.rnd.uniform(0, 360)
-            r0 = self.rnd.uniform(0.5, 0.95) * p["max_nm"] * NM_M
-            ox, oy = r0 * math.sin(math.radians(az)), r0 * math.cos(math.radians(az))
-            for _ in range(self.rnd.randint(nmin, nmax)):
-                pr = self._new("projectile", x=ox + self.rnd.gauss(0, 150), y=oy + self.rnd.gauss(0, 150))
-                pr.course = (az + 180 + self.rnd.gauss(0, 10)) % 360   # inbound
-                self.targets.append(pr)
-            self.next_salvo = t0 + self.rnd.uniform(lo, hi)
-        recs, kinds = [], {}
-        for tg in self.targets:
-            recs.append(cat048(self.sac, self.sic, time.time(), tg, with_track=True))
-            kinds[tg.kind] = kinds.get(tg.kind, 0) + 1
-        n_clutter = self.rnd.randint(0, p["clutter"])
-        for _ in range(n_clutter):
-            recs.append(cat048(self.sac, self.sic, time.time(), self._new("clutter"), with_track=False))
-        # keep datagrams well under a typical MTU
-        for i in range(0, len(recs), 20):
-            self.send(block(48, recs[i:i + 20]))
-        with self.lock:
-            self._count("tracks", len(self.targets))
-            self._count("detections", len(self.targets) + n_clutter)
-            for k, n in kinds.items():
-                self.by_kind[k] = n
-        for tg in self.targets:
-            tg.step(p["period"], p["max_nm"])
-        self.targets = [t for t in self.targets if t.alive]
-        if not p["salvo"] and self.rnd.random() < 0.01 and self.targets:   # occasional churn
-            old = self.targets.pop(self.rnd.randrange(len(self.targets)))
-            self.targets.append(self._new(old.kind))
-
     def run(self):
         k = 0
         start = time.time()
@@ -882,6 +852,87 @@ class Feed:
             }
 
 
+class Feed(_FeedOperations):
+    """A notional feed with its own seeded target generation."""
+
+    def __init__(self, name, sac, dest, rnd, profiles, transport="udp", generate=True):
+        if not generate:   # retain the explicit skip option for callers with their own state
+            return
+        p = profiles[name]
+        self.name, self.p, self.sac, self.sic, self.rnd = name, p, sac, p["sic"], rnd
+        if dest is not None and p.get("dest_port"):   # the receiver takes this feed on its own port
+            dest = (dest[0], int(p["dest_port"]))
+        self.dest, self.transport = dest, transport
+        self.sock, self.src_port, self.backoff, self.next_retry = None, None, 1.0, 0.0
+        # A fixed source port (profile `src_port`) lets the receiver's firewall pin each feed;
+        # without one the kernel picks a port, which changes on every restart.
+        self.fixed_src_port = p.get("src_port")
+        if transport == "udp":
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            if self.fixed_src_port:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.sock.bind((local_addr_for(dest), int(self.fixed_src_port)))
+            self._udp_connect(dest)  # connected UDP: an ICMP port-unreachable surfaces as ECONNREFUSED
+            self.src_port = self.sock.getsockname()[1]
+        self.next_tn = 1
+        self.targets = []
+        for kind, n in p["mix"].items():
+            for _ in range(n):
+                self.targets.append(self._new(kind))
+        self.next_salvo = time.time() + rnd.uniform(5, 20) if p["salvo"] else None
+        self.lock = threading.Lock()
+        self.total = {"datagrams": 0, "bytes": 0, "cat034": 0, "detections": 0, "tracks": 0,
+                      "send_errors": 0, "refused": 0, "dropped": 0}
+        self.by_kind = {}
+        self.minutes = {}   # epoch-minute -> counts
+        self.state = "starting"
+        self.last_error = None
+        self.last_send = None
+        self.last_refused = None
+
+    def _new(self, kind, **kw):
+        t = Target(kind, self.next_tn, self.rnd, self.p["max_nm"], **kw)
+        self.next_tn = self.next_tn % 4095 + 1
+        return t
+
+    def scan(self):
+        p, t0 = self.p, time.time()
+        self.send(block(34, [cat034(self.sac, self.sic, t0, 1, rot_s=p["period"])]))
+        with self.lock:
+            self._count("cat034")
+        if p["salvo"] and t0 >= self.next_salvo:
+            lo, hi, nmin, nmax = p["salvo"]
+            az = self.rnd.uniform(0, 360)
+            r0 = self.rnd.uniform(0.5, 0.95) * p["max_nm"] * NM_M
+            ox, oy = r0 * math.sin(math.radians(az)), r0 * math.cos(math.radians(az))
+            for _ in range(self.rnd.randint(nmin, nmax)):
+                pr = self._new("projectile", x=ox + self.rnd.gauss(0, 150), y=oy + self.rnd.gauss(0, 150))
+                pr.course = (az + 180 + self.rnd.gauss(0, 10)) % 360   # inbound
+                self.targets.append(pr)
+            self.next_salvo = t0 + self.rnd.uniform(lo, hi)
+        recs, kinds = [], {}
+        for tg in self.targets:
+            recs.append(cat048(self.sac, self.sic, time.time(), tg, with_track=True))
+            kinds[tg.kind] = kinds.get(tg.kind, 0) + 1
+        n_clutter = self.rnd.randint(0, p["clutter"])
+        for _ in range(n_clutter):
+            recs.append(cat048(self.sac, self.sic, time.time(), self._new("clutter"), with_track=False))
+        # keep datagrams well under a typical MTU
+        for i in range(0, len(recs), 20):
+            self.send(block(48, recs[i:i + 20]))
+        with self.lock:
+            self._count("tracks", len(self.targets))
+            self._count("detections", len(self.targets) + n_clutter)
+            for k, n in kinds.items():
+                self.by_kind[k] = n
+        for tg in self.targets:
+            tg.step(p["period"], p["max_nm"])
+        self.targets = [t for t in self.targets if t.alive]
+        if not p["salvo"] and self.rnd.random() < 0.01 and self.targets:   # occasional churn
+            old = self.targets.pop(self.rnd.randrange(len(self.targets)))
+            self.targets.append(self._new(old.kind))
+
+
 # ---------------------------------------------------------------- one shared scene (--scene-ref)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene as scn  # noqa: E402
@@ -907,7 +958,7 @@ class SceneRadarFeed(Feed):
                                     height_m=float(site.get("height_m", 0)))
         lat, lon = scene.frame.to_wgs84(self.model.east, self.model.north)
         self.pos = scn.i034_120(self.model.height_m, lat, lon)
-        self.targets = []
+        self.targets.clear()
         # shape "real": what the relay sends for a real radar (reshape to radar): tracked plots only, the same
         # items in every plot, one plot per datagram, and CAT034 every status_period_s. Only SIM and SAC differ.
         self.real_shape = p.get("shape") == "real"
@@ -1065,13 +1116,12 @@ def asterix_check(data, cats, sac=None, sic=None):
     return None
 
 
-class RelayFeed(Feed):
+class RelayFeed(_FeedOperations):
     """One relayed feed: intake on (mesh address, src_port), output from (any, src_port) to the receiver."""
 
     def __init__(self, name, dest, profiles, intake_addr, allowed, transport="udp"):
         if dest is not None and profiles[name].get("dest_port"):   # the receiver takes this feed on its own port
             dest = (dest[0], int(profiles[name]["dest_port"]))
-        super().__init__(name, None, dest, None, profiles, transport, generate=False)
         p = dict(profiles[name])
         if not p.get("src_port"):
             raise ValueError(f"relay feed {name!r} needs a src_port in its profile")
@@ -1182,6 +1232,9 @@ class RelayFeed(Feed):
             if self.reshape.batch_s:
                 doc["reshape"]["batch_s"] = self.reshape.batch_s
             doc["reshape"]["not_tracks_dropped"] = self.reshape.dropped
+            if self.reshape.to == "radar":   # the undulation itself is never shown
+                doc["reshape"]["geoid_undulation_set"] = self.reshape.undulation is not None
+                doc["reshape"]["heights_withheld"] = self.reshape.heights_withheld
         idle = self.last_in is None or now - self.last_in > 30
         if idle:
             doc["state"] = "waiting-for-input"
@@ -1229,11 +1282,10 @@ def zenoh_config(context=None, config_file=None):
     return conf
 
 
-class FabricFeed(Feed):
+class FabricFeed(_FeedOperations):
     """One feed read from a released key and sent on, payload unchanged."""
 
     def __init__(self, name, dest, profiles, transport="udp"):
-        super().__init__(name, None, dest, None, profiles, transport, generate=False)
         p = dict(profiles[name])
         key = p.get("key", "")
         if not key.startswith("release/"):
@@ -1486,7 +1538,8 @@ def main():
         import zenoh
         session = zenoh.open(zenoh_config(None if a.goat_context == "none" else a.goat_context,
                                           None if a.zenoh_config == "none" else a.zenoh_config))
-        subscribers = [session.declare_subscriber(f.key, f.on_sample) for f in feeds]   # noqa: F841 (kept alive)
+        # Retain the handles for the sender's lifetime; no explicit reads are needed.
+        _unused_subscribers = [session.declare_subscriber(f.key, f.on_sample) for f in feeds]
     elif a.scene_ref != "none":
         # Simulated and real side by side (operator 2026-11-22: "we will run both the real and sim for
         # a little while and then eventually just the real"). A profile with "input": "relay" or
@@ -1515,7 +1568,8 @@ def main():
             import zenoh
             session = zenoh.open(zenoh_config(None if a.goat_context == "none" else a.goat_context,
                                               None if a.zenoh_config == "none" else a.zenoh_config))
-            subscribers = [session.declare_subscriber(f.key, f.on_sample) for f in ffeeds]   # noqa: F841 (kept alive)
+            # Retain the handles for the sender's lifetime; no explicit reads are needed.
+            _unused_subscribers = [session.declare_subscriber(f.key, f.on_sample) for f in ffeeds]
             feeds += ffeeds
         for n in names:
             kind = (SceneRadarFeed if "site" in profiles[n] else

@@ -7,8 +7,8 @@ material helper, explicit replacement, output-directory locking, staged issuance
 the CA key opened from the deployment's age-encrypted copy for one run, signing an
 edge leaf from the edge's own certificate request for a two-driver peering
 (`--request`, the request's rules and GB-313 in
-[federation-two-drivers.md](federation-two-drivers.md), "What has to be built"; not yet
-wired into goatbuilder), and regression tests using disposable CAs. **Not built:** a renewal scheduler,
+[federation-two-drivers.md](federation-two-drivers.md), "What has to be built"; a
+two-driver phase 8 passes the requests phase 2 imported), and regression tests using disposable CAs. **Not built:** a renewal scheduler,
 service deployment, automatic acceptance refresh, or key distribution beyond the
 edge's peering leaves and the republisher's leaf.
 This change does not establish deployment or bilateral acceptance.
@@ -32,7 +32,11 @@ opens `--ca-key-age` or `FED_CA_KEY_AGE` with `--age-identity` or
 portal role's `portal_ca_key_src`) and `goat_federation_age_identity` (else
 `~/.config/age/keys.txt`). Without the opt-in, an age key that is present is not
 opened, phase 8 says so on stderr, and a run that must issue refuses with the
-helper's message, which names the opt-in.
+helper's message, which names the opt-in. Which key phase 8 uses is one rule,
+`ops/federation/standup/ca_key_source.py`, which phase 8 calls and preflight
+(`goatbuilder federate plan` and phase 1) reads too: preflight passes
+`signing-ca` only on the key phase 8 would open, and names the opt-in when the
+only key is the age-encrypted one.
 
 The decrypted key goes to `ca-key.pem` in a fresh directory (mode 0700, the
 file 0600) under `FED_CA_KEY_TMP` when it is set, else under memory-backed

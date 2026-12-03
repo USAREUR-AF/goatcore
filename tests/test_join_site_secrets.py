@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ["HYDRA_SYSTEM", "KRATOS_CIPHER", "NB_ENCKEY", "ORY_SHARED_NID", "RELAY_SECRET", "REPLICATOR_PASS"]
+SHARED = ["HYDRA_SYSTEM", "KRATOS_CIPHER", "NB_ENCKEY", "ORY_SHARED_NID", "RELAY_METRICS_BEARER_TOKEN", "RELAY_SECRET", "REPLICATOR_PASS"]
 FOUNDER = {x: f"founder-value-{x.lower()}-0123456789abcdef" for x in SHARED}
 SCRIPTS = ("newsite-secrets.sh", "newsite-secret-store.py", "join-site-secrets.py", "with-secrets")
 
@@ -95,6 +95,25 @@ os.execvpe(sys.argv[1], sys.argv[1:], env)
         for v in FOUNDER.values():
             self.assertNotIn(v, r.stdout + r.stderr)
         self.assertEqual(oct(self.target.stat().st_mode & 0o777), "0o600")
+
+    def test_the_references_are_read_and_written_where_goat_refs_dir_names(self):
+        # with-secrets reads $GOAT_REFS_DIR/*.refs in place of the checkout's
+        # .envrc.local.d; phase 3 reads and writes the same directory, so a run
+        # that resolves under with-secrets is not refused here (GB-352).
+        outside = self.c.root.parent / (self.c.root.name + "-refs")
+        outside.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, outside)
+        moved = outside / "30-site-services.refs"
+        moved.write_text(self.target.read_text())
+        self.target.unlink()
+        r = self.c.run("zagros-b", "--founder", "zagros-a", extra={"GOAT_REFS_DIR": str(outside)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.target = moved
+        refs = self.refs()
+        for x in SHARED:
+            self.assertEqual(refs[f"ZAGROS_B_{x}"], f"test://zagros-a/ZAGROS_A_{x}", x)
+        self.assertEqual(refs["ZAGROS_B_PG_PASS"], "test://zagros-b/ZAGROS_B_PG_PASS")
+        self.assertEqual(sorted(self.c.refs.iterdir()), [], "nothing written to the checkout's own directory")
 
     def test_a_second_run_changes_nothing(self):
         self.assertEqual(self.c.run("zagros-b", "--founder", "zagros-a").returncode, 0)
@@ -197,7 +216,7 @@ class EnvStore(unittest.TestCase):
 
 
 class TheSharedClass(unittest.TestCase):
-    def test_the_spec_marks_the_six_names_the_credentialing_page_lists(self):
+    def test_the_spec_marks_the_names_the_credentialing_page_lists(self):
         out = subprocess.run(["bash", str(ROOT / "ops/scripts/newsite-secrets.sh"), "zagros-b", "--cluster-json"],
                              capture_output=True, text=True, env={"PATH": os.environ["PATH"], "GOAT_SECRET_STORE": "custom"})
         self.assertEqual(out.returncode, 0, out.stderr)

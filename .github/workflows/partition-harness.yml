@@ -2,7 +2,9 @@ name: partition-harness
 
 # ADR 1165 D5, docs/design/island-mode-multi-writer.md §6. Two Spock sites
 # with the real NetBird management, Kratos and Hydra schemas at the fleet's
-# pinned versions are cut apart, written on both sides, healed, and checked:
+# pinned versions, plus the portal registry and the id console with an
+# onboard-runner per site (admin-stores.sh), are cut apart, written on both
+# sides, healed, and checked:
 # drift-watch equal on every replicated table, every Spock exception or
 # resolution accounted for, nothing issued to two subjects. One scenario per
 # name in docs/design/island-mode-write-inventory.md §10; the job prints the
@@ -13,8 +15,12 @@ on:
     paths:
       - 'ops/postgres/spock/**'
       - 'ops/goat-zenoh-portal/internal/registry/**'
-      - 'ops/goat-id-console/internal/store/**'
-      - 'ops/goat-id-console/internal/orgstore/**'
+      - 'ops/goat-zenoh-portal/internal/pgstore/**'
+      - 'ops/goat-zenoh-portal/go.mod'
+      - 'ops/goat-zenoh-portal/go.sum'
+      - 'ops/goat-zenoh-portal/Dockerfile'
+      - 'ops/goat-id-console/**'
+      - 'ops/permissions/group-permissions.yml'
       - 'ops/onboard-runner/**'
       - 'ops/ansible/roles/spock-mesh-peering/**'
       - 'ops/ansible/roles/ory-narrow-repset/**'
@@ -36,21 +42,28 @@ permissions:
 jobs:
   partition-harness:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Install PyYAML
         run: python3 -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
+      # built here only when they changed or the pull failed.
+      - name: Published image, when its inputs are unchanged
+        id: img
+        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.img.outputs.pulled != 'true'
       - name: Build postgres-spock (native arch only)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        if: steps.img.outputs.pulled != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ops/postgres/spock
           load: true
@@ -68,7 +81,73 @@ jobs:
         env:
           IMAGE: postgres-spock:harness
         run: ops/postgres/spock/tests/lib/test-teardown-volumes.sh
+      - name: A replication delay holds each site's changes back, both ways (gate row I6)
+        env:
+          IMAGE: postgres-spock:harness
+        run: ops/postgres/spock/tests/lib/test-replication-delay.sh
       - name: Partition harness
         env:
           IMAGE: postgres-spock:harness
         run: ops/postgres/spock/tests/partition-harness/run.sh
+
+  # Its own job, in parallel with the one above: the scenarios across a cut
+  # and the same scenarios inside the delay together run past one job's
+  # timeout.
+  partition-harness-delay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: python3 -m pip install pyyaml==6.0.2
+      - name: Coverage registry (no containers)
+        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
+      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
+      # built here only when they changed or the pull failed.
+      - name: Published image, when its inputs are unchanged
+        id: img
+        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.img.outputs.pulled != 'true'
+      - name: Build postgres-spock (native arch only)
+        if: steps.img.outputs.pulled != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ops/postgres/spock
+          load: true
+          tags: postgres-spock:harness
+      # Gate row I6: every scenario that passes across a cut for a NetBird,
+      # Kratos or Hydra path runs again inside a replication delay
+      # (island-mode-write-inventory.md §11).
+      - name: Partition harness inside a replication delay (gate row I6)
+        env:
+          IMAGE: postgres-spock:harness
+          HARNESS_MODE: delay
+          HARNESS_DELAY_SECONDS: '15'
+        run: >-
+          ops/postgres/spock/tests/partition-harness/run.sh
+          netbird-c1-setup-key-both-sides
+          netbird-c3-key-revoke-at-a-use-at-b
+          netbird-c3-peer-delete-at-a-connect-at-b
+          netbird-c1-service-user-both-sides
+          netbird-c5-declared-state-hub-only
+          netbird-c5-warrant-membership-both-sides
+          netbird-c5-policy-regenerate-no-duplicates
+          kratos-c4-same-email-both-sides
+          kratos-c3-deactivate-at-a-edit-at-b
+          kratos-c3-delete-at-a-edit-at-b
+          kratos-c5-bulk-backfill-hub-only
+          hydra-c5-client-declared-state
+          kratos-x13-recovery-link-other-site
+          netbird-x6-group-remove-at-a-edit-at-b
+          netbird-x6-role-demote-at-a-login-at-b
+          kratos-x6-group-remove-at-a-edit-at-b
+          kratos-x11-session-revoke-reaches-b
+          cross-x5-revoke-at-a-mint-at-b
+          cross-c3-offboard-at-a-reissue-at-b
+          cross-c3-hold-at-a-release-at-b

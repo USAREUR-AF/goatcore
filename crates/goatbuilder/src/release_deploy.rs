@@ -281,12 +281,12 @@ pub fn run(repo: &Path, cmd: &ReleaseFileCmd) -> i32 {
             };
             match got {
                 Ok(r) => {
-                    eprintln!(">> {name}: {}", r.line());
+                    crate::progress::human(&format!(">> {name}: {}", r.line()));
                     println!("{}", r.vars.display());
                     EXIT_OK
                 }
                 Err(e) => {
-                    eprintln!("{}", refusal(&e));
+                    crate::progress::human(&refusal(&e));
                     EXIT_REFUSED
                 }
             }
@@ -480,6 +480,12 @@ pub(crate) fn rollback(repo: &Path, c: &Component, site: Option<&str>, mode: Mod
     let mut bad = false;
     let mut moved = 0usize;
     for g in &r.members {
+        // A group that does not pin the component had nothing deployed by
+        // `deploy`, so it has nothing to go back to.
+        if push::want(repo, g, &r.var).is_none() {
+            checks.push(row(format!("{g}: no {} in its pins.yml — {} was never deployed here, nothing rolled back, skipping", r.var, c.name)));
+            continue;
+        }
         let extra = [
             format!("release_file_component={}", c.name),
             format!("release_file_ledger={}", c.ledger),
@@ -496,7 +502,7 @@ pub(crate) fn rollback(repo: &Path, c: &Component, site: Option<&str>, mode: Mod
                 extra.push(json!({"release_play": p}).to_string());
             }
         }
-        let args = push::deploy_args(&inv, &r.play, &r.target_flag, g, None, &extra);
+        let args = push::deploy_args(repo, &inv, &r.play, &r.target_flag, g, None, &extra);
         let mut cmd = push::ansible_cmd(repo, "preflight", &args);
         if dry_run {
             checks.push(row(format!("{g}: DRY: {}", cmd.line_from(repo))));

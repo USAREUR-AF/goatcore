@@ -245,7 +245,10 @@ if [ "$SOURCE" = 1 ]; then
   # Its play is in another repository, at a pinned commit (gate J26): goatbuilder's
   # source-play verb fetches it, the code goatbuilder deploy runs (GB-385).
   GOATBUILDER_BIN="${GOATBUILDER_BIN:-goatbuilder}"
-  _src="$("$GOATBUILDER_BIN" -C "$REPO" source-play "$COMP" 2>/dev/null || true)"
+  # A tag taken is recorded only by a run that goes on to run the play.
+  _rec=""; if [ "$DRY" != 1 ] && [ "$VERIFY_ONLY" != 1 ] && [ "$PREFLIGHT_ONLY" != 1 ]; then _rec="--record"; fi
+  # shellcheck disable=SC2086 # _rec is one word or none
+  _src="$("$GOATBUILDER_BIN" -C "$REPO" source-play "$COMP" $_rec 2>/dev/null || true)"
   case "$_src" in "{"*) ;; *) die "GB-385 refused before any host: $COMP's play is in its source repository, and $GOATBUILDER_BIN is not here or is too old to fetch it; install goatbuilder, or set GOATBUILDER_BIN (check: goatbuilder)" ;; esac
   _why="$(printf '%s' "$_src" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("refused") or "")')"
   [ -z "$_why" ] || die "$_why"
@@ -575,10 +578,14 @@ if [ "$RELEASE_MODE" = rollback ]; then
   for G in $MEMBERS; do
     RB_VARS="-e release_file_component=$COMP -e release_file_ledger=$LEDGER -e release_file_rollback=true"
     RB_PLAY=()
+    # A group that does not pin the component had nothing deployed by deploy, so it
+    # has nothing to go back to.
+    _want="$(grep -E "^${VAR}:" "$REPO/ops/ansible/group_vars/$G/pins.yml" 2>/dev/null | sed -E 's/^[^:]+:[[:space:]]*"?//; s/"?[[:space:]]*$//' || true)"
+    if [ -z "$_want" ]; then
+      note "$G: no $VAR in its pins.yml — $COMP was never deployed here, nothing rolled back, skipping"; continue
+    fi
     if [ "$CARRIED" = 1 ]; then
       # Its play is in the archive, the pin's: verified again first.
-      _want="$(grep -E "^${VAR}:" "$REPO/ops/ansible/group_vars/$G/pins.yml" 2>/dev/null | sed -E 's/^[^:]+:[[:space:]]*"?//; s/"?[[:space:]]*$//' || true)"
-      [ -n "$_want" ] || die "GB-381 refused before any host: $COMP's play is in its release, and $G has no pin for it (check: pin)"
       _got="$(release_fetch "$_want")"
       [ -n "$(release_field "$_got" play)" ] || die "$G: $(release_field "$_got" refused)"
       # As JSON: a path is one value, whatever it holds.

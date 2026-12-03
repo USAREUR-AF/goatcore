@@ -8,8 +8,6 @@
 # ${VAR:?} / ${VAR:-} forms. A variable appears here because something
 # consumes it, which is the only claim this file is entitled to make.
 #
-# 1058 variables, 146 of them secret-bearing by name.
-#
 # THIS FILE HOLDS NO VALUES AND NEVER WILL. Credentials live in the store.
 # .envrc.local.d/*.refs hold references, mode 0600 (ADR 1186).
 # Legacy *.envrc values load only during the references-only migration.
@@ -26,7 +24,6 @@
 #
 # Every line here is credential material. Blast radius and rotation cost p
 # er class: docs/design/credential-inventory.md.
-# 146 variables.
 # ==========================================================================
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
@@ -104,7 +101,7 @@ export DEADMAN_ROUTING_KEY=""  # SECRET
 # ops/deadman-watch/deadman-receive.py
 export DEADMAN_TOKEN=""  # SECRET
 
-# ops/ansible/deadman-watch-deploy.yml, ops/ansible/roles/deadman-watch/defaults/main.yml
+# ops/ansible/deadman-watch-deploy.yml, ops/ansible/roles/deadman-watch/defaults/main.yml …
 export DEADMAN_WATCH_TOKEN=""  # SECRET
 
 # ops/scripts/kanidm-door-audit.sh
@@ -137,7 +134,7 @@ export FED_CA_KEY_AGE=""  # SECRET
 # ops/federation/standup/mint-peering-leaves.sh
 export FED_CA_KEY_FROM_AGE=""  # SECRET
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CA_KEY_TMP=""  # SECRET
 
 # ops/federation/standup/mint-peering-leaves.sh
@@ -163,6 +160,9 @@ export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
+
+# ops/ci/ansible-collections.sh, ops/ci/peering-fixtures.sh …
+export GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
 export GH_TOKEN=""  # SECRET
@@ -212,7 +212,7 @@ export GOAT_SECRETS_SESSION=""  # SECRET
 # ops/scripts/newsite-secret-store.py
 export GOAT_SECRET_INIT=""  # SECRET
 
-# ops/ansible/roles/goat-zenoh-portal/tasks/main.yml, ops/ansible/site-oidc-clients.yml …
+# ops/ansible/grafana-oidc-client-at-hub.yml, ops/ansible/roles/goat-zenoh-portal/tasks/main.yml …
 export GOAT_SECRET_REF_PREFIX=""  # SECRET
 
 # ops/scripts/with-secrets
@@ -278,11 +278,17 @@ export LOGSHIP_S3_ACCESS_KEY_ID=""  # SECRET
 # ops/ansible/roles/goat-logship/tasks/deploy.yml, ops/ansible/roles/goat-logship/templates/env.j2
 export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 
+# ops/rpi-base-image/04-bind-tang.sh
+export LUKS_KEY_FILE=""  # SECRET
+
 # ops/ci/check-membership-reconcile.py
 export MEMBERSHIP_UNUSED_KEY_DAYS=""  # SECRET
 
 # ops/observability/wide-events/spike/run-spike.sh
 export MINIO_PASS=""  # SECRET
+
+# ops/scripts/ansible-preflight.sh
+export MIRROR_GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/mesh-health/templates/mesh-health-snapshot.sh.j2, ops/ci/check-membership-reconcile.py …
 export NB_API_TOKEN=""  # SECRET
@@ -341,7 +347,7 @@ export PAGERDUTY_INTEGRATION_KEY=""  # SECRET
 # ops/ansible/roles/deadman-watch/defaults/main.yml
 export PAGERDUTY_INTEGRATION_KEY_EU=""  # SECRET
 
-# ops/ansible/group_vars/all.yml, ops/scripts/node-seed.py
+# crates/goatbuilder/src/joinnode.rs, ops/ansible/group_vars/all.yml …
 export PLATFORM_ADMIN_SSH_PUBKEYS=""  # SECRET
 
 # ops/scripts/create-decode-health-identity.sh, ops/scripts/create-provenance-guard-identity.sh
@@ -431,6 +437,9 @@ export SPIRE_DB_PASSWORD=""  # SECRET
 # ops/compose/mgmt-host/docker-compose.spire-agent.yml, ops/compose/mgmt-host/docker-compose.spire.yml
 export SPIRE_JOIN_TOKEN=""  # SECRET
 
+# ops/scripts/test_offboard_driver.py
+export SYNTHETIC_TOKEN=""  # SECRET
+
 # ops/ansible/roles/oci-substrate-t2-sync/templates/oci-goat-sync.sh.j2
 export T1_R2_TOKEN=""  # SECRET
 
@@ -458,6 +467,18 @@ export WG_PEER_KEY=""  # SECRET
 # ops/scripts/test_standup_required_inputs.py
 export X_PASS=""  # SECRET
 
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_CORE_A_LUKS_PASS=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_KRATOS_ADMIN_TOKEN=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
+
 # ops/ci/check-netbird-service-identities.py
 export ZAGROS_NB_API_TOKEN=""  # SECRET
 
@@ -472,7 +493,6 @@ export ZH_KEY=""  # SECRET
 #
 # Named here because something reads them, so a missing one breaks a run t
 # he same way a missing secret does.
-# 912 variables.
 # ==========================================================================
 
 # ops/scripts/goat-standup.sh
@@ -532,11 +552,17 @@ export ALLOW_UNPINNED=""
 # ops/ci/check-alertmanager-goatnets.py
 export AMTOOL=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
+
+# ops/ci/ansible-collections.sh
+export ANSIBLE_COLLECTIONS_PULL_WAIT=""
 
 # ops/ci/check-playbooks-parse.sh
 export ANSIBLE_DIR=""
+
+# ops/e2e/vm/founder.sh
+export ANSWER11=""
 
 # ops/scripts/ory-group-mirror.sh
 export APPLY=""
@@ -550,6 +576,9 @@ export APT_FAILOVER=""
 # .github/workflows/apt-failover-selftest.yml
 export APT_FAILOVER_ADD_HOSTS=""
 
+# ops/scripts/create-assay-probe-identity.sh
+export ASSAY_VALUES=""
+
 # ops/scripts/rollback.sh
 export AT_POINTER=""
 
@@ -562,7 +591,7 @@ export AUSTERITY_TIERS=""
 # ops/relay/metrics-publish.sh
 export AUTH_WINDOW_MIN=""
 
-# ops/federation-e2e/lib/unit.sh
+# ops/e2e/vm/founder.sh, ops/federation-e2e/lib/unit.sh
 export AVENUE=""
 
 # ops/scripts/door-open.sh
@@ -687,6 +716,12 @@ export CHECK_ROOT=""
 
 # ops/scripts/render-doc-pdf.sh, ops/scripts/render-netbird-groups-reference.sh
 export CHROME=""
+
+# ops/postgres/spock/ci-image.sh
+export CI_IMAGE_PULL_WAIT=""
+
+# ops/e2e/vm/founder.sh
+export CLASS=""
 
 # ops/scripts/coldstart
 export CLAUDE_PROJECT_DIR=""
@@ -838,7 +873,7 @@ export E2E_REGISTRY_CA=""
 # ops/e2e/stubs/crane, ops/e2e/stubs/gh
 export E2E_REGISTRY_URL=""
 
-# ops/e2e/suites/goat/stack.sh
+# ops/e2e/pipe-release.sh, ops/e2e/runner-release.sh …
 export E2E_ZENOH_IMAGE=""
 
 # ops/scripts/fresh-peer-probe.sh
@@ -867,6 +902,9 @@ export ENROLWATCH_WINDOW=""
 
 # ops/scripts/forgejo-mint-pubsub-bot.sh
 export ENVRC=""
+
+# .github/commit-identity/check.py
+export EVENT_NAME=""
 
 # ops/scripts/rc.sh
 export EVID=""
@@ -1090,7 +1128,7 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
 # ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/preflight.py
@@ -1108,10 +1146,10 @@ export FED_DECLARATION=""
 # ops/scripts/peering-standup.sh
 export FED_DIRECTORY_URL=""
 
-# ops/federation/standup/acceptance_surfaces.py
+# ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/edge-trace.sh
 export FED_EDGE_GROUP=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_EDGE_LOG_OURS=""
 
 # ops/federation/standup/acceptance.sh
@@ -1145,6 +1183,9 @@ export FED_LIVE_GOAT=""
 export FED_LIVE_GOATBUILDER=""
 
 # ops/federation-e2e/live.sh
+export FED_LIVE_IMAGES_PRESENT=""
+
+# ops/federation-e2e/live.sh
 export FED_LIVE_LOCAL_GOATBUILDER=""
 
 # ops/federation-e2e/live.sh
@@ -1158,6 +1199,12 @@ export FED_LIVE_PASTURE_HOST=""
 
 # ops/federation-e2e/live.sh
 export FED_LIVE_PASTURE_USER=""
+
+# ops/federation-e2e/live.sh
+export FED_LIVE_PORT_BASE_MEADOW=""
+
+# ops/federation-e2e/live.sh
+export FED_LIVE_PORT_BASE_PASTURE=""
 
 # ops/federation-e2e/live.sh
 export FED_LIVE_RECORD=""
@@ -1207,11 +1254,26 @@ export FED_PL_TEMPLATE=""
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_WAIT_STEP=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AGREEMENT=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AS=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_CORE_CONFIG=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_FAR_CA=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_REST=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_ZID=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_GROUP_VARS=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_REST=""
@@ -1219,11 +1281,29 @@ export FED_PROBE_IMPERSONATE_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_ZID=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_ISSUED_RECORD=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER_OURS=""
+
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_PROBE_OUR_NAMES=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PARTNER_CORE_CN=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PKI=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PL=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_SHM=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_REST=""
@@ -1231,8 +1311,11 @@ export FED_PROBE_THEIRS_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_ZID=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/mint-peering-leaves.sh
 export FED_PROBE_TTL=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_US=""
 
 # ops/federation-e2e/live-host.sh
 export FED_REPUBLISHER_IMAGE=""
@@ -1255,7 +1338,7 @@ export FED_SPIRE_OURS=""
 # ops/federation/standup/acceptance.sh
 export FED_SPIRE_THEIRS=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_SSH_KNOWN_HOSTS=""
 
 # ops/federation/standup/acceptance_sig_double.py
@@ -1282,11 +1365,23 @@ export FED_VERBS=""
 # ops/federation-e2e/live-host.sh
 export FED_ZENOH_IMAGE=""
 
+# ops/e2e/feeds-release.sh
+export FEEDS_PIN_PREV=""
+
+# ops/e2e/feeds-release.sh
+export FEEDS_VERSION_PREV=""
+
 # ops/federation-e2e/units/forwarder-gb-two.sh
 export FG2_FWD_UP=""
 
 # ops/rpi-base-image/05-enable-fips.sh
 export FIPS_PURGE_DROPBEAR=""
+
+# ops/scripts/test_offboard_driver.py
+export FIXTURE_ACCOUNT=""
+
+# ops/offboard/test_plugins.py
+export FIXTURE_AWS=""
 
 # crates/goatbuilder/src/doctor.rs
 export FIXTURE_CLIENT=""
@@ -1294,13 +1389,13 @@ export FIXTURE_CLIENT=""
 # ops/scripts/test_offboard_subject.py
 export FIXTURE_LOG=""
 
-# ops/scripts/test_offboard_driver.py
+# ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_transition.py
 export FIXTURE_MODE=""
 
 # ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_subject.py
 export FIXTURE_ROOT=""
 
-# ops/scripts/test_offboard_driver.py
+# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py …
 export FIXTURE_STATE=""
 
 # ops/bootstrap/build-image-orin.sh
@@ -1324,6 +1419,63 @@ export FORGEJO_URL=""
 # ops/scripts/kanidm-door-audit.sh
 export FORMAT=""
 
+# ops/e2e/vm/founder.sh
+export FOUNDER_BG_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_BOX_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_BOX_WIRE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_BT_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_FB_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_HOOK=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_LAPTOP_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NET=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NJ_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NODE_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_OBS_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_SB_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_SEGMENT_PORT=""
+
+# ops/e2e/vm/two-goatnets.sh
+export FOUNDER_SH=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_SSH_PORT=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_STEP_TIMEOUT=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_FAREND=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TP_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_VG_MB=""
+
 # ops/ci/ansible-galaxy-install.sh
 export GALAXY_ATTEMPTS=""
 
@@ -1345,7 +1497,7 @@ export GHCR_ORG=""
 # ops/scripts/external-service-finish.py, ops/scripts/repo-slug.sh
 export GH_REPO=""
 
-# .github/actions/apt-failover/action.yml
+# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh …
 export GITHUB_ACTOR=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
@@ -1369,8 +1521,17 @@ export GOATBUILDER=""
 # ops/goatbuilder/compat/test_compat.py, ops/scripts/deploy-component.sh …
 export GOATBUILDER_BIN=""
 
+# ops/e2e/feeds-release.sh, ops/e2e/hermetic.sh …
+export GOATBUILDER_LEVEL=""
+
 # ops/scripts/deploy-component.sh, ops/scripts/env-door.sh …
 export GOATBUILDER_PYTHON=""
+
+# ops/goatbuilder/upgrade-candidate.sh
+export GOATBUILDER_RELEASES_URL=""
+
+# ops/goatbuilder/upgrade-candidate.sh
+export GOATBUILDER_RELEASE_SIGNER=""
 
 # ops/identity/identity-usage.py, ops/relay/health/canary-publish.sh …
 export GOATNET=""
@@ -1387,6 +1548,9 @@ export GOATNET_SUMMARY_STALE_AFTER_S=""
 # ops/relay/health/goatnet-summary-publish.sh
 export GOATNET_SUMMARY_TARGETS=""
 
+# ops/e2e/vm/types/network-jump.sh
+export GOATSTUFF_REPO=""
+
 # Makefile, ops/scripts/daily-review.sh
 export GOAT_ACK=""
 
@@ -1395,6 +1559,9 @@ export GOAT_AGE_IDENTITY=""
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/fresh-source.sh
 export GOAT_ANSIBLE_TRUNK_REMOTE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_ASSUME_YES=""
 
 # ops/scripts/with-aws
 export GOAT_AWS_MODE=""
@@ -1428,6 +1595,9 @@ export GOAT_CONTEXT=""
 
 # ops/scripts/peering-standup.sh
 export GOAT_CONTEXT_DIR=""
+
+# ops/scripts/controller-facts.sh
+export GOAT_CONTROLLER_PROC=""
 
 # ops/backup.sh, ops/relay/deploy-relay.sh …
 export GOAT_DEPLOYMENT=""
@@ -1501,11 +1671,20 @@ export GOAT_MESH_PROBE=""
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
 
+# ops/scripts/offboard_driver.py
+export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
+
+# ops/scripts/offboard_transition.py
+export GOAT_OFFBOARD_GITHUB_ORGS=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
-# ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py
+# ops/ansible/netbird-role-realign.yml, ops/scripts/offboard_driver.py …
 export GOAT_OPERATOR_HANDLE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_OP_WAIT_SECONDS=""
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/lib/source_of_record.py
 export GOAT_OVERLAY_DIR=""
@@ -1531,7 +1710,7 @@ export GOAT_RC_ROLE_CHECK=""
 # ops/goatbuilder/endstate/endstate.py, ops/scripts/ansible-preflight.sh
 export GOAT_REFERENCES_ONLY=""
 
-# ops/scripts/with-secrets
+# ops/scripts/join-site-secrets.py, ops/scripts/newsite-secret-store.py …
 export GOAT_REFS_DIR=""
 
 # ops/scripts/goat-image-import.sh
@@ -1579,6 +1758,12 @@ export GOAT_ROOT=""
 # ops/scripts/onboard-intake-smoke.sh, ops/validation/probes.py …
 export GOAT_ROWS_SSH_JUMP=""
 
+# ops/validation/probes.py, ops/validation/run-acceptance.py
+export GOAT_ROWS_SSH_OPTS=""
+
+# ops/validation/probes.py, ops/validation/run-acceptance.py
+export GOAT_ROWS_VANTAGE=""
+
 # ops/scripts/ansible-preflight.sh
 export GOAT_SKIP_ANSIBLE_PREFLIGHT=""
 
@@ -1603,8 +1788,26 @@ export GOAT_STACK_PG=""
 # ops/scripts/standup-phase-run
 export GOAT_STANDUP_PHASE_LOADED=""
 
+# ops/scripts/lib/standup_written.py
+export GOAT_STANDUP_STATE_DIR=""
+
+# ops/ansible/callback_plugins/goat_startup_trace.py, ops/scripts/ansible-preflight.sh …
+export GOAT_STARTUP_TRACE=""
+
+# ops/scripts/standup-phase-run
+export GOAT_STARTUP_TRACE_DIR=""
+
+# ops/secrets/posture.py
+export GOAT_STORE_ANSWER_SECONDS=""
+
 # ops/secrets/posture.py
 export GOAT_STORE_PROBE=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_STORE_RETRY_SECONDS=""
+
+# ops/scripts/netbird-service-identities.py
+export GOAT_STORE_WAIT_SECONDS=""
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
 export GOAT_TLS_TRUST_ANCHOR=""
@@ -1621,7 +1824,7 @@ export GOAT_VERSIONS_ASKED=""
 # ops/e2e/hermetic.sh
 export GOCACHE_DARWIN=""
 
-# ops/e2e/hermetic.sh, ops/e2e/release-file.sh
+# ops/e2e/feeds-release.sh, ops/e2e/hermetic.sh …
 export GOMODCACHE=""
 
 # ops/federation/standup/acceptance.sh
@@ -1638,6 +1841,9 @@ export GRAFANA_MEMORY=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export GRAFANA_MEMORY_RESERVATION=""
+
+# ops/compose/goat-obs/docker-compose.yml
+export GRAFANA_OIDC_CLIENT_ID=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export GRAFANA_SERVER_DOMAIN=""
@@ -1669,8 +1875,14 @@ export GUARD_TAXONOMY=""
 # ops/ci/check-node-class-membership.sh
 export GUARD_WARRANT_DIR=""
 
+# .github/commit-identity/check.py
+export GUIDE_URL=""
+
 # ops/ci/check-env-coverage.sh, ops/ci/check-site-config-bleed.sh
 export GV_ROOT=""
+
+# ops/e2e/vm/founder.sh
+export HARNESS=""
 
 # ops/scripts/herd-audit-forward.sh
 export HERD_AUDIT_BATCH=""
@@ -2014,6 +2226,9 @@ export MEMORY_MIB=""
 # ops/federation-e2e/env
 export MERGED=""
 
+# .github/commit-identity/check.py
+export MERGE_GROUP_SHA=""
+
 # ops/mesh-info.sh
 export MESH_KNOWN_NAMES=""
 
@@ -2031,6 +2246,12 @@ export METRICS_FILE=""
 
 # ops/mgmt-host-bootstrap/cmd_integration_test.go
 export MGMT_BOOTSTRAP_DISABLE_GEOLOCATION=""
+
+# ops/mgmt-host-bootstrap/cmd_integration_test.go, ops/mgmt-host-bootstrap/service_user_bootstrap_integration_test.go …
+export MGMT_BOOTSTRAP_MANAGEMENT_IMAGE=""
+
+# ops/mgmt-host-bootstrap/service_user_bootstrap_integration_test.go, ops/mgmt-host-bootstrap/service_user_compose_oneshot_integration_test.go
+export MGMT_BOOTSTRAP_REQUIRE_SERVICE_USER=""
 
 # docs/operations/ephemeral-env-preflight.md, ops/ansible/cgnat-validation.yml …
 export MGMT_CONTAINER_HOST_PORT=""
@@ -2074,6 +2295,9 @@ export MINIO_USER=""
 # ops/netbird/netbird-boot-selfheal.sh
 export MIN_PEERS=""
 
+# ops/e2e/vm/founder.sh
+export MODE=""
+
 # ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
@@ -2103,6 +2327,9 @@ export NETBIRD_DASHBOARD_IMAGE=""
 
 # ops/backup.sh, ops/mesh-info.sh …
 export NETBIRD_DOMAIN=""
+
+# ops/preflight-enrollment.sh
+export NETBIRD_MANAGEMENT_CA_PEM=""
 
 # ops/preflight-enrollment.sh
 export NETBIRD_MANAGEMENT_URL=""
@@ -2211,6 +2438,9 @@ export NODE_EXPORTER_MEMORY=""
 
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export NODE_EXPORTER_MEMORY_RESERVATION=""
+
+# ops/e2e/vm/founder.sh
+export NODE_SITE=""
 
 # ops/zenoh-ingress-gateway/probes/acl-baseline-probe.py, ops/zenoh-ingress-gateway/probes/acl-squat-probe.py
 export NOVA_CERT_DIR=""
@@ -2368,6 +2598,9 @@ export PAYLOAD_BYTES=""
 # ops/ansible/roles/luks-unlock/files/tpm2-enroll-helper.sh
 export PCRS=""
 
+# ops/ci/peering-fixtures.sh
+export PEERING_FIXTURES_PULL_WAIT=""
+
 # ops/relay/metrics-publish.sh
 export PEERS_WINDOW_MIN=""
 
@@ -2398,6 +2631,12 @@ export PG_CONTAINER=""
 # ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh
 export PG_USER=""
 
+# ops/vm-image/zero-saas/laptop-phase11.sh
+export PHASE10_AVENUE=""
+
+# ops/e2e/vm/laptop-overlay.sh
+export PHASES=""
+
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
 
@@ -2425,7 +2664,7 @@ export PORTAL_BASE_URL=""
 # ops/goat-zenoh-portal/cmd/store-migrate/main.go
 export PORTAL_DB=""
 
-# ops/goat-zenoh-portal/cmd/pubsub-export/main.go, ops/goat-zenoh-portal/cmd/store-migrate/main.go
+# ops/goat-zenoh-portal/cmd/portal/main.go, ops/goat-zenoh-portal/cmd/pubsub-export/main.go …
 export PORTAL_DB_DSN=""
 
 # ops/identity/identity-usage.py
@@ -2433,6 +2672,9 @@ export PORTAL_INTERNAL_URL=""
 
 # ops/compose/goat-obs/identity-reconcile/reconcile.py
 export PORTAL_RESOLVE_IP=""
+
+# ops/goat-zenoh-portal/cmd/portal/main.go
+export PORTAL_ROSTER_PATH=""
 
 # ops/ansible/roles/pubsub-state-repo/defaults/main.yml, ops/ci/check-node-class-membership.sh …
 export PORTAL_URL=""
@@ -2491,6 +2733,9 @@ export PROVENANCE_ENFORCE=""
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
 
+# .github/commit-identity/check.py, .github/workflows/leak-gate.yml
+export PR_NUMBER=""
+
 # ops/scripts/pr-readiness.sh
 export PR_READINESS_MAX_BEHIND=""
 
@@ -2502,6 +2747,9 @@ export PR_READINESS_MAX_LINES=""
 
 # ops/scripts/offboard_driver.py
 export PUBLIC_DOOR_KANIDM_URL=""
+
+# ops/ci/test_peering_fixtures.py
+export PULL_FAILS=""
 
 # ops/loadtest/benchmark-ceiling.sh
 export PUTHIST=""
@@ -2680,7 +2928,7 @@ export ROLE_MAP=""
 # ops/ci/test-rpi-flash-linux.sh
 export ROOT_DISK=""
 
-# ops/rpi-base-image/04-enroll-yubikey.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh
 export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
@@ -2724,6 +2972,9 @@ export SCENARIO=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
+
+# ops/e2e/vm/founder.sh
+export SELF11=""
 
 # ops/compose/mgmt-host/docker-compose.ory.yml
 export SELFSERVICE_UI_HOST_PORT=""
@@ -2818,6 +3069,12 @@ export SKIP_ACK=""
 # ops/scripts/deploy-component.sh
 export SKIP_REASON=""
 
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_PATH=""
+
+# ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_ROOT=""
+
 # ops/smoketest/cmd/smoketest/main.go
 export SMOKETEST_CONFIG=""
 
@@ -2899,6 +3156,15 @@ export STATE_DIR=""
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
 
+# ops/federation/standup/test_edge_trace_half.py
+export STUB_SSH_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_SLEEP=""
+
 # ops/relay/update-stun-config.sh
 export STUN_IPS=""
 
@@ -2920,6 +3186,24 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
+# ops/rpi-base-image/04-bind-tang.sh
+export TANG_THP=""
+
+# ops/rpi-base-image/04-bind-tang.sh
+export TANG_URL=""
+
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_ID=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_MARGIN=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_SSH=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -2935,6 +3219,21 @@ export TARGET_IMAGE=""
 # ops/scripts/fresh-peer-probe.sh
 export TBD_SENTINELS=""
 
+# ops/federation-e2e/lib/edgekill.sh
+export TD_HANDOFF=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_KILL_MARK=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_KILL_PHASE=""
+
+# ops/federation-e2e/lib/edgekill.sh
+export TD_KILL_PIDFILE=""
+
+# ops/federation-e2e/lib/edgekill.sh
+export TD_KILL_WAIT=""
+
 # ops/ci/check-test-coverage-wired.py
 export TEST_COVERAGE_ALLOWLIST=""
 
@@ -2943,6 +3242,9 @@ export TEST_PG_DSN=""
 
 # ops/ansible/roles/machine-provenance-guard/files/machine-provenance-guard.sh, ops/ansible/roles/mesh-membership-reconcile/files/mesh-membership-reconcile.sh …
 export TEXTFILE_DIR=""
+
+# ops/e2e/vm/founder.sh
+export THEN=""
 
 # ops/ansible/roles/luks-unlock/files/tpm2-enroll-helper.sh
 export TIMEOUT_S=""
@@ -2998,6 +3300,9 @@ export UBUNTU_MIRROR=""
 # ops/federation-e2e/lib/unit.sh
 export UNIT_RC=""
 
+# ops/goatbuilder/upgrade-candidate.sh
+export UPGRADE_CANDIDATE_CARGO=""
+
 # ops/bootstrap/first-boot/integration-test/drive-test.sh
 export USERDATA_OVERRIDE=""
 
@@ -3031,22 +3336,25 @@ export VERSION_ID=""
 # ops/e2e/vm/vm.sh
 export VM_BASE=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_BOOT_WAIT=""
 
 # ops/e2e/vm/vm.sh
 export VM_CONTAINER=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_CPUS=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
 # ops/vm-image/build.sh
 export VM_IMAGE_SSH_PORT=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/vm/vm.sh
+export VM_LINK=""
+
+# ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_MEM=""
 
 # ops/e2e/vm/vm.sh
@@ -3054,6 +3362,12 @@ export VM_PID=""
 
 # ops/e2e/vm/run.sh
 export VM_PORT=""
+
+# ops/e2e/vm/vm.sh
+export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
@@ -3132,6 +3446,9 @@ export WRITE_STARTED=""
 
 # ops/vm-image/zero-saas/laptop-provision.sh
 export YQ_VERSION=""
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_MINIO_ROOT_USER=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export ZBIN_DIR=""

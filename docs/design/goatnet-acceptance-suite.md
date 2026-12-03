@@ -1,6 +1,6 @@
 # Goatnet e2e acceptance suite — every provisioned aspect proves itself live
 
-**Status:** built (ADR [1115](../adr/1115-goatnet-e2e-acceptance-suite.md)): 78 rows,
+**Status:** built (ADR [1115](../adr/1115-goatnet-e2e-acceptance-suite.md)): 96 rows in `ops/validation/acceptance-tests.yaml`,
 the runner, value derivation, standup phase 13 in both avenues, and the verb
 `goatbuilder assay <site>` (2026-10-29), and every probe type in the library,
 `oidc-flow`, `bus-roundtrip` and `enroll-probe` included (§"The three live-plane
@@ -26,6 +26,7 @@ Exit 0 only when every applicable row is PASS; 3 while any row FAILs or is
 UNKNOWN, or none passed (GB-048); 1 when it cannot run (GB-049). The same
 commands without the binary:
 `python3 ops/validation/generate-values.py <site> && python3 ops/validation/run-acceptance.py --env <site> --values ops/validation/values-<site>.yaml --all-eligible --by-layer`.
+`generate-values.py` reads the site's `group_vars/<site>_hosts/` directory as Ansible does: every `.yml` and `.yaml` file, in lexical order, a later value (and a repeated key's last value) winning. A value a site sets in a sibling file is one the plays honour, so the rows read it too (built, `tests/test_generate_values_reads_the_group_dir.py`).
 
 **Layers and rows** (layer = the first segment of a row's `aspect`):
 
@@ -238,6 +239,25 @@ the path users actually traverse). Probes needing host-side context delegate via
 (`cmd-assert`). Probe credentials are least-privilege: a dedicated acceptance leaf cert
 (one manifest row in `<env>-certs.yaml`) + read-only tokens; never operator-admin
 credentials inside probe code.
+
+**A controller that is not on the mesh** (a person standing a goatnet up before
+their own machine is enrolled, or working one goatnet while enrolled in another)
+reaches no mesh name and no mesh address, and every HTTP, DNS and TLS row would
+read UNKNOWN. `run-acceptance.py --vantage` says where those probes look from:
+
+| `--vantage` | The HTTP, DNS and TLS probes run |
+|---|---|
+| `auto` (default) | here when the first management machine's mesh address answers on 443 from here; otherwise on that machine, over the same key-only ssh the host rows use |
+| `here` | on this machine, always |
+| `user@host` | on that machine |
+
+On the vantage the probes use the tools they use here (`curl`, `dig`,
+`openssl`), and each verdict says where it was asked from. The controller on
+the mesh stays the preferred locus, for the F-189 reason above; the vantage
+turns a row that could not be asked into one that is asked from inside the
+mesh. A call that carries a header or a body (an API token, a client secret)
+never moves to the vantage. A `cmd-assert` row with `host: vantage` runs its
+command at the same place. Built; proven red then green by `--self-test`.
 
 ## Seeding — today's defects are the first corpus
 

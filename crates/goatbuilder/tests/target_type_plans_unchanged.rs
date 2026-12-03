@@ -69,7 +69,26 @@ fn zagros() -> tempfile::TempDir {
     gv("zagros_b", &format!("goatnet_founder: false\njoin_founder_site: zagros\nobs_colocated_site_zones:\n  zagros-b: zagros.example.org\nhas_breakglass_node: true\n{zone}"));
     gv("zagros_c", &format!("goatnet_founder: false\njoin_founder_site: zagros\nhas_obs_host: true\nsignal_federation_absent_reason: one relay\ndashboard_cert_delivery_mode: acme\n{zone}"));
     gv("zagros_d", &format!("goatnet_founder: true\nbreakglass_absent_reason: no second bearer\n{zone}"));
-    write(d.join("ops/ansible/group_vars/zagros_obs_hosts/vars.yml"), "site_id: zagros\n");
+    // The obs type's input, which join-node refuses a machine without (GB-414).
+    let scrape = "obs_scrape_targets:\n  - {name: core-a-node, addr: \"192.0.2.10:9100\", job: node_exporter}\n";
+    write(d.join("ops/ansible/group_vars/zagros_obs_hosts/vars.yml"), &format!("site_id: zagros\n{scrape}"));
+    // At a joining site the obs group also states the site facts its plays read
+    // (GB-454): it is not under the site's group, so it inherits none of them.
+    for (site, id) in [("zagros_b", "zagros-b"), ("zagros_c", "zagros-c")] {
+        let facts = format!(
+            "netbird_version: \"0.75.1\"\nmesh_enrollment_url: \"https://netbird.example.net:443\"\nsite_enrollment_dns: netbird.example.net\njoin_founder_site: zagros\nsite_id: {id}\nsite_dns_zone: zagros.example.org\nluks_passphrase_envvar: {}_OBS_LUKS_PASS\n",
+            id.to_uppercase().replace('-', "_")
+        );
+        write(d.join(format!("ops/ansible/group_vars/{site}_obs_hosts/vars.yml")), &format!("{scrape}{facts}"));
+    }
+    // simple-boundary's input, which join-node refuses a machine without (GB-414).
+    for site in ["zagros", "zagros_b", "zagros_c"] {
+        write(d.join(format!("ops/ansible/group_vars/{site}_simple_boundary_hosts/vars.yml")), "simple_bn:\n  node: sb-1\n  feeds: [radar-a]\n");
+    }
+    // network-jump's input, which join-node refuses a machine without (GB-414).
+    for site in ["zagros", "zagros_b", "zagros_c"] {
+        write(d.join(format!("ops/ansible/group_vars/{site}_network_jump_hosts/vars.yml")), "herd_connector_image: \"ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001\"\n");
+    }
     for site in ["zagros-b", "zagros-c"] {
         write(
             d.join(format!("ops/enrollment/manifests/{site}-certs.yaml")),
@@ -120,7 +139,7 @@ fn run(dir: &Path, args: &[&str]) -> serde_json::Value {
         .env("GOAT_MESH_PROBE", "0")
         .output()
         .expect("run goatbuilder");
-    let clean = |b: &[u8]| String::from_utf8_lossy(b).replace(home.to_str().unwrap(), "<home>").replace(dir.to_str().unwrap(), "<repo>");
+    let clean = |b: &[u8]| String::from_utf8_lossy(b).replace(home.to_str().unwrap(), "<home>").replace(dir.to_str().unwrap(), "<repo>").replace(concat!("goatbuilder/v", env!("CARGO_PKG_VERSION")), "goatbuilder/v<version>");
     let out = clean(&o.stdout);
     if !o.status.success() {
         let text = format!("{out}{}", clean(&o.stderr));

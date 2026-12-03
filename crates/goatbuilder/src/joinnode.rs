@@ -24,7 +24,8 @@
 //!             groups that host's peer holds, handed to `netbird up` through a
 //!             0600 file on the node; never on this machine. GATE: the kernel
 //!             interface and `table ip netbird`, not "Connected". T: the mesh
-//!             address into the checkout (standup-mesh-record.py --no-mint)
+//!             address into the checkout (standup-mesh-record.py --add-missing
+//!             --no-mint: a node with no mesh inventory line gains one)
 //!  11  A      wireguard-kmod.yml again — changed=0 proves the kmod took
 //!  12  GATE   mesh_ip + the mesh inventory filled: preflight passes with no TBD_
 //!  13  A      the class's converge: core (founder pass, or a joiner's three
@@ -34,7 +35,7 @@
 //!             delivery proof, then the site's data router), obs (the three obs legs; at
 //!             a joiner site the utility leg is skipped — the pub/sub state of
 //!             record stays with the founder), breakglass, network-jump
-//!  14  T      unmask the apt timers, over the mesh: at the node's mesh address,
+//!  14  T      unmask and start the apt timers, over the mesh: at the node's mesh address,
 //!             the one phase 10 recorded (through an env door: at --address)
 //!  15  GATE   acceptance: every applicable row PASS, from the new node's context
 //!
@@ -86,21 +87,80 @@ pub struct Options<'a> {
     pub from: u32,
     pub to: u32,
     pub dry_run: bool,
+    /// Maximum-speed mode (`--mode max-speed`). join-node's graph
+    /// (ops/goatbuilder/join-node-dag.yaml) is a chain until its edges are
+    /// proved (item 10 of #1569), so both modes run today's order.
+    pub parallel: bool,
+    /// The view of the run's graph drawn before its first step.
+    pub graph: crate::standup::GraphView,
+    /// A site bundle (`goatbuilder bundle`): its images are loaded on the node
+    /// before phase 13's plays, which then fetch only what the bundle lacked.
+    pub bundle: Option<&'a std::path::Path>,
+    /// Who accepts the risk of a listed service whose rollout is not cleanly
+    /// reversible (ADR 1211): its deploy takes it, and its ledger row records it.
+    pub ack: &'a str,
 }
 
 pub const VIAS: [&str; 3] = ["mesh", "door", "usb"];
 
 /// The inventories a play is given for each transport. Base inventory first
-/// (group membership, site facts, router_role); then exactly one transport
-/// override. Passing both overrides lets whichever loads last win silently.
-/// `usb` reaches the goatnet's hosts over the mesh; the node's own line, over
-/// the Android debug bridge, is added for the phases before it has a mesh
-/// address (`usb_base`).
-fn inventories(via: &str) -> &'static str {
-    match via {
-        "door" => "-i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini",
-        _ => "-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini",
+/// (group membership, site facts, router_role): the goatnet's, then the one
+/// the node's type declares (`typed`, ` -i <file>` or empty), which names the
+/// type's group and its machines; then exactly one transport override, last,
+/// so the node is reached by it. Passing both overrides lets whichever loads
+/// last win silently. `usb` reaches the goatnet's hosts over the mesh; the
+/// node's own line, over the Android debug bridge, is added for the phases
+/// before it has a mesh address (`usb_base`).
+fn inventories(via: &str, typed: &str) -> String {
+    let over = match via {
+        "door" => "inventory/doors-groupvars.ini",
+        _ => "inventory/mgmt-hosts-mesh.ini",
+    };
+    format!("-i inventory/mgmt-hosts.ini{typed} -i {over}")
+}
+
+/// The inventories of phases 11 to 14 for a type reached at its declared
+/// address (`reach: declared`): the type's own inventory last, after the
+/// transport's override, so the node's own line there (its LAN or
+/// out-of-band address) wins, and the goatnet's other hosts are still reached
+/// by the transport.
+fn declared_inventories(via: &str, typed: &str) -> String {
+    let over = match via {
+        "door" => "inventory/doors-groupvars.ini",
+        _ => "inventory/mgmt-hosts-mesh.ini",
+    };
+    format!("-i inventory/mgmt-hosts.ini -i {over}{typed}")
+}
+
+/// An address join-node may put in a command as it is: an IP address or a
+/// host name, no shell or ssh option in it.
+fn usable_address(a: &str) -> bool {
+    !a.is_empty() && !a.starts_with('-') && a.len() <= 253 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-'))
+}
+
+/// The address a machine nothing may reach over the mesh is reached at once
+/// it is enrolled, and why a run is refused without one (GB-432): the type's
+/// inventory gives the node none, gives it one that is not an address, gives
+/// it one --address contradicts, or gives it the node's own mesh address.
+fn declared_reach(repo: &Path, target: &TargetType, o: &Options) -> std::result::Result<String, String> {
+    let group = target.group(o.site);
+    let Some(rel) = target.inventory(o.site) else {
+        return Err(format!("GB-432: --class {} is reached after enrolment at the address its site declares for it, and its type declares no inventory to declare it in. Nothing was changed.", o.class));
+    };
+    let Some(a) = target.declared_address(repo, o.site, o.node) else {
+        return Err(format!("GB-432: --class {} is reached after enrolment (phases 11 to 14) at its LAN or out-of-band address, never over the mesh, and ops/ansible/{rel} declares none for {} under [{group}]: add the line `{} ansible_host=<its LAN or out-of-band address>` there. Nothing was changed.", o.class, o.node, o.node));
+    };
+    if !usable_address(&a) {
+        return Err(format!("GB-432: ops/ansible/{rel} declares {} at {a:?} under [{group}], which is not an IP address or a host name. Nothing was changed.", o.node));
     }
+    if let Some(given) = o.address.filter(|g| *g != a) {
+        return Err(format!("GB-432: --address {given} is not the address ops/ansible/{rel} declares for {} under [{group}] ({a}): a --class {} node is reached at one address before and after enrolment; correct one of them. Nothing was changed.", o.node, o.class));
+    }
+    let mesh = targets::ini_address(&repo.join("ops/ansible/inventory/mgmt-hosts-mesh.ini"), &group, o.node);
+    if mesh.as_deref() == Some(a.as_str()) {
+        return Err(format!("GB-432: ops/ansible/{rel} declares {} at {a}, the address the mesh inventory records for it: a --class {} node is reached at its LAN or out-of-band address, never over the mesh. Nothing was changed.", o.node, o.class));
+    }
+    Ok(a)
 }
 
 /// The step that opens the env door, printed first in a `--via door` plan and
@@ -133,6 +193,76 @@ struct Phase {
     writes: Vec<String>,
 }
 
+/// The names `cmd` passes to a play through Ansible's `lookup("env", "NAME")`,
+/// in either quote style.
+fn env_lookups(cmd: &str) -> std::collections::BTreeSet<String> {
+    let re = regex::Regex::new(r#"lookup\(\s*["']env["']\s*,\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\)"#).expect("a valid pattern");
+    re.captures_iter(cmd).map(|c| c[1].to_string()).collect()
+}
+
+/// What the secrets posture answers for [`secret_lookup_refusal`]; each is
+/// asked only when a phase reads a name this environment does not hold.
+struct PostureProbe<'a> {
+    /// The declared store, or `None` when the posture could not answer.
+    store: &'a dyn Fn() -> Option<String>,
+    /// goatbuilder already runs under ops/scripts/with-secrets.
+    resolved: bool,
+    /// Which of the names have a value or a reference under the posture.
+    available: &'a dyn Fn(&[String]) -> std::collections::HashSet<String>,
+    /// How to supply the names under the posture, in its own words.
+    hint: &'a dyn Fn(&[String]) -> String,
+}
+
+/// GB-478 for the first phase in `from..=to` that passes a name to its play
+/// through `lookup("env")` when the play would get no value for it. A value
+/// store (env-file, git-crypt, sops) is loaded by ansible-preflight.sh itself,
+/// so only a name that store lacks is refused. A reference store is resolved
+/// by ansible-preflight.sh only when a reference is already in the
+/// environment, so a name this environment does not hold is refused, naming
+/// the fix: run goatbuilder under ops/scripts/with-secrets (`rerun`, prefixed).
+/// Under with-secrets already, or the `env` store, a missing name is one the
+/// posture lacks.
+fn secret_lookup_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&str) -> Option<String>, posture: &PostureProbe, rerun: &str) -> Option<anyhow::Error> {
+    let mut first: Option<&Phase> = None;
+    let mut names = std::collections::BTreeSet::new();
+    for p in phases.iter().filter(|p| p.n >= from && p.n <= to && p.kind != "MANUAL") {
+        let missing: Vec<String> = env_lookups(&p.cmd).into_iter().filter(|n| get(n).is_none_or(|v| v.is_empty())).collect();
+        if !missing.is_empty() {
+            first.get_or_insert(p);
+            names.extend(missing);
+        }
+    }
+    let ph = first?;
+    let names: Vec<String> = names.into_iter().collect();
+    let store = (posture.store)();
+    let them = |n: usize| if n == 1 { "it" } else { "them" };
+    let text = if posture.resolved || matches!(store.as_deref(), Some("env-file" | "git-crypt" | "sops" | "env")) {
+        let held = (posture.available)(&names);
+        let lacking: Vec<String> = names.iter().filter(|n| !held.contains(*n)).cloned().collect();
+        if lacking.is_empty() {
+            return None;
+        }
+        format!(
+            "phase {} (\"{}\") passes {} to its play through lookup(\"env\"), and the secrets posture holds no value for {}: the play would stop on the empty value partway through the node. No phase has run. {}, then re-run",
+            ph.n,
+            ph.label,
+            lacking.join(", "),
+            them(lacking.len()),
+            (posture.hint)(&lacking)
+        )
+    } else {
+        format!(
+            "phase {} (\"{}\") passes {} to its play through lookup(\"env\"), and this environment holds neither a value nor a reference for {}. Under the {} secrets posture, ansible-preflight.sh resolves only references already in the environment, so the play would get an empty value and stop partway through the node. No phase has run. Run goatbuilder under the injector, which reads the checkout's .envrc.local.d/*.refs and resolves each reference: ops/scripts/with-secrets {rerun}",
+            ph.n,
+            ph.label,
+            names.join(", "),
+            them(names.len()),
+            store.as_deref().unwrap_or("declared"),
+        )
+    };
+    Some(goat_errors::coded("GB-478", text).into())
+}
+
 /// GB-369 for the first phase in `from..=to` whose command reads, as `$NAME`
 /// or `${NAME}`, a variable `get` does not hold: bash runs each phase with
 /// `-u`, so that phase would stop on `NAME: unbound variable` before its
@@ -158,6 +288,91 @@ fn unset_variable_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&st
     )
 }
 
+/// The roster the host baseline seeds and asserts non-empty
+/// (ops/ansible/group_vars/all.yml reads it into admin_authorized_keys).
+const ADMIN_ROSTER: &str = "PLATFORM_ADMIN_SSH_PUBKEYS";
+
+/// Whether a group_vars or host_vars file other than group_vars/all.yml (which
+/// reads ADMIN_ROSTER) sets admin_authorized_keys itself: the play then takes
+/// that list, and this check leaves the judgement to it.
+fn admin_roster_declared(repo: &Path) -> bool {
+    fn walk(dir: &Path, skip: &Path) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        rd.flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                return walk(&p, skip);
+            }
+            p != skip && std::fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| l.starts_with("admin_authorized_keys:")))
+        })
+    }
+    let a = repo.join("ops/ansible");
+    walk(&a.join("group_vars"), &a.join("group_vars/all.yml")) || walk(&a.join("host_vars"), Path::new(""))
+}
+
+/// GB-477 when a phase in `from..=to` runs the host baseline and the
+/// platform-admin roster has no key: ADMIN_ROSTER has no value or reference
+/// (`have`) and no group_vars or host_vars file sets admin_authorized_keys.
+/// The baseline asserts the roster only after its upgrades, about a hundred
+/// tasks into the node; this refuses before phase 1 changes anything.
+fn admin_roster_refusal(repo: &Path, phases: &[Phase], from: u32, to: u32, have: &dyn Fn(&str) -> Option<String>) -> Option<anyhow::Error> {
+    let ph = phases.iter().find(|p| p.n >= from && p.n <= to && p.kind != "MANUAL" && p.cmd.contains("mgmt-host-baseline.yml"))?;
+    if have(ADMIN_ROSTER).is_some_and(|v| v.lines().any(|l| !l.trim().is_empty())) || admin_roster_declared(repo) {
+        return None;
+    }
+    Some(
+        goat_errors::coded(
+            "GB-477",
+            format!(
+                "phase {} (\"{}\") seeds the platform-admin roster into the node's authorized_keys and refuses an empty one, and the roster is empty: {ADMIN_ROSTER} has no value under this secrets posture, and no group_vars or host_vars file sets admin_authorized_keys. No phase has run. Set {ADMIN_ROSTER} to the platform admins' SSH public keys, one per line (ops/ansible/group_vars/all.yml reads it), then re-run",
+                ph.n, ph.label
+            ),
+        )
+        .into(),
+    )
+}
+
+/// Where NetBird's client writes the SSH client configuration of the machine it
+/// runs on (NetBird's own fixed path, the same on every machine).
+pub(crate) const NETBIRD_SSH_CONFIG: &str = "/etc/ssh/ssh_config.d/99-netbird.conf";
+
+/// The command that turns that configuration off, NetBird's own switch.
+pub(crate) const NETBIRD_SSH_CONFIG_OFF: &str = "sudo netbird service reconfigure --service-env NB_DISABLE_SSH_CONFIG=true";
+
+/// Whether NetBird's SSH client configuration (`config`, the text of
+/// NETBIRD_SSH_CONFIG) makes this machine's ssh run `netbird ssh detect` before
+/// connecting to `node` (by its name, a name under it, or one of `addrs`). That
+/// detection opens a bare connection to the node's port 22 and closes it before
+/// logging in, on every ssh invocation; an OpenSSH 10 server (Debian 13, which a
+/// phone node's VM runs) penalises an address that makes enough of them, and
+/// the run's next login is dropped. False when it does not.
+pub(crate) fn netbird_ssh_detect_covers(config: &str, node: &str, addrs: &[&str]) -> bool {
+    config.lines().map(str::trim).filter(|l| l.starts_with("Match ") && l.contains("netbird ssh detect")).any(|l| {
+        let Some(rest) = l.strip_prefix("Match ").and_then(|r| r.trim_start().strip_prefix("host")) else { return false };
+        let rest = rest.trim_start();
+        let hosts = rest.strip_prefix('"').and_then(|r| r.split('"').next()).unwrap_or_else(|| rest.split_whitespace().next().unwrap_or(""));
+        hosts.split(',').map(str::trim).any(|h| h == node || h.strip_prefix(node).is_some_and(|r| r.starts_with('.')) || addrs.contains(&h))
+    })
+}
+
+/// The warning row for `node`, where this machine's NetBird client would make
+/// every ssh to it open a bare connection first (the file read as it is now).
+pub(crate) fn operator_ssh_warning(node: &str, addrs: &[&str]) -> Option<Check> {
+    let config = std::fs::read_to_string(NETBIRD_SSH_CONFIG).ok()?;
+    operator_ssh_warning_from(&config, node, addrs)
+}
+
+pub(crate) fn operator_ssh_warning_from(config: &str, node: &str, addrs: &[&str]) -> Option<Check> {
+    netbird_ssh_detect_covers(config, node, addrs).then(|| Check {
+        name: "operator-ssh".into(),
+        ok: true,
+        detail: format!(
+            "warning: {NETBIRD_SSH_CONFIG} makes every ssh from this machine to {node} first run `netbird ssh detect`, which opens a bare connection to its port 22 and closes it before logging in; an OpenSSH 10 server (Debian 13, a phone node's VM) blocks this machine's address after enough of them, and the run's next login is dropped. Turn NetBird's SSH client configuration off on this machine (the mesh is unchanged)"
+        ),
+        fix: Some(NETBIRD_SSH_CONFIG_OFF.into()),
+    })
+}
+
 fn row(name: &str, detail: String) -> Check {
     Check { name: name.into(), ok: true, detail, fix: None }
 }
@@ -175,11 +390,55 @@ fn gv_matches(file: &Path, key: &str, value: &str) -> bool {
 
 /// Whether the group's vars.yml declares a joiner, as site-bootstrap reads it:
 /// `goatnet_founder | default(true) | bool`, from the top-level key only.
-/// Ansible's `bool` is true only for its true words (y, yes, on, 1, true, t,
-/// any case) and the number 1; anything else set is false. A file that does
+/// Ansible's `bool` (ansible-core 2.20) is true only for its true words (yes,
+/// on, 1, true, in any case, with no space around them) and the numbers 1 and
+/// 1.0; anything else set, `y` and `t` among it, is false. A file that does
 /// not parse, or no top-level key, is a founder, as the default is.
+/// GB-442: the refusal when ops/ansible/netbird_acl_matrix.yml declares the
+/// founder's block and no accepted rule in it has INFRA among both its sources
+/// and its destinations. `None` when the rule is there, or when the checkout
+/// declares no matrix for the founder (nothing to judge).
+fn founder_infra_reach_missing(repo: &Path, founder: &str) -> Option<String> {
+    let rel = "ops/ansible/netbird_acl_matrix.yml";
+    // Read as Ansible reads it (a repeated key keeps its last value); a file that
+    // is not YAML is said so, never taken as "nothing to judge".
+    let doc = match crate::ansible_yaml::read(repo, rel) {
+        Ok(Some(d)) => d,
+        Ok(None) => return None,
+        Err(e) => return Some(format!("GB-442: {e}, so whether the founder {founder}'s rules let INFRA reach INFRA cannot be read. Nothing was changed.")),
+    };
+    let rules = doc.get("netbird_acl_matrix")?.get(founder)?.get("rules")?.as_sequence()?;
+    let has = |r: &serde_yaml::Value, k: &str| r.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|g| g.as_str() == Some("INFRA")));
+    let accepts = |r: &serde_yaml::Value| r.get("action").and_then(|a| a.as_str()).is_none_or(|a| a == "accept");
+    if rules.iter().any(|r| has(r, "sources") && has(r, "destinations") && accepts(r)) {
+        return None;
+    }
+    Some(format!("GB-442: {rel} gives the founder {founder} no rule that lets INFRA reach INFRA, and this node replicates with the founder's management host over the mesh (Spock, ADR 1084), so the founder could not reach it. A goatlite's first ACL has none: it has one management host. Add to the founder's rule intents (ops/warrant/rule-intents/netbird-acl.yaml) a rule from INFRA to INFRA, any protocol (ADRs 1131, 1114; docs/design/goatlite-growth.md section 5), regenerate the matrix (python3 ops/warrant/generate.py), apply it with standup phase 12 (goatbuilder standup <env> --from 12 --to 12), then run this again. Nothing was changed."))
+}
+
+/// Phase 9's preflight checks the management URL from the node. A site whose
+/// management serves file certificates from the goatnet's own CA (a LAN site:
+/// `dashboard_cert_delivery_mode` file, the default) is verified against that
+/// root, which a fresh node does not trust: the root goes to the preflight
+/// alone (NETBIRD_MANAGEMENT_CA_PEM), as mesh-enroll-host.yml gives it to the
+/// NetBird client alone. Empty where the site is ACME, `netbird_api_ca` is
+/// public, or the checkout holds no root.
+fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
+    let root = format!("ops/enrollment/ca/{ca_site}/root-cert.pem");
+    if gv_matches(gv, "dashboard_cert_delivery_mode", "acme") || gv_matches(gv, "netbird_api_ca", "public") || !repo.join(&root).is_file() {
+        return String::new();
+    }
+    format!("printf 'export NETBIRD_MANAGEMENT_CA_PEM=%q\\n' \"$(cat '{}/{root}')\"; ", repo.display())
+}
+
+/// Whether `site` declares itself a joining site (`goatnet_founder: false` in its
+/// core group's vars), as join-node reads it to pick a type's steps.
+pub(crate) fn site_is_joiner(repo: &Path, site: &str) -> bool {
+    declares_joiner(&repo.join("ops/ansible/group_vars").join(format!("{}_hosts", site.replace('-', "_"))).join("vars.yml"))
+}
+
 fn declares_joiner(file: &Path) -> bool {
-    let Some(doc) = std::fs::read_to_string(file).ok().and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()) else {
+    let Some(doc) = std::fs::read_to_string(file).ok().and_then(|t| crate::ansible_yaml::parse(&t).ok()) else {
         return false;
     };
     let Some(v) = doc.get("goatnet_founder") else {
@@ -193,7 +452,7 @@ fn ansible_bool(v: &serde_yaml::Value) -> bool {
     match v {
         serde_yaml::Value::Bool(b) => *b,
         serde_yaml::Value::Number(n) => n.as_f64() == Some(1.0),
-        serde_yaml::Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "on" | "1" | "true" | "t"),
+        serde_yaml::Value::String(s) => matches!(s.to_ascii_lowercase().as_str(), "yes" | "on" | "1" | "true"),
         _ => false,
     }
 }
@@ -310,6 +569,470 @@ fn zone_file(repo: &Path, zone: &str) -> Option<(String, String)> {
     })
 }
 
+/// A group's raw value of `key`, in the order Ansible merges the group's
+/// files: `group_vars/<group>.yml`, then each file in `group_vars/<group>/` by
+/// name, the last one setting it winning. Templated values are returned as
+/// written.
+fn group_raw(repo: &Path, group: &str, key: &str) -> Option<String> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| d.get(key).and_then(|v| v.as_str()).map(str::to_string))
+}
+
+/// A site's SPIRE trust domain as the spire role resolves it, with the group
+/// it is set in: `spire_trust_domain` from the site's group, else from
+/// `group_vars/all`, else the role default `<site_id>.<site_dns_zone>`, the
+/// zone falling back to the founder's group as join-node's does. `None` when
+/// it is templated or cannot be derived: nothing is refused on a guess.
+fn spire_trust_domain_of(repo: &Path, group: &str, founder_group: &str) -> Option<(String, String)> {
+    let lit = |v: String| Some(v).filter(|v| !v.is_empty() && !v.contains("{{") && !v.contains("{%"));
+    if let Some(v) = group_raw(repo, group, "spire_trust_domain") {
+        return lit(v).map(|v| (v, format!("group_vars/{group}")));
+    }
+    if let Some(v) = group_raw(repo, "all", "spire_trust_domain") {
+        return lit(v).map(|v| (v, "group_vars/all".to_string()));
+    }
+    let site_id = lit(group_raw(repo, group, "site_id")?)?;
+    let zone = lit(group_raw(repo, group, "site_dns_zone").or_else(|| group_raw(repo, founder_group, "site_dns_zone"))?)?;
+    Some((format!("{site_id}.{zone}"), "the spire role's default, <site_id>.<site_dns_zone>".to_string()))
+}
+
+/// ADR 1164 D1: every site runs its own SPIRE trust domain. A joining site
+/// whose name resolves to the founder's would mint a second CA inside the
+/// founder's trust domain, and the two sites could not federate. That is a
+/// name set for the whole goatnet (in `group_vars/all`, or the same name in
+/// both sites' groups), and the join is refused before any phase (GB-464).
+fn refuse_shared_spire_trust_domain(repo: &Path, site: &str, site_group: &str, founder: &str, founder_group: &str) -> Result<()> {
+    let (Some((ours, from)), Some((theirs, _))) = (spire_trust_domain_of(repo, site_group, founder_group), spire_trust_domain_of(repo, founder_group, founder_group)) else {
+        return Ok(());
+    };
+    if ours != theirs {
+        return Ok(());
+    }
+    Err(goat_errors::coded("GB-464", format!("{site} would run SPIRE under {founder}'s trust domain {ours} (set in {from}): every site runs its own (ADR 1164). Set spire_trust_domain in each site's own group_vars, or leave it unset so each derives <site_id>.<site_dns_zone>, and remove it from group_vars/all")).into())
+}
+
+/// A group's raw list value of `key`, merged as [`group_raw`] merges.
+fn group_list(repo: &Path, group: &str, key: &str) -> Option<Vec<String>> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| {
+        d.get(key).and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+    })
+}
+
+/// What the joining site's group_vars must declare so its data router admits
+/// the SVIDs its own SPIRE server issues, and keeps admitting them as that
+/// server's CA rotates: the server's CA among the router's extra trust roots,
+/// and the router's trust file and container as the ones spire-trust-sync
+/// writes and restarts. Each is what goatlite declares for a founder. Each
+/// line it lacks, as the line to add; empty when all are declared.
+fn site_spire_undeclared(repo: &Path, site_group: &str, stack: &str) -> Vec<String> {
+    let data = group_raw(repo, site_group, "spire_data_dir").unwrap_or_else(|| "/opt/spire/data".to_string());
+    let ca = format!("{data}/server/spire-ca.pem");
+    let trust = format!("/etc/{stack}/tls/ca-root-cert.pem");
+    let router = format!("{stack}-router");
+    let mut missing = Vec::new();
+    if !group_list(repo, site_group, "goat_zenoh_extra_ca_paths").is_some_and(|l| l.contains(&ca)) {
+        missing.push(format!("goat_zenoh_extra_ca_paths: [\"{ca}\"]"));
+    }
+    if group_raw(repo, site_group, "spire_trust_sync_router_trust_file").as_deref() != Some(trust.as_str()) {
+        missing.push(format!("spire_trust_sync_router_trust_file: \"{trust}\""));
+    }
+    if !group_list(repo, site_group, "spire_trust_sync_restart_containers").is_some_and(|l| l.contains(&router)) {
+        missing.push(format!("spire_trust_sync_restart_containers: [\"{router}\"]"));
+    }
+    missing
+}
+
+/// A key's value as the group's files give it (the last file that sets it,
+/// as `group_raw` reads), whatever its type.
+fn group_value(repo: &Path, group: &str, key: &str) -> Option<serde_yaml::Value> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| d.get(key).cloned())
+}
+
+/// The SPIRE federation settings a joining site carries beyond its federation
+/// with its founder (ADR 1164 D2), each with the group that sets it (the
+/// site's own, else `all`): a spire_federates_with entry for any trust domain
+/// but the founder's (`founder_td`; when it cannot be read, every entry, since
+/// none can be shown to be the founder's), and a list of federated edges, live or
+/// retired, that is not empty. A templated value is counted: it cannot be shown
+/// to be empty.
+fn site_spire_federation_carried(repo: &Path, site_group: &str, founder_td: Option<&str>) -> Vec<String> {
+    use serde_yaml::Value;
+    let set = |k: &str| group_value(repo, site_group, k).map(|v| (v, site_group)).or_else(|| group_value(repo, "all", k).map(|v| (v, "all")));
+    let on = |v: &Value| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(t) => !t.trim().is_empty() && !t.trim().eq_ignore_ascii_case("false"),
+        Value::Sequence(l) => !l.is_empty(),
+        Value::Mapping(m) => !m.is_empty(),
+        _ => true,
+    };
+    let mut carried = Vec::new();
+    if let Some((v, g)) = set("spire_federates_with") {
+        match &v {
+            Value::Sequence(entries) => {
+                for e in entries {
+                    let td = e.get("trust_domain").and_then(|t| t.as_str()).map(|t| t.trim().trim_start_matches("spiffe://").to_string());
+                    match (td, founder_td) {
+                        (Some(td), Some(f)) if td == f => {}
+                        (td, None) => carried.push(format!("a spire_federates_with entry for {} (group_vars/{g}), which cannot be shown to be the founder's: the founder's SPIRE trust domain cannot be read from its group_vars", td.unwrap_or_else(|| "no trust_domain".to_string()))),
+                        (td, Some(_)) => carried.push(format!("a spire_federates_with entry for {} (group_vars/{g})", td.unwrap_or_else(|| "no trust_domain".to_string()))),
+                    }
+                }
+            }
+            other if on(other) => carried.push(format!("spire_federates_with (group_vars/{g})")),
+            _ => {}
+        }
+    }
+    for k in ["spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges_retired"] {
+        if let Some((v, g)) = set(k) {
+            if on(&v) {
+                carried.push(format!("{k} (group_vars/{g})"));
+            }
+        }
+    }
+    carried
+}
+
+/// The hosts of `group` in the base inventory (`inventory/mgmt-hosts.ini`),
+/// in its order, each with its router_role as Ansible takes it:
+/// `host_vars/<host>.yml` over its inventory line, over the group's
+/// group_vars, over `group_vars/all`.
+fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
+    let a = repo.join("ops/ansible");
+    let Ok(text) = std::fs::read_to_string(a.join("inventory/mgmt-hosts.ini")) else { return Vec::new() };
+    let grouped = [group, "all"].iter().find_map(|g| group_value(repo, g, "router_role")).and_then(|v| v.as_str().map(str::to_string));
+    let mut section = String::new();
+    let mut hosts = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(h) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = h.trim().to_string();
+            continue;
+        }
+        if section != group {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let Some(host) = words.next() else { continue };
+        let inline = words.find_map(|w| w.strip_prefix("router_role=")).map(|r| r.trim_matches(['"', '\'']).to_string());
+        let pinned = ["yml", "yaml"].iter().filter_map(|x| std::fs::read_to_string(a.join(format!("host_vars/{host}.{x}"))).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| d.get("router_role").and_then(|v| v.as_str()).map(str::to_string));
+        hosts.push((host.to_string(), pinned.or(inline).or_else(|| grouped.clone())));
+    }
+    hosts
+}
+
+/// A port a site's host publishes: the site's group's value, else `all`'s,
+/// else `default`. None when it is templated or not a port number.
+fn site_port(repo: &Path, site_group: &str, key: &str, default: Option<String>) -> Option<u16> {
+    let v = group_value(repo, site_group, key).or_else(|| group_value(repo, "all", key));
+    let text = match v {
+        Some(serde_yaml::Value::Number(n)) => n.to_string(),
+        Some(serde_yaml::Value::String(t)) => t,
+        Some(_) => return None,
+        None => default?,
+    };
+    text.trim().parse().ok()
+}
+
+/// What the gate before a joining site's SPIRE step says its datastore
+/// password is for.
+const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registration entries and CA journal in a spire database on the site's Postgres, under this role password";
+
+/// Phase 13's SPIRE step for a joining site's core node (gate row I3, ADR
+/// 1164). The site runs its own SPIRE server and agent under its own trust
+/// domain, so a site cut off from the others still issues its workloads'
+/// SVIDs. It runs before the data router, so the router starts with the
+/// server's CA among its trust roots. Refused when the plan is made unless
+/// the site's group_vars wire that CA into the site's own router (GB-465;
+/// not judged when the router's stack name cannot be read); a gate before it
+/// refuses an unset or unresolved datastore password (GB-466).
+#[allow(clippy::too_many_arguments)]
+fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, founder: &str, founder_group: &str, node: &str, upper: &str, pre: &str, inv: &str) -> Result<()> {
+    // One SPIRE server per site, on its router_role A host (a second server at
+    // a site is ADR 1236's): refused when another host of the site's group is
+    // A, or when this node's own role is set and is not A.
+    let hosts = site_group_hosts(repo, site_group);
+    let is_a = |r: &Option<String>| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("A"));
+    let other_a: Vec<&str> = hosts.iter().filter(|(h, r)| h != node && is_a(r)).map(|(h, _)| h.as_str()).collect();
+    let mine = hosts.iter().find(|(h, _)| h == node).and_then(|(_, r)| r.clone());
+    if !other_a.is_empty() || mine.as_ref().is_some_and(|r| !r.eq_ignore_ascii_case("A")) {
+        let listed = hosts.iter().map(|(h, r)| format!("{h} (router_role {})", r.as_deref().unwrap_or("unset"))).collect::<Vec<_>>().join(", ");
+        let mine = mine.unwrap_or_else(|| "unset".to_string());
+        return Err(goat_errors::coded("GB-483", format!("{site}'s group {site_group} holds {listed} in inventory/mgmt-hosts.ini, and {node} (router_role {mine}) is not the site's one router_role A host. A site runs one SPIRE server, one CA in its trust domain (ADR 1164; a second server at a site is ADR 1236's, proposed and not built), on the host whose router_role is A: a second core node would start a second CA. Run join-node for the site's A host; set router_role on each host's line or in host_vars so exactly one host of {site_group} is A")).into());
+    }
+    // The server's host port and the NetBird management container's are both
+    // published on the core node: the same port fails phase 13 at docker's bind.
+    let spire_default = std::fs::read_to_string(repo.join("ops/ansible/roles/spire/defaults/main.yml")).ok().and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).and_then(|d| match d.get("spire_server_host_port") {
+        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+        Some(serde_yaml::Value::String(t)) => Some(t.clone()),
+        _ => None,
+    });
+    // mgmt-host.yml's own default for the management container's port.
+    let (spire_port, mgmt_port) = (site_port(repo, site_group, "spire_server_host_port", spire_default), site_port(repo, site_group, "mgmt_container_host_port", Some("8080".to_string())));
+    if let (Some(sp), Some(mp)) = (spire_port, mgmt_port) {
+        if sp == mp {
+            return Err(goat_errors::coded("GB-484", format!("{site}'s SPIRE server would publish host port {sp} (spire_server_host_port), which the NetBird management container on the same node already publishes (mgmt_container_host_port): phase 13 would stop at docker's bind. Set spire_server_host_port in group_vars/{site_group} to a free port, as goatlite does (8083)")).into());
+        }
+    }
+    let founder_td = spire_trust_domain_of(repo, founder_group, founder_group).map(|(t, _)| t);
+    let carried = site_spire_federation_carried(repo, site_group, founder_td.as_deref());
+    if !carried.is_empty() {
+        return Err(goat_errors::coded("GB-482", format!("{site} carries SPIRE federation settings beyond its federation with its founder: {}. A joining site's own SPIRE server federates with its founder's (ADR 1164 D2) and with nothing else in this step: with these, it would take other goatnets' bundles under a trust domain they do not federate with, and its trust sync would write trust files for edge routers only the founder runs. Remove them from the site's group_vars (a spire.yml copied from the founder carries them), keeping only the entry for the founder's trust domain{}", carried.join(", "), if founder_td.is_none() { ". The founder's SPIRE trust domain cannot be read, so no entry can be shown to be its: set spire_trust_domain plainly in the founder's group_vars, or its site_id and site_dns_zone, then run join-node again" } else { "" })).into());
+    }
+    let r = repo.display().to_string();
+    let site_id = crate::federate::preflight::group_var(repo, site_group, "site_id").unwrap_or_else(|| site.to_string());
+    // A templated stack name, or a checkout without the router role's
+    // defaults, gives no verdict here, as for GB-361: the plays decide.
+    if let Some(stack) = crate::zenoh_stack::router_stack(repo, site_group, &site_id) {
+        let missing = site_spire_undeclared(repo, site_group, &stack);
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-465", format!("{site} runs its own SPIRE server (ADR 1164), and its data router {stack}-router must trust that server's CA and be kept trusting it as the CA rotates; group_vars/{site_group}/ does not declare it. Add to group_vars/{site_group}/spire.yml: {}", missing.join("; "))).into());
+        }
+    }
+    let td = spire_trust_domain_of(repo, site_group, founder_group).map(|(t, _)| t).unwrap_or_else(|| "<site_id>.<site_dns_zone>".to_string());
+    // The same rules on the values Ansible resolves for the node: host_vars,
+    // its inventory line and parent groups as well as the files read above.
+    let founder_name = if founder.is_empty() { "the founder" } else { founder };
+    let unread: Vec<&str> = [(site, spire_trust_domain_of(repo, site_group, founder_group).is_none()), (founder_name, founder_td.is_none())].iter().filter(|(_, u)| *u).map(|(n, _)| *n).collect();
+    let mut how = founder_td.as_deref().map(|t| format!(" --founder-td {}", sh_word(t))).unwrap_or_default();
+    if !unread.is_empty() {
+        how.push_str(&format!(" --unread {}", sh_word(&unread.join(","))));
+    }
+    ev.push(p13("GATE", &format!("[spire] {node} carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed"), format!("cd '{r}/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py {} {}{how} {inv}", sh_word(site), sh_word(node))));
+    let db = format!("{upper}_SPIRE_DB_PASS");
+    ev.push(p13("GATE", &format!("[spire] the site's SPIRE datastore password ({db}) resolves, before its SPIRE server is deployed"), format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-466 {} {}", sh_word(&db), sh_quote(SITE_SPIRE_DB_FOR))));
+    ev.push(p13("A", &format!("[spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain {td} (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-deploy.yml -e target={site_group} -l {node} -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{upper}_PG_PASS\") }}}}' -e 'spire_db_password={{{{ lookup(\"env\", \"{db}\") }}}}'")));
+    Ok(())
+}
+
+/// A group's raw list of mappings under `key`, merged as [`group_raw`] merges.
+fn group_maps(repo: &Path, group: &str, key: &str) -> Vec<serde_yaml::Mapping> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| {
+        d.get(key).and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_mapping().cloned()).collect())
+    }).unwrap_or_default()
+}
+
+/// The port of an `https://<host>:<port>` URL with nothing after the port but
+/// an optional `/`: no path, query or fragment. None for anything else.
+fn url_port(u: &str) -> Option<String> {
+    let rest = u.strip_prefix("https://")?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '?', '#']) {
+        return None;
+    }
+    let (_, port) = authority.rsplit_once(':')?;
+    (!port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).then(|| port.to_string())
+}
+
+/// The host port a site publishes its bundle endpoint on: its server host's
+/// `spire_federation_bundle_host_port` in host_vars when that host is known,
+/// else its group's, else the spire role's default.
+fn bundle_host_port(repo: &Path, group: &str, host: Option<&str>) -> Option<String> {
+    let host_var = host.and_then(|h| {
+        let t = std::fs::read_to_string(repo.join("ops/ansible/host_vars").join(format!("{h}.yml"))).ok()?;
+        let d: serde_yaml::Value = serde_yaml::from_str(&t).ok()?;
+        d.get("spire_federation_bundle_host_port").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+    });
+    if host_var.is_some() {
+        return host_var;
+    }
+    let role_default = || {
+        let t = std::fs::read_to_string(repo.join("ops/ansible/roles/spire/defaults/main.yml")).ok()?;
+        let d: serde_yaml::Value = serde_yaml::from_str(&t).ok()?;
+        d.get("spire_federation_bundle_host_port").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+    };
+    group_raw(repo, group, "spire_federation_bundle_host_port").or_else(role_default)
+}
+
+/// The lines one site's group_vars lack to federate its SPIRE server with a
+/// sibling site's (ADR 1164 D2): federation on, the bundle endpoint published
+/// on an address of the mesh, and ONE entry for the sibling's trust domain
+/// that names its server's SPIFFE id, its bundle endpoint on the port the
+/// sibling publishes it on (`sibling_port`, when known), and the inventory host
+/// its bundle is bootstrapped from (a plain host name; one of `hosts` when
+/// given). With the lines, the validated entry's host.
+fn federation_undeclared(repo: &Path, group: &str, sibling_td: &str, sibling_port: Option<&str>, hosts: &[String], example_host: &str) -> (Vec<String>, Option<String>) {
+    let mut missing = Vec::new();
+    if group_raw_bool(repo, group, "spire_federation_enabled") != Some(true) {
+        missing.push("spire_federation_enabled: true".to_string());
+    }
+    if group_raw_bool(repo, group, "spire_federation_publish_bundle_endpoint") != Some(true) {
+        missing.push("spire_federation_publish_bundle_endpoint: true".to_string());
+    }
+    match group_raw(repo, group, "spire_federation_bundle_host_bind") {
+        Some(b) if !["", "127.0.0.1", "localhost", "0.0.0.0", "::", "[::]"].contains(&b.trim()) => {}
+        _ => missing.push("spire_federation_bundle_host_bind: \"{{ mesh_ip_a }}\"".to_string()),
+    }
+    let s = |m: &serde_yaml::Mapping, k: &str| m.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let id = format!("spiffe://{sibling_td}/spire/server");
+    let port = sibling_port.unwrap_or("<its spire_federation_bundle_host_port>");
+    let entries: Vec<serde_yaml::Mapping> = group_maps(repo, group, "spire_federates_with")
+        .into_iter()
+        .filter(|m| s(m, "trust_domain").map(|t| t.trim_start_matches("spiffe://").to_string()).as_deref() == Some(sibling_td))
+        .collect();
+    let line = format!("spire_federates_with: [{{trust_domain: {sibling_td}, endpoint_spiffe_id: \"{id}\", bundle_endpoint_url: \"https://<{example_host}'s mesh address>:{port}\", bootstrap_from: {example_host}}}]");
+    if entries.len() > 1 {
+        missing.push(format!("one spire_federates_with entry for {sibling_td}, not {}", entries.len()));
+        return (missing, None);
+    }
+    // A sibling's bundle comes from its own server (bootstrap_from), never from a
+    // bundle written in group_vars.
+    if entries.iter().any(|m| m.get("bundle_b64").is_some()) {
+        missing.push(format!("no bundle_b64 in the spire_federates_with entry for {sibling_td} (its bundle is read from bootstrap_from)"));
+        return (missing, None);
+    }
+    let host = entries.first().and_then(|m| {
+        let url_ok = s(m, "bundle_endpoint_url").and_then(|u| url_port(&u)).is_some_and(|port| sibling_port.is_none_or(|p| port == p));
+        let host = s(m, "bootstrap_from").filter(|h| plain_host(h) && (hosts.is_empty() || hosts.contains(h)));
+        (s(m, "endpoint_spiffe_id").as_deref() == Some(id.as_str()) && url_ok).then_some(host).flatten()
+    });
+    if host.is_none() {
+        missing.push(line);
+    }
+    (missing, host)
+}
+
+/// The bundle endpoint URL a site's entry declares for a sibling's trust domain.
+fn entry_url(repo: &Path, group: &str, td: &str) -> Option<String> {
+    group_maps(repo, group, "spire_federates_with").into_iter().find_map(|m| {
+        let t = m.get("trust_domain").and_then(|v| v.as_str())?.trim_start_matches("spiffe://").to_string();
+        (t == td).then(|| m.get("bundle_endpoint_url").and_then(|v| v.as_str()).map(str::to_string)).flatten()
+    })
+}
+
+/// An inventory host name and nothing an Ansible host pattern reads as more:
+/// no glob, range, group operator, `@` file or colon.
+fn plain_host(h: &str) -> bool {
+    !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) && !h.starts_with(['-', '.'])
+}
+
+/// A group's raw boolean value of `key`.
+fn group_raw_bool(repo: &Path, group: &str, key: &str) -> Option<bool> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join(format!("{group}.yml")), gv.join(format!("{group}.yaml"))];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
+        let mut more: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        more.sort();
+        files.extend(more);
+    }
+    files.iter().rev().filter_map(|f| std::fs::read_to_string(f).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| d.get(key).and_then(|v| v.as_bool()))
+}
+
+/// Phase 13's SPIRE federation between a joining site and its founder (ADR
+/// 1164 D2), after the site's own SPIRE server: the founder's server is
+/// deployed again so it federates with the joining site's, and takes that
+/// server's bundle from it over the control path. The joining site's own run
+/// has already taken the founder's. Recognition only: what a sibling's SVIDs
+/// may do is a separate grant. Refused when the plan is made (GB-467) unless
+/// both sites' group_vars declare the federation with each other; not judged
+/// when either trust domain cannot be read.
+#[allow(clippy::too_many_arguments)]
+fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, founder: &str, founder_group: &str, node: &str, pre: &str, inv: &str) -> Result<()> {
+    if founder.is_empty() || founder_group.is_empty() {
+        return Ok(());
+    }
+    let (Some((ours, _)), Some((theirs, _))) = (spire_trust_domain_of(repo, site_group, founder_group), spire_trust_domain_of(repo, founder_group, founder_group)) else {
+        // A site that declares federation must have it wired: refused. Neither
+        // declaring it: not judged, and said so.
+        // Declared between these two sites: by the joining site at all, or by
+        // the founder in an entry whose bootstrap host is this node or one of
+        // the joining site's hosts (the founder's entries for other sites do
+        // not count).
+        let site_hosts = crate::standup::inventory_hosts(repo, &[site_group], false);
+        let toward_site = group_maps(repo, founder_group, "spire_federates_with").iter().any(|m| {
+            m.get("bootstrap_from").and_then(|v| v.as_str()).is_some_and(|h| h == node || site_hosts.iter().any(|x| x == h))
+        });
+        // The site's own group, else `all`, as GB-482 reads them.
+        let from = |k: &str| if group_value(repo, site_group, k).is_some() { site_group } else { "all" };
+        let declared = group_raw_bool(repo, from("spire_federation_enabled"), "spire_federation_enabled") == Some(true)
+            || !group_maps(repo, from("spire_federates_with"), "spire_federates_with").is_empty()
+            || toward_site;
+        let unread: Vec<&str> = [(site, site_group), (founder, founder_group)]
+            .iter()
+            .filter(|(_, g)| spire_trust_domain_of(repo, g, founder_group).is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        if declared {
+            return Err(goat_errors::coded("GB-468", format!("{site} and {founder} declare SPIRE federation (ADR 1164 D2), and the trust domain of {} cannot be read from group_vars: spire_trust_domain is templated, or there is no site_id and site_dns_zone to derive it from, so join-node cannot check or wire the federation. Set spire_trust_domain plainly in that site's group_vars, or its site_id and site_dns_zone", unread.join(" and "))).into());
+        }
+        let why = format!("[spire] {site}'s and {founder}'s SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of {} cannot be read from group_vars (ADR 1164 D2)", unread.join(" and "));
+        ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));
+        return Ok(());
+    };
+    let founder_hosts = crate::standup::inventory_hosts(repo, &[founder_group], false);
+    let founder_host = format!("<the inventory host of {founder}'s SPIRE server>");
+    // The founder's server host as this site's entry names it, for its host_vars.
+    let named = group_maps(repo, site_group, "spire_federates_with").into_iter().find_map(|m| {
+        let t = m.get("trust_domain").and_then(|v| v.as_str())?.trim_start_matches("spiffe://").to_string();
+        (t == theirs).then(|| m.get("bootstrap_from").and_then(|v| v.as_str()).map(str::to_string)).flatten()
+    });
+    let (founder_port, site_port) = (bundle_host_port(repo, founder_group, named.as_deref().filter(|h| plain_host(h))), bundle_host_port(repo, site_group, Some(node)));
+    let (ours_missing, declared_server) = federation_undeclared(repo, site_group, &theirs, founder_port.as_deref(), &founder_hosts, &founder_host);
+    // Each entry's host is held to the other site's inventory when it can be
+    // read; at run time the bootstrap refuses a bundle whose certificates do
+    // not name that site's trust domain, whichever host it came from.
+    let site_hosts = crate::standup::inventory_hosts(repo, &[site_group], false);
+    let (theirs_missing, _) = federation_undeclared(repo, founder_group, &ours, site_port.as_deref(), &site_hosts, node);
+    if !ours_missing.is_empty() || !theirs_missing.is_empty() {
+        let mut parts = Vec::new();
+        if !ours_missing.is_empty() {
+            parts.push(format!("to group_vars/{site_group}/spire.yml: {}", ours_missing.join("; ")));
+        }
+        if !theirs_missing.is_empty() {
+            parts.push(format!("to group_vars/{founder_group}/spire.yml: {}", theirs_missing.join("; ")));
+        }
+        return Err(goat_errors::coded("GB-467", format!("{site}'s SPIRE server ({ours}) and {founder}'s ({theirs}) must recognise each other by SPIRE federation (ADR 1164 D2), and their group_vars do not declare it. Add {}", parts.join(", and "))).into());
+    }
+    // The founder's SPIRE server host, the one this site's validated entry
+    // names for the bootstrap: the play runs there alone, never on the
+    // founder's whole group, where a second host would mint a second CA.
+    let server = declared_server.unwrap_or(founder_host);
+    let ctx = format!("{} {inv}", pre);
+    let r = repo.display().to_string();
+    let fu = founder.replace('-', "_").to_uppercase();
+    let check = format!("python3 ../scripts/inventory-hosts.py {founder_group} --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match {} --require GB-355 >/dev/null", sh_word(&server));
+    // The deploy below passes spire_enabled=true, as standup's does: it runs
+    // only after this gate proves the host already runs the founder's server.
+    ev.push(p13("GATE", &format!("[spire] {server} runs {founder}'s SPIRE server ({theirs}), before that server is deployed again"), format!("cd '{r}/ops/ansible' && {check} && {ctx} spire-server-check.yml -e target={founder_group} -l {} -e spire_expected_trust_domain={} -e spire_ca_as_held_by={}", sh_word(&server), sh_word(&theirs), sh_word(node))));
+    let fdb = format!("{fu}_SPIRE_DB_PASS");
+    ev.push(p13("GATE", &format!("[spire] {founder}'s SPIRE datastore password ({fdb}) resolves, before its SPIRE server is deployed again"), format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-466 {} {}", sh_word(&fdb), sh_quote(SITE_SPIRE_DB_FOR))));
+    ev.push(p13("A", &format!("[spire] {founder}'s SPIRE server ({server}) federates with {site}'s ({ours}) and takes its bundle from {node} over the control path (ADR 1164 D2): recognition only. Deploys {founder}'s server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published"), format!("cd '{r}/ops/ansible' && {check} && {ctx} spire-deploy.yml -e target={founder_group} -l {} -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{fu}_PG_PASS\") }}}}' -e 'spire_db_password={{{{ lookup(\"env\", \"{fdb}\") }}}}'", sh_word(&server))));
+    // Each server now holds the other's bundle, and reaches the other's bundle
+    // endpoint, which its refresh needs, or the federation did not take.
+    let reach = |url: Option<String>| url.map(|u| format!(" -e spire_check_bundle_endpoint_url={}", sh_word(&u))).unwrap_or_default();
+    let (to_founder, to_site) = (reach(entry_url(repo, site_group, &theirs)), reach(entry_url(repo, founder_group, &ours)));
+    ev.push(p13("GATE", &format!("[spire] {site}'s and {founder}'s SPIRE servers each hold the other's bundle and reach the other's bundle endpoint"), format!("cd '{r}/ops/ansible' && {ctx} spire-server-check.yml -e target={site_group} -l {} -e spire_expected_trust_domain={} -e spire_expected_federated_bundle={}{to_founder} && {check} && {ctx} spire-server-check.yml -e target={founder_group} -l {} -e spire_expected_trust_domain={} -e spire_expected_federated_bundle={}{to_site}", sh_word(node), sh_word(&ours), sh_word(&theirs), sh_word(&server), sh_word(&theirs), sh_word(&ours))));
+    Ok(())
+}
+
 /// What a joining site's mesh DNS step runs with, derived from the
 /// checkout: the zone, its file's directory and a name it answers (the play's
 /// smoke test), the site's nameserver group, the founder's management API and
@@ -337,7 +1060,11 @@ pub(crate) fn mesh_dns_values(repo: &Path, gv: &Path, site: &str, founder: &str)
     let Some((dir, first_name)) = zone_file(repo, &zone) else {
         return Err(goat_errors::coded("GB-280", format!("{site} has no mesh DNS zone to serve: no ops/dns/*/mesh-hosts carries {zone}. Generate it from the goatnet's registry (python3 ops/dns/generate-mesh-hosts.py, or --init <site_id> for a zone that has none yet) and commit it; without it the site, cut off from {founder}, resolves none of the goatnet's names")).into());
     };
-    let api_zone = if founder_zone.is_empty() { zone.clone() } else { founder_zone };
+    // The founder's management: the name it declares for it (public_mgmt_fqdn),
+    // which on a LAN goatlite is netbird.<zone>, not the zone; the zone where it
+    // declares none (a site whose management is fronted at the zone's apex).
+    let api_host = Some(gv_first(&founder_gv, "public_mgmt_fqdn")).filter(|v| !v.is_empty() && !v.contains("{{"));
+    let api_zone = api_host.unwrap_or_else(|| if founder_zone.is_empty() { zone.clone() } else { founder_zone });
     Ok(MeshDns {
         zone,
         dir,
@@ -382,26 +1109,170 @@ fn mesh_dns(ev: &mut Vec<Phase>, repo: &Path, gv: &Path, site: &str, founder: &s
 
 /// A single-host joining site's observability stack (gate row I3). A site
 /// with no obs host of its own (no `has_obs_host: true`) runs Prometheus,
-/// Alertmanager and the obs exporters on its core node, from `obs.yml`, the
-/// play for such a site. Grafana is left off (`grafana_enabled=false`): its
-/// OAuth2 client is written to the site's Hydra, a write to the identity store
-/// at a second site, which gate rows I1 and I4 hold back. The play takes the
-/// site as one of its own only when `obs_colocated_site_zones` in the site's
-/// group_vars maps it to its zone; without that, the step is skipped and says
-/// what to declare.
-#[allow(clippy::too_many_arguments)]
-fn single_host_obs(ev: &mut Vec<Phase>, repo: &Path, gv: &Path, site: &str, site_group: &str, node: &str, upper: &str, pre: &str, inv: &str) {
+/// Alertmanager, the obs exporters and Grafana on its core node, from
+/// `obs.yml`, the play for such a site. The play takes the site as one of its
+/// own only when `obs_colocated_site_zones` in the site's group_vars maps it to
+/// its zone; without that, the step is skipped and says what to declare.
+///
+/// Grafana's OAuth2 client is a Hydra client, a write only the goatnet's hub
+/// makes, which replicates to every site (write inventory K15). So the client,
+/// under the site's own id `grafana-<site_id>`, is written first at the hub's
+/// Hydra (`grafana-oidc-client-at-hub.yml`, on the group whose Spock node name
+/// is `goatnet_hub_site`), and `obs.yml` then runs with Grafana on and writes
+/// no client of its own. Grafana's two credentials are required in phase 3
+/// (GB-472). When the site turns Grafana off (`grafana_enabled: false`) it is
+/// not built; when the goatnet names no hub, or no group of the inventory is
+/// the hub, Grafana is left off and the run names it as not built.
+fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+    let Converge { repo, r, gv, site_group, upper, pre, inv, .. } = *cx;
+    let (site, node) = (cx.o.site, cx.o.node);
     if gv_matches(gv, "has_obs_host", "true") {
-        return;
+        return Ok(());
     }
-    let r = repo.display().to_string();
     let p = |kind: &'static str, label: String, cmd: String| Phase { n: 13, kind, label, cmd, writes: Vec::new() };
     if !gv_matches(gv, "obs_colocated_site_zones", "") {
         let why = format!("[obs, single-host] not deployed: {site} has no obs host of its own, and group_vars/{site_group}/vars.yml declares no obs_colocated_site_zones (its site_id mapped to its DNS zone), which obs.yml needs; declare it and resume with --from 13");
         ev.push(p("SKIP", why.clone(), format!("echo {}", sh_quote(&format!(">> {why}")))));
-        return;
+        return Ok(());
     }
-    ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: {site} has no obs host of its own. Grafana is left off: its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site (gate rows I1, I4). Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("cd '{r}/ops/ansible' && {pre} {inv} obs.yml -e target={site_group} -l {node} -e grafana_enabled=false -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{upper}_PG_PASS\") }}}}'")));
+    let obs = format!("cd '{r}/ops/ansible' && {pre} {inv} obs.yml -e target={site_group} -l {node}");
+    let pg = format!("-e 'postgres_superuser_password={{{{ lookup(\"env\", \"{upper}_PG_PASS\") }}}}'");
+    if gv_matches(gv, "grafana_enabled", "false") {
+        ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: {site} has no obs host of its own, and turns Grafana off (grafana_enabled: false). Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} -e grafana_enabled=false {pg}")));
+        return Ok(());
+    }
+    let hub = match targets::load(repo)?.get(cx.o.class) {
+        Some(t) => targets::value_of(repo, t, site, node, "goatnet_hub_site")?,
+        None => None,
+    };
+    let Some((hub, hub_group)) = hub.and_then(|h| hub_group(repo, &h).map(|g| (h, g))) else {
+        ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: {site} has no obs host of its own. Grafana is left off: its OAuth2 client is written at the goatnet's hub, and the goatnet names no hub (goatnet_hub_site) that a group of the inventory is. Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} -e grafana_enabled=false {pg}")));
+        return Ok(());
+    };
+    let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
+    let what = format!("read by grafana at {site} (gate row I3)");
+    // The lengths obs.yml and grafana-oidc-client-at-hub.yml require, checked
+    // here so a short one stops the run before phase 4 changes the node.
+    for (i, (env, min)) in [(format!("{upper}_GRAFANA_ADMIN_PASS"), 16), (format!("{upper}_GRAFANA_OIDC_CLIENT_SECRET"), 32)].iter().enumerate() {
+        let cmd = format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-472 {} {} {min}", sh_word(env), sh_quote(&what));
+        ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("[obs, single-host] {env} resolves under the secrets posture, at least {min} characters, before the node changes: {what}"), cmd, writes: Vec::new() });
+    }
+    if hub_group == site_group {
+        // The hub's own client keeps the id standup gives it, so a node joined
+        // at the hub leaves Grafana on the client it already has.
+        ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager, the obs exporters and Grafana on the core node (obs.yml), limited to the node: {site} has no obs host of its own, and is the goatnet's hub ({hub}), so the play writes Grafana's OAuth2 client at the site's own Hydra, under the id standup gives it (grafana). Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} {pg}")));
+        return Ok(());
+    }
+    let id = "-e 'obs_grafana_oidc_client_id=grafana-{{ site_id }}'";
+    ev.push(p("A", format!("[obs, single-host] {site}'s Grafana OAuth2 client, grafana-<site_id>, written at the goatnet's hub ({hub}, {hub_group}'s Hydra; grafana-oidc-client-at-hub.yml): a Hydra client is a write only the hub makes, and it replicates to {site}'s Hydra"), format!("cd '{r}/ops/ansible' && {pre} {inv} grafana-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={site_group}")));
+    ev.push(p("A", format!("[obs, single-host] Prometheus, Alertmanager, the obs exporters and Grafana on the core node (obs.yml), limited to the node: {site} has no obs host of its own. Grafana logs in with the client the hub holds; the play writes none. Needs {upper}_POSTGRES_EXPORTER_PASS"), format!("{obs} -e obs_grafana_oidc_client_at_hub=true {id} {pg}")));
+    Ok(())
+}
+
+/// A joining site's read-only NetBird dashboard (gate rows I3, I1;
+/// docs/design/mesh-change-control.md §2). A site whose group_vars set
+/// `netbird_dashboard_read_only: true` runs the dashboard alone, reading
+/// management through its read-only route, and the end-state model then marks
+/// the dashboard present at the site with no gap. Its OAuth2 client is a
+/// public Hydra client, a write only the goatnet's hub makes (write inventory
+/// K15): written first at the hub's Hydra under the site's own id,
+/// `netbird-dashboard-<site_id>`, with the site's management audience
+/// (`dashboard-oidc-client-at-hub.yml`), then `dashboard-deploy.yml` runs on
+/// the node, read-only, with the client at the hub. No secret is read: the
+/// client is public. The run is refused before any phase (GB-476) when the
+/// goatnet names no hub that a group of the inventory is, the site's own
+/// group vars declare no `auth_audience`, or the site is the hub: there the
+/// hub play would refuse, or the dashboard would not be read-only. The switch
+/// and the audience are read as Ansible reads the group vars. Phase 3 runs the
+/// hub play's own checks, check only, so an audience or site_id another site's
+/// host holds, a hub with no single admin writer, or a hub that does not
+/// answer stops the run (GB-476) before the node changes.
+fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+    let Converge { repo, r, site_group, pre, inv, .. } = *cx;
+    let (site, node) = (cx.o.site, cx.o.node);
+    // The switch and the audience, read as Ansible reads the site's group vars:
+    // group_vars/all, then the site's group (its file and every file under its
+    // directory), a repeated key keeping its last value.
+    let unreadable = |e: String| goat_errors::coded("GB-476", format!("{e}, so whether {site} runs the read-only NetBird dashboard cannot be read. Nothing on the node was changed"));
+    let own = crate::ansible_yaml::group_vars(repo, site_group).map_err(unreadable)?;
+    let all = crate::ansible_yaml::group_vars(repo, "all").map_err(unreadable)?;
+    if !own.get("netbird_dashboard_read_only").or_else(|| all.get("netbird_dashboard_read_only")).is_some_and(ansible_bool) {
+        return Ok(());
+    }
+    let Ok(services) = model_services(repo, site) else { return Ok(()) };
+    let on_node = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_none_or(|h| h.is_empty() || h.iter().any(|n| n.as_str() == Some(node)));
+    let declared = services.get("netbird-dashboard").is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && on_node(s));
+    if !declared {
+        return Ok(());
+    }
+    let targets = targets::load(repo)?;
+    let Some(t) = targets.get(cx.o.class) else { return Ok(()) };
+    let hub = targets::value_of(repo, t, site, node, "goatnet_hub_site")?;
+    let hub_at = hub.as_deref().and_then(|h| hub_group(repo, h));
+    let mut missing = Vec::new();
+    match (&hub, &hub_at) {
+        (_, Some(g)) if g == site_group => missing.push(format!("a hub other than {site}: {site} is the goatnet's hub ({}), and the hub runs the full dashboard", hub.as_deref().unwrap_or(""))),
+        (_, Some(_)) => {}
+        (Some(h), None) => missing.push(format!("a hub that a group of the inventory is: goatnet_hub_site is {h}, and no <site_id>_hosts group is that Spock node")),
+        (None, None) => missing.push("the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string()),
+    }
+    // The audience is the site's own group's; one from group_vars/all is not.
+    // Whether another site's host holds the same one is the hub play's to judge,
+    // with every source of a variable resolved: phase 3 runs its checks below.
+    let audience = own.get("auth_audience").is_some_and(|v| match v {
+        serde_yaml::Value::String(a) => !a.trim().is_empty(),
+        serde_yaml::Value::Null => false,
+        _ => true,
+    });
+    if !audience {
+        missing.push(format!("the site's management audience (auth_audience, in group_vars/{site_group}/; a value from group_vars/all is not the site's own), which the dashboard's client is written with"));
+    }
+    if !missing.is_empty() {
+        return Err(goat_errors::coded("GB-476", format!("group_vars/{site_group}/ sets netbird_dashboard_read_only, and the read-only dashboard's client is written at the goatnet's hub: {node} lacks {}. Declare {}, or turn netbird_dashboard_read_only off at {site}. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
+    }
+    let (Some(hub), Some(hub_group)) = (hub, hub_at) else { return Ok(()) };
+    // The hub play's own checks, read-only, before the node changes: the hub
+    // answers, has one admin writer, and holds no other site's audience or
+    // site_id. The play ends after them, before any Hydra call; only this
+    // invocation sets the switch, and phase 13 passes it false.
+    let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
+    ev.insert(at, Phase {
+        n: 3,
+        kind: "GATE",
+        label: format!("[read-only dashboard] the hub's checks for {site}'s dashboard client, read-only, before the node changes (dashboard-oidc-client-at-hub.yml, check only): the hub ({hub}, {hub_group}) answers and has one admin writer, and no other site's host declares {site}'s site_id or management audience. Nothing is written"),
+        cmd: format!("cd '{r}/ops/ansible' && {{ {pre} {inv} dashboard-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={site_group} -e dashboard_oidc_client_check_only=true || {{ echo 'GB-476: the hub refused the checks for the read-only dashboard client of {site} (above), or did not answer. Nothing on the node was changed'; exit 1; }}; }}"),
+        writes: Vec::new(),
+    });
+    let p = |label: String, cmd: String| Phase { n: 13, kind: "A", label, cmd, writes: Vec::new() };
+    ev.push(p(
+        format!("[read-only dashboard] {site}'s NetBird dashboard client, netbird-dashboard-<site_id>, a public client with {site}'s management audience, written at the goatnet's hub ({hub}, {hub_group}'s Hydra; dashboard-oidc-client-at-hub.yml): a Hydra client is a write only the hub makes, and it replicates to {site}'s Hydra"),
+        format!("cd '{r}/ops/ansible' && {pre} {inv} dashboard-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={site_group} -e dashboard_oidc_client_check_only=false"),
+    ));
+    ev.push(p(
+        "[read-only dashboard] the NetBird dashboard on the core node (dashboard-deploy.yml), limited to the node, read-only: it reaches management only through the read-only route, and signs in with the client the hub holds; the play writes none and reads no secret".to_string(),
+        format!("cd '{r}/ops/ansible' && {pre} {inv} dashboard-deploy.yml -e target={site_group} -l {node} -e netbird_dashboard_read_only=true -e netbird_dashboard_oidc_client_at_hub=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{{{ site_id }}}}' -e 'netbird_dashboard_oidc_audience={{{{ auth_audience }}}}'"),
+    ));
+    Ok(())
+}
+
+/// The inventory group of the goatnet's hub: the site group
+/// (`<site_id>_hosts`) whose site's Spock node name, derived as
+/// spock-mesh-peering derives it (`site_id` with `-` as `_`, and `_a` for an
+/// `intra_site_pair` site), is `hub`. None when no group is.
+fn hub_group(repo: &Path, hub: &str) -> Option<String> {
+    let mut found: Vec<String> = std::fs::read_dir(repo.join("ops/ansible/group_vars"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let group = e.file_name().to_string_lossy().into_owned();
+            let vars = e.path().join("vars.yml");
+            let id = gv_first(&vars, "site_id").replace('-', "_");
+            let name = format!("{id}{}", if gv_matches(&vars, "intra_site_pair", "true") { "_a" } else { "" });
+            (!id.is_empty() && group == format!("{id}_hosts") && name == hub).then_some(group)
+        })
+        .collect();
+    found.sort();
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 /// What phase 13's built-in steps work with: the steps of a type file whose
@@ -428,7 +1299,7 @@ fn p13(kind: &'static str, label: &str, cmd: String) -> Phase {
 impl Converge<'_> {
     /// The steps a type file names `name`, in their order.
     fn builtin(&self, name: &str, ev: &mut Vec<Phase>) -> Result<()> {
-        let Converge { repo, gv, site_group, founder_site, upper, pre, inv, .. } = *self;
+        let Converge { repo, gv, site_group, founder_site, founder_group, upper, pre, inv, .. } = *self;
         let (site, node) = (self.o.site, self.o.node);
         match name {
             "seed-and-replicate" => self.seed_and_replicate(ev)?,
@@ -436,12 +1307,19 @@ impl Converge<'_> {
                 signal_federation(ev, repo, gv, site, founder_site, pre, inv);
             }
             "site-leaves" => self.site_leaves(ev)?,
+            // The site's own SPIRE server and agent (ADR 1164).
+            "site-spire" => {
+                site_spire(ev, repo, site, site_group, founder_site, founder_group, node, upper, pre, inv)?;
+                site_spire_federation(ev, repo, site, site_group, founder_site, founder_group, node, pre, inv)?;
+            }
             "front-door" => self.front_door(ev),
             "health-publishers" => self.health_publishers(ev)?,
             // The site's own mesh DNS replica (ADR 1235).
             "mesh-dns" => mesh_dns(ev, repo, gv, site, founder_site, node, pre, inv)?,
             // A single-host site's observability stack (gate row I3).
-            "single-host-obs" => single_host_obs(ev, repo, gv, site, site_group, node, upper, pre, inv),
+            "single-host-obs" => single_host_obs(self, ev)?,
+            // A joining site's read-only NetBird dashboard (gate rows I3, I1).
+            "read-only-dashboard" => read_only_dashboard(self, ev)?,
             "founder-bootstrap" => self.founder_bootstrap(ev),
             // An obs node of a founder site runs the utility play, which is
             // not in a public clone: refused when the plan is made.
@@ -478,6 +1356,15 @@ impl Converge<'_> {
         if let Some((label, cmd)) = crate::standup::site_play_gate(repo, r, site, "seed-from-peer.yml") {
             ev.push(p13("GATE", &label, cmd));
         }
+        // The wiring below runs its Spock roles only where the host's own
+        // variables declare replication (spock-mesh-wire.yml's `when:`), on the
+        // node and on the founder alike; elsewhere it is a no-op that reports
+        // done. A goatlite founder declares none (goatlite-growth.md section 5).
+        // The management tables replicate only where spock_mesh_databases pulls
+        // netbird_mgmt (ADR 1084 D1), and the seed and its checks compare exactly
+        // those, so without it the sites drift. Both sides are asked before
+        // anything changes (GB-417).
+        ev.push(p13("GATE", &format!("[core, joiner] replication is declared on both sides: the node and {founder_group}'s A host each declare participates_in_spock, a topology, ory_spock_enabled and the netbird_mgmt replication set the seed compares (read-only; GB-417 names each missing value)"), format!("cd '{r}/ops/ansible' && {pre} {inv} spock-join-replication-declared.yml -e join_check_node={} -e join_check_site={site} -e join_check_founder_group={}", sh_word(node), sh_word(founder_group))));
         // site_id reaches the joiner's passes as a PLAY variable, never as
         // `-e site_id`: an extra var sets every host's site_id to this site,
         // and the Spock roles' inventory walk then finds no peer.
@@ -578,22 +1465,401 @@ impl Converge<'_> {
                 ev.push(p13("SKIP", &label, format!("echo {}", sh_quote(&format!(">> {label}")))));
             }
         }
+        self.site_storage(ev, &l)?;
+        self.admin_surfaces(ev)
+    }
+
+    /// The site's own object store and audit writer (gate row I3, #725), after
+    /// the health publishers: MinIO, then the audit subscriber, each only when
+    /// the end-state model marks it present at the site. Each credential the
+    /// two plays read is required in phase 3, before the node changes
+    /// (GB-462). A model that was not read deploys neither; the publishers'
+    /// SKIP line already says why.
+    fn site_storage(&self, ev: &mut Vec<Phase>, l: &Leaves) -> Result<()> {
+        let Converge { repo, r, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        // Present at the site, and placed on this node: the model's hosts name
+        // it, or, when they name no node of this run, its class is the core
+        // run's (as `unbuilt` reads a node the model does not place).
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let present: Vec<(&str, &str)> = SITE_STORAGE.iter().copied().filter(|(name, _)| services.get(*name).is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && here(s))).collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let missing: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })).into());
+        }
+        if present.iter().any(|(name, _)| *name == "audit-subscriber") {
+            // The audit subscriber is a fabric client: it reads the router's
+            // stack name (GB-361) and runs with its own leaf (GB-463 without one).
+            let site_id = crate::federate::preflight::group_var(repo, site_group, "site_id").unwrap_or_else(|| site.to_string());
+            crate::zenoh_stack::check(repo, site_group, &site_id, &["audit-subscriber"])?;
+            if !l.staged.iter().any(|s| s == "audit-subscriber") {
+                return Err(goat_errors::coded("GB-463", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
+            }
+        }
+        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, "GB-462", "the site's storage", "[site storage]")?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[site storage] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+        }
         Ok(())
     }
 
-    /// The founder site's core node.
-    fn founder_bootstrap(&self, ev: &mut Vec<Phase>) {
-        let Converge { r, gv, pre, inv, .. } = *self;
+    /// The admin surfaces of a joining site (gate rows I3 and I4): the portal,
+    /// the id console and the onboard-runner, each one
+    /// the end-state model marks present at the site with no gap, which it
+    /// does once the goatnet opens a write class (`island_write_classes`;
+    /// design island-mode-multi-writer.md §9.2). Their plays' admin-write
+    /// guard then installs them on a node that declares its site, and each
+    /// surface away from the hub refuses every write whose class is not open.
+    /// So the run refuses (GB-479) before any phase when the goatnet opens no
+    /// class, the node declares no `goatnet_site` or the goatnet no
+    /// `goatnet_hub_site`: the guard would skip or refuse the node, and the
+    /// surface would not be built. Each credential their plays read is
+    /// required in phase 3 (GB-480).
+    fn admin_surfaces(&self, ev: &mut Vec<Phase>) -> Result<()> {
+        let Converge { repo, site_group, pre, inv, .. } = *self;
         let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let built = |s: &serde_json::Value| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && here(s);
+        let present: Vec<(&str, &str)> = ADMIN_SURFACES.iter().copied().filter(|(name, _)| services.get(*name).is_some_and(built)).collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let names = present.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+        let targets = targets::load(repo)?;
+        let Some(t) = targets.get(self.o.class) else { return Ok(()) };
+        let listed = targets::list_entries(repo, t, site, node, "island_write_classes")?.filter(|(n, _)| *n > 0);
+        let open = listed.is_some();
+        let mut missing = Vec::new();
+        if !open {
+            missing.push("a write class open at every site (island_write_classes, in the goatnet's group_vars)".to_string());
+        }
+        if !targets::resolves(repo, t, site, node, "goatnet_site")? {
+            missing.push(format!("the node's site name (goatnet_site, in host_vars/{node}: the Spock node name of {site})"));
+        }
+        if !targets::resolves(repo, t, site, node, "goatnet_hub_site")? {
+            missing.push("the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string());
+        }
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-479", format!("the end-state model marks {names} present at {site}, and an admin surface is built at a joining site only where the admin-write guard installs it: {node} lacks {}. Declare {}, or declare the surface absent at {site} (its switch false in group_vars/{site_group}/, or a deviation in ops/pins/fleet-pins.yaml) with its reason. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
+        }
+        if let Some((_, at)) = &listed {
+            g3_passed(repo, at)?;
+        }
+        let absent: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
+        if !absent.is_empty() {
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
+        }
+        self.require_credentials(ev, &present, &admin_ledger, "GB-480", "the site's admin surfaces", "[admin surfaces]")?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
+        }
+        Ok(())
+    }
+
+    /// Each credential the plays of `present` read, required by name (never by
+    /// value) through the declared secrets posture in phase 3, before phase 4
+    /// changes the node: one gate per variable, refusing with `code`. A name
+    /// that is not a variable name is refused before any command is built.
+    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, code: &str, reader: &str, tag: &str) -> Result<()> {
+        let Converge { repo, r, site_group, .. } = *self;
+        let site = self.o.site;
+        // Each credential the plays read, by name, never by value: required
+        // through the declared secrets posture before phase 4 changes the node.
+        let groups = vec!["all".to_string(), site_group.to_string()];
+        let mut needed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (name, play) in present {
+            let ledger = ledger_of(name);
+            needed.extend(crate::doctor::secrets_needed(repo, &groups, name, ledger, &repo.join("ops/ansible").join(play)).into_values());
+        }
+        // Every name, each alternative too, is a plain environment variable
+        // name before any command is built: the names come from parsing the
+        // site's group_vars and the roles, and one with a quote, a space or a
+        // `$(...)` would otherwise become shell.
+        let plain = regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("a valid pattern");
+        for env in &needed {
+            if let Some(bad) = env.split('|').find(|a| !plain.is_match(a)) {
+                // The file that names it: one whose text holds it, else the
+                // one that sets site_id, which roles compute names from.
+                let in_group = |pred: &dyn Fn(&str) -> bool| {
+                    groups.iter().find_map(|g| {
+                        let dir = repo.join("ops/ansible/group_vars").join(g);
+                        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).collect();
+                        files.sort();
+                        files.into_iter().find(|f| std::fs::read_to_string(f).is_ok_and(|t| pred(&t)))
+                    })
+                };
+                let shown = |f: std::path::PathBuf| f.strip_prefix(repo).unwrap_or(&f).display().to_string();
+                let at = match in_group(&|t| t.contains(bad)) {
+                    Some(f) => shown(f),
+                    None => match in_group(&|t| t.lines().any(|l| l.starts_with("site_id:"))) {
+                        Some(f) => format!("{} (its site_id, which the roles build the name from)", shown(f)),
+                        None => format!("the roles' defaults, or ops/ansible/group_vars/{site_group}/"),
+                    },
+                };
+                return Err(goat_errors::coded(code, format!("{at} names {bad:?} as the environment variable holding a credential {reader} reads, and that is not a variable name (letters, digits and underscores, not starting with a digit): join-node requires each such credential by name before the node changes, and builds no command from a name that is not one. Correct the name in {at}")).into());
+            }
+        }
+        let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
+        let names: Vec<&str> = present.iter().map(|(name, _)| *name).collect();
+        let what = format!("read by {} at {site} (gate row I3)", names.join(" and "));
+        for (i, env) in needed.iter().enumerate() {
+            // `A|B`: either name serves; the first that holds a value is used.
+            let alts: Vec<&str> = env.split('|').collect();
+            let cmd = if alts.len() == 1 {
+                format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' {code} {} {}", sh_word(env), sh_quote(&what))
+            } else {
+                let any = alts.iter().map(|a| format!("[ -n \"${{{a}:-}}\" ]")).collect::<Vec<_>>().join(" || ");
+                format!("'{r}/ops/scripts/with-secrets' bash -c {}", sh_quote(&format!("{any} || '{r}/ops/scripts/require-secret.sh' {code} {} {}", sh_word(alts[0]), sh_quote(&what))))
+            };
+            ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("{tag} {env} resolves under the secrets posture, before the node changes: {what}"), cmd, writes: Vec::new() });
+        }
+        Ok(())
+    }
+
+    /// The founder site's core node. Standup builds the founder's first core,
+    /// so a core joined here is a second one at the same site, and the only
+    /// second core a site runs is its streaming standby (`intra_site_pair`).
+    /// Without that declaration site-bootstrap skips the standby and the node
+    /// comes up as a second primary: its own empty NetBird database, and a
+    /// management service whose OIDC endpoint is a Hydra that runs only on the
+    /// primary (`ory-deploy.yml`), so it restarts until the run gives up. The
+    /// step is then a refusal (GB-440), and `plan` refuses the run at its
+    /// first phase too, before the node changes.
+    fn founder_bootstrap(&self, ev: &mut Vec<Phase>) {
+        let Converge { r, gv, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        if !gv_matches(gv, "intra_site_pair", "true") {
+            ev.push(p13("GATE", &format!("[core, founder site] refused: a core joined to {site} is its streaming standby, which the site does not declare (GB-440)"), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, site_group, node)))));
+            return;
+        }
         // A joiner's account arrives from the founder (seed-from-peer, then
         // Spock), and site-bootstrap mints an account, so needs an owner, only on
         // a founder (goatnet_founder): the owner is a founder's word alone, and an
         // unattended joiner run has no OWNER_EMAIL to set.
         let ev_secrets = self.ev_secrets();
         let ev_bootstrap = format!("-e site_id={site} -e bootstrap_owner_email=\"$OWNER_EMAIL\" {ev_secrets}");
-        let intra_pair = gv_matches(gv, "intra_site_pair", "true");
-        ev.push(p13("A", &format!("[core, founder site] site-bootstrap on the node{}", if intra_pair { " (intra_site_pair: the A→B streaming standby is phase 6A of the play)" } else { "" }), format!("cd '{r}/ops/ansible' && {pre} {inv} -l {node} site-bootstrap.yml {ev_bootstrap}")));
+        ev.push(p13("A", "[core, founder site] site-bootstrap on the node (intra_site_pair: the A→B streaming standby is phase 6A of the play)", format!("cd '{r}/ops/ansible' && {pre} {inv} -l {node} site-bootstrap.yml {ev_bootstrap}")));
     }
+}
+
+/// The groups a type of goatcore's may declare in `mesh_groups:`, each with
+/// the one type it is for (a private overlay's type: see [`RESERVED_GROUPS`]):
+/// - BREAKGLASS, a node-class tier whose reach its own ADR bounds, for the
+///   breakglass type only (ADR 1114);
+/// - INFRA, the substrate tier, for the obs type only (ADR 1275: standup's
+///   phase 12 already puts a founder site's obs hosts in it);
+/// - NETWORK-JUMP, the network-gear jump box's tier, for the network-jump type
+///   only (ADR 1280; ADR 1131 lets nothing reach it);
+/// - FUSION, the gear class of a box that publishes derived data, for the
+///   goat-processors type only (ADR 1275 2d: the `goat` CLI's node classes
+///   name it for that function);
+/// - SIMPLE-BOUNDARY, for the simple-boundary type only, and TAP, for the
+///   network-tap type only: node classes that are never delegable (ADR 1275
+///   2a and 2b);
+/// - FIRST-BITE, for the first-bite type only: a node class that is never
+///   delegable, with KID's reach (ADR 1284);
+/// - VENDOR-GATEWAY, for the vendor-gateway type only: a node class that is
+///   never delegable, for a machine that sends fabric data to vendors' systems
+///   (ADR 1275 2f);
+/// - PEERING-EDGE, for the federation-boundary type only (ADR 1219; ADR 1275
+///   Decision 4), and placed, never minted: see `PLACED_GROUPS`.
+///
+/// No other type may declare any of them, an overlay's included. Each is held
+/// to the checks of `declared_group_problem`: the site's taxonomy has the
+/// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
+/// reaching it, or, for a group in UNREACHED_GROUPS, no rule reaches it at
+/// all. Never PLATFORM-ADMIN or another person tier.
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("FIRST-BITE", "first-bite"), ("VENDOR-GATEWAY", "vendor-gateway"), ("PEERING-EDGE", "federation-boundary")];
+
+/// The declarable groups nothing on the mesh may reach (ADR 1131 §2:
+/// "Reachable by Nothing"). Their machines are finished at a declared address
+/// (`reach: declared`, GB-432), so no admin rule is needed, and any rule that
+/// reaches the group is the fault (ADR 1280).
+const UNREACHED_GROUPS: &[&str] = &["NETWORK-JUMP"];
+
+/// Declarable groups that a setup key never carries: the membership
+/// declaration places a peer in them (ADR 1219: `exact: [<P>-PEERING-EDGE]`,
+/// never minted from an enrolment class). Phase 10 mints such a node's key with
+/// no group, so it reaches nothing until it is placed, then waits until the
+/// declaration has put it in exactly these groups, and refuses if it has not
+/// (GB-456; ADR 1275 Decision 4).
+const PLACED_GROUPS: &[&str] = &["PEERING-EDGE"];
+
+/// Why a type's declared group cannot be minted at `site`: not a node-class
+/// tier a type may declare, not in the site's taxonomy (so the ACL step never
+/// made it), or declared reachable from PLATFORM-ADMIN (any port, or SSH) by no rule
+/// of the site's rule intents (ADR 1114 §2: no platform admin could reach a
+/// node in it). It reads the declaration, not the ACL the management API
+/// holds now. None when it can.
+fn declared_group_problem(repo: &Path, site: &str, class: &str, overlay: bool, suffix: &str) -> Option<String> {
+    if !DECLARABLE_GROUPS.iter().any(|(g, t)| *g == suffix && *t == class) {
+        if !overlay {
+            let may = DECLARABLE_GROUPS.iter().map(|(g, t)| format!("{g} for {t} only")).collect::<Vec<_>>().join(", ");
+            return Some(format!("{suffix} is not a group a {class} type may declare (only {may})"));
+        }
+        // A private overlay's type declares a group of its site's own taxonomy
+        // (ADR 1275 2e), never one of goatcore's reserved tiers; the taxonomy
+        // and PLATFORM-ADMIN checks below hold it as they hold goatcore's.
+        if RESERVED_GROUPS.contains(&suffix) {
+            return Some(format!("{suffix} is one of goatcore's reserved tiers ({}), which an overlay's type never declares (ADR 1275 2e)", RESERVED_GROUPS.join(", ")));
+        }
+        if PERSON_TIERS.contains(&suffix) {
+            return Some(format!("{suffix} is a tier of people or a person's capability ({}), which a machine's type never declares (ADR 1275 2e)", PERSON_TIERS.join(", ")));
+        }
+        if suffix.starts_with("PROBATION-") || suffix == "QUARANTINED" {
+            return Some(format!("{suffix} is a holding lane the lifecycle places a peer in (ADR 1089, ADR 1091), which no type declares (ADR 1275 2e)"));
+        }
+    }
+    // Read as Ansible reads them (a repeated key keeps its last value, as a
+    // goatlite's appended block does); a file that is not YAML is the problem.
+    let read = |f: &str, key: &str| -> Result<Option<serde_yaml::Value>, String> {
+        Ok(crate::ansible_yaml::read(repo, &format!("ops/ansible/{f}"))?.and_then(|d| d.get(key)?.get(site).cloned()))
+    };
+    let taxonomy = match read("netbird_acl_taxonomy.yml", "netbird_acl_taxonomy") {
+        Ok(t) => t,
+        Err(e) => return Some(e),
+    };
+    let matrix = match read("netbird_acl_matrix.yml", "netbird_acl_matrix") {
+        Ok(m) => m,
+        Err(e) => return Some(e),
+    };
+    let in_taxonomy = taxonomy
+        .and_then(|e| e.get("groups").and_then(|g| g.as_sequence()).map(|g| g.iter().any(|x| x.get("suffix").and_then(|v| v.as_str()) == Some(suffix))))
+        .unwrap_or(false);
+    if !in_taxonomy {
+        return Some(format!("the taxonomy of {site} has no {suffix} group, so the declared ACL never made it"));
+    }
+    let rules: Vec<serde_yaml::Value> = matrix.and_then(|e| e.get("rules").and_then(|r| r.as_sequence()).cloned()).unwrap_or_default();
+    if UNREACHED_GROUPS.contains(&suffix) {
+        let into: Vec<String> = rules.iter().filter(|x| names_as_reachable(x, suffix)).map(|x| x.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)").to_string()).collect();
+        if !into.is_empty() {
+            return Some(format!("the rule intents of {site} let a peer reach {suffix} ({}), and nothing may reach it (ADR 1131 §2; a rule naming it as a destination, whatever its action, protocol or ports, or as a source of a rule that is bidirectional or leaves bidirectional out, counts)", into.join(", ")));
+        }
+        return None;
+    }
+    let reached = rules.iter().any(|x| reaches(x, REACHED_BY, suffix));
+    if !reached {
+        return Some(format!("no rule of the rule intents of {site} declares {REACHED_BY} reaching {suffix} (action: accept, protocol: all with no port list or tcp with port 22, bidirectional: false, {REACHED_BY} a source and {suffix} a destination; a drop rule, a rule whose ports leave out 22, a bidirectional one and a qualified name such as HOST:{suffix}, another scope's group, are not counted), so no platform admin could reach a node in it"));
+    }
+    if INFRA_REACHED_GROUPS.contains(&suffix) && !rules.iter().any(|x| infra_reaches_on_ssh(x, suffix)) {
+        return Some(format!("no rule of the rule intents of {site} lets INFRA reach {suffix} on tcp 22 (action: accept, protocol: all with no port list or tcp with port 22, INFRA a source and {suffix} a destination; a drop rule, a rule whose ports leave out 22 and a qualified name such as HOST:{suffix} are not counted), and the site's management hosts finish and tend a node in it over the mesh (ADR 1275 2d: the substrate rule infra → all gives that reach, and a site whose {suffix} rules narrow it is refused before a join is attempted)"));
+    }
+    None
+}
+
+/// The declarable groups the site's INFRA tier must reach on tcp 22 (ADR 1275
+/// 2d): a goat-processors node (FUSION) keeps `reach: mesh`, finished and
+/// tended over the mesh by the substrate rule `infra → all`, so a site whose
+/// rule intents narrow that reach is refused at the run's first phase, before
+/// a join is attempted, rather than found out in phases 11 to 14.
+const INFRA_REACHED_GROUPS: &[&str] = &["FUSION"];
+
+/// Whether one rule of a site's rule intents lets the site's own INFRA group
+/// reach its own `to` group on tcp 22: `action: accept`, `protocol: all` with
+/// no port list or `protocol: tcp` with "22" listed, INFRA a source and `to` a
+/// destination. Either direction flag counts: a bidirectional rule gives INFRA
+/// the reach as well. A drop rule, a rule whose ports leave out SSH and a
+/// scope-qualified name do not count.
+fn infra_reaches_on_ssh(rule: &serde_yaml::Value, to: &str) -> bool {
+    let is = |k: &str, want: &str| rule.get(k).and_then(|v| v.as_str()) == Some(want);
+    let ssh = rule.get("ports").and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some("22")));
+    let any_port = is("protocol", "all") && rule.get("ports").is_none();
+    let has = |k: &str, name: &str| rule.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some(name)));
+    is("action", "accept") && (any_port || (is("protocol", "tcp") && ssh)) && has("sources", "INFRA") && has("destinations", to)
+}
+
+/// Why the groups a type declares cannot be minted for a `class` node at
+/// `site`; empty when they can (or when it declares none). A class that takes
+/// the founder peer's groups (core, phone) declares none: a declaration there
+/// is refused rather than left unread.
+fn declared_groups_problems(repo: &Path, site: &str, class: &str, overlay: bool, groups_from_founder: bool, declared: &[String]) -> Vec<String> {
+    if groups_from_founder && !declared.is_empty() {
+        return vec![format!("a --class {class} node takes the groups of the founder's own peer, so its type declares none")];
+    }
+    declared.iter().filter_map(|g| declared_group_problem(repo, site, class, overlay, g)).collect()
+}
+
+/// goatcore's reserved tiers (ADR 1275 2e): the groups only goatcore's own
+/// types declare, each for one type ([`DECLARABLE_GROUPS`]). A private
+/// overlay's type may declare any other group of its site's own taxonomy, only
+/// where the site's rule intents let PLATFORM-ADMIN reach it on SSH one way.
+const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "FIRST-BITE", "VENDOR-GATEWAY", "PEERING-EDGE"];
+
+/// The taxonomy's tiers of people, and the capabilities and device attributes
+/// that belong to a person (ADR 1275 2e): a machine's type never joins one. The
+/// taxonomy carries no classification that marks them (its `family:` marks
+/// gear classes only), so they are listed by name: PLATFORM-ADMIN (human
+/// admins), MONITOR, DEVELOPER and OBSERVER (participant roles), CREW (people
+/// with accounts), P2P (a person's graduated lateral reach) and HANDSET (a
+/// person's phone). The holding lanes (PROBATION-*, QUARANTINED) are refused
+/// beside them.
+const PERSON_TIERS: &[&str] = &["PLATFORM-ADMIN", "MONITOR", "DEVELOPER", "OBSERVER", "CREW", "P2P", "HANDSET"];
+
+/// The tier every declarable group must be reachable from: platform admins
+/// reach a break-glass node on any port (ADR 1114 §2).
+const REACHED_BY: &str = "PLATFORM-ADMIN";
+
+/// Whether one rule of a site's rule intents declares the site's own `from`
+/// group reaching its own `to` group as ADR 1114 §2 puts it for
+/// PLATFORM-ADMIN and BREAKGLASS: on any port (`protocol: all`, no port
+/// list) or, join-node's own minimum, at least on SSH (`protocol: tcp` with
+/// the port string "22" listed, as the ACL play sends it to the API),
+/// `action: accept`, one way only (`bidirectional: false`, stated:
+/// the ACL play applies a rule that leaves it out as bidirectional, and a
+/// bidirectional rule would let the break-glass node open connections to
+/// admins' devices, which §2 does not grant), `from` a source and `to` a
+/// destination. A drop rule, a mention as a source only, a rule whose ports
+/// leave out SSH and a scope-qualified name (`HOST:<suffix>`, another scope's group) do not
+/// count.
+fn reaches(rule: &serde_yaml::Value, from: &str, to: &str) -> bool {
+    let is = |k: &str, want: &str| rule.get(k).and_then(|v| v.as_str()) == Some(want);
+    let ssh = || rule.get("ports").and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some("22")));
+    let any_port = is("protocol", "all") && rule.get("ports").is_none();
+    if !is("action", "accept") || !(any_port || (is("protocol", "tcp") && ssh())) {
+        return false;
+    }
+    if rule.get("bidirectional").and_then(|v| v.as_bool()) != Some(false) {
+        return false;
+    }
+    let has = |k: &str, name: &str| rule.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some(name)));
+    has("sources", from) && has("destinations", to)
+}
+
+/// Whether one rule of a site's rule intents names the site's own `group` as
+/// something a peer may open a connection to: as a destination, whatever the
+/// rule's action, protocol or ports (a declaration that names the group there
+/// is not the one ADR 1131 describes), or as a source of a rule that is
+/// bidirectional or leaves `bidirectional` out (the ACL play applies such a
+/// rule both ways). A scope-qualified name (`HOST:<suffix>`) is another
+/// scope's group and does not count.
+fn names_as_reachable(rule: &serde_yaml::Value, group: &str) -> bool {
+    let has = |k: &str| rule.get(k).and_then(|v| v.as_sequence()).is_some_and(|v| v.iter().any(|x| x.as_str() == Some(group)));
+    has("destinations") || (has("sources") && rule.get("bidirectional").and_then(|v| v.as_bool()) != Some(false))
+}
+
+/// The taxonomy prefix of a site's NetBird groups (`site_prefix` in
+/// ops/ansible/netbird_acl_taxonomy.yml, read as Ansible reads it), as the ACL
+/// plays name them; the site's name upper-cased when the taxonomy has no entry
+/// for it. A taxonomy that is not YAML is an error, never the fallback.
+fn taxonomy_prefix(repo: &Path, site: &str) -> Result<String, String> {
+    let doc = crate::ansible_yaml::read(repo, "ops/ansible/netbird_acl_taxonomy.yml")?;
+    Ok(doc
+        .and_then(|d| d.get("netbird_acl_taxonomy")?.get(site)?.get("site_prefix")?.as_str().map(String::from))
+        .unwrap_or_else(|| site.to_uppercase()))
+}
+
+/// GB-440: a core joined to the founder's own site, which declares no standby.
+fn standby_refusal(site: &str, site_group: &str, node: &str) -> String {
+    format!("GB-440: {site} is the founder's site, and its first core is standup's: a core joined to it is the site's streaming standby, which its group_vars (group_vars/{site_group}) do not declare: intra_site_pair: true, with the values the postgres-streaming-replication role's README lists. Without it {node} would come up as a second primary with its own NetBird database. Declare the pair, or join {node} as the first core of a new site, one that declares goatnet_founder: false. Nothing was changed.")
 }
 
 fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
@@ -626,8 +1892,19 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // when none is declared stays as it reads.
     let user_w = declared_user.as_deref().map(sh_word).unwrap_or_else(|| user.clone());
     let pre = format!("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh", sh_word(&aws));
-    let inv = inventories(o.via);
-    let addr = o.address.unwrap_or("<the node's LAN address>");
+    // Every play from phase 5 on names the node by the type's group, which
+    // the type's own inventory may be the one to declare.
+    let typed = converged.inventory_arg(repo, site);
+    let inv = inventories(o.via, &typed);
+    // A machine nothing may reach over the mesh (ADR 1131) is reached after
+    // enrolment at the address its site declares in the type's inventory.
+    let reach_declared = target.reach == targets::Reach::Declared;
+    let declared_at = if reach_declared { Some(declared_reach(repo, target, o)) } else { None };
+    let inv_after = if reach_declared { declared_inventories(o.via, &typed) } else { inv.clone() };
+    // A type reached at its declared address is reached there from phase 1 too
+    // when --address is left out.
+    let declared_ok = match &declared_at { Some(Ok(a)) => Some(a.as_str()), _ => None };
+    let addr = o.address.or(declared_ok).unwrap_or("<the node's LAN address>");
     // `--via usb`: until the node has a mesh address (phases 1 to 11) ssh uses
     // the configuration the run wrote, and the plays the inventory line that
     // names it, loaded after the goatnet's inventories. From phase 12 the
@@ -642,6 +1919,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let joiner = declares_joiner(&gv);
     let founder_site = gv_first(&gv, "join_founder_site");
     let founder_group = if founder_site.is_empty() { String::new() } else { format!("{}_hosts", founder_site.replace('-', "_")) };
+    // A joining site's SPIRE trust domain is its own (ADR 1164 D1), refused
+    // before any phase when it would equal the founder's (GB-464).
+    if joiner && !founder_group.is_empty() && target.converges_as() == "core" {
+        refuse_shared_spire_trust_domain(repo, site, &site_group, &founder_site, &founder_group)?;
+    }
     let values = Values::new(target, site, &founder_site);
     let preflight_target = target.preflight(&values);
     let converge = target.converges_as();
@@ -666,7 +1948,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
             writes.insert(0, format!("ops/ansible/group_vars/{site_group}/vars.yml"));
             writes.push(format!("ops/enrollment/manifests/{site}-certs.yaml"));
         }
-        Phase { n: 10, kind: "T", label: "record the node's mesh address in the checkout (group_vars, mesh inventory) for phase 12; the router certificate is left as it is".into(), cmd: format!("python3 '{r}/ops/scripts/standup-mesh-record.py' {site} --ips {}{group_arg} --no-mint", sh_quote(&mesh_ips)), writes }
+        // From phase 12 the node is reached at its mesh address (phase 14 reads
+        // it from the mesh inventory), and phase 12 holds its mesh row owed
+        // whichever way this machine reaches it: a node with no line there
+        // gains one.
+        Phase { n: 10, kind: "T", label: "record the node's mesh address in the checkout (group_vars, mesh inventory) for phase 12; the router certificate is left as it is".into(), cmd: format!("python3 '{r}/ops/scripts/standup-mesh-record.py' {site} --ips {}{group_arg} --add-missing --no-mint", sh_quote(&mesh_ips)), writes }
     };
     // Phase 1 checks the node answers before anything is done on it, and goes
     // on (gate row H1: one run from phase 1 to 15). It stops only when the node
@@ -676,7 +1962,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let reach = if usb {
         p(1, "GATE", "the phone answers over USB (`adb get-state`: device) — attached, USB debugging allowed from this machine, unlocked; ANDROID_SERIAL picks one of several", format!("'{r}/ops/scripts/join-node-reach.sh' usb"))
     } else {
-        p(1, "GATE", "the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address", format!("'{r}/ops/scripts/join-node-reach.sh' ssh {user_w}@{addr}"))
+        p(1, "GATE", "the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address", format!("'{r}/ops/scripts/join-node-reach.sh' ssh {user_w}@{addr} {node} '{r}/ops/ansible/inventory/mgmt-hosts.ini'", node = o.node))
     };
     // Phase 2 gives the plays key auth and NOPASSWD sudo. For a phone it
     // prepares the VM, which creates the deploy user with both, and refuses
@@ -700,13 +1986,107 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         // (ADR 1232). GB-297 refuses an unsynchronized node or one over budget.
         p(3, "GATE", "the node's clock, read-only, before anything on it changes: synchronized to an outside reference and within the offset budget (JOIN_NODE_CLOCK_BUDGET_MS, default 250 ms of the router's 500 ms limit)", format!("python3 '{r}/ops/scripts/join-node-clock-check.py' {clock_to}")),
     ]);
+    // Gate rows I3 and C1: the node's disk encryption (#1823). A node that
+    // declares LUKS entries is encrypted in phase 5, before the baseline
+    // installs Docker, so Docker's data-root lands on the mounted encrypted LV.
+    // A node of a family every model of which encrypts with LUKS, declaring no
+    // entry and no exclusion, is refused at the run's first phase, before the
+    // node changes (GB-481, below).
+    let luks = node_luks(repo, &targets, target, site, node)?;
     // A joining site's core node (and a phone, which converges as one): its
     // secrets, before phase 4 changes the node. The values every site shares
     // are taken from the founder, the site's own are minted, and each shared
     // value is compared with the founder's; nothing is overwritten
     // (docs/design/join-node-site-secrets.md).
     if converge == "core" && joiner && !founder_site.is_empty() {
-        ev.push(p(3, "T", &format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"), format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(&founder_site))));
+        ev.push(p(3, "T", &format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"), format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(&founder_site))));
+    }
+    // The node's key carries the groups the founder's own peer holds: the
+    // site's INFRA group, the management hosts' tier. A core node takes them,
+    // and so does a phone node, which runs the full core joiner set and
+    // converges as core (docs/design/phone-node.md, "Its NetBird groups").
+    // No other class may: a break-glass node reaches only INFRA and NETWORK on
+    // 22, and INFRA on udp 5353 (ADR 1114), and a network-jump host is kept out of INFRA (ADR 1131).
+    // An obs node joins INFRA only through its own type file's declaration
+    // (ADR 1275), never with the founder peer's other groups. Until a class
+    // declares its own groups, its enrolment is refused (GB-430), and so is
+    // its run, at its first phase, before the node changes.
+    let groups_from_founder = matches!(o.class, "core" | "phone");
+    // A type that declares its own groups (`mesh_groups:`) is enrolled with
+    // exactly those, named under the taxonomy prefix of the account it enrols
+    // into: break-glass's BREAKGLASS tier (ADR 1114), and obs's INFRA, which
+    // only the obs type may declare (ADR 1275). A core or phone
+    // type takes the founder peer's groups, so a declaration there is refused
+    // rather than left unread.
+    let (prefix, prefix_problem) = match taxonomy_prefix(repo, enrol_at) {
+        Ok(p) => (p, None),
+        Err(e) => (enrol_at.to_uppercase(), Some(e)),
+    };
+    let declared_groups: Vec<String> = target.mesh_groups.iter().map(|g| format!("{prefix}-{g}")).collect();
+    let mut problems = declared_groups_problems(repo, enrol_at, o.class, target.overlay, groups_from_founder, &target.mesh_groups);
+    if let Some(e) = prefix_problem.filter(|e| !target.mesh_groups.is_empty() && !problems.contains(e)) {
+        problems.push(e);
+    }
+    let refused = !problems.is_empty() || (!groups_from_founder && declared_groups.is_empty());
+    let refusal = if !problems.is_empty() { format!("GB-431: --class {} declares the NetBird groups {}, and {}. Nothing was changed.", o.class, target.mesh_groups.join(", "), problems.join("; ")) } else { format!("GB-430: join-node enrols a --class {} node only once its class declares the NetBird groups its node joins (mesh_groups: in its type file); today only a core node and a phone node take the groups of the founder's own peer (the site's INFRA group), and that is not this class's to take. Nothing was changed.", o.class) };
+    // A core or phone joiner replicates with the founder's management host over
+    // the mesh, so the founder's applied ACL must let INFRA reach INFRA (ADR 1131:
+    // a management host is INFRA; ADR 1114). A goatlite's first ACL has no such
+    // rule, because it has one management host. Refused before the node enrols
+    // (GB-442); a checkout that declares no matrix for the founder has nothing to judge.
+    // A type whose declared groups are refused (GB-431) is refused for that
+    // first: its reach is judged once its groups are usable.
+    let reach = if joiner && groups_from_founder && problems.is_empty() { founder_infra_reach_missing(repo, &founder_site) } else { None };
+    let enrol = if let Some(why) = &reach {
+        p(10, "GATE", "enrol the node: refused, the founder's ACL does not let INFRA reach INFRA (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why)))
+    } else if groups_from_founder && problems.is_empty() {
+        p(10, "A", &format!("enrol the node: a single-use, one-hour setup key minted on the first host of {mint_group} (where the NetBird database is), with the groups that host's peer holds, handed to netbird up through a 0600 file on the node and removed; the key never reaches this machine"), format!("cd '{r}/ops/ansible' && {pre} {inv_before} mesh-enroll-host.yml -e target={group} -l {node} -e mesh_enroll_mint_group={} -e mesh_enroll_groups_from_peer=true -e mesh_ips_out={}", sh_word(&mint_group), sh_quote(&mesh_ips)))
+    } else if !declared_groups.is_empty() && problems.is_empty() && target.mesh_groups.iter().all(|g| PLACED_GROUPS.contains(&g.as_str())) {
+        let names = serde_json::to_string(&serde_json::json!({ "mesh_enroll_placed_group_names": declared_groups })).unwrap_or_default();
+        p(10, "A", &format!("enrol the node: a single-use, one-hour setup key minted on the first host of {mint_group} (where the NetBird database is), with no group, handed to netbird up through a 0600 file on the node and removed; the key never reaches this machine. Then wait until the membership declaration places it in {} and no other group (ADR 1219), or refuse (GB-456)", declared_groups.join(", ")), format!("cd '{r}/ops/ansible' && {pre} {inv_before} mesh-enroll-host.yml -e target={group} -l {node} -e mesh_enroll_mint_group={} -e {} -e mesh_ips_out={}", sh_word(&mint_group), sh_quote(&names), sh_quote(&mesh_ips)))
+    } else if !declared_groups.is_empty() && problems.is_empty() {
+        let names = serde_json::to_string(&serde_json::json!({ "mesh_enroll_group_names": declared_groups })).unwrap_or_default();
+        p(10, "A", &format!("enrol the node: a single-use, one-hour setup key minted on the first host of {mint_group} (where the NetBird database is), with the groups its type declares ({}), handed to netbird up through a 0600 file on the node and removed; the key never reaches this machine", declared_groups.join(", ")), format!("cd '{r}/ops/ansible' && {pre} {inv_before} mesh-enroll-host.yml -e target={group} -l {node} -e mesh_enroll_mint_group={} -e {} -e mesh_ips_out={}", sh_word(&mint_group), sh_quote(&names), sh_quote(&mesh_ips)))
+    } else {
+        p(10, "GATE", &format!("enrol the node: refused for --class {} ({})", o.class, &refusal[..6]), format!("echo {} >&2; exit 1", sh_quote(&refusal)))
+    };
+    // GB-481: at the run's first phase, so a run resumed after phase 3 is refused
+    // too, before phase 5's baseline puts Docker on unencrypted storage. A run
+    // that ends before phase 5 never reaches the encryption, and is not refused.
+    let refused_luks = match &luks {
+        NodeLuks::Missing(family) => Some(format!(
+            "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml: the installer's partition under luks_installer_partitions and the docker-data LV under luks_encrypted_lvs, each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them; or declare the exclusion. Nothing on the node was changed"
+        )),
+        NodeLuks::NotAList { key, at, value } => Some(format!(
+            "GB-481: {at} sets {key} to '{value}' for {node}, which is not a list and not a template, so the plan cannot tell whether {node} declares a LUKS entry. Declare {key} as a YAML list in host_vars/{node}.yml (each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them), or as a template the play resolves. Nothing on the node was changed"
+        )),
+        _ => None,
+    };
+    if let Some(why) = refused_luks {
+        if o.from <= 5 && o.to >= 5 {
+            ev.insert(0, p(o.from.max(1), "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
+        }
+    }
+    // GB-460: a class with its own group resolves the site facts its enrolment reads.
+    if !refused {
+        if let Some(why) = class_site_facts(repo, target, o)? {
+            ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {} resolves the site facts its enrolment reads (netbird_version; its site, for the goatnet's root): refused before the node changes (GB-460)", o.class), format!("echo {} >&2; exit 1", sh_quote(&why))));
+        }
+    }
+    if let Some(Err(why)) = &declared_at {
+        // At the run's first phase (after GB-430's, which is put before it), so a resume (--from 11) is refused before the node changes too.
+        if o.from <= 14 && o.to >= 11 {
+            ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {} is reached after enrolment at the address its site declares, and that address is not usable: refused before the node changes (GB-432)", o.class), format!("echo {} >&2; exit 1", sh_quote(why))));
+        }
+    }
+    if let Some(why) = &reach {
+        if o.from <= 10 && o.to >= 10 {
+            ev.insert(0, p(o.from.max(1), "GATE", "the founder's ACL lets INFRA reach INFRA, which this joiner's replication needs: refused before the node changes (GB-442)", format!("echo {} >&2; exit 1", sh_quote(why))));
+        }
+    }
+    if refused && o.from <= 10 && o.to >= 10 {
+        // At the run's first phase, so a resume (--from 4) is refused before the node changes too.
+        ev.insert(0, p(o.from.max(1), "GATE", &format!("--class {}: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes ({})", o.class, &refusal[..6]), format!("echo {} >&2; exit 1", sh_quote(&refusal))));
     }
     ev.extend([
         p(4, "T", "quiet apt on the node (the baseline stalls on the dpkg lock otherwise; unmasked in phase 14)", format!("{node_ssh} 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'")),
@@ -714,18 +2094,64 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         p(6, "A", "WireGuard kernel modules, first pass — its wt0 check fails before enrolment (wt0 absent); expected, phase 11 re-runs it. Any other failure stops the run", format!("cd '{r}/ops/ansible' && log=$(mktemp) && if {pre} {inv_before} wireguard-kmod.yml -e target={group} -l {node} 2>&1 | tee \"$log\"; then rm -f \"$log\"; elif {WT0_ABSENT_ONLY} \"$log\" && grep -q 'wt0.*does not exist' \"$log\"; then rm -f \"$log\"; echo '>> wireguard-kmod: the wt0 check failed before enrolment (wt0 absent) — expected; phase 11 re-runs it for changed=0'; else echo \"!! wireguard-kmod failed on something other than the pre-enrolment wt0 check — output kept in $log\"; exit 1; fi")),
         p(7, "GATE", "the CA this site trusts is its own, not the shared dev root (silence puts a production node on the dev CA)", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} --before-enrolment && ! grep -rqE 'ca_id:[[:space:]]*\"?[a-z]+-goat-ca-' '{r}/ops/ansible/group_vars/{group}/' || {{ echo 'group_vars/{group} names the unnamed default CA (<mode>-goat-ca-<date>); a site node trusts its goatnet CA'; exit 1; }}")),
         p(8, "GATE", "the site declares where its nodes enrol (mesh_enrollment_url): phase 10 mints the setup key and enrols the node, and refuses before any key exists without it", format!("grep -rqsE '^mesh_enrollment_url:[[:space:]]*\\\"?https://' '{r}/ops/ansible/group_vars/{group}/' '{r}/ops/ansible/group_vars/{site_group}/' || {{ echo {}; exit 1; }}", sh_quote(&format!("set mesh_enrollment_url in group_vars/{site_group}/vars.yml: https://<the enrolment name of {enrol_at}>:443 (it resolves to the relays) or :8443 (it resolves to the host itself)")))),
-        p(9, "GATE", "enrollment preflight on the node (clock skew, a stale wt0, an unreachable apex — each turns enrolment into a hang); no setup key is sent: phase 10 mints it where it is used", format!("{{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' {}; cat '{r}/ops/preflight-enrollment.sh'; }} | {node_ssh} 'bash -s -- --key-at-enrolment'", sh_quote(&format!("https://{enrol_dns}")))),
-        p(10, "A", &format!("enrol the node: a single-use, one-hour setup key minted on the first host of {mint_group} (where the NetBird database is), with the groups that host's peer holds, handed to netbird up through a 0600 file on the node and removed; the key never reaches this machine"), format!("cd '{r}/ops/ansible' && {pre} {inv_before} mesh-enroll-host.yml -e target={group} -l {node} -e mesh_enroll_mint_group={} -e mesh_enroll_groups_from_peer=true -e mesh_ips_out={}", sh_word(&mint_group), sh_quote(&mesh_ips))),
+        p(9, "GATE", "enrollment preflight on the node (clock skew, a stale wt0, an unreachable apex — each turns enrolment into a hang); no setup key is sent: phase 10 mints it where it is used", format!("{{ printf 'export NETBIRD_MANAGEMENT_URL=%q\\n' {}; {ca}cat '{r}/ops/preflight-enrollment.sh'; }} | {node_ssh} 'bash -s -- --key-at-enrolment'", sh_quote(&format!("https://{enrol_dns}")), ca = preflight_ca(repo, &gv, if founder_site.is_empty() { site } else { &founder_site }))),
+        enrol,
         p(10, "GATE", "the node is on the kernel ACL plane, not only \"Connected\": netbird's interface is the kernel's, and `table ip netbird` is loaded", format!("{node_ssh} 'sudo netbird status | grep -q \"Interface type: Kernel\" && sudo nft list tables | grep -qx \"table ip netbird\"'")),
         record,
         p(11, "A", "WireGuard kernel modules again — changed=0 proves the kmod took, now that wt0 exists", format!("cd '{r}/ops/ansible' && {pre} {inv_before} wireguard-kmod.yml -e target={group} -l {node}")),
-        p(12, "GATE", "mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && ! grep -n 'TBD_' '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw {node}")),
     ]);
+    let luks_row = match &luks {
+        NodeLuks::Entries => p(5, "A", "the node's disk encryption, narrowed to the node, before the baseline installs Docker: the installer partition's unlock bound, the docker-data LV carved and mounted (mgmt-host-luks.yml)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} mgmt-host-luks.yml -e target={group} -e site_id={site} -l {node}")),
+        NodeLuks::Excluded(at) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry: luks_volumes_mgmt_host: [] in {at} is the declared exclusion")))),
+        NodeLuks::None | NodeLuks::Missing(_) | NodeLuks::NotAList { .. } => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)")))),
+    };
+    let at = ev.iter().position(|e| e.cmd.contains(" mgmt-host-baseline.yml ")).expect("phase 5 runs the baseline");
+    // Before the LUKS role installs its packages, apt reaches the site cache:
+    // the baseline's own site-cache-client role, as a play of its own, so a
+    // site that reaches apt only through its cache does not fail there. A node
+    // with no LUKS step leaves this to the baseline, as before.
+    if matches!(luks, NodeLuks::Entries) {
+        // LUKS runs again right after the baseline: the baseline reboots a node
+        // whose upgrade asks for it, which locks a volume that does not unlock
+        // at boot (passphrase or FIDO2, `noauto` in crypttab), and only the LUKS
+        // play reopens and mounts it. On a volume still open it changes nothing.
+        let again = p(5, "A", "the node's disk encryption again, after the baseline: reopens and mounts what the baseline's reboot locked (mgmt-host-luks.yml)", luks_row.cmd.clone());
+        ev.insert(at + 1, again);
+        ev.insert(at, p(5, "A", "apt points at the site cache before any package is installed (site-cache-client.yml: the baseline's own role; nothing changes where the site declares no cache)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} site-cache-client.yml -e target={group} -l {node}")));
+        ev.insert(at + 1, luks_row);
+    } else {
+        ev.insert(at, luks_row);
+    }
+    if reach_declared {
+        ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
+        let typed_file = target.inventory(site).unwrap_or_default();
+        let missing = sh_quote(&format!("GB-432: {typed_file} declares no address for {node} under [{group}], or declares the one the mesh inventory records for it"));
+        // Over the mesh, the declared address is held apart from the one phase 10
+        // recorded; through an env door, the mesh inventory is not this run's.
+        let mesh_cmp = if o.via == "door" { " && [ -n \"$d\" ]".to_string() } else { format!(" && m=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ]") };
+        ev.push(p(12, "GATE", "preflight passes with no TBD_, and the node is still declared at its LAN or out-of-band address in the type's inventory, not at the mesh address phase 10 recorded (nothing may reach it over the mesh, ADR 1131)", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && cd '{r}/ops/ansible' && {{ d=$(python3 ../scripts/inventory-hosts.py {group} --inventory {typed_file} --ssh-target --user {user_w} --host {node}){mesh_cmp} || {{ echo {missing} >&2; exit 1; }}; }}")));
+    } else {
+        ev.push(p(12, "GATE", "mesh_ip + the mesh inventory filled in one change (mesh IPs are not stable across re-enrolment) — preflight passes with no TBD_", format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {preflight_target} && ! grep -rqn 'TBD_' '{r}/ops/ansible/group_vars/{group}/' && ! grep -n 'TBD_' '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw {node}")));
+    }
     // What the type converges as: its file's phases, in order.
-    let cx = Converge { repo, r: &r, o, gv: &gv, site_group: &site_group, group: &group, upper: &upper, founder_site: &founder_site, founder_group: &founder_group, pre: &pre, inv };
-    let v13 = Values::new(converged, site, &founder_site);
-    let inv_type = format!("{inv}{}", converged.inventory_arg(repo, site));
+    let cx = Converge { repo, r: &r, o, gv: &gv, site_group: &site_group, group: &group, upper: &upper, founder_site: &founder_site, founder_group: &founder_group, pre: &pre, inv: &inv_after };
+    let v13 = Values::new(converged, site, &founder_site).sourced(repo, converged);
+    // The kids a Billie node's sensors name (a type that declares sensors): a
+    // kid's entry runs only where one names it.
+    let sensors = if converged.declares.iter().any(|d| d == crate::sensors::DECLARES) { crate::sensors::declared(repo, node)?.0 } else { Vec::new() };
+    let mut unpinned_kids: Vec<String> = Vec::new();
     for e in converged.phases.iter().filter(|e| e.applies(joiner)) {
+        if let Some(k) = &e.sensor_kid {
+            if !sensors.iter().any(|s| &s.kid == k) {
+                let why = format!("no sensor of {node} names the kid {k} (billie_sensors in its host_vars): it is not installed, and no relay of it runs");
+                ev.push(p(13, "SKIP", &e.tagged(&converged.name, &v13), format!("echo {}", sh_quote(&format!(">> {why}")))));
+                continue;
+            }
+            if let (Some(c), crate::release_deploy::Pinned::No(why)) = (&e.component, crate::release_deploy::pinned(repo, e.component.as_deref().unwrap_or_default(), o.env, &group)?) {
+                unpinned_kids.push(format!("{k} (the release component {c}: {why})"));
+                continue;
+            }
+        }
         if let Some(name) = &e.builtin {
             cx.builtin(name, &mut ev)?;
         } else if let Some(reason) = &e.skip {
@@ -749,41 +2175,65 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
                     let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
                     ev.insert(at, p(3, "GATE", &format!("{c}'s release {pin} passes every check deploy makes before a host (fresh source, ladder, digest, signed intent, release, secrets), before anything on the node changes"), format!("{gb} deploy --env {} --component {c} --group {group} --dry-run", o.env)));
                     let play = play.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    ev.push(p(13, "A", &format!("{label}: {c} {pin}, the verified file of the node's architecture"), format!("vars=$({fetch}) && cd '{r}/ops/ansible' && {pre} {inv_type} {play} {target_flag}{group} -e @\"$vars\" -l {node}")));
+                    ev.push(p(13, "A", &format!("{label}: {c} {pin}, the verified file of the node's architecture"), format!("vars=$({fetch}) && cd '{r}/ops/ansible' && {pre} {inv_after} {play} {target_flag}{group} -e @\"$vars\" -l {node}")));
                 }
             }
         } else {
-            ev.push(p(13, "A", &e.tagged(&converged.name, &v13), v13.command(&e.plays, &r, &pre, &inv_type, &format!(" -l {node}"))));
+            ev.push(p(13, "A", &e.tagged(&converged.name, &v13), v13.command(&e.plays, &r, &pre, &inv_after, &format!(" -l {node}"))));
         }
+    }
+    // A declared sensor whose kid has no pin is refused, never skipped: the node
+    // would run none of the relays its declaration asks for.
+    if !unpinned_kids.is_empty() && o.from <= 13 && o.to >= 13 {
+        let why = format!("GB-471: {node} declares sensors whose kid has no release pin for {group}: {}. A declared sensor's kid is installed from a pinned, signed release, and none is here. Nothing was changed.", unpinned_kids.join("; "));
+        ev.insert(0, p(o.from.max(1), "GATE", "a declared sensor's kid has no release pin: refused before the node changes (GB-471)", format!("echo {} >&2; exit 1", sh_quote(&why))));
+        ev.push(p(13, "GATE", "a declared sensor's kid has no release pin (GB-471)", format!("echo {} >&2; exit 1", sh_quote(&why))));
+    }
+    // A core at the founder's site with no standby declared is refused at the
+    // run's first phase too, so a run (or a resume) stops before the node changes.
+    if o.from <= 13 && o.to >= 13 && ev.iter().any(|ph| ph.n == 13 && ph.cmd.contains("GB-440: ")) {
+        ev.insert(0, p(o.from.max(1), "GATE", &format!("a core joined to {site} is its streaming standby, which the site does not declare: refused before the node changes (GB-440)"), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, &site_group, node)))));
     }
     // The services its type lists, through deploy itself, on this machine alone.
     for c in &target.services {
         let label = format!("[{}] service {c}", target.name);
         match crate::services::on(repo, &target.name, c, o.env, &group)? {
             crate::services::Service::Absent => ev.push(p(13, "SKIP", &label, format!("echo {}", sh_quote(&format!(">> ops/pins/fleet-pins.yaml declares {c} absent on {group}"))))),
-            crate::services::Service::Pinned(pin) => ev.push(p(
-                13,
-                "A",
-                &format!("{label}: {pin}, deployed to the node and read back from its ledger"),
-                format!("\"${{GOATBUILDER_BIN:-goatbuilder}}\" --yes -C '{r}' deploy --env {} --component {c} --group {group} --node {node}", o.env),
-            )),
+            crate::services::Service::Pinned(pin) => {
+                let (cmd, unacked) = crate::services::deploy_command(repo, &r, "join-node", c, &crate::services::Onto { goatnet: o.env, group: &group, node: Some(node) }, o.ack);
+                let note = if unacked.is_some() { " (its rollout needs --ack: a run refuses before phase 1 without it)" } else { "" };
+                ev.push(p(13, "A", &format!("{label}: {pin}, deployed to the node and read back from its ledger{note}"), cmd));
+            }
         }
     }
-    let unmask = "'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer'";
-    if o.via == "door" {
+    // Unmasking alone leaves the timers stopped until the next boot, so the node
+    // took no automatic updates until then: they are enabled and started too.
+    let unmask = "'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'";
+    if let Some(Ok(at)) = &declared_at {
+        // Nothing may reach the node over the mesh (ADR 1131): it is finished
+        // at the address its site declares, the one --address names too.
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (at its declared LAN or out-of-band address, never over the mesh)", format!("ssh {user_w}@{} {unmask}", sh_word(at))));
+    } else if o.via == "door" {
         // Through the env door, this machine is not on the goatnet's mesh, so
         // the node's mesh address is not one it can reach directly.
-        ev.push(p(14, "T", "unmask the apt timers now that the node is finished", format!("ssh {user_w}@{addr} {unmask}")));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished", format!("ssh {user_w}@{addr} {unmask}")));
     } else {
         // From phase 12 the node is reached at its mesh address, as the plays
         // of phase 13 reach it: the one phase 10 recorded in the mesh
         // inventory. The LAN address (--address) is for phases 1 to 11.
         let missing = sh_quote(&format!("inventory/mgmt-hosts-mesh.ini gives {node} no mesh address under [{group}]; phase 10 records it"));
-        ev.push(p(14, "T", "unmask the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh \"$t\" {unmask}")));
+        ev.push(p(14, "T", "unmask and start the apt timers now that the node is finished (over the mesh: the node's address is the one phase 10 recorded)", format!("cd '{r}/ops/ansible' && t=$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user {user_w} --host {node}) && [ -n \"$t\" ] || {{ echo {missing}; exit 1; }}; ssh \"$t\" {unmask}")));
     }
     // Standup's acceptance line: the site's end-state model first, so a row
     // whose services the site declares absent reads N/A, not FAIL (ADR 1206).
     ev.push(p(15, "GATE", "done means proven: every applicable acceptance row PASS, never UNKNOWN (a joiner adds the replicating-both-ways evidence)", crate::assay::phase13(repo, site, &crate::settings::state_dir_abs(repo)).phase_line()));
+    // --bundle: the site bundle's images loaded on the node first in phase 13,
+    // through the stand-up's pre-pull play, so its plays pull only what the
+    // bundle lacked (docs/design/site-bundle.md, build order step 5).
+    if let Some(b) = o.bundle {
+        let at = ev.iter().position(|x| x.n == 13).unwrap_or(ev.len());
+        ev.insert(at, p(13, "A", "the site bundle's images loaded on the node, then every pinned image it lacks pulled", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-image-pull.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
     Ok(ev)
 }
 
@@ -803,9 +2253,10 @@ pub(crate) fn plan_commands(repo: &Path, o: &Options) -> Result<Vec<String>> {
     Ok(v)
 }
 
-/// The transport's inventories (`inventories`), for `goatbuilder inputs`.
-pub(crate) fn inventories_of(via: &str) -> &'static str {
-    inventories(via)
+/// The transport's inventories (`inventories`), for `goatbuilder inputs`: the
+/// goatnet's base and the override; a type's own is its declaration's.
+pub(crate) fn inventories_of(via: &str) -> String {
+    inventories(via, "")
 }
 
 /// The environment, site and class are declared, the class is a type this
@@ -828,12 +2279,197 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
     let t = targets.require(o.class)?;
     targets.check_family(repo, t, o.site, o.node)?;
     // A network tap states its mode (listen or inline); there is no default.
-    targets.declarations(repo, t, o.node).map(|_| ())
+    // A type's inputs are set, and not the role's placeholder (GB-414).
+    targets.declarations(repo, t, o.site, o.node)?;
+    obs_site_facts(repo, t, o)
+}
+
+/// GB-460: a machine whose class has its own inventory group (every class but
+/// core and phone, whose machines sit in the site's group) takes none of the
+/// facts the site's group carries, and its enrolment reads two of them for the
+/// machine itself: the NetBird client it enrols with (the host baseline's
+/// netbird-client-pin installs nothing without `netbird_version`, so phase 9
+/// found no client), and its site (`site_id`, or `join_founder_site` at a
+/// joining site), by which mesh-enroll-host.yml finds the goatnet's root that a
+/// LAN site's management is verified against (without it the client was given
+/// no root and `netbird up` timed out at phase 10). The site is not needed
+/// where the management carries a public certificate (`netbird_api_ca:
+/// public`, or certificates not delivered as files). Every missing one is
+/// named at once, at the run's first phase, before the node changes, for a run
+/// that reaches enrolment. An obs machine is GB-454's.
+fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<Option<String>> {
+    // Judged only for a run that enrols the machine (phases 9 and 10): one that
+    // stops before them reads neither fact, and one resumed after them has enrolled.
+    if matches!(o.class, "core" | "phone" | "obs") || o.to < 9 || o.from > 10 {
+        return Ok(None);
+    }
+    let resolves = |k: &str| targets::resolves(repo, t, o.site, o.node, k);
+    let value = |k: &str| targets::value_of(repo, t, o.site, o.node, k);
+    let mut missing = Vec::new();
+    if !resolves("netbird_version")? {
+        missing.push("netbird_version (the NetBird client the host baseline installs)".to_string());
+    }
+    let public = value("netbird_api_ca")?.as_deref() == Some("public") || value("dashboard_cert_delivery_mode")?.is_some_and(|m| m != "file");
+    if !public && !resolves("site_id")? && !resolves("join_founder_site")? {
+        missing.push("site_id, or join_founder_site at a joining site (whose CA root the NetBird client is given)".to_string());
+    }
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+            "GB-460: {}, a --class {} machine at {}, does not resolve {}: its group, {}, is not the site's group, so it takes none of the site's facts, and its enrolment reads these for the machine itself. Declare them in group_vars/{}/vars.yml. Nothing on the machine was changed",
+            o.node,
+            o.class,
+            o.site,
+            missing.join("; "),
+            t.group(o.site),
+            t.group(o.site)
+        )))
+}
+
+/// The site facts an obs machine's own plays read: the client it enrols with
+/// (netbird-client-pin does nothing without it), where it enrols and against
+/// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
+/// role's registry row and secret names). Its LUKS entries carry their own
+/// passphrases, which mgmt-host-luks.yml checks, so no LUKS name is a site fact.
+const OBS_SITE_FACTS: &[&str] = &["netbird_version", "mesh_enrollment_url", "site_id", "site_dns_zone", "site_enrollment_dns", "join_founder_site"];
+
+/// GB-454: an obs machine at a joining site sits in its own group, not under
+/// the site's (obs-host-bootstrap.yml keeps it out of [mgmt_hosts]), so it
+/// takes none of the facts the site's core group carries. Each one its plays
+/// read must resolve for the machine itself; every missing one is named at
+/// once, before anything runs. A founder site's obs host is built by standup's
+/// obs leg, which enrols it through the site, and is not judged here.
+fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<()> {
+    let site_vars = repo.join("ops/ansible/group_vars").join(format!("{}_hosts", o.site.replace('-', "_"))).join("vars.yml");
+    if o.class != "obs" || !declares_joiner(&site_vars) {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    for key in OBS_SITE_FACTS {
+        if !targets::resolves(repo, t, o.site, o.node, key)? {
+            missing.push(*key);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(goat_errors::coded(
+        "GB-454",
+        format!(
+            "{}, an obs machine at the joining site {}, does not resolve {}: its group is not under the site's group, so it takes none of the site's facts; declare them in group_vars/{} (the client it enrols with, where it enrols, the founder whose CA it enrols against, the site's name and zone). Nothing on the machine was changed",
+            o.node,
+            o.site,
+            missing.join(", "),
+            t.group(o.site)
+        ),
+    )
+    .into())
+}
+
+/// What the node declares about its disk encryption, for phase 5 and GB-481.
+#[derive(Debug, PartialEq)]
+enum NodeLuks {
+    /// It declares at least one LUKS entry: phase 5 runs mgmt-host-luks.yml.
+    Entries,
+    /// It declares none, and `luks_volumes_mgmt_host: []` (where) excludes it.
+    Excluded(String),
+    /// It declares none, and its family does not require any.
+    None,
+    /// It declares none, and every model of its family (named) encrypts with LUKS.
+    Missing(String),
+    /// A LUKS list is set to text that is neither a list nor a template (an
+    /// inventory line `luks_encrypted_lvs=[]`): refused, GB-481.
+    NotAList { key: &'static str, at: String, value: String },
+}
+
+const LUKS_LISTS: [&str; 3] = ["luks_installer_partitions", "luks_encrypted_lvs", "luks_volumes_mgmt_host"];
+
+fn node_luks(repo: &Path, targets: &Targets, t: &TargetType, site: &str, node: &str) -> Result<NodeLuks> {
+    let mut entries = 0;
+    for key in LUKS_LISTS {
+        match targets::list_entries(repo, t, site, node, key)? {
+            Some((n, _)) => entries += n,
+            // Not a list as written. A template (`"{{ site_lvs }}"`) is
+            // declared: Ansible resolves it and the LUKS play reads it. Any
+            // other text cannot be read as entries, and is refused.
+            None => match targets::text_of(repo, t, site, node, key)? {
+                Some((v, _)) if v.contains("{{") => return Ok(NodeLuks::Entries),
+                Some((value, at)) => return Ok(NodeLuks::NotAList { key, at, value }),
+                None => {}
+            },
+        }
+    }
+    if entries > 0 {
+        return Ok(NodeLuks::Entries);
+    }
+    if let Some((0, at)) = targets::list_entries(repo, t, site, node, "luks_volumes_mgmt_host")? {
+        return Ok(NodeLuks::Excluded(at));
+    }
+    // A node that names no family is not judged, as `doctor --target` does not.
+    let Some((family, _)) = targets.declared_family(repo, t, site, node)? else {
+        return Ok(NodeLuks::None);
+    };
+    Ok(match targets.models(&family) {
+        Some(m) if m.every_model_uses_luks() => NodeLuks::Missing(family),
+        _ => NodeLuks::None,
+    })
 }
 
 pub fn join_node(repo: &Path, o: &Options) -> Result<Report> {
+    if let Some(b) = o.bundle {
+        crate::bundle::check_for(b, o.env, o.site)?;
+    }
     declared(repo, o)?;
     execute(repo, o)
+}
+
+/// The run's graph as plain ASCII, drawn before its first step
+/// (docs/design/goatbuilder-run-graph.md): join-node's graph
+/// (ops/goatbuilder/join-node-dag.yaml) is a chain of its phases until its
+/// edges are proved, so both modes draw the same order. The main stages are one
+/// line per phase in maximum speed and one line of phases in sequential; the
+/// detailed view is every step.
+fn draw(phases: &[Phase], o: &Options) -> Vec<String> {
+    use crate::standup::{graph_label, graph_wrap, GraphView, GRAPH_WIDTH};
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let view = match o.graph {
+        GraphView::Main => "main stages",
+        GraphView::Detailed => "detailed",
+    };
+    let steps: Vec<&Phase> = phases.iter().filter(|p| p.n >= o.from && p.n <= o.to).collect();
+    let mut out = vec![format!("graph: join-node {}, mode {mode}, {view}", o.node)];
+    if o.parallel {
+        out.push("  (a chain: max-speed runs the order sequential does)".to_string());
+    }
+    let mut by: Vec<(u32, Vec<&Phase>)> = Vec::new();
+    for p in &steps {
+        match by.last_mut() {
+            Some((n, v)) if *n == p.n => v.push(p),
+            _ => by.push((p.n, vec![p])),
+        }
+    }
+    match (o.graph, o.parallel) {
+        (GraphView::Main, false) => {
+            let parts: Vec<String> = by.iter().map(|(n, _)| n.to_string()).collect();
+            out.extend(graph_wrap(" ", 1, &parts, " > "));
+        }
+        (GraphView::Main, true) => {
+            for (n, v) in &by {
+                let count = if v.len() > 1 { format!(" ({} steps)", v.len()) } else { String::new() };
+                let head = format!(" {n:>2}  ");
+                let room = GRAPH_WIDTH - head.chars().count() - count.chars().count();
+                out.push(format!("{head}{}{count}", graph_label(&v[0].label, room)));
+            }
+        }
+        (GraphView::Detailed, _) => {
+            for p in &steps {
+                let head = format!(" {:>2}  ", p.n);
+                out.push(format!("{head}{}", graph_label(&p.label, GRAPH_WIDTH - head.chars().count())));
+            }
+        }
+    }
+    out
 }
 
 /// `join-node ... --reseed`: the node, already joined, seeded again from its
@@ -852,7 +2488,7 @@ const MODEL: &str = "ops/goatbuilder/endstate/endstate.py";
 /// The end-state model's services at `site` (`endstate.py model <site>`),
 /// or why the model could not be read: the script is not in the checkout,
 /// would not start, failed, or printed no services.
-fn model_services(repo: &Path, site: &str) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String> {
+pub(crate) fn model_services(repo: &Path, site: &str) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String> {
     let shown = format!("{MODEL} model {site}");
     let script = repo.join(MODEL);
     if !script.is_file() {
@@ -876,14 +2512,79 @@ fn model_services(repo: &Path, site: &str) -> std::result::Result<serde_json::Ma
 /// The health publishers join-node deploys at a joining site's core node, in
 /// the order it runs them, each with its play. The service names are the
 /// end-state catalog's (ops/goatbuilder/endstate/catalog.yaml).
-const PUBLISHERS: [(&str, &str); 6] = [
+const PUBLISHERS: [(&str, &str); 9] = [
     ("fabric-health", "fabric-health-deploy.yml"),
     ("mesh-health", "mesh-health-deploy.yml"),
+    ("peer-health", "peer-health-deploy.yml"),
+    ("node-net-health", "node-net-health-deploy.yml"),
+    ("ntp-health-pub", "ntp-health-pub-deploy.yml"),
     ("presence-health", "presence-health-deploy.yml"),
     ("time-health", "time-health-deploy.yml"),
     ("consistency-health", "consistency-health-deploy.yml"),
     ("fabric-crawler", "fabric-crawler-deploy.yml"),
 ];
+
+/// The site's own object store and audit writer join-node deploys at a
+/// joining site's core node (gate row I3, #725), in the order it runs them:
+/// the audit subscriber writes into MinIO. End-state catalog names.
+const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("audit-subscriber", "audit-subscriber-deploy.yml")];
+
+/// The admin surfaces join-node deploys at a joining site's core node once the
+/// goatnet opens a write class (gate rows I3, I4), in the order it runs them:
+/// the portal and the id console before the onboard-runner, which works for
+/// both. These three refuse a write whose class is not open, and their plays
+/// are the ones the admin-write guard installs away from the admin writer.
+/// End-state catalog names.
+const ADMIN_SURFACES: [(&str, &str); 3] = [
+    ("portal", "portal-deploy.yml"),
+    ("id-admin-console", "id-admin-console-deploy.yml"),
+    ("onboard-runner", "onboard-runner-deploy.yml"),
+];
+
+/// An admin surface's ledger name, as the end-state catalog gives it.
+fn admin_ledger(name: &str) -> &'static str {
+    match name {
+        "portal" => "goat-zenoh-portal",
+        "id-admin-console" => "id-admin-console",
+        _ => "onboard-runner",
+    }
+}
+
+/// The gate G3 record the admin-write guard reads (gate row I4), written by
+/// `ops/ci/island-g3-record.py` and held current by CI.
+const G3_RECORD: &str = "ops/ansible/files/island-write-class-g3.json";
+
+/// GB-475 unless every class in `island_write_classes`, as declared in `at`
+/// (a vars file, repo-relative), is recorded as passed in [`G3_RECORD`]: the
+/// admin-write guard refuses the admin surfaces otherwise. Only a value of
+/// exactly `true` passes a class; no record passes none.
+fn g3_passed(repo: &Path, at: &str) -> Result<()> {
+    let listed: Vec<String> = crate::ansible_yaml::read(repo, at)
+        .map_err(|e| goat_errors::coded("GB-475", format!("{e}: island_write_classes cannot be read there")))?
+        .and_then(|v| v.get("island_write_classes").and_then(|l| l.as_sequence()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|c| match c {
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::String(s) => s.trim().to_string(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    let record = crate::ansible_yaml::read(repo, G3_RECORD).ok().flatten();
+    let passed = |c: &str| record.as_ref().and_then(|r| r.get("passed")).and_then(|p| p.get(c)) == Some(&serde_yaml::Value::Bool(true));
+    let mut held: Vec<&str> = listed.iter().map(String::as_str).filter(|c| !passed(c)).collect();
+    held.sort_unstable();
+    held.dedup();
+    if held.is_empty() {
+        return Ok(());
+    }
+    let why = if record.is_none() {
+        format!("there is no gate G3 record at {G3_RECORD}, so no class can be shown to have passed")
+    } else {
+        format!("gate G3 has not passed for class {} ({G3_RECORD})", held.join(", class "))
+    };
+    Err(goat_errors::coded("GB-475", format!("island_write_classes ({at}) lists {}, and {why}: the admin-write guard refuses every admin surface while it does. A class opens only when every write path in it has a measured verdict and none of its partition-harness scenarios is pending or failing; `python3 ops/ci/island-g3-record.py --explain` lists what holds each class back. Remove the class from island_write_classes. Nothing on the node was changed", listed.join(", "))).into())
+}
 
 /// The health publishers a joining site declares (gate row I3): each one the
 /// end-state model marks present at the site, never one marked absent or left
@@ -912,15 +2613,23 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 8] = [
+const BUILDERS: [(&str, &[&str]); 15] = [
+    ("minio-bootstrap.yml", &["minio"]),
+    ("portal-deploy.yml", &["portal"]),
+    ("id-admin-console-deploy.yml", &["id-admin-console"]),
+    ("onboard-runner-deploy.yml", &["onboard-runner"]),
+    ("audit-subscriber-deploy.yml", &["audit-subscriber"]),
     ("ory-deploy.yml", &["ory", "kratos-selfservice-ui"]),
     ("signal-federation-transport.yml", &["federation-proxy"]),
     ("traefik-acme.yml", &["traefik"]),
     ("lan-traefik-routes.yml", &["traefik"]),
     ("zenoh-deploy.yml", &["zenoh-router"]),
+    ("spire-deploy.yml", &["spire", "spire-agent"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
+    ("dashboard-deploy.yml", &["netbird-dashboard"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
-    // A single-host joiner's core node, run with grafana_enabled=false.
+    // A single-host joiner's core node; Grafana too, unless the step turns it
+    // off (built_by).
     ("obs.yml", &["prometheus", "alertmanager", "obs-exporters"]),
 ];
 
@@ -945,6 +2654,9 @@ fn built_by(repo: &Path, site: &str, phases: &[Phase]) -> std::collections::BTre
             }
             built.extend(BUILDERS.iter().filter(|(p, _)| *p == play).flat_map(|(_, s)| s.iter().copied()));
             built.extend(PUBLISHERS.iter().filter(|(_, p)| *p == play).map(|(s, _)| *s));
+            if play == "obs.yml" && !ph.cmd.contains("grafana_enabled=false") {
+                built.insert("grafana");
+            }
         }
     }
     built
@@ -1065,11 +2777,44 @@ fn missing_play(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
     let targets: Targets = targets::load(repo)?;
     let t = targets.converged(targets.require(o.class)?)?;
     let joiner = declares_joiner(&repo.join("ops/ansible/group_vars").join(format!("{}_hosts", o.site.replace('-', "_"))).join("vars.yml"));
-    let plays = t.phases.iter().filter(|e| e.applies(joiner)).flat_map(|e| &e.plays);
-    Ok(targets::missing_play_refusal(repo, &t.name, plays, ". Phases 1 to 12 run without it: --to 12"))
+    let plays = || t.phases.iter().filter(|e| e.applies(joiner)).flat_map(|e| &e.plays);
+    if let Some(e) = targets::missing_play_refusal(repo, &t.name, plays(), ". Phases 1 to 12 run without it: --to 12") {
+        return Ok(Some(e));
+    }
+    Ok(targets::source_refusal(repo, t, plays()))
+}
+
+/// GB-421 for a service the type lists whose rollout needs an acknowledgement
+/// that this run was not given: before phase 1, not at phase 13 once the node
+/// has changed.
+fn unacked_service(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
+    let targets: Targets = targets::load(repo)?;
+    let t = targets.require(o.class)?;
+    let group = t.group(o.site);
+    for c in &t.services {
+        if let crate::services::Service::Pinned(_) = crate::services::on(repo, &t.name, c, o.env, &group)? {
+            if let (_, Some(why)) = crate::services::deploy_command(repo, &repo.display().to_string(), "join-node", c, &crate::services::Onto { goatnet: o.env, group: &group, node: Some(o.node) }, o.ack) {
+                return Ok(Some(crate::services::ack_refusal(why)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The plan and the run, once the environment, site and class are known.
+/// A phase's command line, as join-node starts it: with the trunk the run's
+/// fresh-source check pinned, so every play's preflight is judged against that
+/// one commit (a merge landing mid-run cannot stop it half way, and a checkout
+/// at this build's release tag is judged against the tag at every play).
+fn phase_bash(repo: &Path, cmd: &str, trunk: Option<&str>) -> Cmd {
+    let mut bash = Cmd::new("bash");
+    bash.args(["-euo", "pipefail", "-c", cmd]).current_dir(repo);
+    if let Some(t) = trunk {
+        bash.env(crate::fresh::TRUNK_ENV, t);
+    }
+    bash
+}
+
 fn execute(repo: &Path, o: &Options) -> Result<Report> {
     if !VIAS.contains(&o.via) {
         return Err(goat_errors::coded("GB-242", format!("--via '{}' is not a transport; known: {} (mesh = this machine is on the goatnet's mesh; door = through its env door, docs/design/env-doors.md)", o.via, VIAS.join(", "))).into());
@@ -1089,7 +2834,9 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
             return Err(goat_errors::coded("GB-301", format!("--class phone at {}, which does not declare goatnet_founder: false: a phone node joins a goatnet. It takes no public ingress, so it is not the site other nodes enrol at (docs/design/phone-node.md)", o.site)).into());
         }
     }
-    if !o.dry_run && o.address.is_none() && o.via != "usb" {
+    // A type reached at its declared address is reached there from phase 1 when --address is left out.
+    let declared_at = || targets::load(repo).ok().and_then(|t| t.require(o.class).ok().filter(|t| t.reach == targets::Reach::Declared).and_then(|t| t.declared_address(repo, o.site, o.node)));
+    if !o.dry_run && o.address.is_none() && o.via != "usb" && declared_at().is_none() {
         return Err(goat_errors::coded("GB-242", "--address <the node's LAN address> is required to run (phase 1 says how to find it); --dry-run plans without it").into());
     }
     if !o.dry_run && crate::settings::ssh_user(repo).is_none() {
@@ -1105,11 +2852,22 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         if let Some(e) = missing_play(repo, o)? {
             return Err(e);
         }
+        if let Some(e) = unacked_service(repo, o)? {
+            return Err(e);
+        }
     }
     // Before any host: a phase whose command reads a variable that is not set
     // would stop on bash's own `unbound variable`, partway through the node.
     if !o.dry_run {
         if let Some(e) = unset_variable_refusal(&phases, o.from, o.to, &|k: &str| std::env::var(k).ok()) {
+            return Err(e);
+        }
+    }
+    // Before any host: the host baseline refuses an empty platform-admin
+    // roster only after its upgrades (gate rows C1/C5).
+    if !o.dry_run {
+        let have = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty()).or_else(|| crate::secrets::available(repo, &[k.to_string()]).contains(k).then(|| "held by the secrets posture".to_string()));
+        if let Some(e) = admin_roster_refusal(repo, &phases, o.from, o.to, &have) {
             return Err(e);
         }
     }
@@ -1123,18 +2881,55 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         "usb" => " --via usb",
         _ => "",
     });
+    // Before any host: a secret a play reads through lookup("env") that would
+    // reach it empty (gate rows I3/C5).
+    if !o.dry_run {
+        let get = |k: &str| std::env::var(k).ok();
+        let posture = PostureProbe {
+            store: &|| crate::secrets::store_declared(repo),
+            resolved: std::env::var("GOAT_SECRETS_RESOLVED").is_ok_and(|v| !v.is_empty()),
+            available: &|n: &[String]| crate::secrets::available(repo, n),
+            hint: &|n: &[String]| crate::secrets::hint(repo, n),
+        };
+        if let Some(e) = secret_lookup_refusal(&phases, o.from, o.to, &get, &posture, &resume) {
+            return Err(e);
+        }
+    }
     let mut checks = vec![row("banner", format!("join-node: site={}  node={}  class={}  via={}  {}", o.site, o.node, o.class, o.via, if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }))];
     // What the machine declares for its type, as the run record keeps it: a
     // tap's mode, and "inline, fail-closed" when the link depends on it.
     if let Ok(t) = targets::load(repo) {
         if let Ok(ty) = t.require(o.class) {
-            for (line, at) in t.declarations(repo, ty, o.node)? {
+            for (line, at) in t.declarations(repo, ty, o.site, o.node)? {
                 checks.push(row("declared", format!("{}: {line} ({at})", o.node)));
             }
         }
     }
     if o.dry_run {
         checks.extend(listing_probes.iter().map(|l| row("probe-ran", l.clone())));
+    }
+    checks.extend(draw(&phases, o).into_iter().map(|l| row("graph", l)));
+    // This machine's NetBird client, where it would make every ssh to the node
+    // open a bare connection first: a warning, the run goes on.
+    checks.extend(operator_ssh_warning(o.node, &o.address.into_iter().collect::<Vec<_>>()));
+    // Before any host, once: the fresh-source check (contract C3), when a phase
+    // in range plays. Its trunk is pinned on every phase, as standup pins it.
+    let mut trunk: Option<String> = None;
+    if phases.iter().any(|ph| ph.n >= o.from && ph.n <= o.to && ph.kind != "MANUAL" && ph.cmd.contains("ansible-preflight.sh")) {
+        if o.dry_run {
+            checks.extend(crate::fresh::release_tag_probe(repo).map(|c| row("probe-ran", c.line())));
+            checks.push(row("probe", crate::fresh::command(repo).line()));
+        } else {
+            let f = crate::fresh::check(repo)?;
+            let refused = f.refused();
+            if !f.trunk.is_empty() {
+                trunk = Some(f.trunk.clone());
+            }
+            checks.push(f.check);
+            if refused {
+                return Ok(Report::new("join-node", checks, EXIT_REFUSED));
+            }
+        }
     }
     let mut exit = EXIT_OK;
     // Each executed step is a row in <state_dir>/join-node-<site>-<node>-timings.tsv,
@@ -1192,8 +2987,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         crate::runner::phase(&ph.n.to_string(), &ph.label, "");
         let before: Vec<Option<Vec<u8>>> = ph.writes.iter().map(|f| std::fs::read(repo.join(f)).ok()).collect();
         let t0 = std::time::Instant::now();
-        let mut bash = Cmd::new("bash");
-        bash.args(["-euo", "pipefail", "-c", &ph.cmd]).current_dir(repo);
+        let mut bash = phase_bash(repo, &ph.cmd, trunk.as_deref());
         // A phase that calls goatbuilder calls this one, on PATH or not.
         if let (None, Ok(exe)) = (std::env::var_os("GOATBUILDER_BIN"), std::env::current_exe()) {
             bash.env("GOATBUILDER_BIN", exe);
@@ -1302,8 +3096,91 @@ mod tests {
         }
     }
 
+    /// Gate rows C1/C5: the host baseline asserts a non-empty platform-admin
+    /// roster about a hundred tasks in, after its upgrades. A run whose roster
+    /// is empty is refused before phase 1 with GB-477, naming the variable and
+    /// where it is read; a key, a group_vars or host_vars list, or a range
+    /// without the baseline lets it run.
+    #[test]
+    fn an_empty_admin_roster_is_refused_before_any_phase_runs() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("all.yml"), "admin_authorized_keys: >-\n  {{ lookup('env', 'PLATFORM_ADMIN_SSH_PUBKEYS') }}\n").unwrap();
+        for class in ["core", "obs"] {
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            let none = |_: &str| None;
+            let e = admin_roster_refusal(t.path(), &ph, 0, 99, &none).expect("refused");
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-477"), "{e}");
+            let text = e.to_string();
+            assert!(text.starts_with("phase 5 (") && text.contains("PLATFORM_ADMIN_SSH_PUBKEYS") && text.contains("group_vars/all.yml") && text.contains("No phase has run"), "{text}");
+            let blank = |_: &str| Some(" \n\n".to_string());
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &blank).is_some(), "{class}: blank lines are no key");
+            let key = |n: &str| (n == "PLATFORM_ADMIN_SSH_PUBKEYS").then(|| "ssh-ed25519 AAAAC3Nza admin@example.org\n".to_string());
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &key).is_none(), "{class}");
+            // An obs node converges with the baseline again in phase 13 (ops/goatbuilder/targets/obs.yaml).
+            let from6 = admin_roster_refusal(t.path(), &ph, 6, 99, &none).map(|e| e.to_string());
+            match class {
+                "obs" => assert!(from6.as_deref().is_some_and(|t| t.starts_with("phase 13 (")), "{from6:?}"),
+                _ => assert!(from6.is_none(), "{class}: the baseline is outside --from 6: {from6:?}"),
+            }
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 4, &none).is_none(), "{class}: the baseline is outside --to 4");
+        }
+        // A list set in the site's own group_vars is the play's to judge.
+        std::fs::write(gv.join("zagros_b_hosts/keys.yml"), "admin_authorized_keys:\n  - \"ssh-ed25519 AAAAC3Nza admin@example.org\"\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &|_: &str| None).is_none());
+    }
+
     fn opts<'a>(site: &'a str, class: &'a str, env: &'a str) -> Options<'a> {
-        Options { env, site, node: "node-x", class, address: None, pass_var: None, via: "mesh", from: 0, to: 99, dry_run: true }
+        Options { ack: "", env, site, node: "node-x", class, address: None, pass_var: None, via: "mesh", from: 0, to: 99, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None }
+    }
+
+    /// Gate rows I3/C5: phase 13 passes the site's Postgres password to its
+    /// plays through lookup("env"), and ansible-preflight.sh resolves a
+    /// reference store only when a reference is already in the environment.
+    /// Run outside ops/scripts/with-secrets, phases 1 to 12 passed and phase 13
+    /// stopped at "Require POSTGRES_SUPERUSER_PASSWORD". A run is now refused
+    /// before phase 1 with GB-478, naming each name and the fix.
+    #[test]
+    fn a_secret_a_play_reads_through_lookup_env_is_refused_before_any_phase_when_it_would_be_empty() {
+        use std::collections::HashSet;
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let reads: std::collections::BTreeSet<String> = ph.iter().flat_map(|p| env_lookups(&p.cmd)).collect();
+        assert!(reads.contains("ZAGROS_B_PG_PASS") && reads.contains("ZAGROS_B_NB_ENCKEY"), "{reads:?}");
+        let rerun = "goatbuilder join-node zagros --site zagros-b --node node-x --class core --address 192.0.2.9";
+        let none = |_: &str| None;
+        let nothing = |_: &[String]| HashSet::new();
+        let hint = |n: &[String]| format!("put a reference line for {}", n.join(", "));
+        let op = || Some("1password".to_string());
+
+        // A reference store, outside the injector: refused, naming the fix.
+        let p = PostureProbe { store: &op, resolved: false, available: &nothing, hint: &hint };
+        let e = secret_lookup_refusal(&ph, 0, 99, &none, &p, rerun).expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-478"), "{e}");
+        let text = e.to_string();
+        assert!(text.starts_with("phase 13 (") && text.contains("ZAGROS_B_PG_PASS") && text.contains("No phase has run"), "{text}");
+        assert!(text.ends_with(&format!("ops/scripts/with-secrets {rerun}")), "{text}");
+        // A reference or a value in the environment passes; so does a range
+        // without the plays that read them.
+        let held = |n: &str| reads.contains(n).then(|| "op://vault/item/field".to_string());
+        assert!(secret_lookup_refusal(&ph, 0, 99, &held, &p, rerun).is_none());
+        let empty = |_: &str| Some(String::new());
+        assert!(secret_lookup_refusal(&ph, 0, 99, &empty, &p, rerun).is_some(), "an empty value is no value");
+        assert!(secret_lookup_refusal(&ph, 0, 12, &none, &p, rerun).is_none(), "phase 13 is outside --to 12");
+
+        // Under the injector already, a name the posture lacks is refused with its hint.
+        let under = PostureProbe { store: &op, resolved: true, available: &nothing, hint: &hint };
+        let text = secret_lookup_refusal(&ph, 0, 99, &none, &under, rerun).expect("refused").to_string();
+        assert!(text.contains("holds no value") && text.contains("put a reference line for ZAGROS_B_") && !text.contains("with-secrets"), "{text}");
+
+        // A value store is loaded by ansible-preflight.sh: refused only for a name it lacks.
+        let file = || Some("env-file".to_string());
+        let all = |n: &[String]| n.iter().cloned().collect::<HashSet<_>>();
+        assert!(secret_lookup_refusal(&ph, 0, 99, &none, &PostureProbe { store: &file, resolved: false, available: &all, hint: &hint }, rerun).is_none());
+        let but_pg = |n: &[String]| n.iter().filter(|n| !n.ends_with("_PG_PASS")).cloned().collect::<HashSet<_>>();
+        let text = secret_lookup_refusal(&ph, 0, 99, &none, &PostureProbe { store: &file, resolved: false, available: &but_pg, hint: &hint }, rerun).expect("refused").to_string();
+        assert!(text.contains("passes ZAGROS_B_PG_PASS to its play") && !text.contains("NB_ENCKEY"), "{text}");
     }
 
     /// Phases 3 and 7 run before the node enrols, so they pass the config
@@ -1323,6 +3200,662 @@ mod tests {
         }
     }
 
+    /// Only a core node, and a phone node (which converges as core), takes the
+    /// groups of the founder's own peer (the site's INFRA group); a type that
+    /// declares `mesh_groups:` takes those. Every other class is refused (GB-430): at phase 1, before
+    /// the node changes, when the run reaches phase 10, and at phase 10 itself.
+    /// No class gains a group it could not get before.
+    #[test]
+    fn only_a_core_node_enrols_with_the_founder_peers_groups() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.n == 10 && p.cmd.contains("-e mesh_enroll_groups_from_peer=true")));
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-430")));
+        let phone = plan(t.path(), &Options { via: "usb", ..opts("zagros-b", "phone", "zagros") }).unwrap();
+        assert!(phone.iter().any(|p| p.n == 10 && p.cmd.contains("-e mesh_enroll_groups_from_peer=true")), "a phone node takes core's groups");
+        assert!(!phone.iter().any(|p| p.cmd.contains("GB-430")));
+        // breakglass declares BREAKGLASS (ADR 1114). Where the site's taxonomy or
+        // ACL lacks it, the run is refused at its first phase (GB-431).
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: INFRA\n").unwrap();
+        let gb431 = plan(t.path(), &opts("zagros-b", "breakglass", "zagros")).unwrap();
+        assert!(gb431[0].n == 1 && gb431[0].cmd.contains("GB-431: --class breakglass declares the NetBird groups BREAKGLASS") && gb431[0].cmd.contains("the taxonomy of zagros has no BREAKGLASS group"), "{}", gb431[0].cmd);
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: BREAKGLASS\n").unwrap();
+        let no_rule = plan(t.path(), &opts("zagros-b", "breakglass", "zagros")).unwrap();
+        assert!(no_rule[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching BREAKGLASS (action: accept"), "{}", no_rule[0].cmd);
+        // Only a one-way accept rule from PLATFORM-ADMIN to the group counts:
+        // on any port (ADR 1114 §2), or at least on SSH as a port string, the
+        // form the ACL play sends the management API (join-node's minimum).
+        // Each of these rules is refused.
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {rule}\n")).unwrap();
+        for (why, rule) in [
+            ("a mention as source only", "{name: out, sources: [BREAKGLASS], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}"),
+            ("a drop rule from PLATFORM-ADMIN", "{name: drop, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: drop, bidirectional: false}"),
+            ("a rule with no action", "{name: bare, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, bidirectional: false}"),
+            ("an accept from another tier", "{name: infra, sources: [INFRA], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: false}"),
+            ("a reversed one-way rule", "{name: back, sources: [BREAKGLASS], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}"),
+            ("a bidirectional rule", "{name: both, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: true}"),
+            ("a reversed bidirectional rule", "{name: both, sources: [BREAKGLASS], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: true}"),
+            ("a rule that leaves bidirectional out (applied as bidirectional)", "{name: both, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept}"),
+            ("a tcp rule that leaves out 22", "{name: web, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: tcp, ports: ['443'], action: accept, bidirectional: false}"),
+            ("port 22 written as a number, which the management API does not take", "{name: n, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: tcp, ports: [22], action: accept, bidirectional: false}"),
+            ("a udp rule on 22", "{name: u, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: udp, ports: ['22'], action: accept, bidirectional: false}"),
+            ("a rule with a port list under all", "{name: web, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, ports: ['443'], action: accept, bidirectional: false}"),
+            ("another scope's group (HOST:BREAKGLASS)", "{name: host, sources: [PLATFORM-ADMIN], destinations: ['HOST:BREAKGLASS'], protocol: all, action: accept, bidirectional: false}"),
+        ] {
+            matrix(rule);
+            let ph = plan(t.path(), &opts("zagros-b", "breakglass", "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431") && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching BREAKGLASS (action: accept"), "{why}: {}", ph[0].cmd);
+        }
+        // SSH alone is enough: a tcp rule that lists port 22.
+        matrix("{name: ssh, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: tcp, ports: ['22'], action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "breakglass", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        matrix("{name: in, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "breakglass", "zagros")).unwrap();
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("breakglass enrols");
+        // Named under the taxonomy's prefix, not the site's name upper-cased.
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-BREAKGLASS\"]}'"), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("GB-43")));
+        // A core type takes the founder peer's groups: a declaration of its own
+        // is refused, not left unread.
+        let declared = vec!["BREAKGLASS".to_string()];
+        let core = declared_groups_problems(t.path(), "zagros", "core", false, true, &declared);
+        assert!(core.len() == 1 && core[0].contains("a --class core node takes the groups of the founder's own peer"), "{core:?}");
+        assert!(declared_groups_problems(t.path(), "zagros", "core", false, true, &[]).is_empty());
+        assert!(declared_groups_problems(t.path(), "zagros", "breakglass", false, false, &declared).is_empty());
+        // Through the whole plan: a checkout whose core type file declares
+        // groups is refused at phase 1 and at phase 10, and mints nothing.
+        let types = t.path().join("ops/goatbuilder/targets");
+        std::fs::create_dir_all(&types).unwrap();
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets");
+        for e in std::fs::read_dir(&shipped).unwrap() {
+            let e = e.unwrap();
+            if e.path().extension().is_some_and(|x| x == "yaml") {
+                std::fs::copy(e.path(), types.join(e.file_name())).unwrap();
+            }
+        }
+        // A core or phone joiner replicates with the founder: its ACL lets
+        // INFRA reach INFRA (GB-442), so the groups are what is judged here.
+        let m = acl.join("netbird_acl_matrix.yml");
+        let held = std::fs::read_to_string(&m).unwrap();
+        std::fs::write(&m, format!("{held}    - {{name: infra, sources: [INFRA], destinations: [INFRA], protocol: all, action: accept, bidirectional: true}}\n")).unwrap();
+        let core_file = types.join("core.yaml");
+        let core_text = std::fs::read_to_string(&core_file).unwrap();
+        std::fs::write(&core_file, format!("{core_text}\nmesh_groups: [BREAKGLASS]\n")).unwrap();
+        for class in ["core", "phone"] {
+            let o = if class == "phone" { Options { via: "usb", ..opts("zagros-b", class, "zagros") } } else { opts("zagros-b", class, "zagros") };
+            let ph = match plan(t.path(), &o) { Ok(ph) => ph, Err(e) => panic!("{class}: {e:#}") };
+            if class == "core" {
+                assert!(ph[0].n == 1 && ph[0].kind == "GATE" && ph[0].cmd.contains("GB-431: --class core declares the NetBird groups BREAKGLASS, and a --class core node takes the groups of the founder"), "{}", ph[0].cmd);
+                assert!(ph.iter().any(|p| p.n == 10 && p.kind == "GATE" && p.cmd.contains("GB-431")));
+                assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "a core type with declared groups mints nothing");
+            } else {
+                // phone's own type file declares none: still the founder peer's groups.
+                assert!(ph.iter().any(|p| p.n == 10 && p.cmd.contains("-e mesh_enroll_groups_from_peer=true")), "phone");
+            }
+        }
+        std::fs::remove_dir_all(&types).unwrap();
+        // Never a person tier, whatever a type file says; BREAKGLASS for the
+        // breakglass type alone, and the substrate tier only for the type a
+        // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
+        // neither.
+        let not = declared_group_problem(t.path(), "zagros", "breakglass", false, "INFRA").unwrap();
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap only, FIRST-BITE for first-bite only, VENDOR-GATEWAY for vendor-gateway only, PEERING-EDGE for federation-boundary only)"), "{not}");
+        assert!(declared_group_problem(t.path(), "zagros", "acme", false, "INFRA").is_some(), "an overlay's type");
+        assert!(declared_group_problem(t.path(), "zagros", "breakglass", false, "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", false, "PLATFORM-ADMIN").is_some());
+        assert!(declared_group_problem(t.path(), "zagros", "obs", false, "P2P").is_some());
+        for other in ["obs", "network-jump", "acme"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, "BREAKGLASS").unwrap();
+            assert!(not.contains(&format!("BREAKGLASS is not a group a {other} type may declare")), "{not}");
+        }
+        assert!(declared_group_problem(t.path(), "zagros", "breakglass", false, "BREAKGLASS").is_none());
+        let mut judged = 0;
+        for class in ["octo-pod"] {
+            let ph = match plan(t.path(), &opts("zagros-b", class, "zagros")) { Ok(ph) => ph, Err(_) => continue };
+            judged += 1;
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer")), "{class}");
+            assert!(ph[0].n == 1 && ph[0].kind == "GATE" && ph[0].cmd.contains("GB-430: join-node enrols a --class") && ph[0].cmd.ends_with("exit 1"), "{class}: {} {}", ph[0].label, ph[0].cmd);
+            assert!(ph.iter().any(|p| p.n == 10 && p.kind == "GATE" && p.cmd.contains("GB-430")), "{class}");
+            let mut early = opts("zagros-b", class, "zagros");
+            early.to = 9;
+            let ph = plan(t.path(), &early).unwrap();
+            assert!(!ph.iter().any(|p| p.n == 1 && p.cmd.contains("GB-430")), "{class}: a run that stops before enrolment is not refused at phase 1");
+            let mut resume = opts("zagros-b", class, "zagros");
+            resume.from = 5;
+            let ph = plan(t.path(), &resume).unwrap();
+            assert!(ph[0].n == 5 && ph[0].cmd.contains("GB-430"), "{class}: a resume from 5 is refused at 5, before the baseline");
+        }
+        assert!(judged > 0, "no class that declares no groups was planned");
+    }
+
+    /// A network-jump machine joins its account's NETWORK-JUMP group alone
+    /// (ADR 1280), and only where the site's taxonomy has the group and no rule
+    /// of its rule intents lets a peer reach it (ADR 1131 §2: reachable by
+    /// nothing). No admin rule is asked for: it is finished at its declared
+    /// address (GB-432). Any rule naming the group as a destination, and a
+    /// rule that runs both ways from it, is refused (GB-431).
+    #[test]
+    fn a_network_jump_node_joins_network_jump_alone_where_nothing_reaches_it() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets/network-jump.yaml");
+        let text = std::fs::read_to_string(shipped).unwrap();
+        assert!(text.contains("\nmesh_groups: [NETWORK-JUMP]\n") && text.contains("\nreach: declared\n"), "{text}");
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::create_dir_all(&acl).unwrap();
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        let out = "{name: gear, sources: [NETWORK-JUMP], destinations: [NETWORK], protocol: tcp, ports: ['22'], action: accept, bidirectional: false}";
+        matrix(out);
+        let no = declared_group_problem(t.path(), "zagros", "network-jump", false, "NETWORK-JUMP").unwrap();
+        assert!(no.contains("the taxonomy of zagros has no NETWORK-JUMP group"), "{no}");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: NETWORK-JUMP\n").unwrap();
+        // Its own outbound rule reaches nothing into it; no admin rule is needed.
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", false, "NETWORK-JUMP"), None);
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules: []\n").unwrap();
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", false, "NETWORK-JUMP"), None, "a group with no rules");
+        for (why, rule) in [
+            ("an admin accept on any port", "{name: adm, sources: [PLATFORM-ADMIN], destinations: [NETWORK-JUMP], protocol: all, action: accept, bidirectional: false}"),
+            ("an INFRA accept on one port", "{name: ctl, sources: [INFRA], destinations: [NETWORK-JUMP], protocol: tcp, ports: ['8443'], action: accept, bidirectional: false}"),
+            ("a drop rule naming it as a destination", "{name: drop, sources: [P2P], destinations: [NETWORK-JUMP], protocol: all, action: drop, bidirectional: false}"),
+            ("a bidirectional rule from it", "{name: both, sources: [NETWORK-JUMP], destinations: [NETWORK], protocol: tcp, ports: ['22'], action: accept, bidirectional: true}"),
+            ("a rule from it that leaves bidirectional out (applied as bidirectional)", "{name: bare, sources: [NETWORK-JUMP], destinations: [INFRA], protocol: udp, ports: ['5353'], action: accept}"),
+        ] {
+            matrix(rule);
+            let p = declared_group_problem(t.path(), "zagros", "network-jump", false, "NETWORK-JUMP").unwrap_or_default();
+            assert!(p.contains("the rule intents of zagros let a peer reach NETWORK-JUMP (") && p.contains("nothing may reach it (ADR 1131"), "{why}: {p}");
+        }
+        // Another scope's group of that name is not this site's.
+        matrix("{name: host, sources: [PLATFORM-ADMIN], destinations: ['HOST:NETWORK-JUMP'], protocol: all, action: accept, bidirectional: false}");
+        assert_eq!(declared_group_problem(t.path(), "zagros", "network-jump", false, "NETWORK-JUMP"), None);
+        // Only the network-jump type may declare it; it may declare nothing else.
+        for other in ["breakglass", "obs", "core", "acme"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, "NETWORK-JUMP").unwrap();
+            assert!(not.contains(&format!("NETWORK-JUMP is not a group a {other} type may declare")), "{not}");
+        }
+        for g in ["INFRA", "BREAKGLASS", "NETWORK", "PLATFORM-ADMIN", "P2P"] {
+            assert!(declared_group_problem(t.path(), "zagros", "network-jump", false, g).is_some(), "{g}");
+        }
+    }
+
+    /// An obs node joins its account's INFRA group and no other (ADR 1275),
+    /// where before it was refused at phase 10 (GB-430): never the founder
+    /// peer's groups, never P2P. The same checks as for any declared group:
+    /// the taxonomy has INFRA and a rule declares PLATFORM-ADMIN reaching it,
+    /// one way, which is how join-node reaches the node in phases 11 to 14.
+    #[test]
+    fn an_obs_node_joins_infra_and_no_other_group() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class obs declares the NetBird groups INFRA") && ph[0].cmd.contains("the taxonomy of zagros has no INFRA group"), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // INFRA reaching PLATFORM-ADMIN is not the admin reaching the node.
+        matrix("{name: out, sources: [INFRA], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching INFRA"), "{}", ph[0].cmd);
+        matrix("{name: in, sources: [PLATFORM-ADMIN], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("obs enrols");
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-INFRA\"]}'"), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        // At the founder's own site too, the same one group (an assembled tree
+        // has the utility play a founder's obs node needs).
+        std::fs::write(acl.join("utility-host-bootstrap.yml"), "---\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("a founder site's obs node enrols");
+        assert!(p10.cmd.contains("[\"ZG-INFRA\"]") && !p10.cmd.contains("mesh_enroll_groups_from_peer"), "{}", p10.cmd);
+    }
+
+    /// A federation-boundary node is placed in PEERING-EDGE by the membership
+    /// declaration, never minted (ADR 1219; ADR 1275 Decision 4), where before
+    /// it was refused at phases 1 and 10 (GB-430), at a joining site and at the
+    /// founder's own site. Phase 10 mints a key with no group and waits for the
+    /// placement (GB-456 otherwise). The same checks as for any declared group:
+    /// the taxonomy has PEERING-EDGE, and a one-way rule lets PLATFORM-ADMIN
+    /// reach it on SSH (ADR 1219's only reach in). PEERING-EDGE is the
+    /// federation-boundary type's alone.
+    #[test]
+    fn a_federation_boundary_node_is_placed_in_peering_edge_not_minted() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "federation-boundary", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class federation-boundary declares the NetBird groups PEERING-EDGE") && ph[0].cmd.contains("the taxonomy of zagros has no PEERING-EDGE group"), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PEERING-EDGE\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {name: shell, sources: [PLATFORM-ADMIN], destinations: [PEERING-EDGE], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}\n").unwrap();
+        // Its group is its own, so it declares the site facts its enrolment reads (GB-460).
+        let ph = plan(t.path(), &opts("zagros-b", "federation-boundary", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-460: node-x, a --class federation-boundary machine at zagros-b"), "{}", ph[0].cmd);
+        for (site, g) in [("zagros-b", "zagros_b_federation_boundary_hosts"), ("zagros", "zagros_federation_boundary_hosts")] {
+            let d = acl.join("group_vars").join(g);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("vars.yml"), format!("netbird_version: \"0.75.1\"\nsite_id: {site}\n")).unwrap();
+        }
+        for site in ["zagros-b", "zagros"] {
+            let ph = plan(t.path(), &opts(site, "federation-boundary", "zagros")).unwrap();
+            assert!(!ph.iter().any(|p| p.cmd.contains("GB-430") || p.cmd.contains("GB-431")), "{site}: phases 1 and 10 pass: {:#?}", ph.iter().filter(|p| p.n <= 10).map(|p| (&p.n, &p.cmd)).collect::<Vec<_>>());
+            assert!(!ph.iter().any(|p| p.n == 1 && p.kind == "GATE" && p.cmd.ends_with("exit 1")), "{site}: no refusal at phase 1");
+            let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).unwrap_or_else(|| panic!("{site}: a federation-boundary node enrols"));
+            assert_eq!(p10.kind, "A", "{site}");
+            assert!(p10.cmd.contains("-e '{\"mesh_enroll_placed_group_names\":[\"ZG-PEERING-EDGE\"]}'"), "{site}: {}", p10.cmd);
+            assert!(!p10.cmd.contains("mesh_enroll_group_names") && !p10.cmd.contains("mesh_enroll_groups_from_peer") && !p10.cmd.contains("P2P"), "{site}: the key carries no group: {}", p10.cmd);
+            assert!(p10.label.contains("with no group") && p10.label.contains("GB-456"), "{site}: {}", p10.label);
+        }
+        for other in ["obs", "breakglass", "core", "acme", "simple-boundary"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, "PEERING-EDGE").unwrap();
+            assert!(not.contains(&format!("PEERING-EDGE is not a group a {other} type may declare")), "{not}");
+        }
+        assert!(declared_group_problem(t.path(), "zagros", "federation-boundary", false, "INFRA").is_some(), "never the substrate tier");
+        assert!(PLACED_GROUPS.iter().all(|g| DECLARABLE_GROUPS.iter().any(|(d, _)| d == g)), "a placed group is a declarable one");
+    }
+
+    /// A simple-boundary node joins its account's SIMPLE-BOUNDARY group and a
+    /// network-tap node its TAP group, each alone (ADR 1275 2a and 2b), where
+    /// before both were refused at phase 10 (GB-430). Each class is its own
+    /// type's: no other type, an overlay's included, may declare it. The same
+    /// checks as for any declared group: the taxonomy has the class, and a
+    /// one-way rule lets PLATFORM-ADMIN reach it at least on SSH.
+    #[test]
+    fn a_simple_boundary_and_a_network_tap_node_join_their_own_class() {
+        for (class, suffix) in [("simple-boundary", "SIMPLE-BOUNDARY"), ("network-tap", "TAP")] {
+            let t = joiner_checkout();
+            let acl = t.path().join("ops/ansible");
+            std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("GB-431: --class {class} declares the NetBird groups {suffix}")) && ph[0].cmd.contains(&format!("the taxonomy of zagros has no {suffix} group")), "{class}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{class}: nothing minted");
+            std::fs::write(acl.join("netbird_acl_taxonomy.yml"), format!("netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: {suffix}\n    - suffix: PLATFORM-ADMIN\n")).unwrap();
+            let matrix = |rule: String| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+            // A rule from the class to PLATFORM-ADMIN is not the admin reaching the node.
+            matrix(format!("{{name: out, sources: [{suffix}], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}}"));
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching {suffix}")), "{class}: {}", ph[0].cmd);
+            matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}}"));
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{class}: {}", ph[0].cmd);
+            let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).unwrap_or_else(|| panic!("{class} enrols"));
+            assert!(p10.cmd.contains(&format!("-e '{{\"mesh_enroll_group_names\":[\"ZG-{suffix}\"]}}'")), "{class}: {}", p10.cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "{class}: never the founder peer's groups, never P2P");
+            for other in ["obs", "breakglass", "core", "acme", "simple-boundary", "network-tap", "vendor-gateway"].into_iter().filter(|o| *o != class) {
+                let not = declared_group_problem(t.path(), "zagros", other, false, suffix).unwrap();
+                assert!(not.contains(&format!("{suffix} is not a group a {other} type may declare")), "{not}");
+            }
+            assert!(declared_group_problem(t.path(), "zagros", class, false, "INFRA").is_some(), "{class}: never the substrate tier");
+        }
+    }
+
+    /// A vendor-gateway node joins its account's VENDOR-GATEWAY group alone
+    /// (ADR 1275 2f), where before it was refused at phase 10 (GB-430). The
+    /// class is never delegable and is its own type's: no other type may
+    /// declare it, and an overlay's type never does (a reserved tier, 2e). The
+    /// same checks as for any declared group: the taxonomy has the class, and a
+    /// one-way rule lets PLATFORM-ADMIN reach it at least on SSH.
+    #[test]
+    fn a_vendor_gateway_node_joins_vendor_gateway_alone() {
+        let (class, suffix) = ("vendor-gateway", "VENDOR-GATEWAY");
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("GB-431: --class {class} declares the NetBird groups {suffix}")) && ph[0].cmd.contains(&format!("the taxonomy of zagros has no {suffix} group")), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), format!("netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: {suffix}\n    - suffix: PLATFORM-ADMIN\n")).unwrap();
+        let matrix = |rule: String| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // A rule from the class to PLATFORM-ADMIN is not the admin reaching the node.
+        matrix(format!("{{name: out, sources: [{suffix}], destinations: [PLATFORM-ADMIN], protocol: all, action: accept, bidirectional: false}}"));
+        let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching {suffix}")), "{}", ph[0].cmd);
+        // A bidirectional SSH rule would let the node open connections to admins' devices.
+        matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: true}}"));
+        let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431"), "{}", ph[0].cmd);
+        matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}}"));
+        let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("vendor-gateway enrols");
+        assert!(p10.cmd.contains(&format!("-e '{{\"mesh_enroll_group_names\":[\"ZG-{suffix}\"]}}'")), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        for other in ["obs", "breakglass", "core", "simple-boundary", "network-tap", "first-bite", "goat-processors"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, suffix).unwrap();
+            assert!(not.contains(&format!("{suffix} is not a group a {other} type may declare")), "{not}");
+        }
+        let not = declared_group_problem(t.path(), "zagros", "acme", true, suffix).unwrap();
+        assert!(not.contains(&format!("{suffix} is one of goatcore's reserved tiers")), "an overlay's type: {not}");
+        for other in ["INFRA", "TAP", "SIMPLE-BOUNDARY", "PLATFORM-ADMIN"] {
+            assert!(declared_group_problem(t.path(), "zagros", class, false, other).is_some(), "{other}: not vendor-gateway's");
+        }
+    }
+
+    /// A private overlay's type declares a group of its site's own taxonomy
+    /// (ADR 1275 2e): only one the site's taxonomy has, never one of
+    /// goatcore's reserved tiers, and only where a one-way rule lets
+    /// PLATFORM-ADMIN reach it at least on SSH, the checks GB-431 makes of
+    /// goatcore's own classes. The same group from a type of goatcore's is
+    /// refused, as before.
+    #[test]
+    fn a_private_overlays_type_declares_a_group_of_its_sites_own_taxonomy() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        let overlay = t.path().join("ops/goatbuilder/overlay/targets");
+        std::fs::create_dir_all(&overlay).unwrap();
+        let declare = |group: &str| {
+            std::fs::write(overlay.join("acme-gauge.yaml"), format!("schema: goatbuilder-target/v1\ntype: acme-gauge\nfamilies: [host-class]\nmesh_groups: [{group}]\nphases:\n  - label: the gauge\n    skip: \"nothing to install here\"\n")).unwrap();
+        };
+        let gate = || plan(t.path(), &opts("zagros-b", "acme-gauge", "zagros")).unwrap();
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n    - suffix: SENSOR-FEED\n    - suffix: FUSION\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // A group of the site's own taxonomy, with no rule letting PLATFORM-ADMIN in: refused.
+        declare("SENSOR-FEED");
+        matrix("{name: out, sources: [SENSOR-FEED], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}");
+        let ph = gate();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class acme-gauge declares the NetBird groups SENSOR-FEED") && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching SENSOR-FEED"), "{}", ph[0].cmd);
+        // With the one-way SSH rule: minted with that group alone.
+        matrix("{name: ssh, sources: [PLATFORM-ADMIN], destinations: [SENSOR-FEED, FUSION], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}");
+        let ph = gate();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("it enrols");
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-SENSOR-FEED\"]}'"), "{}", p10.cmd);
+        // A group the site's taxonomy lacks: refused.
+        declare("SENSOR-TASKING");
+        assert!(gate()[0].cmd.contains("the taxonomy of zagros has no SENSOR-TASKING group"));
+        // A reserved tier, even one the taxonomy has and the rules reach: refused.
+        for reserved in RESERVED_GROUPS {
+            declare(reserved);
+            let ph = gate();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("{reserved} is one of goatcore")) && ph[0].cmd.contains("reserved tiers (INFRA, BREAKGLASS"), "{reserved}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{reserved}: nothing minted");
+        }
+        // A tier of people, a person's capability or device, or a holding lane: refused.
+        for person in PERSON_TIERS.iter().copied().chain(["PROBATION-DEVELOPER", "PROBATION-POD", "QUARANTINED"]) {
+            declare(person);
+            let ph = gate();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("{person} is a")) && ph[0].cmd.contains("ADR 1275 2e"), "{person}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "{person}: nothing minted");
+        }
+        // The reserved tiers are exactly the groups goatcore's own types declare.
+        let mut own: Vec<&str> = DECLARABLE_GROUPS.iter().map(|(g, _)| *g).collect();
+        own.sort_unstable();
+        let mut reserved = RESERVED_GROUPS.to_vec();
+        reserved.sort_unstable();
+        assert_eq!(own, reserved);
+        // A type of goatcore's declaring the same site group is still refused.
+        assert!(declared_group_problem(t.path(), "zagros", "obs", false, "SENSOR-FEED").unwrap().contains("is not a group a obs type may declare"));
+        assert_eq!(declared_group_problem(t.path(), "zagros", "acme-gauge", true, "SENSOR-FEED"), None);
+    }
+
+    /// A goat-processors node joins its account's FUSION group and no other
+    /// (ADR 1275 2d), where before it was refused at phase 10 (GB-430). The
+    /// same checks as for any declared group: the taxonomy has FUSION, and a
+    /// rule declares PLATFORM-ADMIN reaching it one way, at least on SSH,
+    /// which is how join-node finishes the node in phases 11 to 14. FUSION is
+    /// goat-processors' alone: obs, breakglass and an overlay's type may not
+    /// declare it.
+    #[test]
+    fn a_goat_processors_node_joins_fusion_and_no_other_group() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "goat-processors", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class goat-processors declares the NetBird groups FUSION") && ph[0].cmd.contains("the taxonomy of zagros has no FUSION group"), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: FUSION\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let matrix = |rule: &str| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        // A rule whose ports leave out SSH is not the admin reaching the node.
+        matrix("{name: web, sources: [PLATFORM-ADMIN], destinations: [FUSION], protocol: tcp, ports: [\"443\"], action: accept, bidirectional: false}");
+        let ph = plan(t.path(), &opts("zagros-b", "goat-processors", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("no rule of the rule intents of zagros declares PLATFORM-ADMIN reaching FUSION"), "{}", ph[0].cmd);
+        let admin = "{name: ssh, sources: [PLATFORM-ADMIN], destinations: [FUSION], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}";
+        // The admin reaching it is not enough: INFRA must reach it on tcp 22
+        // too (ADR 1275 2d), so a site whose FUSION rules narrow that reach is
+        // refused before the node changes. A rule whose ports leave out SSH, a
+        // drop rule and another tier reaching it do not count.
+        for infra in ["", "\n    - {name: web, sources: [INFRA], destinations: [FUSION], protocol: tcp, ports: [\"443\"], action: accept, bidirectional: false}", "\n    - {name: drop, sources: [INFRA], destinations: [FUSION], protocol: tcp, ports: [\"22\"], action: drop, bidirectional: false}", "\n    - {name: dev, sources: [DEVELOPER], destinations: [FUSION], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}"] {
+            matrix(&format!("{admin}{infra}"));
+            let ph = plan(t.path(), &opts("zagros-b", "goat-processors", "zagros")).unwrap();
+            assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431: --class goat-processors declares the NetBird groups FUSION") && ph[0].cmd.contains("no rule of the rule intents of zagros lets INFRA reach FUSION on tcp 22"), "{infra}: {}", ph[0].cmd);
+            assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        }
+        // INFRA on any port, or on SSH (either direction flag: the rule gives
+        // INFRA the reach both ways or one), is the reach.
+        for infra in ["{name: infra-ssh, sources: [INFRA], destinations: [FUSION], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}", "{name: infra-all, sources: [INFRA], destinations: [PLATFORM-ADMIN, FUSION], protocol: all, action: accept, bidirectional: true}"] {
+            matrix(&format!("{admin}\n    - {infra}"));
+            let ph = plan(t.path(), &opts("zagros-b", "goat-processors", "zagros")).unwrap();
+            assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{infra}: {}", ph[0].cmd);
+            assert!(ph.iter().any(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")), "{infra}: enrols");
+        }
+        let ph = plan(t.path(), &opts("zagros-b", "goat-processors", "zagros")).unwrap();
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("goat-processors enrols");
+        assert!(p10.cmd.contains("-e '{\"mesh_enroll_group_names\":[\"ZG-FUSION\"]}'"), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        for other in ["obs", "breakglass", "core", "acme"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, "FUSION").unwrap();
+            assert!(not.contains(&format!("FUSION is not a group a {other} type may declare")), "{not}");
+        }
+        assert!(declared_group_problem(t.path(), "zagros", "goat-processors", false, "INFRA").is_some(), "never the substrate tier");
+        assert!(declared_group_problem(t.path(), "zagros", "goat-processors", false, "PLATFORM-ADMIN").is_some());
+    }
+
+    /// An obs machine at a joining site sits in its own group, not under the
+    /// site's, so the site facts its plays read must resolve for it: each
+    /// missing one is named in one refusal (GB-454), before anything runs. A
+    /// founder site's obs host (standup's obs leg) and other classes are not
+    /// judged, and a value from the machine's own host_vars counts.
+    #[test]
+    fn an_obs_machine_at_a_joining_site_needs_the_site_facts_its_plays_read() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let obs = targets.require("obs").unwrap();
+        let ogv = t.path().join("ops/ansible/group_vars/zagros_b_obs_hosts");
+        std::fs::create_dir_all(&ogv).unwrap();
+        std::fs::write(ogv.join("vars.yml"), "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\n").unwrap();
+        let err = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err();
+        assert_eq!(err.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-454"));
+        let e = err.to_string();
+        assert!(e.contains("node-x, an obs machine at the joining site zagros-b"), "{e}");
+        for k in OBS_SITE_FACTS {
+            assert!(e.contains(k), "{k} named: {e}");
+        }
+        // The LUKS play checks each entry's own passphrase, so no variable name
+        // or router_role is a site fact the machine must carry.
+        assert!(!e.contains("luks_passphrase_envvar") && !e.contains("router_role"), "{e}");
+        assert!(e.contains("group_vars/zagros_b_obs_hosts"), "{e}");
+        // Five in the group, the sixth in the machine's own host_vars: nothing missing.
+        std::fs::write(
+            ogv.join("vars.yml"),
+            "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\nnetbird_version: \"0.75.1\"\nmesh_enrollment_url: \"https://netbird.example.net:443\"\nsite_enrollment_dns: netbird.example.net\njoin_founder_site: zagros\nsite_dns_zone: zagros.example.org\n",
+        )
+        .unwrap();
+        let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
+        assert!(e.contains("does not resolve site_id:"), "only the one left: {e}");
+        std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "site_id: zagros-b\n").unwrap();
+        obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap();
+        // An empty value is not a value.
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "site_id: \"\"\n").unwrap();
+        assert!(obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string().contains("site_id"));
+        // Not judged: a core at the same site, and an obs host at a founder site.
+        let core = targets.require("core").unwrap();
+        obs_site_facts(t.path(), core, &opts("zagros-b", "core", "zagros")).unwrap();
+        obs_site_facts(t.path(), obs, &opts("zagros", "obs", "zagros")).unwrap();
+    }
+
+    /// A machine of a class with its own group (break-glass, network-jump, and
+    /// every type file's class but core, phone and obs) takes none of the site's
+    /// facts, so a run that enrols it is refused before anything runs (GB-460)
+    /// when it does not resolve the NetBird client it enrols with, or its site,
+    /// by which mesh-enroll-host.yml finds the goatnet's root on a LAN site.
+    /// Each missing one is named; a public management certificate needs no site.
+    #[test]
+    fn a_class_with_its_own_group_needs_the_site_facts_its_enrolment_reads() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let bg = targets.require("breakglass").unwrap();
+        let g = t.path().join("ops/ansible/group_vars/zagros_breakglass_hosts");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("vars.yml"), "breakglass_oob_interface: oob0\n").unwrap();
+        let o = opts("zagros", "breakglass", "zagros");
+        let e = class_site_facts(t.path(), bg, &o).unwrap().expect("refused");
+        assert!(e.starts_with("GB-460: node-x,") && e.contains("node-x, a --class breakglass machine at zagros, does not resolve netbird_version (the NetBird client the host baseline installs); site_id, or join_founder_site"), "{e}");
+        assert!(e.contains("group_vars/zagros_breakglass_hosts/vars.yml"), "{e}");
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\n").unwrap();
+        let e = class_site_facts(t.path(), bg, &o).unwrap().expect("refused");
+        assert!(!e.contains("netbird_version") && e.contains("site_id, or join_founder_site"), "only the site left: {e}");
+        // A public management certificate is verified against the system roots: no site needed.
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\nnetbird_api_ca: public\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\nsite_id: zagros\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        // join_founder_site counts as the site, from the machine's own host_vars too.
+        std::fs::write(g.join("vars.yml"), "netbird_version: \"0.75.1\"\n").unwrap();
+        std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/host_vars/node-x.yml"), "join_founder_site: zagros\n").unwrap();
+        assert_eq!(class_site_facts(t.path(), bg, &o).unwrap(), None);
+        std::fs::remove_file(t.path().join("ops/ansible/host_vars/node-x.yml")).unwrap();
+        // Not judged: a run that stops before enrolment, one resumed after it,
+        // and the classes that sit in the site's group or are GB-454's.
+        assert_eq!(class_site_facts(t.path(), bg, &Options { to: 6, ..opts("zagros", "breakglass", "zagros") }).unwrap(), None);
+        assert_eq!(class_site_facts(t.path(), bg, &Options { from: 11, ..opts("zagros", "breakglass", "zagros") }).unwrap(), None);
+        assert!(class_site_facts(t.path(), bg, &Options { from: 9, to: 9, ..opts("zagros", "breakglass", "zagros") }).unwrap().is_some());
+        for class in ["core", "obs"] {
+            assert_eq!(class_site_facts(t.path(), targets.require(class).unwrap(), &opts("zagros-b", class, "zagros")).unwrap(), None);
+        }
+        // Through the plan: the refusal is the run's first phase, before the node changes.
+        std::fs::write(g.join("vars.yml"), "breakglass_oob_interface: oob0\n").unwrap();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: BREAKGLASS\n").unwrap();
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {name: in, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: false}\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "breakglass", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.n == 1 && p.kind == "GATE" && p.cmd.contains("GB-460: node-x, a --class breakglass machine")), "{}", ph[0].cmd);
+    }
+
+    /// NetBird's SSH client configuration on the operator machine makes every
+    /// ssh to a covered peer run `netbird ssh detect`, a bare connection to its
+    /// port 22; join-node and doctor --target warn, naming the file and the one
+    /// command, and go on.
+    #[test]
+    fn netbird_ssh_detect_on_the_operator_machine_is_a_warning_naming_the_fix() {
+        let conf = "# NetBird SSH client configuration\n# Generated automatically - do not edit manually\n\nMatch host \"100.64.77.58,mgmt-zagros-01.netbird.selfhosted,mgmt-zagros-01,100.64.59.217,beta-phone-1.netbird.selfhosted,beta-phone-1\" exec \"/usr/bin/netbird ssh detect %h %p\"\n    PreferredAuthentications password,publickey,keyboard-interactive\n    ProxyCommand /usr/bin/netbird ssh proxy %h %p\n";
+        assert!(netbird_ssh_detect_covers(conf, "beta-phone-1", &[]));
+        assert!(netbird_ssh_detect_covers(conf, "node-x", &["100.64.59.217"]), "by its address");
+        assert!(!netbird_ssh_detect_covers(conf, "beta-phone", &[]), "a name is matched whole");
+        assert!(!netbird_ssh_detect_covers(conf, "node-x", &["192.0.2.9"]));
+        assert!(!netbird_ssh_detect_covers("# NetBird SSH client configuration\n", "beta-phone-1", &[]), "no Match block: SSH config management is off");
+        assert!(!netbird_ssh_detect_covers("Match host \"beta-phone-1\" exec \"/bin/true\"\n", "beta-phone-1", &[]), "another Match exec is not NetBird's detection");
+        let w = operator_ssh_warning_from(conf, "beta-phone-1", &[]).expect("a warning");
+        assert!(w.ok && w.name == "operator-ssh" && w.detail.starts_with("warning: /etc/ssh/ssh_config.d/99-netbird.conf makes every ssh from this machine to beta-phone-1"), "{}", w.detail);
+        assert_eq!(w.fix.as_deref(), Some("sudo netbird service reconfigure --service-env NB_DISABLE_SSH_CONFIG=true"));
+        assert!(operator_ssh_warning_from("", "beta-phone-1", &[]).is_none());
+    }
+
+    /// A goatlite named after a goatnet the checkout already lists appends its
+    /// own block after the checkout's (goatlite-render's marker block), so the
+    /// taxonomy and the ACL matrix repeat that goatnet's key. Ansible takes the
+    /// last; join-node reads them the same way, where a strict read refused the
+    /// whole file and said the taxonomy had no INFRA group (GB-431). A file that
+    /// is not YAML is refused with the parser's words, never as a missing group.
+    #[test]
+    fn a_repeated_goatnet_key_reads_its_last_block_and_a_broken_file_says_so() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(
+            acl.join("netbird_acl_taxonomy.yml"),
+            "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: OBSERVER\n  # BEGIN goatlite zagros\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n  # END goatlite zagros\n",
+        )
+        .unwrap();
+        std::fs::write(
+            acl.join("netbird_acl_matrix.yml"),
+            "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules: []\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {name: in, sources: [PLATFORM-ADMIN], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}\n",
+        )
+        .unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-431")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("obs enrols");
+        assert!(p10.cmd.contains("[\"ZG-INFRA\"]"), "the last block's prefix: {}", p10.cmd);
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros: [unclosed\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431") && ph[0].cmd.contains("ops/ansible/netbird_acl_taxonomy.yml is not readable YAML"), "{}", ph[0].cmd);
+        assert!(!ph[0].cmd.contains("has no INFRA group"), "a broken file is not a missing group: {}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+    }
+
+    /// A core joiner replicates with the founder over the mesh, so the
+    /// founder's applied ACL must let INFRA reach INFRA (GB-442). A founder
+    /// block without that rule (a goatlite's first ACL) is refused at the run's
+    /// first phase and at phase 10, before the node enrols; with the rule, or
+    /// with no matrix for the founder in the checkout, nothing is refused.
+    #[test]
+    fn a_core_joiner_needs_the_founders_acl_to_let_infra_reach_infra() {
+        let t = joiner_checkout();
+        let m = t.path().join("ops/ansible/netbird_acl_matrix.yml");
+        let one_host = "netbird_acl_matrix:\n  zagros:\n    rules:\n      - name: infra to people\n        sources: [INFRA]\n        destinations: [PLATFORM-ADMIN]\n        protocol: all\n        action: accept\n";
+        let refused = |ph: &Phase| ph.kind == "GATE" && ph.cmd.contains("GB-442: ops/ansible/netbird_acl_matrix.yml gives the founder zagros no rule") && ph.cmd.ends_with("exit 1");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-442")), "no matrix in the checkout: nothing to judge");
+        std::fs::write(&m, one_host).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph[0].n == 1 && refused(&ph[0]), "phase 1 refuses: {}", ph[0].cmd);
+        assert!(ph.iter().any(|p| p.n == 10 && refused(p)), "phase 10 is the refusal, not the enrolment");
+        assert!(!ph.iter().any(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")), "no key is minted");
+        let mut early = opts("zagros-b", "core", "zagros");
+        early.to = 9;
+        assert!(!plan(t.path(), &early).unwrap().iter().any(|p| p.n < 10 && p.cmd.contains("GB-442")), "a run that stops before 10 is not refused");
+        let mut resume = opts("zagros-b", "core", "zagros");
+        resume.from = 10;
+        let ph = plan(t.path(), &resume).unwrap();
+        assert!(ph[0].n == 10 && refused(&ph[0]), "a resume from 10 is refused first");
+        let grown = format!("{one_host}      - name: infra to infra\n        sources: [INFRA]\n        destinations: [INFRA]\n        protocol: all\n        action: accept\n        bidirectional: true\n");
+        std::fs::write(&m, grown).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-442")));
+        assert!(ph.iter().any(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")));
+    }
+
+    /// Phase 9's preflight verifies the management against the goatnet's root
+    /// where the site serves the goatnet's own certificates: the root reaches
+    /// the preflight alone, as an exported PEM; an ACME site, or a checkout
+    /// with no root, sends none.
+    #[test]
+    fn phase_9_gives_the_preflight_the_goatnets_root_on_a_lan_site() {
+        let t = joiner_checkout();
+        let p9 = |t: &tempfile::TempDir| plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().into_iter().find(|p| p.n == 9 && p.cmd.contains("preflight-enrollment.sh")).unwrap().cmd;
+        assert!(!p9(&t).contains("NETBIRD_MANAGEMENT_CA_PEM"), "no root in the checkout: none sent");
+        let ca = t.path().join("ops/enrollment/ca/zagros");
+        std::fs::create_dir_all(&ca).unwrap();
+        std::fs::write(ca.join("root-cert.pem"), "-----BEGIN CERTIFICATE-----\n").unwrap();
+        let cmd = p9(&t);
+        assert!(cmd.contains("printf 'export NETBIRD_MANAGEMENT_CA_PEM=%q\\n' \"$(cat '") && cmd.contains("/ops/enrollment/ca/zagros/root-cert.pem')\"; cat '"), "{cmd}");
+        let vars = t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml");
+        let text = std::fs::read_to_string(&vars).unwrap();
+        std::fs::write(&vars, format!("{text}dashboard_cert_delivery_mode: acme\n")).unwrap();
+        assert!(!p9(&t).contains("NETBIRD_MANAGEMENT_CA_PEM"), "an ACME site sends none");
+    }
+
+    /// The mesh DNS step writes the site's nameserver group through the
+    /// founder's management API, at the name the founder declares for its
+    /// management (public_mgmt_fqdn): on a LAN goatlite that is netbird.<zone>,
+    /// and the zone itself answers nothing. A founder that declares none is
+    /// reached at its zone's apex, as before.
+    #[test]
+    fn mesh_dns_writes_at_the_founders_declared_management_name() {
+        let t = joiner_checkout();
+        let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
+        std::fs::create_dir_all(&gvf).unwrap();
+        let api = |t: &tempfile::TempDir| mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").unwrap().api;
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.example.org\nsite_enrollment_dns: \"netbird.zagros.example.org\"\n").unwrap();
+        assert_eq!(api(&t), "https://zagros.example.org/api", "no management name declared: the zone's apex");
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: netbird.zagros.lan\n").unwrap();
+        assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a LAN goatlite's management");
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: \"{{ site_enrollment_dns }}\"\n").unwrap();
+        assert_eq!(api(&t), "https://zagros.lan/api", "a templated name is not read as one");
+    }
+
+
     /// Gate row H2: only phase 1 is a person's step. Phase 9 sends no setup
     /// key; phase 10 mints it where the NetBird database is (the founder's
     /// first host for a joiner, the site's own for a founder), enrols the node,
@@ -1335,7 +3868,7 @@ mod tests {
         let manual: Vec<u32> = ph.iter().filter(|p| p.kind == "MANUAL").map(|p| p.n).collect();
         assert_eq!(manual, Vec::<u32>::new(), "phase 1 checks the node answers; no phase stops for a person");
         assert_eq!((ph[0].n, ph[0].kind), (1, "GATE"));
-        assert!(ph[0].cmd.ends_with("/ops/scripts/join-node-reach.sh' ssh <deploy.ssh_user>@<the node's LAN address>"), "{}", ph[0].cmd);
+        assert!(ph[0].cmd.contains("/ops/scripts/join-node-reach.sh' ssh <deploy.ssh_user>@<the node's LAN address> node-x '") && ph[0].cmd.ends_with("/ops/ansible/inventory/mgmt-hosts.ini'"), "{}", ph[0].cmd);
         assert!(ph.iter().all(|p| !p.cmd.contains("NB_SETUP_KEY")), "no phase reads a setup key");
         let p9 = ph.iter().find(|p| p.n == 9).unwrap();
         assert!(p9.cmd.ends_with("'bash -s -- --key-at-enrolment'") && !p9.cmd.contains("SETUP_KEY"), "{}", p9.cmd);
@@ -1343,14 +3876,14 @@ mod tests {
         assert_eq!(p10.iter().map(|p| p.kind).collect::<Vec<_>>(), vec!["A", "GATE", "T"]);
         assert!(p10[0].cmd.contains("mesh-enroll-host.yml -e target=zagros_b_hosts -l node-x -e mesh_enroll_mint_group=zagros_hosts -e mesh_enroll_groups_from_peer=true -e mesh_ips_out="), "{}", p10[0].cmd);
         assert!(p10[1].cmd.contains("Interface type: Kernel") && p10[1].cmd.contains("table ip netbird"), "{}", p10[1].cmd);
-        assert!(p10[2].cmd.contains("standup-mesh-record.py' zagros-b --ips ") && p10[2].cmd.ends_with(" --no-mint") && !p10[2].cmd.contains("--group"), "{}", p10[2].cmd);
+        assert!(p10[2].cmd.contains("standup-mesh-record.py' zagros-b --ips ") && p10[2].cmd.ends_with(" --add-missing --no-mint") && !p10[2].cmd.contains("--group"), "{}", p10[2].cmd);
         assert_eq!(p10[2].writes[0], "ops/ansible/group_vars/zagros_b_hosts/vars.yml");
         let p2 = ph.iter().find(|p| p.n == 2).unwrap();
         assert!(p2.cmd.contains("/ops/scripts/with-secrets' '") && p2.cmd.contains("seed-ssh-key.sh' "), "the password resolves through the injector: {}", p2.cmd);
         // An obs node records only its mesh inventory line.
         let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
         let rec = ph.iter().find(|p| p.n == 10 && p.kind == "T").unwrap();
-        assert!(rec.cmd.contains(" --group zagros_b_obs_hosts --no-mint"), "{}", rec.cmd);
+        assert!(rec.cmd.contains(" --group zagros_b_obs_hosts --add-missing --no-mint"), "{}", rec.cmd);
         assert_eq!(rec.writes, vec!["ops/ansible/inventory/mgmt-hosts-mesh.ini".to_string()]);
         // A founder site's node mints on its own site's first host.
         let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
@@ -1359,6 +3892,36 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros", "core", "zagros")).unwrap();
         assert!(ph.iter().any(|p| p.cmd.contains("-e mesh_enroll_mint_group=zagros_hosts ")));
     }
+
+    /// Standup builds a founder site's first core, so a core joined to that
+    /// site is its streaming standby. A site that does not declare the pair
+    /// (a goatlite) is refused when the plan is made, naming the key: run
+    /// anyway, the node came up as a second primary whose management service
+    /// waited for a Hydra that runs only on the primary.
+    #[test]
+    fn a_core_at_the_founders_site_needs_the_standby_pair_declared() {
+        let t = joiner_checkout();
+        let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
+        std::fs::create_dir_all(&gvf).unwrap();
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "core", "zagros")).unwrap();
+        let refused = |ph: &Phase| ph.kind == "GATE" && ph.cmd.contains("GB-440: zagros is the founder") && ph.cmd.contains("intra_site_pair: true") && ph.cmd.contains("(group_vars/zagros_hosts)") && ph.cmd.ends_with("exit 1");
+        assert!(ph[0].n == 1 && refused(&ph[0]), "phase 1 refuses: {} {}", ph[0].label, ph[0].cmd);
+        assert!(ph.iter().any(|p| p.n == 13 && refused(p)), "phase 13's step is the refusal");
+        assert!(!ph.iter().any(|p| p.cmd.contains("site-bootstrap.yml")), "site-bootstrap is never planned");
+        let mut resume = opts("zagros", "core", "zagros");
+        resume.from = 13;
+        let ph = plan(t.path(), &resume).unwrap();
+        assert!(ph[0].n == 13 && refused(&ph[0]), "a resume from 13 is refused first");
+        let mut early = opts("zagros", "core", "zagros");
+        early.to = 12;
+        assert!(!plan(t.path(), &early).unwrap().iter().any(|p| p.n < 13 && p.cmd.contains("GB-440")), "a run that stops before 13 is not refused");
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nintra_site_pair: true\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "core", "zagros")).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-440")));
+        assert!(ph.iter().any(|p| p.n == 13 && p.label.starts_with("[core, founder site] site-bootstrap") && p.cmd.contains("site-bootstrap.yml")));
+    }
+
 
     /// A joiner site's core node gets the three passes and the founder-side
     /// mirror, in that order, after the twelve host phases; phase 15 is last.
@@ -1435,7 +3998,7 @@ mod tests {
         let mut ran = 0;
         for (class, vias) in [("core", &["mesh", "door"][..]), ("obs", &["mesh", "door"]), ("phone", &["usb"])] {
             for via in vias.iter().copied() {
-                let o = Options { env: "zagros", site: "zagros-b", node: "node-x", class, address: (via != "usb").then_some("192.0.2.30"), pass_var: None, via, from: 1, to: 15, dry_run: true };
+                let o = Options { ack: "", env: "zagros", site: "zagros-b", node: "node-x", class, address: (via != "usb").then_some("192.0.2.30"), pass_var: None, via, from: 1, to: 15, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None };
                 for ph in plan(&repo, &o).unwrap().into_iter().filter(|p| p.kind != "MANUAL") {
                     let out = Command::new("bash")
                         .args(["-c", &ph.cmd])
@@ -1482,7 +4045,7 @@ mod tests {
             assert!(gate.contains("standup-config-preflight.py' zagros_b_hosts --class phone"), "phase {n}: {gate}");
         }
         // A core joiner's converge, in the site's core group.
-        assert_eq!(ph.iter().filter(|p| p.label.contains("[core, joiner]") && !p.cmd.contains("spock-seed-current-check.yml")).count(), 6);
+        assert_eq!(ph.iter().filter(|p| p.label.contains("[core, joiner]") && p.kind != "GATE").count(), 6);
         assert_eq!(ph.iter().filter(|p| p.cmd.contains("spock-seed-current-check.yml")).count(), 2, "a phone joiner's seed is checked too");
         assert_eq!(targets::load(t.path()).unwrap().require("phone").unwrap().group("zagros-b"), "zagros_b_hosts");
         let ssh = format!("ssh -F '{base}.ssh' <deploy.ssh_user>@node-x ");
@@ -1717,6 +4280,123 @@ mod tests {
         t
     }
 
+    fn host_vars(t: &tempfile::TempDir, body: &str) {
+        let hv = t.path().join("ops/ansible/host_vars");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(hv.join("node-x.yml"), body).unwrap();
+    }
+
+    const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, expected_vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
+
+    /// Gate rows I3 and C1: a node that declares LUKS entries is encrypted in
+    /// phase 5, before the baseline installs Docker, so Docker's data-root is
+    /// on the mounted encrypted LV (#1823). The step is mgmt-host-luks.yml
+    /// narrowed to the node.
+    #[test]
+    fn a_node_with_luks_entries_is_encrypted_before_the_baseline() {
+        let t = joiner_checkout();
+        host_vars(&t, LUKS_NODE);
+        for class in ["core", "obs"] {
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            let luks = ph.iter().position(|p| p.cmd.contains(" mgmt-host-luks.yml ")).unwrap_or_else(|| panic!("{class}: no LUKS step"));
+            let base = ph.iter().position(|p| p.cmd.contains(" mgmt-host-baseline.yml ")).unwrap();
+            assert_eq!((ph[luks].n, ph[luks].kind), (5, "A"), "{class}");
+            assert!(luks < base && ph[base].n == 5, "{class}: LUKS before the baseline");
+            let group = if class == "core" { "zagros_b_hosts" } else { "zagros_b_obs_hosts" };
+            // apt reaches the site cache before the LUKS role installs its
+            // packages: the baseline's own site-cache-client role, as a play of
+            // its own, is phase 5's first step.
+            let cache = ph.iter().position(|p| p.cmd.contains(" site-cache-client.yml ")).unwrap_or_else(|| panic!("{class}: no site-cache step"));
+            assert_eq!((ph[cache].n, ph[cache].kind, cache + 1), (5, "A", luks), "{class}: the cache step, then LUKS");
+            assert!(ph[cache].cmd.contains(&format!("site-cache-client.yml -e target={group} -l node-x")), "{class}: {}", ph[cache].cmd);
+            assert!(ph[luks].cmd.contains(&format!("mgmt-host-luks.yml -e target={group} -e site_id=zagros-b -l node-x")), "{class}: {}", ph[luks].cmd);
+            // And again right after the baseline, whose reboot locks a volume
+            // that does not unlock at boot; only the LUKS play reopens it.
+            assert_eq!((ph[base + 1].n, ph[base + 1].kind), (5, "A"), "{class}");
+            assert_eq!(ph[base + 1].cmd, ph[luks].cmd, "{class}: LUKS again after the baseline");
+        }
+    }
+
+    /// A LUKS list set to text that is not a template (an inventory line
+    /// `luks_encrypted_lvs=[]`) is not a list the plan can read: refused at the
+    /// run's first phase (GB-481), not counted as declared.
+    #[test]
+    fn a_luks_list_set_to_plain_text_is_refused() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::create_dir_all(&inv).unwrap();
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\nnode-x luks_encrypted_lvs=[]\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).expect("refused");
+        assert_eq!((gate.n, gate.kind), (1, "GATE"));
+        assert!(gate.cmd.contains("luks_encrypted_lvs") && gate.cmd.contains("not a list"), "{}", gate.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains(" mgmt-host-luks.yml ")), "no LUKS step from it");
+    }
+
+    /// A node that declares no LUKS entry gets a SKIP row in phase 5 saying so,
+    /// and one whose site declares `luks_volumes_mgmt_host: []` says that is the
+    /// declared exclusion.
+    #[test]
+    fn a_node_without_luks_entries_skips_the_step_and_says_why() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
+        assert!(skip.cmd.contains("node-x declares no LUKS entry"), "{}", skip.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains(" mgmt-host-luks.yml ")));
+        assert!(!ph.iter().any(|p| p.cmd.contains(" site-cache-client.yml ")), "the baseline's own role points apt at the cache, as before");
+        std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), format!("{}luks_volumes_mgmt_host: []\n", std::fs::read_to_string(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml")).unwrap())).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
+        assert!(skip.cmd.contains("the declared exclusion"), "{}", skip.cmd);
+    }
+
+    /// GB-481: a node of a family every model of which prepares an encrypted
+    /// disk with LUKS, and which declares no LUKS entry and no exclusion, is
+    /// refused at the run's first phase, before the node changes. A cloud machine (its root
+    /// encrypted by the provider) and a node with entries are not.
+    #[test]
+    fn a_node_of_an_encrypting_family_with_no_luks_entry_is_refused_gb481() {
+        let t = joiner_checkout();
+        host_vars(&t, "platform_family: host-class\n");
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).expect("a GB-481 refusal");
+        assert_eq!((gate.n, gate.kind), (1, "GATE"), "at the run's first phase");
+        assert!(gate.cmd.contains("GB-481: node-x is host-class") && gate.cmd.contains("luks_installer_partitions") && gate.cmd.contains("exit 1"), "{}", gate.cmd);
+        assert!(ph.iter().position(|p| p.cmd.contains("GB-481")).unwrap() < ph.iter().position(|p| p.n == 4).unwrap());
+        host_vars(&t, "platform_family: cloud\n");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "a cloud machine");
+        host_vars(&t, &format!("platform_family: host-class\n{LUKS_NODE}"));
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "declares its entries");
+        host_vars(&t, "platform_family: host-class\nluks_volumes_mgmt_host: []\n");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "the declared exclusion");
+        // A run resumed after phase 3 is refused at its first phase, before the
+        // baseline puts Docker on unencrypted storage, as GB-460 and the others are.
+        host_vars(&t, "platform_family: host-class\n");
+        for from in [4, 5] {
+            let ph = plan(t.path(), &Options { from, ..opts("zagros-b", "core", "zagros") }).unwrap();
+            assert!(ph[0].cmd.contains("GB-481") && ph[0].n == from && ph[0].kind == "GATE", "--from {from}: {} {}", ph[0].n, ph[0].cmd);
+        }
+        // A run that ends before phase 5 never reaches the encryption, and is not refused.
+        let ph = plan(t.path(), &Options { from: 1, to: 2, ..opts("zagros-b", "core", "zagros") }).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-481")), "--to 2");
+        // The refusal names the keys and where they are documented.
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).unwrap();
+        assert!(gate.cmd.contains("roles/luks-unlock/defaults/main.yml"), "{}", gate.cmd);
+    }
+
+    /// A LUKS list given as a template (`luks_encrypted_lvs: "{{ site_lvs }}"`)
+    /// is declared: Ansible resolves it, so phase 5 runs the LUKS step and
+    /// GB-481 does not refuse the node.
+    #[test]
+    fn a_templated_luks_list_counts_as_declared() {
+        let t = joiner_checkout();
+        host_vars(&t, "platform_family: host-class\nluks_encrypted_lvs: \"{{ site_lvs }}\"\n");
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.n == 5 && p.cmd.contains(" mgmt-host-luks.yml ")), "the LUKS step runs");
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-481")));
+    }
+
     /// Gate row I3, a joining site's secrets: phase 3 of a joiner's core node
     /// runs join-site-secrets.py with the site and its founder, after the
     /// read-only checks and before phase 4 changes the node. An obs node and a
@@ -1797,6 +4477,447 @@ mod tests {
         assert!(e.to_string().contains("zagros.example.org"), "{e}");
     }
 
+    /// Gate row I3, ADR 1164: a joining site's core node runs the site's own
+    /// SPIRE server and agent (spire-deploy.yml, limited to the node, with
+    /// the site's own datastore password), after its service leaves and
+    /// before its data router, behind a gate that resolves the password
+    /// (GB-466). The plan is refused (GB-465) unless the site's group_vars
+    /// wire the server's CA into the site's own router; a checkout without
+    /// the router role's defaults is not judged. Other classes run no SPIRE.
+    #[test]
+    fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let ph = core().unwrap();
+        let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
+        let (stage, gate, spire, router) = (at("stage-service-leaves.yml"), at("GB-466"), at("spire-deploy.yml"), at("zenoh-deploy.yml"));
+        assert!(stage < gate && gate + 1 == spire && spire < router, "{stage} {gate} {spire} {router}");
+        assert_eq!((ph[gate].n, ph[gate].kind, ph[spire].n, ph[spire].kind), (13, "GATE", 13, "A"));
+        assert!(ph[gate].cmd.contains("with-secrets") && ph[gate].cmd.contains("ZAGROS_B_SPIRE_DB_PASS"), "{}", ph[gate].cmd);
+        let c = &ph[spire].cmd;
+        for want in [" spire-deploy.yml -e target=zagros_b_hosts -l node-x ", "-e spire_enabled=true ", "lookup(\"env\", \"ZAGROS_B_PG_PASS\")", "'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"] {
+            assert!(c.contains(want), "{want:?} in {c}");
+        }
+        assert!(ph[spire].label.contains("zagros-b.zagros.example.org"), "{}", ph[spire].label);
+        // A site whose group names no zone takes the founder's, as GB-464's check does.
+        let vars = gv.join("zagros_b_hosts/vars.yml");
+        let declared = std::fs::read_to_string(&vars).unwrap();
+        std::fs::write(&vars, declared.replace("site_dns_zone: zagros.example.org\n", "")).unwrap();
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_dns_zone: zagros.example.org\n").unwrap();
+        let label = core().unwrap().into_iter().find(|p| p.cmd.contains("spire-deploy.yml")).map(|p| p.label).unwrap();
+        assert!(label.contains("under its own trust domain zagros-b.zagros.example.org "), "{label}");
+        std::fs::write(&vars, declared).unwrap();
+        std::fs::remove_file(gv.join("zagros_hosts/vars.yml")).unwrap();
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("spire-deploy.yml")), "only the core node");
+        // With the router role's defaults the router is zagros-b-zenoh, and the
+        // site must wire the SPIRE CA into it.
+        let d = t.path().join("ops/ansible/roles/goat-zenoh/defaults");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("main.yml"), "zenoh_stack: \"{{ site_id }}-zenoh\"\n").unwrap();
+        let refused = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string()))).expect("refused");
+        let (code, m) = refused(core());
+        assert_eq!(code, "GB-465", "{m}");
+        for want in ["goat_zenoh_extra_ca_paths: [\"/opt/spire/data/server/spire-ca.pem\"]", "spire_trust_sync_router_trust_file: \"/etc/zagros-b-zenoh/tls/ca-root-cert.pem\"", "spire_trust_sync_restart_containers: [\"zagros-b-zenoh-router\"]"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        // The founder's spire.yml copied as it is: its router is not this site's.
+        let founders = "goat_zenoh_extra_ca_paths:\n  - \"/opt/spire/data/server/spire-ca.pem\"\nspire_trust_sync_router_trust_file: \"/etc/zagros-zenoh/tls/ca-root-cert.pem\"\nspire_trust_sync_restart_containers:\n  - \"zagros-zenoh-router\"\n";
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), founders).unwrap();
+        let (code, m) = refused(core());
+        assert_eq!(code, "GB-465", "{m}");
+        assert!(!m.contains("goat_zenoh_extra_ca_paths") && m.contains("/etc/zagros-b-zenoh/tls/ca-root-cert.pem") && m.contains("zagros-b-zenoh-router"), "{m}");
+        // Declared for the site's own router: planned.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), founders.replace("zagros-zenoh", "zagros-b-zenoh")).unwrap();
+        assert!(core().unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+    }
+
+    /// The site's SPIRE server publishes its host port beside the NetBird
+    /// management container's on the same host: the same port is refused
+    /// when the plan is made (GB-484), not left to a docker bind error in
+    /// phase 13. Each port is the site's group's, else `all`'s, else its
+    /// default (the spire role's, and mgmt-host.yml's 8080); a templated one
+    /// is not judged.
+    #[test]
+    fn a_joiners_spire_port_on_the_management_port_is_refused() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        std::fs::write(a.join("group_vars/zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        std::fs::create_dir_all(a.join("roles/spire/defaults")).unwrap();
+        std::fs::write(a.join("roles/spire/defaults/main.yml"), "spire_server_host_port: \"8081\"\n").unwrap();
+        let ports = |text: &str| {
+            std::fs::write(a.join("group_vars/zagros_b_hosts/ports.yml"), text).unwrap();
+            plan(t.path(), &opts("zagros-b", "core", "zagros"))
+        };
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        for (why, text) in [
+            ("the management port on the spire role's default", "mgmt_container_host_port: \"8081\"\n"),
+            ("both set, one a number", "mgmt_container_host_port: 8083\nspire_server_host_port: \"8083\"\n"),
+            ("the spire port on the management default", "spire_server_host_port: \"8080\"\n"),
+        ] {
+            let (c, m) = code(ports(text)).unwrap_or_else(|| panic!("{why}: not refused"));
+            assert_eq!(c, "GB-484", "{why}: {m}");
+            assert!(m.contains("spire_server_host_port") && m.contains("mgmt_container_host_port"), "{why}: {m}");
+        }
+        for (why, text) in [
+            ("defaults apart", ""),
+            ("moved apart, as goatlite does", "mgmt_container_host_port: \"8081\"\nspire_server_host_port: \"8083\"\n"),
+            ("templated", "mgmt_container_host_port: \"{{ mgmt_port }}\"\n"),
+        ] {
+            assert!(ports(text).is_ok(), "{why}");
+        }
+        // group_vars/all counts where the site's group sets nothing.
+        std::fs::write(a.join("group_vars/all.yml"), "mgmt_container_host_port: \"8081\"\n").unwrap();
+        assert_eq!(code(ports("")).map(|c| c.0).as_deref(), Some("GB-484"));
+        std::fs::remove_file(a.join("group_vars/all.yml")).unwrap();
+    }
+
+    /// A site runs one SPIRE server, so one CA in its trust domain (a second
+    /// server at a site is ADR 1236's, proposed and not built), on its
+    /// router_role A host (its inventory line, or host_vars). A core node is
+    /// refused (GB-483) before any phase when another host of the site's group
+    /// in the base inventory is A, or when its own role is set and is not A.
+    #[test]
+    fn a_second_core_node_at_a_joining_site_runs_no_second_spire_server() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        std::fs::write(a.join("group_vars/zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        std::fs::create_dir_all(a.join("inventory")).unwrap();
+        std::fs::create_dir_all(a.join("host_vars")).unwrap();
+        let core = |inv: &str| {
+            std::fs::write(a.join("inventory/mgmt-hosts.ini"), inv).unwrap();
+            plan(t.path(), &opts("zagros-b", "core", "zagros"))
+        };
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        // The node alone in its group, with or without a role: planned.
+        assert!(core("[zagros_b_hosts]\nnode-x\n").unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+        // Other machines of the group with no role (a phone), the node not listed yet: planned.
+        assert!(core("[zagros_b_hosts]\nzagros-b-phone-1\nzagros-b-core-1\n").unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+        // The site's A host beside a B host: planned.
+        assert!(core("[zagros_hosts]\nmgmt-a router_role=A\n[zagros_b_hosts]\nnode-x router_role=A site_name=zagros-b-a\nnode-y router_role=B\n").unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")));
+        for (why, inv) in [
+            ("the node is the site's B host", "[zagros_b_hosts]\nnode-y router_role=A\nnode-x router_role=B\n"),
+            ("another host is A, the node has no role", "[zagros_b_hosts]\nnode-y router_role=A\nnode-x\n"),
+            ("another host is A, the node is not listed yet", "[zagros_b_hosts]\nnode-y router_role=A\n"),
+            ("the node is B, no host is A", "[zagros_b_hosts]\nnode-x router_role=B\nnode-y\n"),
+            ("two A hosts", "[zagros_b_hosts]\nnode-x router_role=A\nnode-y router_role=A\n"),
+        ] {
+            let (c, m) = code(core(inv)).unwrap_or_else(|| panic!("{why}: not refused"));
+            assert_eq!(c, "GB-483", "{why}: {m}");
+            assert!(m.contains("node-y") && m.contains("router_role"), "{why}: {m}");
+        }
+        // A role the site's group_vars (else all) give every host: two A hosts, refused;
+        // the node alone with it: planned.
+        for file in ["group_vars/zagros_b_hosts/roles.yml", "group_vars/all.yml"] {
+            std::fs::write(a.join(file), "router_role: A\n").unwrap();
+            let (c, m) = code(core("[zagros_b_hosts]\nnode-y\nnode-x\n")).unwrap_or_else(|| panic!("role from {file}: not refused"));
+            assert_eq!(c, "GB-483", "role from {file}: {m}");
+            assert!(core("[zagros_b_hosts]\nnode-x\n").is_ok(), "role from {file}, one host");
+            std::fs::remove_file(a.join(file)).unwrap();
+        }
+        // host_vars names the role over the inventory line.
+        std::fs::write(a.join("host_vars/node-x.yml"), "router_role: A\n").unwrap();
+        std::fs::write(a.join("host_vars/node-y.yml"), "router_role: B\n").unwrap();
+        assert!(core("[zagros_b_hosts]\nnode-y router_role=A\nnode-x router_role=B\n").is_ok());
+        std::fs::remove_file(a.join("host_vars/node-x.yml")).unwrap();
+        std::fs::remove_file(a.join("host_vars/node-y.yml")).unwrap();
+        // Other classes run no SPIRE, so are not judged.
+        std::fs::write(a.join("inventory/mgmt-hosts.ini"), "[zagros_b_hosts]\nnode-y router_role=A\nnode-x router_role=B\n").unwrap();
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).is_ok());
+    }
+
+    /// A joining site's SPIRE server federates with its founder's (ADR 1164
+    /// D2) and with nothing else from this step: a joining site whose
+    /// group_vars (its own group, else `all`) name another trust domain in
+    /// spire_federates_with, or federated edges (live or retired), as a
+    /// spire.yml copied from a founder that federates with a partner does, is
+    /// refused (GB-482) before its server is planned. The founder's own entry
+    /// and the switch pass to GB-467's check.
+    #[test]
+    fn a_joiner_carrying_spire_federation_keys_is_refused() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        let founders = "spire_federates_with:\n  - trust_domain: zagros.zagros.example.org\n    endpoint_spiffe_id: \"spiffe://zagros.zagros.example.org/spire/server\"\n";
+        // The switch and the founder's own entry: not this check's (GB-467 judges them).
+        for text in ["spire_federation_enabled: true\n", founders, "spire_federation_enabled: false\nspire_federates_with: []\nspire_trust_sync_federated_edges: []\n"] {
+            std::fs::write(gv.join("zagros_b_hosts/spire.yml"), text).unwrap();
+            assert_ne!(code(core()).map(|c| c.0).as_deref(), Some("GB-482"), "{text}");
+        }
+        let partner_beside = format!("{founders}  - trust_domain: \"spiffe://partner.example.org\"\n");
+        for (key, text) in [
+            ("partner.example.org", "spire_federates_with:\n  - trust_domain: partner.example.org\n    bundle_b64: \"AAAA\"\n"),
+            ("partner.example.org", partner_beside.as_str()),
+            ("spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges:\n  - {name: edge-a}\n"),
+            ("spire_trust_sync_federated_edges_retired", "spire_trust_sync_federated_edges_retired:\n  - {name: edge-b}\n"),
+        ] {
+            for file in ["zagros_b_hosts/spire.yml", "all.yml"] {
+                // The site's own group sets nothing when `all` carries it: its value would win.
+                std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "").unwrap();
+                std::fs::write(gv.join(file), text).unwrap();
+                let (c, m) = code(core()).unwrap_or_else(|| panic!("{key} in {file}: not refused"));
+                assert_eq!(c, "GB-482", "{key} in {file}: {m}");
+                assert!(m.contains(key) && m.contains(&format!("group_vars/{}", file.trim_end_matches("/spire.yml").trim_end_matches(".yml"))), "{key} in {file}: {m}");
+                if file == "all.yml" {
+                    std::fs::remove_file(gv.join(file)).unwrap();
+                }
+            }
+        }
+        // The site's own empty list wins over `all`.
+        std::fs::write(gv.join("all.yml"), "spire_trust_sync_federated_edges:\n  - {name: edge-a}\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_trust_sync_federated_edges: []\n").unwrap();
+        assert_ne!(code(core()).map(|c| c.0).as_deref(), Some("GB-482"), "the site's own empty list wins");
+        std::fs::remove_file(gv.join("all.yml")).unwrap();
+        // Only the core node runs the site's server, so only its plan is judged.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_trust_sync_federated_edges:\n  - {name: edge-a}\n").unwrap();
+        assert!(plan(t.path(), &opts("zagros-b", "obs", "zagros")).is_ok());
+    }
+
+    /// A joining site whose federation entries are in `group_vars/all` is
+    /// judged as one whose entries are in its own group: with the founder's
+    /// trust domain readable, an entry for another trust domain is refused
+    /// (GB-482); with it templated, every entry is refused (GB-482), since none
+    /// can be shown to be the founder's, and the switch alone in `all` is
+    /// refused (GB-468) like the switch in the site's group.
+    #[test]
+    fn a_joiners_federation_declared_in_all_is_judged_as_its_own() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        let partner = "spire_federation_enabled: true\nspire_federates_with:\n  - trust_domain: partner.example.org\n    bundle_b64: \"AAAA\"\n";
+        let founder = "spire_federates_with:\n  - trust_domain: zagros.zagros.example.org\n    endpoint_spiffe_id: \"spiffe://zagros.zagros.example.org/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: mgmt-zagros-01\n";
+        for (founder_vars, why) in [
+            ("site_id: zagros\nsite_dns_zone: zagros.example.org\n", "the founder's trust domain readable"),
+            ("site_id: zagros\nspire_trust_domain: \"{{ goatnet_name }}.zagros.lan\"\n", "the founder's trust domain templated"),
+        ] {
+            std::fs::write(gv.join("zagros_hosts/vars.yml"), founder_vars).unwrap();
+            std::fs::write(gv.join("all.yml"), partner).unwrap();
+            let (c, m) = code(core()).unwrap_or_else(|| panic!("a partner entry in all, {why}: not refused"));
+            assert_eq!(c, "GB-482", "{why}: {m}");
+            assert!(m.contains("group_vars/all"), "{why}: {m}");
+        }
+        // The founder's trust domain templated: its own entry cannot be judged
+        // its founder's, and the message says how to make it judgeable.
+        std::fs::write(gv.join("all.yml"), founder).unwrap();
+        let (c, m) = code(core()).expect("an entry beside a templated founder name");
+        assert_eq!(c, "GB-482", "{m}");
+        assert!(m.contains("set spire_trust_domain plainly in the founder's group_vars, or its site_id and site_dns_zone"), "{m}");
+        // The switch alone in all, the founder's trust domain templated: GB-468, as in the site's group.
+        std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
+        let (c, m) = code(core()).expect("the switch in all: not refused");
+        assert_eq!(c, "GB-468", "{m}");
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_federation_enabled: true\n").unwrap();
+        std::fs::remove_file(gv.join("all.yml")).unwrap();
+        assert_eq!(code(core()).map(|c| c.0).as_deref(), Some("GB-468"), "the switch in the site's group");
+        // The site's own false wins over all, and nothing is declared: not judged, a SKIP.
+        std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_federation_enabled: false\n").unwrap();
+        assert!(core().unwrap().iter().any(|p| p.kind == "SKIP" && p.label.contains("not federated by this run")));
+    }
+
+    /// The checks above read group_vars files; Ansible also applies host_vars,
+    /// the inventory line and parent groups. So phase 13 judges the same rules
+    /// again on the node's effective values (`ansible-inventory --host`), as a
+    /// gate before the site's own spire-deploy.yml: with the founder's trust
+    /// domain when both can be read, else naming the sites that cannot.
+    #[test]
+    fn a_joiners_spire_federation_is_judged_again_on_the_nodes_effective_values() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        let gate = |ph: &[Phase]| {
+            let g = ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("spire-federation-effective-check.py")).expect("the effective-values gate");
+            let d = ph.iter().position(|p| p.cmd.contains("spire-deploy.yml -e target=zagros_b_hosts")).expect("the site's spire-deploy");
+            assert!(g < d, "the gate runs before the site's own SPIRE server is deployed");
+            assert!(ph[g].cmd.contains("cd '") && ph[g].cmd.contains("/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b "), "{}", ph[g].cmd);
+            assert!(ph[g].cmd.contains(" -i inventory/mgmt-hosts.ini"), "{}", ph[g].cmd);
+            assert!(ph[g].label.contains("GB-482") && ph[g].label.contains("GB-468"), "{}", ph[g].label);
+            ph[g].cmd.clone()
+        };
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let cmd = gate(&core());
+        assert!(cmd.contains("--unread zagros") && !cmd.contains("--founder-td"), "{cmd}");
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        // Both trust domains read: the two sites declare their federation (GB-467).
+        let decl = |td: &str, host: &str| format!("spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{{{ mesh_ip_a }}}}\"\nspire_federates_with:\n  - trust_domain: {td}\n    endpoint_spiffe_id: \"spiffe://{td}/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: {host}\n");
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-zagros-01")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x")).unwrap();
+        let cmd = gate(&core());
+        assert!(cmd.contains("--founder-td zagros.zagros.example.org") && !cmd.contains("--unread"), "{cmd}");
+    }
+
+    /// A sibling's federation entry takes its bundle from `bootstrap_from`
+    /// alone: an entry that also carries `bundle_b64` is refused (GB-467) in
+    /// either site's group_vars.
+    #[test]
+    fn a_sibling_entry_carrying_a_pasted_bundle_is_refused() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let decl = |td: &str, host: &str, extra: &str| format!("spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{{{ mesh_ip_a }}}}\"\nspire_federates_with:\n  - trust_domain: {td}\n    endpoint_spiffe_id: \"spiffe://{td}/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: {host}\n{extra}");
+        let code = || plan(t.path(), &opts("zagros-b", "core", "zagros")).err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-zagros-01", "")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x", "")).unwrap();
+        assert_eq!(code(), None, "declared on both sides: planned");
+        for (file, td, host) in [("zagros_b_hosts", "zagros.zagros.example.org", "mgmt-zagros-01"), ("zagros_hosts", "zagros-b.zagros.example.org", "node-x")] {
+            std::fs::write(gv.join(format!("{file}/spire.yml")), decl(td, host, "    bundle_b64: \"AAAA\"\n")).unwrap();
+            let (c, m) = code().unwrap_or_else(|| panic!("bundle_b64 in {file}: not refused"));
+            assert_eq!(c, "GB-467", "{file}: {m}");
+            assert!(m.contains("bundle_b64") && m.contains(&format!("group_vars/{file}")), "{file}: {m}");
+            std::fs::write(gv.join(format!("{file}/spire.yml")), decl(td, host, "")).unwrap();
+        }
+    }
+
+    /// ADR 1164 D2: a joining site's SPIRE server and its founder's recognise
+    /// each other by federation. With both trust domains readable, the plan
+    /// is refused (GB-467) until both sites' group_vars declare it, naming
+    /// each line per group; declared, the founder's server is deployed again,
+    /// on the host the joining site names for its bundle, after the site's
+    /// own SPIRE step and before the router. Not judged when a trust domain
+    /// cannot be read.
+    #[test]
+    fn a_joiner_and_its_founder_federate_their_spire_servers() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        // No founder trust domain to read and no federation declared: a SKIP
+        // line, no founder step.
+        let ph = core().unwrap();
+        assert!(ph.iter().all(|p| !p.label.contains("federates with")));
+        assert!(ph.iter().any(|p| p.kind == "SKIP" && p.label.contains("neither site's group_vars declares SPIRE federation with the other")));
+        // Federation declared by the joining site, the founder's trust domain unreadable: refused.
+        std::fs::write(gv.join("zagros_b_hosts/fed.yml"), "spire_federation_enabled: true\n").unwrap();
+        let e = core().err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-468"), "{e}");
+        assert!(e.to_string().contains("trust domain of zagros"), "{e}");
+        std::fs::remove_file(gv.join("zagros_b_hosts/fed.yml")).unwrap();
+        // The founder's entry naming this node counts; one for another site does not.
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/fed.yml"), "spire_federates_with:\n  - {trust_domain: other.example.org, bootstrap_from: other-core-1}\n").unwrap();
+        assert!(core().is_ok());
+        std::fs::write(gv.join("zagros_hosts/fed.yml"), "spire_federates_with:\n  - {trust_domain: zagros-b.example.org, bootstrap_from: node-x}\n").unwrap();
+        assert_eq!(core().err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone())).as_deref(), Some("GB-468"));
+        std::fs::remove_file(gv.join("zagros_hosts/fed.yml")).unwrap();
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let refused = || core().err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string()))).expect("refused");
+        let (code, m) = refused();
+        assert_eq!(code, "GB-467", "{m}");
+        for want in ["to group_vars/zagros_b_hosts/spire.yml", "to group_vars/zagros_hosts/spire.yml", "spire_federation_enabled: true", "trust_domain: zagros.zagros.example.org", "trust_domain: zagros-b.zagros.example.org", "bootstrap_from: node-x", "spiffe://zagros.zagros.example.org/spire/server"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        let decl = |td: &str, host: &str| format!("spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{{{ mesh_ip_a }}}}\"\nspire_federates_with:\n  - trust_domain: {td}\n    endpoint_spiffe_id: \"spiffe://{td}/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: {host}\n");
+        // Only the joining site declares it: the founder's lines are named.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-zagros-01")).unwrap();
+        let (code, m) = refused();
+        assert_eq!(code, "GB-467", "{m}");
+        assert!(!m.contains("to group_vars/zagros_b_hosts") && m.contains("to group_vars/zagros_hosts/spire.yml"), "{m}");
+        // A bundle endpoint left on loopback.
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x").replace("{{ mesh_ip_a }}", "127.0.0.1")).unwrap();
+        assert_eq!(refused().0, "GB-467");
+        // Both declare it: the founder's server is deployed again on the host
+        // the joining site names, after the site's own server, before the router.
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x")).unwrap();
+        let ph = core().unwrap();
+        let at = |f: &dyn Fn(&Phase) -> bool| ph.iter().position(f).expect("planned");
+        let own = at(&|p| p.cmd.contains("spire-deploy.yml -e target=zagros_b_hosts"));
+        let founder = at(&|p| p.cmd.contains("spire-deploy.yml -e target=zagros_hosts"));
+        let router = at(&|p| p.cmd.contains("zenoh-deploy.yml"));
+        // Before it, a gate proves the host already runs the founder's server;
+        // after it, a gate proves each server holds the other's bundle.
+        assert!(own < founder - 2 && founder + 2 == router, "{own} {founder} {router}");
+        let (before, password, after) = (&ph[founder - 2], &ph[founder - 1], &ph[founder + 1]);
+        assert_eq!((before.kind, password.kind, after.kind), ("GATE", "GATE", "GATE"));
+        assert!(password.cmd.contains("GB-466") && password.cmd.contains("ZAGROS_SPIRE_DB_PASS"), "{}", password.cmd);
+        assert!(ph[founder].cmd.contains("'spire_db_password={{ lookup(\"env\", \"ZAGROS_SPIRE_DB_PASS\") }}'"), "{}", ph[founder].cmd);
+        assert!(before.cmd.contains("spire-server-check.yml -e target=zagros_hosts -l mgmt-zagros-01 -e spire_expected_trust_domain=zagros.zagros.example.org"), "{}", before.cmd);
+        for want in ["-l node-x -e spire_expected_trust_domain=zagros-b.zagros.example.org -e spire_expected_federated_bundle=zagros.zagros.example.org -e spire_check_bundle_endpoint_url=https://100.127.0.9:8444", "-l mgmt-zagros-01 -e spire_expected_trust_domain=zagros.zagros.example.org -e spire_expected_federated_bundle=zagros-b.zagros.example.org"] {
+            assert!(after.cmd.contains(want), "{want:?} in {}", after.cmd);
+        }
+        let c = &ph[founder].cmd;
+        for want in ["--match mgmt-zagros-01 --require GB-355", "spire-deploy.yml -e target=zagros_hosts -l mgmt-zagros-01 -e spire_enabled=true", "ZAGROS_PG_PASS"] {
+            assert!(c.contains(want), "{want:?} in {c}");
+        }
+        // A host pattern is not a host name.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-*")).unwrap();
+        assert_eq!(refused().0, "GB-467");
+        // Two entries for one trust domain.
+        let one = decl("zagros.zagros.example.org", "mgmt-zagros-01");
+        let entry = &one[one.find("  - trust_domain").unwrap()..];
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), format!("{one}{entry}")).unwrap();
+        let (code, m) = refused();
+        assert!(code == "GB-467" && m.contains("one spire_federates_with entry for zagros.zagros.example.org, not 2"), "{m}");
+        // A URL whose port is not the endpoint's, behind a fragment or a path.
+        for url in ["https://100.127.0.9:8443/#:8444", "https://100.127.0.9:8443/x:8444"] {
+            std::fs::write(gv.join("zagros_b_hosts/spire.yml"), one.replace("https://100.127.0.9:8444", url)).unwrap();
+            std::fs::write(gv.join("zagros_hosts/port.yml"), "spire_federation_bundle_host_port: \"8444\"\n").unwrap();
+            assert_eq!(refused().0, "GB-467", "{url}");
+        }
+        // The founder publishes on another port than the entry names.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), one.clone()).unwrap();
+        std::fs::write(gv.join("zagros_hosts/port.yml"), "spire_federation_bundle_host_port: \"9443\"\n").unwrap();
+        let (code, m) = refused();
+        assert!(code == "GB-467" && m.contains(":9443"), "{m}");
+        std::fs::remove_file(gv.join("zagros_hosts/port.yml")).unwrap();
+        assert!(core().is_ok());
+    }
+
+    /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A
+    /// name that resolves to the founder's (set in group_vars/all, or the same
+    /// name in both sites' groups) is refused before any phase (GB-464); a name
+    /// of each site's own, derived or pinned, passes; a templated name is not
+    /// judged; only the core node is.
+    #[test]
+    fn a_joiner_under_the_founders_spire_trust_domain_is_refused() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        // Passing GB-464; GB-467 (the two servers' federation) may still refuse.
+        let not_464 = |r: Result<Vec<Phase>>| assert!(code(r).is_none_or(|(c, m)| c != "GB-464" || panic!("{m}")));
+        // Derived per site: site_id differs, so the names differ.
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        not_464(core());
+        // Each site pins its own name.
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), "spire_trust_domain: zagros.zagros.lan\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_trust_domain: zagros-b.zagros.lan\n").unwrap();
+        not_464(core());
+        // The same name in both sites' groups.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_trust_domain: zagros.zagros.lan\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-464", "{m}");
+        assert!(m.contains("zagros.zagros.lan") && m.contains("group_vars/zagros_b_hosts"), "{m}");
+        // Set once for the whole goatnet in group_vars/all.
+        for f in ["zagros_hosts/spire.yml", "zagros_b_hosts/spire.yml"] {
+            std::fs::remove_file(gv.join(f)).unwrap();
+        }
+        std::fs::create_dir_all(gv.join("all")).unwrap();
+        std::fs::write(gv.join("all/spire.yml"), "spire_trust_domain: zagros.zagros.lan\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-464", "{m}");
+        assert!(m.contains("set in group_vars/all"), "{m}");
+        // Only the core node runs a site's SPIRE server; other classes are not judged.
+        not_464(plan(t.path(), &opts("zagros-b", "obs", "zagros")));
+        // A templated name is not resolved here, so it is not judged.
+        std::fs::write(gv.join("all/spire.yml"), "spire_trust_domain: \"{{ goatnet_name }}.zagros.lan\"\n").unwrap();
+        core().unwrap();
+    }
+
     /// The joiner's bootstrap passes carry site_id as a play variable (the
     /// generic wrapper, or the site's own wrapper when it keeps one), never as
     /// `-e site_id`, which would reach every host and leave the Spock roles
@@ -1809,7 +4930,7 @@ mod tests {
         let o = opts("zagros-b", "core", "zagros");
         let ph = plan(t.path(), &o).unwrap();
         // The bootstrap passes and Ory's staging; the seed checks between them are tested on their own.
-        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]") && !p.cmd.contains("spock-seed-current-check.yml")).collect();
+        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]") && !p.cmd.contains("spock-seed-current-check.yml") && !p.cmd.contains("spock-join-replication-declared.yml")).collect();
         assert_eq!(core.len(), 6, "{:?}", core.iter().map(|p| &p.label).collect::<Vec<_>>());
         for i in [0, 3] {
             assert!(core[i].cmd.contains("-l node-x site-bootstrap-for.yml -e bootstrap_site=zagros-b "), "{}", core[i].cmd);
@@ -1827,7 +4948,7 @@ mod tests {
         // A site that keeps its own wrapper gets it.
         std::fs::write(t.path().join("ops/ansible/zagros-b-bootstrap.yml"), "---\n").unwrap();
         let ph = plan(t.path(), &o).unwrap();
-        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]")).collect();
+        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]") && p.kind != "GATE").collect();
         assert!(core[0].cmd.contains("-l node-x zagros-b-bootstrap.yml -e 'postgres_superuser_password="), "{}", core[0].cmd);
     }
 
@@ -1852,7 +4973,7 @@ mod tests {
     fn pass_1_runs_the_stack_plays_only_and_pass_3_the_whole_file() {
         let t = joiner_checkout();
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
-        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]")).collect();
+        let core: Vec<&Phase> = ph.iter().filter(|p| p.label.contains("[core, joiner]") && !p.cmd.contains("spock-join-replication-declared.yml")).collect();
         assert!(core[0].label.contains("pass 1") && core[0].cmd.ends_with(" --skip-tags after-ory"), "{}", core[0].cmd);
         assert!(core[1].cmd.contains("ory-deploy.yml"), "Ory follows pass 1: {}", core[1].cmd);
         assert!(core[4].label.contains("pass 3") && !core[4].cmd.contains("--skip-tags"), "{}", core[4].cmd);
@@ -1860,6 +4981,23 @@ mod tests {
 
     /// A stand-in for the end-state model: prints `services` (JSON) as the
     /// model's services, whatever site it is asked about.
+    /// Every file under `dir`, recursively.
+    fn walkdir_files(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     fn fake_model(repo: &Path, services: &str) {
         let d = repo.join("ops/goatbuilder/endstate");
         std::fs::create_dir_all(&d).unwrap();
@@ -1900,6 +5038,197 @@ mod tests {
         let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
         assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-288"), "{e}");
         assert!(e.to_string().contains("fabric-crawler"), "{e}");
+    }
+
+    /// Gate row I3 (#725): a joining site that declares its own MinIO and
+    /// audit subscriber gets both on its core node, in phase 13 after the
+    /// health publishers, MinIO first, each limited to the node; neither is
+    /// then named as a service no step builds. Each credential their plays
+    /// read is required in phase 3, before the node changes (GB-462), by name.
+    /// Not declared: nothing is added.
+    #[test]
+    fn a_joiners_core_node_deploys_its_declared_minio_then_audit_subscriber() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        std::fs::write(a.join("fabric-health-deploy.yml"), "---\n").unwrap();
+        // The plays name the variables that read the credentials; the site's
+        // group_vars say which environment variables hold them.
+        std::fs::write(a.join("minio-bootstrap.yml"), "---\n# minio_root_user minio_root_password\n").unwrap();
+        std::fs::write(a.join("audit-subscriber-deploy.yml"), "---\n# audit_subscriber_s3_access_key\n").unwrap();
+        let gv = a.join("group_vars/zagros_b_hosts/storage.yml");
+        std::fs::write(&gv, "minio_root_user: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_USER') }}\"\nminio_root_password: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_PASSWORD') }}\"\naudit_subscriber_s3_access_key: \"{{ lookup('env', 'ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY') }}\"\n").unwrap();
+        std::fs::write(t.path().join("ops/enrollment/manifests/zagros-b-certs.yaml"), "site_id: zagros-b\nout_dir: /s/zagros-b-leaves\nleaves:\n  - name: router\n    cn: goat-zenoh-router\n  - name: fabric-health\n    cn: fabric-health-trial-peer\n  - name: audit-subscriber\n    cn: audit-subscriber\n").unwrap();
+        // Declared at the site, but on another of its machines: not this run's.
+        fake_model(t.path(), r#"{"fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "minio": {"present": true, "class": "mgmt", "hosts": ["node-y"]}, "audit-subscriber": {"present": true, "class": "mgmt", "hosts": ["node-y"]}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().all(|p| !p.label.starts_with("[site storage]")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
+        // Not declared: no storage step and no storage gate.
+        fake_model(t.path(), r#"{"fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "minio": {"present": false, "class": "mgmt", "hosts": ["node-x"]}, "audit-subscriber": {"present": null, "class": "mgmt", "hosts": ["node-x"]}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().all(|p| !p.label.starts_with("[site storage]")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
+        // Declared: both, in order, after the publishers.
+        fake_model(t.path(), r#"{"fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "minio": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "audit-subscriber": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let at = |play: &str| ph.iter().position(|p| p.n == 13 && p.cmd.ends_with(&format!("{play} -e target=zagros_b_hosts -l node-x"))).unwrap_or_else(|| panic!("{play} not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
+        let (publisher, minio, audit) = (at("fabric-health-deploy.yml"), at("minio-bootstrap.yml"), at("audit-subscriber-deploy.yml"));
+        assert!(publisher < minio && minio < audit, "publishers, then MinIO, then the audit subscriber");
+        assert_eq!(ph[minio].kind, "A");
+        assert!(ph[minio].label.starts_with("[site storage] minio (minio-bootstrap.yml)"), "{}", ph[minio].label);
+        // Each credential, by name, gated in phase 3 before any later phase.
+        let gates: Vec<&Phase> = ph.iter().filter(|p| p.label.starts_with("[site storage]") && p.kind == "GATE").collect();
+        let first_later = ph.iter().position(|p| p.n > 3).unwrap();
+        for env in ["ZAGROS_B_MINIO_ROOT_USER", "ZAGROS_B_MINIO_ROOT_PASSWORD", "ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"] {
+            let g = gates.iter().find(|g| g.cmd.contains(&format!("require-secret.sh' GB-462 {env} "))).unwrap_or_else(|| panic!("no gate for {env}: {:#?}", gates.iter().map(|g| &g.cmd).collect::<Vec<_>>()));
+            assert_eq!(g.n, 3);
+            assert!(g.cmd.contains("/ops/scripts/with-secrets' "), "{}", g.cmd);
+            assert!(ph.iter().position(|p| std::ptr::eq(p, *g)).unwrap() < first_later);
+        }
+        // A name that is not a variable name is refused before any command is
+        // built from it (GB-462), naming the file it came from: here the real
+        // audit subscriber's role computes its S3 key's name from a site_id
+        // that carries shell.
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
+        std::fs::copy(real.join("audit-subscriber-deploy.yml"), a.join("audit-subscriber-deploy.yml")).unwrap();
+        for role in ["audit-subscriber", "rollback-ledger"] {
+            for f in walkdir_files(&real.join("roles").join(role)) {
+                let dest = a.join("roles").join(role).join(f.strip_prefix(real.join("roles").join(role)).unwrap());
+                std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                std::fs::copy(&f, &dest).unwrap();
+            }
+        }
+        std::fs::write(&gv, "site_id: \"zagros-b$(touch /tmp/pwned)\"\naudit_subscriber_s3_endpoint: \"http://127.0.0.1:9000\"\n").unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("a hostile name is refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-462"), "{e}");
+        assert!(e.to_string().contains("ops/ansible/group_vars/zagros_b_hosts/storage.yml"), "{e}");
+        std::fs::write(a.join("audit-subscriber-deploy.yml"), "---\n# audit_subscriber_s3_access_key\n").unwrap();
+        std::fs::remove_dir_all(a.join("roles")).unwrap();
+        std::fs::write(&gv, "minio_root_user: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_USER') }}\"\nminio_root_password: \"{{ lookup('env', 'ZAGROS_B_MINIO_ROOT_PASSWORD') }}\"\naudit_subscriber_s3_access_key: \"{{ lookup('env', 'ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY') }}\"\n").unwrap();
+        // Built, so not named as a service no step builds.
+        let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
+        assert!(!rows.iter().any(|d| d.starts_with("minio ") || d.starts_with("audit-subscriber ")), "{rows:#?}");
+        // The audit subscriber with no leaf in the manifest: refused at plan time (GB-463).
+        std::fs::write(t.path().join("ops/enrollment/manifests/zagros-b-certs.yaml"), "site_id: zagros-b\nout_dir: /s/zagros-b-leaves\nleaves:\n  - name: router\n    cn: goat-zenoh-router\n  - name: fabric-health\n    cn: fabric-health-trial-peer\n").unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
+        assert!(e.to_string().contains("audit-subscriber"), "{e}");
+        // Declared, and no play in the checkout: refused at plan time (GB-463).
+        std::fs::remove_file(a.join("minio-bootstrap.yml")).unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
+        assert!(e.to_string().contains("minio (ops/ansible/minio-bootstrap.yml)"), "{e}");
+    }
+
+    /// Gate rows I3 and I4: once the goatnet opens a write class, the end-state
+    /// model marks the portal, the id console and the onboard-runner present
+    /// at a joining site with no gap, and its core node gets each one in
+    /// phase 13, in that order, limited to the node, each credential its play
+    /// reads required in phase 3 (GB-480); none is then named as a service no
+    /// step builds. The run is refused before any phase (GB-479) when the
+    /// goatnet opens no class, the node declares no site or the goatnet no
+    /// hub, since the admin-write guard would then skip or refuse the node; a
+    /// missing play is GB-463. While the model names them as gaps, no step.
+    #[test]
+    fn a_joiners_core_node_runs_its_admin_surfaces_once_a_write_class_opens() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        for play in ["portal-deploy.yml", "id-admin-console-deploy.yml", "onboard-runner-deploy.yml"] {
+            std::fs::write(a.join(play), "---\n").unwrap();
+        }
+        std::fs::write(a.join("id-admin-console-deploy.yml"), "---\n# id_admin_console_kratos_admin_token\n").unwrap();
+        let gv = a.join("group_vars/zagros_b_hosts/island.yml");
+        let island = "island_write_classes: [1]\ngoatnet_hub_site: zagros_a\nid_admin_console_kratos_admin_token: \"{{ lookup('env', 'ZAGROS_B_KRATOS_ADMIN_TOKEN') }}\"\n";
+        std::fs::write(&gv, island).unwrap();
+        std::fs::create_dir_all(a.join("host_vars")).unwrap();
+        std::fs::write(a.join("host_vars/node-x.yml"), "goatnet_site: zagros_b\n").unwrap();
+        g3_record(t.path(), &["1"]);
+        let surfaces = r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "onboard-runner": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#;
+        // Still gaps in the model (no class open): no admin step.
+        fake_model(t.path(), r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "w"}}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "w"}}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().all(|p| !p.label.starts_with("[admin surfaces]")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
+        // Present, with no gap: the three, in order, limited to the node.
+        fake_model(t.path(), surfaces);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let at = |play: &str| ph.iter().position(|p| p.n == 13 && p.cmd.ends_with(&format!("{play} -e target=zagros_b_hosts -l node-x"))).unwrap_or_else(|| panic!("{play} not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
+        let (portal, console, runner) = (at("portal-deploy.yml"), at("id-admin-console-deploy.yml"), at("onboard-runner-deploy.yml"));
+        assert!(portal < console && console < runner, "portal, then the console, then the runner");
+        assert_eq!(ph[console].kind, "A");
+        assert!(ph[console].label.starts_with("[admin surfaces] id-admin-console (id-admin-console-deploy.yml)"), "{}", ph[console].label);
+        let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("require-secret.sh' GB-480 ZAGROS_B_KRATOS_ADMIN_TOKEN ")).unwrap_or_else(|| panic!("no GB-480 gate: {:#?}", ph.iter().filter(|p| p.kind == "GATE").map(|p| &p.cmd).collect::<Vec<_>>()));
+        assert_eq!(g.n, 3);
+        assert!(g.label.starts_with("[admin surfaces] ZAGROS_B_KRATOS_ADMIN_TOKEN"), "{}", g.label);
+        let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
+        assert!(!rows.iter().any(|d| d.starts_with("portal ") || d.starts_with("id-admin-console ") || d.starts_with("onboard-runner ")), "{rows:#?}");
+        // Each missing piece the guard needs: refused before any phase (GB-479).
+        let refused = |why: &str| {
+            let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().unwrap_or_else(|| panic!("{why}: not refused"));
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-479"), "{why}: {e}");
+            e.to_string()
+        };
+        std::fs::write(a.join("host_vars/node-x.yml"), "router_role: B\n").unwrap();
+        assert!(refused("no site").contains("goatnet_site, in host_vars/node-x"));
+        std::fs::write(a.join("host_vars/node-x.yml"), "goatnet_site: zagros_b\n").unwrap();
+        std::fs::write(&gv, island.replace("island_write_classes: [1]", "island_write_classes: []")).unwrap();
+        assert!(refused("no class").contains("island_write_classes"));
+        std::fs::write(&gv, island.replace("goatnet_hub_site: zagros_a\n", "")).unwrap();
+        assert!(refused("no hub").contains("goatnet_hub_site"));
+        std::fs::write(&gv, island).unwrap();
+        // Declared, and no play in the checkout: GB-463.
+        std::fs::remove_file(a.join("onboard-runner-deploy.yml")).unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
+        assert!(e.to_string().contains("onboard-runner (ops/ansible/onboard-runner-deploy.yml)"), "{e}");
+    }
+
+    /// The gate G3 record the admin-write guard reads
+    /// (`ops/ansible/files/island-write-class-g3.json`), with `passed` the
+    /// classes that have passed.
+    fn g3_record(repo: &Path, passed: &[&str]) {
+        let map: serde_json::Map<String, serde_json::Value> = ["1", "2", "3", "4", "5"].iter().map(|c| (c.to_string(), serde_json::Value::Bool(passed.contains(c)))).collect();
+        let f = repo.join("ops/ansible/files");
+        std::fs::create_dir_all(&f).unwrap();
+        std::fs::write(f.join("island-write-class-g3.json"), serde_json::json!({ "passed": map }).to_string()).unwrap();
+    }
+
+    /// Gate row I4: a class is opened only once its gate G3 has passed. When
+    /// island_write_classes lists a class the G3 record does not pass, or
+    /// there is no record, the run is refused before any phase (GB-475),
+    /// naming the class: the admin-write guard would refuse every admin
+    /// surface at the node.
+    #[test]
+    fn a_listed_class_whose_g3_has_not_passed_is_refused_before_any_phase() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        for play in ["portal-deploy.yml", "id-admin-console-deploy.yml", "onboard-runner-deploy.yml"] {
+            std::fs::write(a.join(play), "---\n").unwrap();
+        }
+        std::fs::write(a.join("group_vars/zagros_b_hosts/island.yml"), "island_write_classes: [1, 3]\ngoatnet_hub_site: zagros_a\n").unwrap();
+        std::fs::create_dir_all(a.join("host_vars")).unwrap();
+        std::fs::write(a.join("host_vars/node-x.yml"), "goatnet_site: zagros_b\n").unwrap();
+        fake_model(t.path(), r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "onboard-runner": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
+        let refused = |why: &str| {
+            let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().unwrap_or_else(|| panic!("{why}: not refused"));
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-475"), "{why}: {e}");
+            e.to_string()
+        };
+        let e = refused("no record");
+        assert!(e.contains("ops/ansible/files/island-write-class-g3.json"), "{e}");
+        g3_record(t.path(), &["1"]);
+        let e = refused("class 3 not passed");
+        assert!(e.contains("class 3") && !e.contains("class 1"), "{e}");
+        assert!(e.contains("ops/ansible/group_vars/zagros_b_hosts/island.yml"), "names where the list is: {e}");
+        // A record whose value is not exactly true does not pass the class.
+        std::fs::write(a.join("files/island-write-class-g3.json"), r#"{"passed": {"1": true, "3": "true"}}"#).unwrap();
+        assert!(refused("a string").contains("class 3"));
+        // A class listed twice, not side by side, is named once.
+        std::fs::write(a.join("group_vars/zagros_b_hosts/island.yml"), "island_write_classes: [3, 2, 3]\ngoatnet_hub_site: zagros_a\n").unwrap();
+        g3_record(t.path(), &["1"]);
+        let e = refused("3 listed twice");
+        assert!(e.contains("has not passed for class 2, class 3 (") && e.matches("class 3").count() == 1, "{e}");
+        std::fs::write(a.join("group_vars/zagros_b_hosts/island.yml"), "island_write_classes: [1, 3]\ngoatnet_hub_site: zagros_a\n").unwrap();
+        g3_record(t.path(), &["1", "3"]);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.label.starts_with("[admin surfaces] portal")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
     }
 
     /// A health publisher join-node deploys runs with its own leaf, which
@@ -1961,6 +5290,54 @@ mod tests {
         // A founder seeds nothing.
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "goatnet_founder: true\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
         assert!(plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("spock-seed-current-check.yml")));
+    }
+
+    /// Phase 13's wiring runs its Spock roles only where a host's own
+    /// variables declare replication, so before it changes anything (before
+    /// pass 1, after the check of a site's copy of the seed play) the node and
+    /// its founder are asked (GB-417), read-only, with the node and the
+    /// founder's group named as the play's own variables. A founder site wires nothing and is not asked.
+    #[test]
+    fn a_joiner_and_its_founder_are_asked_to_declare_replication_before_phase_13_changes_anything() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().position(|p| p.cmd.contains("spock-join-replication-declared.yml")).expect("a check that replication is declared");
+        let pass1 = ph.iter().position(|p| p.label.contains("pass 1")).expect("pass 1");
+        assert_eq!(gate, ph.iter().position(|p| p.n == 13).unwrap(), "phase 13's first step");
+        assert_eq!(gate + 1, pass1, "right before pass 1");
+        assert_eq!((ph[gate].n, ph[gate].kind), (13, "GATE"));
+        assert!(ph[gate].cmd.ends_with("spock-join-replication-declared.yml -e join_check_node=node-x -e join_check_site=zagros-b -e join_check_founder_group=zagros_hosts"), "{}", ph[gate].cmd);
+        assert!(!ph[gate].cmd.contains("-e site_id"), "{}", ph[gate].cmd);
+        assert!(ph[gate].label.contains("GB-417"), "{}", ph[gate].label);
+        // After the check of a site's own copy of the seed play.
+        std::fs::write(t.path().join("ops/ansible/zagros-b-seed-from-peer.yml"), "---\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let copy = ph.iter().position(|p| p.cmd.contains("check-site-play-current.py")).unwrap();
+        assert_eq!(ph.iter().position(|p| p.cmd.contains("spock-join-replication-declared.yml")), Some(copy + 1));
+        // A founder wires nothing.
+        std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "goatnet_founder: true\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
+        assert!(plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("spock-join-replication-declared.yml")));
+    }
+
+    /// The same gate holds both sides to the management tables' replication
+    /// (ADR 1084 D1): spock_mesh_databases pulling netbird_mgmt, whose repset is
+    /// the seed's own table list. The check reads that list from the file the
+    /// seed play loads it from, so the two cannot name different tables, and
+    /// the plan's line says what it asks.
+    #[test]
+    fn the_replication_gate_asks_for_the_management_tables_the_seed_compares() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("spock-join-replication-declared.yml")).expect("the gate");
+        assert!(gate.label.contains("netbird_mgmt"), "{}", gate.label);
+        let defaults = "roles/spock-mesh-peering/defaults/main.yml";
+        let seed: Vec<serde_yaml::Value> = serde_yaml::from_str(&std::fs::read_to_string(repo().join("ops/ansible/site-seed-from-peer.yml")).unwrap()).unwrap();
+        assert!(seed[0]["vars_files"].as_sequence().unwrap().iter().any(|f| f.as_str() == Some(defaults)), "the seed reads its tables from {defaults}");
+        let check: Vec<serde_yaml::Value> = serde_yaml::from_str(&std::fs::read_to_string(repo().join("ops/ansible/spock-join-replication-declared.yml")).unwrap()).unwrap();
+        let tables = check[0]["vars"]["spock_mesh_netbird_mgmt_tables"].as_str().expect("the check names the seed's table list");
+        assert!(tables.contains(&format!("'/{defaults}'")) && tables.ends_with(".spock_mesh_netbird_mgmt_tables }}"), "{tables}");
+        // Only that variable: the whole file as play vars would set spock_mesh_databases above the hosts' own.
+        assert!(check[0].get("vars_files").is_none());
     }
 
     /// A joining site that keeps its own copy of the seed play
@@ -2039,7 +5416,7 @@ mod tests {
                 "traefik": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "fabric-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "portal": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "an admin surface waits"}},
-                "peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "prometheus": {"present": true, "class": "obs", "hosts": ["node-x"]},
                 "goat-docs": {"present": true, "class": "mgmt", "hosts": ["node-y"]},
                 "isitup": {"present": false, "class": "mgmt", "hosts": ["node-x"], "reason": "`isitup_enabled` is false in group_vars"},
@@ -2052,7 +5429,7 @@ mod tests {
             vec![
                 "portal \u{2014} declared, not yet built at this site: an admin surface waits (gate row I1, I4)".to_string(),
                 "isitup \u{2014} `isitup_enabled` is false in group_vars".to_string(),
-                "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
+                "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
                 "prometheus \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
             ]
         );
@@ -2073,7 +5450,7 @@ mod tests {
             t.path(),
             r#"{
                 "zenoh-router": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
-                "peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
+                "netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]},
                 "prometheus": {"present": true, "class": "obs", "hosts": ["node-x"]}
             }"#,
         );
@@ -2081,14 +5458,14 @@ mod tests {
         assert_eq!(
             core,
             vec![
-                "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
+                "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
                 "prometheus \u{2014} declared at node-x, built by `join-node --class obs`, not by this run".to_string(),
             ]
         );
         let obs = not_run_rows(t.path(), &opts("zagros-b", "obs", "zagros"));
         assert!(!obs.iter().any(|d| d.starts_with("prometheus ")), "{obs:#?}");
         assert!(obs.iter().any(|d| d == "zenoh-router \u{2014} declared at node-x, built by `join-node --class core`, not by this run"), "{obs:#?}");
-        assert!(obs.iter().any(|d| d == "peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)"), "{obs:#?}");
+        assert!(obs.iter().any(|d| d == "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)"), "{obs:#?}");
     }
 
     /// The site's bootstrap play builds admit-audit (site-bootstrap.yml,
@@ -2102,13 +5479,12 @@ mod tests {
     }
 
     /// Gate row I3, a single-host joiner's obs stack: with no `has_obs_host:
-    /// true`, the core run's last phase-13 step runs `obs.yml` on the node with
-    /// Grafana off, once `obs_colocated_site_zones` is declared. Prometheus,
-    /// Alertmanager and the exporters then count as built; Grafana, whose
-    /// OAuth2 client is an identity-store write at a second site, is named
-    /// with gate row I3. Without the declaration the step is a SKIP that names
-    /// it, and the four are named. A site with its own obs host gets no such
-    /// step.
+    /// true`, the core run's last phase-13 step runs `obs.yml` on the node,
+    /// once `obs_colocated_site_zones` is declared. With no hub the goatnet
+    /// names, Grafana is off: Prometheus, Alertmanager and the exporters count
+    /// as built, and Grafana is named with gate row I3. Without the declaration
+    /// the step is a SKIP that names it, and the four are named. A site with
+    /// its own obs host gets no such step.
     #[test]
     fn a_single_host_joiner_runs_its_obs_stack_with_grafana_off() {
         let t = joiner_checkout();
@@ -2150,17 +5526,219 @@ mod tests {
         assert!(!ph.iter().any(|p| p.label.starts_with("[obs, single-host]")), "a site with an obs host gets no single-host obs step");
     }
 
+    /// Gate row I3, Grafana at a single-host joiner: its OAuth2 client is a
+    /// Hydra client, which only the goatnet's hub writes (write inventory
+    /// K15). Once the goatnet names its hub and a group of the inventory is
+    /// that hub, the core run writes the site's client, `grafana-<site_id>`,
+    /// at the hub's Hydra, then runs `obs.yml` with Grafana on and no client
+    /// write of its own; Grafana counts as built, and its two credentials are
+    /// required in phase 3 (GB-472). A hub no group is leaves Grafana off and
+    /// named; a site that is the hub writes the client at its own Hydra; a
+    /// site that turns Grafana off gets no client and names nothing.
+    #[test]
+    fn a_single_host_joiners_grafana_takes_its_client_from_the_hub() {
+        let t = joiner_checkout();
+        let gvd = t.path().join("ops/ansible/group_vars");
+        let gv = gvd.join("zagros_b_hosts/vars.yml");
+        let text = format!("{}obs_colocated_site_zones:\n  zagros-b: zagros.example.org\nsite_id: zagros-b\n", std::fs::read_to_string(&gv).unwrap());
+        std::fs::create_dir_all(gvd.join("zagros_hosts")).unwrap();
+        // No zone for the founder: its SPIRE trust domain is not read, so the
+        // two sites' federation (D2, its own test) is not judged here.
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+        fake_model(
+            t.path(),
+            r#"{
+                "prometheus": {"present": true, "class": "obs", "hosts": ["node-x"]},
+                "alertmanager": {"present": true, "class": "obs", "hosts": ["node-x"]},
+                "grafana": {"present": true, "class": "obs", "hosts": ["node-x"]},
+                "obs-exporters": {"present": true, "class": "obs", "hosts": ["node-x"]}
+            }"#,
+        );
+        let o = opts("zagros-b", "core", "zagros");
+        let i3 = |svc: &str| format!("{svc} \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)");
+        fn obs_steps(ph: &[Phase]) -> Vec<&Phase> {
+            ph.iter().filter(|p| p.n == 13 && p.label.starts_with("[obs, single-host]")).collect()
+        }
+
+        // The hub is zagros: the client at its Hydra, then obs.yml with Grafana on.
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let steps = obs_steps(&ph);
+        assert_eq!(steps.len(), 2, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(steps[0].cmd.ends_with("grafana-oidc-client-at-hub.yml -e target=zagros_hosts -e joining_site_group=zagros_b_hosts"), "{}", steps[0].cmd);
+        assert!(steps[0].label.contains("hub (zagros"), "{}", steps[0].label);
+        assert!(steps[1].cmd.contains("obs.yml -e target=zagros_b_hosts -l node-x -e obs_grafana_oidc_client_at_hub=true -e 'obs_grafana_oidc_client_id=grafana-{{ site_id }}'"), "{}", steps[1].cmd);
+        assert!(!steps[1].cmd.contains("grafana_enabled=false"), "{}", steps[1].cmd);
+        assert_eq!(ph.iter().rfind(|p| p.n == 13).unwrap().cmd, steps[1].cmd, "obs.yml is phase 13's last step");
+        // Each with the length obs.yml and the hub play require, so a short
+        // one stops the run in phase 3, before the node changes.
+        for (env, min) in [("ZAGROS_B_GRAFANA_ADMIN_PASS", 16), ("ZAGROS_B_GRAFANA_OIDC_CLIENT_SECRET", 32)] {
+            let g = ph.iter().find(|p| p.kind == "GATE" && p.label.contains(env)).unwrap_or_else(|| panic!("no gate for {env}"));
+            assert_eq!(g.n, 3, "{}", g.label);
+            assert!(g.cmd.contains(&format!("require-secret.sh' GB-472 {env} ")), "{}", g.cmd);
+            assert!(g.cmd.ends_with(&format!("' {min}")), "{}", g.cmd);
+            assert!(g.label.contains(&format!("at least {min} characters")), "{}", g.label);
+        }
+        assert!(not_run_rows(t.path(), &o).iter().all(|d| !d.starts_with("grafana ")), "{:#?}", not_run_rows(t.path(), &o));
+
+        // A hub no group of the inventory is: Grafana off and named, no client, no gate.
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: elsewhere\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let steps = obs_steps(&ph);
+        assert_eq!(steps.len(), 1, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(steps[0].cmd.contains(" obs.yml ") && steps[0].cmd.contains("-e grafana_enabled=false"), "{}", steps[0].cmd);
+        assert!(steps[0].label.contains("names no hub (goatnet_hub_site)"), "{}", steps[0].label);
+        assert!(!ph.iter().any(|p| p.label.contains("GRAFANA_OIDC_CLIENT_SECRET")));
+        assert_eq!(not_run_rows(t.path(), &o), vec![i3("grafana")]);
+
+        // An intra-site pair hub is named <site>_a; a plain site of that id is not it.
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\nintra_site_pair: true\n").unwrap();
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros_a\n")).unwrap();
+        assert!(obs_steps(&plan(t.path(), &o).unwrap())[0].cmd.contains("target=zagros_hosts"));
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros\n")).unwrap();
+        assert_eq!(obs_steps(&plan(t.path(), &o).unwrap()).len(), 1, "zagros is not the pair's node name");
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+
+        // The joining site is the hub: obs.yml writes its own client, at its own
+        // Hydra, under the id standup gives the hub's Grafana (`grafana`), so a
+        // node joined there does not move Grafana to a second client.
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros_b\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let steps = obs_steps(&ph);
+        assert_eq!(steps.len(), 1, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(!steps[0].cmd.contains("obs_grafana_oidc_client_at_hub") && !steps[0].cmd.contains("grafana_enabled=false") && !steps[0].cmd.contains("obs_grafana_oidc_client_id"), "{}", steps[0].cmd);
+        assert!(steps[0].label.contains("under the id standup gives it (grafana)"), "{}", steps[0].label);
+
+        // Grafana turned off at the site: no client, no gate.
+        std::fs::write(&gv, format!("{text}goatnet_hub_site: zagros\ngrafana_enabled: false\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let steps = obs_steps(&ph);
+        assert_eq!(steps.len(), 1, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(steps[0].cmd.contains("-e grafana_enabled=false") && !ph.iter().any(|p| p.cmd.contains("grafana-oidc-client-at-hub.yml")), "{}", steps[0].cmd);
+        assert!(!ph.iter().any(|p| p.label.contains("GRAFANA_OIDC_CLIENT_SECRET")));
+    }
+
+    /// Gate rows I3 and I1: a joining site that runs the read-only NetBird
+    /// dashboard (`netbird_dashboard_read_only`; mesh-change-control.md §2).
+    /// The end-state model then marks the dashboard present with no gap, and
+    /// the core run writes the site's public client, `netbird-dashboard-<site_id>`,
+    /// at the hub's Hydra (a Hydra client is a hub-only write, write inventory
+    /// K15), then runs `dashboard-deploy.yml` on the node, read-only, with the
+    /// client at the hub and the site's management audience. It reads no
+    /// secret. The run is refused before any phase (GB-476) when the goatnet
+    /// names no hub a group of the inventory is, the site declares no
+    /// `auth_audience`, or the site is the hub.
+    #[test]
+    fn a_read_only_joiner_takes_its_dashboard_client_from_the_hub() {
+        let t = joiner_checkout();
+        let gvd = t.path().join("ops/ansible/group_vars");
+        let gv = gvd.join("zagros_b_hosts/vars.yml");
+        let base = format!("{}site_id: zagros-b\n", std::fs::read_to_string(&gv).unwrap());
+        std::fs::create_dir_all(gvd.join("zagros_hosts")).unwrap();
+        // No zone for the founder: its SPIRE trust domain is not read, so SPIRE
+        // federation (D2, judged elsewhere) is not judged here.
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+        fake_model(t.path(), r#"{"netbird-dashboard": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": null}}"#);
+        let o = opts("zagros-b", "core", "zagros");
+        fn steps(ph: &[Phase]) -> Vec<&Phase> {
+            ph.iter().filter(|p| p.n == 13 && p.label.starts_with("[read-only dashboard]")).collect()
+        }
+        let ro = format!("{base}netbird_dashboard_read_only: true\nauth_audience: zagros-b-mgmt\n");
+
+        // The hub is zagros: the client at its Hydra, then the dashboard, read-only.
+        std::fs::write(&gv, format!("{ro}goatnet_hub_site: zagros\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let st = steps(&ph);
+        assert_eq!(st.len(), 2, "{:#?}", st.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(st[0].cmd.ends_with("dashboard-oidc-client-at-hub.yml -e target=zagros_hosts -e joining_site_group=zagros_b_hosts -e dashboard_oidc_client_check_only=false"), "{}", st[0].cmd);
+        assert!(st[0].label.contains("hub (zagros") && st[0].label.contains("netbird-dashboard-<site_id>"), "{}", st[0].label);
+        assert!(
+            st[1].cmd.contains("dashboard-deploy.yml -e target=zagros_b_hosts -l node-x -e netbird_dashboard_read_only=true -e netbird_dashboard_oidc_client_at_hub=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{ site_id }}' -e 'netbird_dashboard_oidc_audience={{ auth_audience }}'"),
+            "{}",
+            st[1].cmd
+        );
+        assert!(!ph.iter().any(|p| p.cmd.contains("DASHBOARD_OIDC_CLIENT_SECRET") || p.label.contains("DASHBOARD_OIDC_CLIENT_SECRET")), "a public client reads no secret");
+        assert!(not_run_rows(t.path(), &o).iter().all(|d| !d.starts_with("netbird-dashboard ")), "{:#?}", not_run_rows(t.path(), &o));
+
+        // Phase 3 runs the hub play's checks alone, before the node changes;
+        // phase 13 passes the switch false, whatever group_vars say.
+        let check = ph.iter().find(|p| p.n == 3 && p.label.starts_with("[read-only dashboard]")).expect("phase 3 runs the hub's checks");
+        assert_eq!(check.kind, "GATE");
+        assert!(check.cmd.contains("dashboard-oidc-client-at-hub.yml -e target=zagros_hosts -e joining_site_group=zagros_b_hosts -e dashboard_oidc_client_check_only=true ||"), "{}", check.cmd);
+        assert!(check.cmd.contains("echo 'GB-476: "), "{}", check.cmd);
+        assert_eq!(ph.iter().filter(|p| p.cmd.contains("dashboard_oidc_client_check_only=true")).count(), 1);
+
+        // The switch is read as Ansible's bool reads it (ansible-core 2.20).
+        for (flag, on) in [("True", true), ("yes", true), ("\"true\"", true), ("on", true), ("1", true), ("1.0", true), ("TRUE", true),
+                           ("false", false), ("no", false), ("0", false), ("off", false), ("''", false), ("y", false), ("t", false), ("\"  true  \"", false)] {
+            std::fs::write(&gv, format!("{base}netbird_dashboard_read_only: {flag}\nauth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n")).unwrap();
+            assert_eq!(steps(&plan(t.path(), &o).unwrap()).len(), if on { 2 } else { 0 }, "netbird_dashboard_read_only: {flag}");
+        }
+        // As Ansible reads the group's vars: a second file of the group, a key the
+        // file repeats (the last wins), and group_vars/all.yml under the group.
+        // A repeated key that turns the switch on reaches the hub lookup, which
+        // reads the file strictly and refuses it: never silently off.
+        let all_yml = gvd.join("all.yml");
+        let second = gvd.join("zagros_b_hosts/dashboard.yml");
+        for (vars, second_file, all_file, want) in [
+            (format!("{base}auth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n"), "netbird_dashboard_read_only: true\n", "", Some(2)),
+            (format!("{base}netbird_dashboard_read_only: false\nauth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\nnetbird_dashboard_read_only: true\n"), "", "", None),
+            (format!("{base}netbird_dashboard_read_only: true\nauth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\nnetbird_dashboard_read_only: false\n"), "", "", Some(0)),
+            (format!("{base}auth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n"), "", "netbird_dashboard_read_only: true\n", Some(2)),
+            (format!("{base}netbird_dashboard_read_only: false\nauth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n"), "", "netbird_dashboard_read_only: true\n", Some(0)),
+        ] {
+            std::fs::write(&gv, &vars).unwrap();
+            std::fs::write(&second, second_file).unwrap();
+            std::fs::write(&all_yml, all_file).unwrap();
+            let what = format!("{vars}\n--- dashboard.yml\n{second_file}--- all.yml\n{all_file}");
+            match (plan(t.path(), &o), want) {
+                (Ok(ph), Some(n)) => assert_eq!(steps(&ph).len(), n, "{what}"),
+                (Err(e), None) => assert!(e.to_string().contains("duplicate entry"), "{what}: {e}"),
+                (r, w) => panic!("{what}: {:?} for {w:?}", r.map(|ph| steps(&ph).len())),
+            }
+        }
+        std::fs::remove_file(&second).unwrap();
+        std::fs::write(&all_yml, "").unwrap();
+
+        // Refused before any phase: no hub a group is, no audience, the site is the hub,
+        // an audience only group_vars/all declares (not the site's own). An audience
+        // another group declares too is the hub's phase-3 check's to refuse.
+        let all = gvd.join("all");
+        std::fs::create_dir_all(&all).unwrap();
+        for (vars, all_vars, hub_vars, what) in [
+            (format!("{ro}goatnet_hub_site: elsewhere\n"), "", "", "goatnet_hub_site"),
+            (format!("{base}netbird_dashboard_read_only: true\ngoatnet_hub_site: zagros\n"), "", "", "auth_audience"),
+            (format!("{ro}goatnet_hub_site: zagros_b\n"), "", "", "is the goatnet's hub"),
+            (format!("{base}netbird_dashboard_read_only: true\ngoatnet_hub_site: zagros\n"), "auth_audience: zagros-b-mgmt\n", "", "auth_audience"),
+        ] {
+            std::fs::write(&gv, &vars).unwrap();
+            std::fs::write(all.join("zz-audience.yml"), all_vars).unwrap();
+            std::fs::write(gvd.join("zagros_hosts/vars.yml"), format!("site_id: zagros\n{hub_vars}")).unwrap();
+            let Err(err) = plan(t.path(), &o) else { panic!("{what}: the plan was made") };
+            assert_eq!(err.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-476"), "{what}: {err}");
+            let err = err.to_string();
+            assert!(err.contains(what) && err.contains("Nothing on the node was changed"), "{what}: {err}");
+        }
+
+        std::fs::write(all.join("zz-audience.yml"), "").unwrap();
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+
+        // Without the flag: no step; the model's gap names it.
+        std::fs::write(&gv, format!("{base}auth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n")).unwrap();
+        assert!(steps(&plan(t.path(), &o).unwrap()).is_empty());
+    }
+
     /// A model that does not place the node on any host (an inventory that does
     /// not list it yet) is read by class: a core run is answerable for the
     /// mgmt-class services, an obs run for the obs-class ones.
     #[test]
     fn a_node_the_model_does_not_place_is_read_by_its_class() {
         let t = joiner_checkout();
-        fake_model(t.path(), r#"{"zenoh-router": {"present": true, "class": "mgmt", "hosts": []}, "peer-health": {"present": true, "class": "mgmt"}, "grafana": {"present": true, "class": "obs"}}"#);
+        fake_model(t.path(), r#"{"zenoh-router": {"present": true, "class": "mgmt", "hosts": []}, "netvis": {"present": true, "class": "mgmt"}, "grafana": {"present": true, "class": "obs"}}"#);
         let core = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
-        assert_eq!(core, vec!["peer-health \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string()]);
+        assert_eq!(core, vec!["netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string()]);
         let obs = not_run_rows(t.path(), &opts("zagros-b", "obs", "zagros"));
-        assert!(!obs.iter().any(|d| d.starts_with("grafana ") || d.starts_with("peer-health ")), "{obs:#?}");
+        assert!(!obs.iter().any(|d| d.starts_with("grafana ") || d.starts_with("netvis ")), "{obs:#?}");
     }
 
     /// A founder site's node is standup's to build: join-node names no
@@ -2170,7 +5748,7 @@ mod tests {
     fn a_founder_sites_node_names_no_unbuilt_service() {
         let t = joiner_checkout();
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "goatnet_founder: true\nsite_enrollment_dns: netbird.example.net\n").unwrap();
-        fake_model(t.path(), r#"{"peer-health": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
+        fake_model(t.path(), r#"{"netvis": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
         assert_eq!(not_run_rows(t.path(), &opts("zagros-b", "core", "zagros")), vec!["nothing: the model names no gap here, and the site turns nothing off".to_string()]);
     }
 
@@ -2199,7 +5777,11 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
         let (mint, stage, router) = (at("mint-site-certs.sh"), at("stage-service-leaves.yml"), at("zenoh-deploy.yml"));
-        assert!(at("signal-federation-verify.yml") < mint && mint < stage && stage + 1 == router, "{mint} {stage} {router}");
+        // Between the staged leaves and the router: only the site's own SPIRE
+        // steps (its gates and server, and its federation or the line that says
+        // why it is not federated).
+        assert!(at("signal-federation-verify.yml") < mint && mint < stage && stage < router, "{mint} {stage} {router}");
+        assert!(ph[stage + 1..router].iter().all(|p| p.label.starts_with("[spire]")) && ph[stage + 3].cmd.contains("spire-deploy.yml"), "{:?}", ph[stage + 1..router].iter().map(|p| &p.label).collect::<Vec<_>>());
         assert_eq!((ph[mint].n, ph[mint].kind, ph[stage].n, ph[stage].kind), (13, "T", 13, "A"));
         assert!(ph[mint].cmd.ends_with("/ops/scripts/mint-site-certs.sh' zagros-b"), "{}", ph[mint].cmd);
         assert!(ph[stage].cmd.contains("stage-service-leaves.yml -e target=zagros_b_hosts -l node-x -e leaf_src_dir=/s/zagros-b-leaves "), "{}", ph[stage].cmd);
@@ -2230,6 +5812,27 @@ mod tests {
         assert!(stage.label.contains("audit-subscriber"), "{}", stage.label);
     }
 
+    /// A joiner's core node runs its own node_exporter in phase 13, for the site's
+    /// core group, limited to the node, bound to its mesh address only (the play
+    /// sets the role's listen address from mesh_ip_a when asked), so an
+    /// observability machine scrapes it over the mesh and no LAN-wide listener
+    /// opens. The plan never names a listen address itself.
+    #[test]
+    fn a_joiners_core_node_runs_its_own_exporter_on_its_mesh_address() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let ex: Vec<&Phase> = ph.iter().filter(|p| p.cmd.contains("node-exporter-deploy.yml")).collect();
+        assert_eq!(ex.len(), 1, "{:?}", ex.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert_eq!((ex[0].n, ex[0].kind), (13, "A"));
+        assert!(ex[0].cmd.ends_with("node-exporter-deploy.yml -e target=zagros_b_hosts -e node_exporter_listen_on_mesh=true -l node-x"), "{}", ex[0].cmd);
+        assert!(!ex[0].cmd.contains("node_exporter_listen_addr"), "{}", ex[0].cmd);
+        assert!(ex[0].label.contains("mesh address only"), "{}", ex[0].label);
+        let play = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible/node-exporter-deploy.yml")).unwrap();
+        assert!(play.contains("when: node_exporter_listen_on_mesh | default(false) | bool") && play.contains("node_exporter_listen_addr: \"{{ mesh_ip_a }}\""), "the play binds the mesh address when asked");
+        let obs = plan(t.path(), &opts("zagros-b", "obs", "zagros"));
+        assert!(obs.map(|ph| !ph.iter().any(|p| p.cmd.contains("node-exporter-deploy.yml"))).unwrap_or(true), "the core type's step, not another type's");
+    }
+
     /// Gate row I3, the data router: a joiner's core node runs zenoh-deploy.yml
     /// for its site's core group, limited to the node, in phase 13 after the
     /// Spock wiring and signal federation (on, or declared off). A founder's
@@ -2241,7 +5844,8 @@ mod tests {
         let router: Vec<&Phase> = ph.iter().filter(|p| p.cmd.contains("zenoh-deploy.yml")).collect();
         assert_eq!(router.len(), 1, "{:?}", router.iter().map(|p| &p.label).collect::<Vec<_>>());
         assert_eq!((router[0].n, router[0].kind), (13, "A"));
-        assert!(router[0].cmd.ends_with("zenoh-deploy.yml -e target=zagros_b_hosts -l node-x"), "{}", router[0].cmd);
+        assert!(router[0].cmd.ends_with("zenoh-deploy.yml -e target=zagros_b_hosts -e zenoh_slot_fragment_bootstrap_if_unassigned=true -l node-x"), "the first-render check, as standup phase 9 asks for it: {}", router[0].cmd);
+        assert!(!router[0].cmd.contains("zenoh_slot_fragment_bootstrap="), "never the role's switch itself: {}", router[0].cmd);
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap();
         assert!(at("signal-federation-verify.yml") < at("zenoh-deploy.yml"), "after the federation proof");
         assert!(ph[at("zenoh-deploy.yml") + 1..].iter().all(|p| p.n > 13 || !p.cmd.contains("signal-federation")));
@@ -2436,16 +6040,53 @@ mod tests {
         assert!(p9.contains("NETBIRD_MANAGEMENT_URL=") && p9.contains("| ssh ") && p9.ends_with("'bash -s'"), "{p9}");
     }
 
+    /// Phase 14 leaves the node taking its updates again: it unmasks the apt
+    /// timers phase 4 masked and starts them, which unmasking alone does not do
+    /// until the next boot. Over the mesh and through a door alike.
+    #[test]
+    fn phase_14_unmasks_the_apt_timers_and_starts_them() {
+        let t = joiner_checkout();
+        for via in ["mesh", "door"] {
+            let o = Options { via, ..opts("zagros-b", "core", "zagros") };
+            let ph = plan(t.path(), &o).unwrap();
+            let p4 = ph.iter().find(|p| p.n == 4).unwrap();
+            assert!(p4.cmd.contains("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer"), "{via}: {}", p4.cmd);
+            let p14 = ph.iter().find(|p| p.n == 14).unwrap();
+            assert!(
+                p14.cmd.contains("'sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer'"),
+                "{via}: {}",
+                p14.cmd
+            );
+            assert!(p14.label.starts_with("unmask and start the apt timers"), "{via}: {}", p14.label);
+        }
+    }
+
     /// `--via door` gives every play the base inventory and the door override,
     /// never the mesh override too, and the plan opens with the door step.
+    #[test]
+    fn join_node_draws_its_chain_in_each_mode() {
+        use crate::standup::GraphView;
+        let ph = |n: u32, label: &str| Phase { n, kind: "A", label: label.into(), cmd: "true".into(), writes: Vec::new() };
+        let phases = vec![ph(1, "the node answers"), ph(2, "seed the SSH key"), ph(2, "the key works"), ph(13, "the type's plays")];
+        let o = |parallel: bool, graph: GraphView| Options { parallel, graph, ..opts("zagros", "core", "zagros") };
+        assert_eq!(draw(&phases, &o(false, GraphView::Main)), ["graph: join-node node-x, mode sequential, main stages", " 1 > 2 > 13"]);
+        assert_eq!(
+            draw(&phases, &o(true, GraphView::Main)),
+            ["graph: join-node node-x, mode max-speed, main stages", "  (a chain: max-speed runs the order sequential does)", "  1  the node answers", "  2  seed the SSH key (2 steps)", " 13  the type's plays"]
+        );
+        assert_eq!(draw(&phases, &o(false, GraphView::Detailed)).len(), 5);
+    }
+
     #[test]
     fn via_door_uses_the_door_inventory_and_opens_the_door_first() {
         let t = joiner_checkout();
         let o = Options { via: "door", ..opts("zagros-b", "core", "zagros") };
         let r = execute(t.path(), &o).unwrap();
-        // After the banner and the local probes that read the run's inputs, the
-        // door is the first step: before any phase reaches a host.
-        let first = r.checks.iter().position(|c| c.name != "banner" && c.name != "probe-ran").unwrap();
+        // After the banner, the local probes that read the run's inputs, the
+        // drawing of the run's graph and the fresh-source check (it reads the
+        // checkout and the trunk remote, no host), the door is the first step:
+        // before any phase reaches a host.
+        let first = r.checks.iter().position(|c| c.name != "banner" && c.name != "probe-ran" && c.name != "graph" && c.name != "probe").unwrap();
         assert_eq!(r.checks[first].name, "door", "{:?}", r.checks.iter().map(|c| &c.name).collect::<Vec<_>>());
         assert!(r.checks[first].detail.contains("open the env door to zagros"), "{}", r.checks[first].detail);
         assert!(r.checks[first + 1].detail.ends_with("/ops/scripts/door-open.sh' zagros"), "{}", r.checks[first + 1].detail);
@@ -2453,6 +6094,8 @@ mod tests {
         // is owed whichever way this machine reaches it. No play is given it.)
         let plays: Vec<Phase> = plan(t.path(), &o).unwrap().into_iter().filter(|p| p.cmd.contains("ansible-preflight.sh")).collect();
         assert!(plays.len() >= 6);
+        let rec = plan(t.path(), &o).unwrap().into_iter().find(|p| p.n == 10 && p.kind == "T").unwrap();
+        assert!(rec.cmd.ends_with(" --add-missing --no-mint"), "the mesh row is owed through the door too: {}", rec.cmd);
         for ph in plays {
             assert!(!ph.cmd.contains("mgmt-hosts-mesh.ini"), "phase {}: {}", ph.n, ph.cmd);
             assert!(ph.cmd.contains("-i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini"), "phase {}: {}", ph.n, ph.cmd);
@@ -2475,7 +6118,7 @@ mod tests {
         let t = joiner_checkout();
         let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
         assert!(ph.iter().all(|p| !p.cmd.contains("ansible-preflight.sh") || !p.cmd.contains("utility-host-bootstrap.yml")), "a joiner never runs the utility play");
-        let skip = ph.iter().find(|p| p.kind == "SKIP").expect("a SKIP line for the utility leg");
+        let skip = ph.iter().find(|p| p.kind == "SKIP" && p.n != 5).expect("a SKIP line for the utility leg");
         assert!(skip.label.contains("state of record stays with the founder zagros"), "{}", skip.label);
         assert!(ph.iter().any(|p| p.cmd.contains("obs-host-bootstrap.yml -e target=zagros_b_obs_hosts")));
 
@@ -2484,8 +6127,26 @@ mod tests {
         std::fs::write(gv.join("vars.yml"), "goatnet_founder: true\n").unwrap();
         std::fs::write(t.path().join("ops/ansible/utility-host-bootstrap.yml"), "---\n").unwrap();
         let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
-        assert!(ph.iter().all(|p| p.kind != "SKIP"));
+        assert!(ph.iter().all(|p| p.kind != "SKIP" || p.n == 5), "only phase 5's disk-encryption line may skip");
         assert!(ph.iter().any(|p| p.cmd.contains("utility-host-bootstrap.yml -e target=zagros_obs_hosts")));
+    }
+
+    /// join-node is judged by the fresh-source check once, before its first
+    /// play, as standup is: a dry run names the check, and every phase runs
+    /// with the trunk it pinned, so a checkout at this build's release tag is
+    /// judged against the tag at every play too.
+    #[test]
+    fn join_node_runs_the_fresh_source_check_first_and_pins_its_trunk() {
+        let t = joiner_checkout();
+        let o = Options { address: Some("192.0.2.9"), ..opts("zagros-b", "core", "zagros") };
+        let r = execute(t.path(), &o).unwrap();
+        let probe = r.checks.iter().position(|c| c.name == "probe" && c.detail.contains("fresh-source.sh --repo"));
+        let first = r.checks.iter().position(|c| c.name == "phase");
+        assert!(probe.is_some() && probe < first, "{:?}", r.checks.iter().map(|c| format!("{} {}", c.name, c.detail)).collect::<Vec<_>>());
+        let c = phase_bash(t.path(), "true", Some("0123456789abcdef0123456789abcdef01234567"));
+        assert!(c.get_envs().any(|(k, v)| k == crate::fresh::TRUNK_ENV && v == Some(std::ffi::OsStr::new("0123456789abcdef0123456789abcdef01234567"))));
+        let c = phase_bash(t.path(), "true", None);
+        assert!(!c.get_envs().any(|(k, _)| k == crate::fresh::TRUNK_ENV));
     }
 
     /// Phase 2 probes key auth + NOPASSWD sudo first and seeds only when the
@@ -2558,7 +6219,11 @@ mod tests {
     /// `timedatectl`, or answer nothing (exit 1) when they are empty.
     fn run_clock_step(chrony: &str, timedatectl: &str, budget: Option<&str>) -> (i32, String) {
         let t = joiner_checkout();
-        for f in ["ops/scripts/join-node-clock-check.py", "ops/federation/standup/preflight_live.py"] {
+        for f in [
+            "ops/scripts/join-node-clock-check.py",
+            "ops/federation/standup/preflight_live.py",
+            "ops/federation/standup/ca_key_source.py",
+        ] {
             std::fs::create_dir_all(t.path().join(f).parent().unwrap()).unwrap();
             std::fs::copy(repo().join(f), t.path().join(f)).unwrap();
         }

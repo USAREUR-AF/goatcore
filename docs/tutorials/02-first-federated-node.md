@@ -19,7 +19,7 @@ A goatnet federating with **another** goatnet, owned by someone else, is a
 different act with its own trust model; that is tutorial 3's ground, not this
 one. Here both sites belong to the same goatnet and the same owner.
 
-## The three things that make a joiner different
+## The four things that make a joiner different
 
 1. **It declares itself a joiner.** Its site configuration says
    `goatnet_founder: false` and names the founder it attaches to
@@ -117,10 +117,17 @@ checkpoint 2 on hardware proves.
 
 ## Run it on your hardware
 
+Your hardware is any machine you reach over the network: a physical board or a cloud host.
+
+For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+
 ```text
 goatbuilder doctor --env <env> --credentials
 goatbuilder standup <env> --site <joiner-site> --dry-run
 ```
+
+As for the founder, the plan starts with the run's graph, and a real run takes
+`--mode max-speed` (the default) or `--mode sequential`.
 
 The plan shows the joiner's passes and the founder-side mirror by name. When it
 reads right:
@@ -148,6 +155,13 @@ goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes
 ```
+
+Like `standup`, `join-node` draws its graph first and takes `--mode`; its
+graph is still a chain of its phases, so both modes run the same order. It prints the path of its log, then each phase's
+heading and `ok in <time>`, with a running line while a phase runs long. Add `-q` for failures only, `-v` to see the full
+output of Ansible and the scripts, or `-vv` to see every command as well; the
+log always holds everything
+([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).
 
 A laptop that is not on the goatnet's mesh adds `--via door`. Every play then
 takes `inventory/mgmt-hosts.ini` with `inventory/doors-groupvars.ini`, never the
@@ -182,6 +196,7 @@ federation, in this order. Each step depends on the one before.
 
 | Step | Play | What it does |
 |---|---|---|
+| Replication declared | `spock-join-replication-declared.yml -e join_check_node=<node> -e join_check_founder_group=<founder group>` | Read-only. Refuses (GB-417) a node or a founder whose own variables do not declare `participates_in_spock: true`, an `inter_site_spock_topology` other than `none`, `ory_spock_enabled: true`, and `spock_mesh_databases` pulling the `netbird_mgmt` set with the seed's tables (ADR 1084 D1): without them the mirror and the rewire below do nothing, and the seeded management tables would drift. A goatlite founder declares none of them until it grows ([goatlite-growth.md](../design/goatlite-growth.md#5-the-database-one-site-to-two)) |
 | Pass 1 | `site-bootstrap-for.yml -e bootstrap_site=<joiner-site>` (or the site's own `<site>-bootstrap.yml`) with `participates_in_spock=false` | Brings the stack up with no account. Postgres initialises with the founder's cluster encoding, read from the founder; an existing cluster with a different encoding is refused |
 | Ory | `ory-deploy.yml` | Creates the identity schemas the seed loads into |
 | Pass 2 | `site-seed-from-peer.yml` | Installs the hub directive ledger on both ends, then copies identity and mesh data from the founder. Refuses an account that is already populated |

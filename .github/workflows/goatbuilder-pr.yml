@@ -27,6 +27,11 @@ on:
       - 'ops/goatbuilder/schema/**'
       - 'ops/goatbuilder/targets/**'      # tests/target_types.rs, target_type_plans_unchanged.rs
       - 'ops/goatbuilder/families/**'
+      # tests/small_computer_live.rs: the collector, its stand-in machine, and what a model delivers
+      - 'ops/scripts/small-computer-endstate.py'
+      - 'tests/fixtures/small-computer/**'
+      # tests/image_rpi5.rs: the builder goatbuilder image runs, and its card check
+      - 'ops/rpi-base-image/**'
       - 'docs/tutorials/00-goatlite.md'   # tests/goatlite_budget.rs: the first-run budget (G2)
       # tests/doc_configs.rs: every whole goatbuilder.yaml example in any document
       # validates, so a change to any document runs it, and a new example is
@@ -62,6 +67,9 @@ on:
       # The promise to the last release (ops/goatbuilder/compat/ is under ops/goatbuilder/**).
       - 'ops/ci/check-goatbuilder-compat.sh'
       - 'ops/errors/catalog.yaml'
+      # The catalog's per-code files and their loader (ADR 1281).
+      - 'ops/errors/catalog.d/**'
+      - 'ops/errors/catalog_files.py'
       - 'docs/reference/goatbuilder/**'
       # The phase catalog the C11 conformance test reads (tests/legibility.rs).
       - 'ops/phases/catalog.yaml'
@@ -88,6 +96,8 @@ on:
       - 'ops/scripts/test_standup_mesh_record.py'
       - 'ops/scripts/node-seed.py'
       - 'ops/scripts/test_node_seed.py'
+      - 'ops/scripts/netbird-service-identities.py'
+      - 'ops/scripts/test_netbird_service_identity_storage.py'
       - 'ops/scripts/external-service-finish.py'
       - 'ops/scripts/test_external_service_finish.py'
       - 'ops/scripts/lifecycle-sweep.py'
@@ -151,7 +161,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - name: The pull request's changes, against the base it merges into
@@ -178,7 +188,7 @@ jobs:
     steps:
       # Depth 2: the pull request's merge commit and its parents, so row A1 reads
       # the base branch's crates/goatbuilder/Cargo.toml at the merge's first parent.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - uses: ./.github/actions/apt-failover
@@ -189,7 +199,7 @@ jobs:
           components: clippy
       - name: Cache cargo registry + git deps
         if: env.FULL == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -200,7 +210,7 @@ jobs:
             cargo-goatbuilder-pr-
       - name: Cache cargo build target
         if: env.FULL == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: target-goatbuilder-pr-${{ hashFiles('crates/Cargo.lock') }}
@@ -210,7 +220,7 @@ jobs:
       # run never writes a partial build under the key the full run reads.
       - name: Restore the cargo registry (documents only)
         if: env.FULL != 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -221,7 +231,7 @@ jobs:
             cargo-goatbuilder-pr-
       - name: Restore the cargo build target (documents only)
         if: env.FULL != 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: target-goatbuilder-pr-${{ hashFiles('crates/Cargo.lock') }}
@@ -245,12 +255,23 @@ jobs:
       - name: Install the Python the pins and promote flows render with
         if: env.FULL == 'true'
         run: pip install --quiet pyyaml jsonschema cryptography
+      - name: cryptsetup and mtools, which make the LUKS2 header and the card tests/small_computer_live.rs and tests/image_rpi5.rs read
+        if: env.FULL == 'true'
+        timeout-minutes: 5
+        run: |
+          if ! command -v cryptsetup || ! command -v mcopy; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq --no-install-recommends cryptsetup-bin mtools
+          fi
       - name: Mark the time before the tests, for the state-directory guard
         if: env.FULL == 'true'
         run: touch "$RUNNER_TEMP/goatbuilder-tests-start"
       - name: cargo test (unit, golden commands, tutor, the C11 conformance test, A2 configuration compatibility, the docs' config examples; every test target but the flows)
         if: env.FULL == 'true'
-        run: cargo test -p goatbuilder --bins --test cli_golden --test tutor --test bound_not_a_tty --test update --test verify_release --test federate_verbs --test legibility --test legibility_one_door --test config_compat --test deprecation --test deploy_success --test doc_configs --test full_plans_unchanged --test no_secret_on_argv --test federate_acceptance_bilateral --test status_real_hosts --test malformed_checkout_file --test doctor_target --test fastlane_owner --test deploy_dry_run_refusals --test release_deploy --test release_promote --test network_tap --test tap_machine --test type_services --test component_source --test federation_boundary --test octo_pod --test goat_processors
+        env:
+          GOAT_TEST_REQUIRE_CRYPTSETUP: "1"
+          GOAT_TEST_REQUIRE_CARD_TOOLS: "1"
+        run: cargo test -p goatbuilder --bins --test cli_golden --test tutor --test bound_not_a_tty --test update --test verify_release --test federate_verbs --test legibility --test legibility_one_door --test config_compat --test deprecation --test deploy_success --test doc_configs --test full_plans_unchanged --test no_secret_on_argv --test federate_acceptance_bilateral --test status_real_hosts --test malformed_checkout_file --test doctor_target --test fastlane_owner --test deploy_dry_run_refusals --test release_deploy --test release_promote --test network_tap --test tap_machine --test small_computer_live --test image_rpi5 --test type_services --test component_source --test federation_boundary --test octo_pod --test goat_processors --test first_bite
       - name: cargo test -p goat-fun (the shared hidden runner, goat and goatbuilder bound) and goat-federation (the verbs goatbuilder runs)
         if: env.FULL == 'true'
         run: cargo test -p goat-fun -p goat-selfupdate -p goat-federation
@@ -288,7 +309,7 @@ jobs:
       # whose SHA-256 is not the pin. REQUIRED=1: a missing binary fails the job.
       - name: Cache the released goatbuilder binaries the upgrade test runs
         if: env.FULL == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/goatbuilder-upgrade
           key: goatbuilder-upgrade-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/goatbuilder/tests/upgrade/releases.sha256', 'crates/goatbuilder/tests/upgrade/signatures.sha256') }}
@@ -397,6 +418,7 @@ jobs:
           python3 ops/release/tests/test_runtime_health.py
           python3 ops/release/tests/test_hotfix_shadow.py
           python3 ops/release/tests/test_ladder_gate.py
+          python3 ops/release/tests/test_storage_tls_copy.py
       - name: Parity gate — both avenues refuse a member deviation that shadows its goatnet (ADR 1256)
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
@@ -437,6 +459,10 @@ jobs:
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
         run: python3 ops/scripts/test_node_seed.py
+      - name: si-mint stores, and mints again over a stored token this control plane does not authenticate only when its user holds none
+        if: env.FULL == 'true'
+        working-directory: ${{ github.workspace }}
+        run: python3 -W error::ResourceWarning ops/scripts/test_netbird_service_identity_storage.py
       - name: external-service-finish writes a governed scope's membership entry and names the group from the taxonomy's site_prefix
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
@@ -468,6 +494,14 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/standup-parity" HEAD
           cp ops/goatbuilder/fixtures/standup-parity/goatbuilder.yaml "$RUNNER_TEMP/standup-parity/ops/goatbuilder/goatbuilder.yaml"
           "$RUNNER_TEMP/standup-parity/ops/goatbuilder/parity-standup.sh" "$PWD/crates/target/debug/goatbuilder" zagros_dev:zagros-dev
+          # A declared founder (ADR 1274): phase 11 is the run's own step under a
+          # posture that keeps a store copy, the person's step under one that
+          # does not; both drivers must plan each the same.
+          mkdir -p "$RUNNER_TEMP/standup-parity/ops/ansible/group_vars/zagros_dev_hosts"
+          printf 'site_id: zagros-dev\ngoatnet_founder: true\n' > "$RUNNER_TEMP/standup-parity/ops/ansible/group_vars/zagros_dev_hosts/vars.yml"
+          for store in env-file 1password openbao; do
+            GOAT_SECRET_STORE="$store" "$RUNNER_TEMP/standup-parity/ops/goatbuilder/parity-standup.sh" "$PWD/crates/target/debug/goatbuilder" zagros_dev:zagros-dev
+          done
       - name: Parity gate — `federate --dry-run` plans exactly the phases peering-standup.sh plans
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
@@ -495,6 +529,12 @@ jobs:
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
         run: ops/tutorials/check.sh crates/target/debug/goatbuilder
+      - name: Every command in tutorials 1 to 3's hardware sections parses, and every script they name exists (gate row C2)
+        if: env.FULL == 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 ops/tutorials/test_check_hardware_commands.py
+          ops/tutorials/check-hardware-commands.py crates/target/debug/goatbuilder
 
   # goatbuilder ships darwin binaries (goatbuilder-release.yml), so its unit,
   # golden and flow tests run on macOS too, and the upgrade tests (gate rows E1,
@@ -509,11 +549,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain (1.100.0)
         uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
       - name: Cache cargo registry + git deps
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -523,7 +563,7 @@ jobs:
           restore-keys: |
             cargo-goatbuilder-pr-macos-
       - name: Cache cargo build target
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: target-goatbuilder-pr-macos-${{ hashFiles('crates/Cargo.lock') }}
@@ -539,7 +579,7 @@ jobs:
       # linux-amd64: the released darwin-arm64 binaries, from a cache keyed on their
       # pinned checksums, checked by fetch.sh. REQUIRED=1: a missing binary fails the job.
       - name: Cache the released goatbuilder binaries the upgrade test runs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/goatbuilder-upgrade
           key: goatbuilder-upgrade-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/goatbuilder/tests/upgrade/releases.sha256', 'crates/goatbuilder/tests/upgrade/signatures.sha256') }}
@@ -567,11 +607,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain (1.100.0)
         uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
       - name: Cache cargo registry + git deps
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -581,7 +621,7 @@ jobs:
           restore-keys: |
             cargo-goatbuilder-pr-arm64-
       - name: Cache cargo build target
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: target-goatbuilder-pr-arm64-${{ hashFiles('crates/Cargo.lock') }}
@@ -590,7 +630,7 @@ jobs:
       - name: Install the Python the pins and promote flows render with
         run: python3 -m pip install --quiet --break-system-packages pyyaml jsonschema || python3 -m pip install --quiet pyyaml jsonschema
       - name: Cache the released goatbuilder binaries the upgrade test runs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/goatbuilder-upgrade
           key: goatbuilder-upgrade-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/goatbuilder/tests/upgrade/releases.sha256', 'crates/goatbuilder/tests/upgrade/signatures.sha256') }}

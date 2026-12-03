@@ -1,0 +1,274 @@
+"""tasks/assert-admin-write-host.yml: the single-home guard (ADR 1084 D3) and its
+island-mode branch (docs/design/island-mode-multi-writer.md section 9.2).
+
+Each case writes an inventory of two or three hosts with their variables, runs
+playbook.yml on localhost (connection local, no privilege) and checks which hosts
+got past the guard and whether the play failed.
+
+Skipped, and saying so, when ansible-playbook is not on PATH.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+
+
+ALL_PASSED = {c: True for c in "12345"}
+
+
+def run(hosts, group_vars=None, g3=ALL_PASSED, extra=()):
+    """hosts: {name: {var: value}}. Returns (returncode, installed hosts, output).
+
+    The play runs from a copy laid out as ops/ansible is (playbook, tasks/,
+    files/), with g3 as the G3 record's "passed" map (None: no record). Every
+    class passes by default, so a case about another rule is not refused by G3.
+    """
+    inv = {"all": {"hosts": hosts, "vars": group_vars or {}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
+                   ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini")
+        root = Path(tmp)
+        (root / "tasks").mkdir()
+        shutil.copy(HERE.parents[1] / "tasks/assert-admin-write-host.yml", root / "tasks")
+        play = root / "playbook.yml"
+        play.write_text((HERE / "playbook.yml").read_text().replace("../../tasks/", "tasks/"))
+        if g3 is not None:
+            (root / "files").mkdir()
+            (root / "files/island-write-class-g3.json").write_text(json.dumps({"passed": g3}))
+        # A JSON document is YAML, so the yaml inventory plugin reads it.
+        yml = root / "inventory.yml"
+        yml.write_text(json.dumps(inv))
+        p = subprocess.run(["ansible-playbook", "-i", str(yml), str(play), *extra],
+                           capture_output=True, text=True, env=env, cwd=root)
+    out = p.stdout + p.stderr
+    return p.returncode, sorted(set(re.findall(r'"msg": "(\S+) INSTALLED"', out))), out
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
+class AdminWriteGuard(unittest.TestCase):
+    A = {"router_role": "A"}
+    B = {"router_role": "B"}
+
+    # ---- the list empty: the single-home guard, as before
+
+    def test_empty_list_installs_only_at_the_admin_writer(self):
+        rc, installed, out = run({"a": self.A, "b": self.B})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a"])
+        self.assertIn("SKIPPING b", out)
+
+    def test_empty_list_ignores_site_names(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": []})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a"])
+
+    def test_empty_list_fails_several_hosts_with_no_router_role(self):
+        rc, installed, out = run({"a": {}, "b": {}})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("none of them declares", out)
+
+    def test_empty_list_admin_write_role_moves_the_single_home(self):
+        rc, installed, out = run({"a": self.A, "b": self.B}, {"admin_write_role": "B"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["b"])
+
+    # ---- a class in the list
+
+    def test_open_list_installs_at_every_site_with_a_name(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1, 2]})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a", "b"])
+        self.assertIn("INSTALLING at b (site zagros_b, hub zagros_a)", out)
+
+    def test_open_list_still_skips_a_site_without_a_name(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": self.B,
+                                  "c": dict(router_role="C", goatnet_site="zagros_c")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [2]})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a", "c"])
+        self.assertIn("SKIPPING b", out)
+
+    def test_open_list_installs_at_named_sites_with_no_router_role(self):
+        rc, installed, out = run({"a": {"goatnet_site": "zagros_a"}, "b": {"goatnet_site": "zagros_b"}},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a", "b"])
+
+    def test_open_list_refuses_an_admin_writer_without_a_site_name(self):
+        rc, installed, out = run({"a": self.A, "b": dict(self.B, goatnet_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("a", installed)
+        self.assertIn("the admin writer, declares no goatnet_site", out)
+
+    def test_open_list_refuses_a_goatnet_with_no_hub(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a")}, {"island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("goatnet_hub_site is not set", out)
+
+    def test_open_list_keeps_any_other_play_single_homed(self):
+        # A play that is not one of the three surfaces that gate writes by
+        # class (an intake collector, a rollback, a health publisher) stays at
+        # the admin writer whatever the list holds.
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1, 2], "test_island_surface": False})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a"])
+        self.assertIn("SKIPPING b", out)
+
+    def test_open_list_refuses_hosts_that_name_different_hubs(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"),
+                                  "b": dict(self.B, goatnet_site="zagros_b", goatnet_hub_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("different hubs", out)
+        self.assertIn("zagros_a, zagros_b", out)
+
+    def test_open_list_refuses_two_hosts_with_one_site_name(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_a")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("declares goatnet_site zagros_a", out)
+
+    def test_open_list_refuses_a_surface_override_of_the_hub(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"),
+                                  "b": dict(self.B, goatnet_site="zagros_b", portal_hub_site="zagros_b")},
+                                 {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("b", installed)
+        self.assertIn("portal_hub_site", out)
+
+    # ---- the list itself
+
+    def test_refuses_a_class_outside_1_to_5(self):
+        for bad in ([6], [0], ["two"], "1,2", {"1": True}):
+            rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a")},
+                                     {"goatnet_hub_site": "zagros_a", "island_write_classes": bad})
+            self.assertNotEqual(rc, 0, f"{bad!r}: {out}")
+            self.assertEqual(installed, [], repr(bad))
+            self.assertIn("It must be a list holding only the write classes", out, repr(bad))
+
+    def test_refuses_hosts_that_carry_different_lists(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a", island_write_classes=[1, 2]),
+                                  "b": dict(self.B, goatnet_site="zagros_b", island_write_classes=[1])},
+                                 {"goatnet_hub_site": "zagros_a"})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("do not carry the same island_write_classes", out)
+
+    def test_refuses_a_list_set_on_one_host_only(self):
+        rc, installed, out = run({"a": dict(self.A, goatnet_site="zagros_a"),
+                                  "b": dict(self.B, goatnet_site="zagros_b", island_write_classes=[2])},
+                                 {"goatnet_hub_site": "zagros_a"})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("do not carry the same island_write_classes", out)
+
+    # ---- gate G3 per class (ops/ansible/files/island-write-class-g3.json, GB-475)
+
+    def two_sites(self):
+        return {"a": dict(self.A, goatnet_site="zagros_a"), "b": dict(self.B, goatnet_site="zagros_b")}
+
+    def test_open_list_refuses_a_class_whose_g3_has_not_passed(self):
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [1, 2]},
+                                 g3=dict(ALL_PASSED, **{"2": False}))
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("GB-475", out)
+        self.assertIn("class 2", out)
+        self.assertNotIn("class 1,", out)
+
+    def test_open_list_refuses_when_the_g3_record_is_missing(self):
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]}, g3=None)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("GB-475", out)
+
+    def test_open_list_with_every_listed_class_passed_installs(self):
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [1]},
+                                 g3=dict({c: False for c in "12345"}, **{"1": True}))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a", "b"])
+
+    def test_empty_list_needs_no_g3_record(self):
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": []}, g3=None)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(installed, ["a"])
+
+    def test_no_variable_in_the_inventory_or_on_the_command_line_stands_in_for_the_record(self):
+        # The record is read where the guard decides, into no variable a run could set.
+        for extra in ((), ("-e", '{"_admin_write_g3_passed": ["1", "2", "3", "4", "5"]}')):
+            rc, installed, out = run(self.two_sites(),
+                                     {"goatnet_hub_site": "zagros_a", "island_write_classes": [3],
+                                      "_admin_write_g3_passed": ["3"], "island_g3_record": {"passed": ALL_PASSED}},
+                                     g3={c: False for c in "12345"}, extra=extra)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("GB-475", out)
+
+    # ---- review B4: no play variable skips the class checks
+
+    def test_g3_is_checked_when_the_play_is_not_an_island_surface(self):
+        # -e beats the play's own vars, so admin_write_island_surface=false
+        # (or a play that is not one of the three) must not skip G3: the
+        # surfaces' roles render island_write_classes whatever it says.
+        none = {c: False for c in "12345"}
+        for extra in (("-e", "admin_write_island_surface=false"),
+                      ("-e", "admin_write_island_surface=false", "-e", "admin_write_role=B")):
+            rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [2]},
+                                     g3=none, extra=extra)
+            self.assertNotEqual(rc, 0, f"{extra}: {out}")
+            self.assertEqual(installed, [], extra)
+            self.assertIn("GB-475", out, extra)
+
+    def test_a_surface_list_set_while_island_write_classes_is_empty_is_refused(self):
+        for var in ("portal_island_write_classes", "id_admin_console_island_write_classes",
+                    "onboard_runner_island_write_classes"):
+            for surface in (True, False):
+                hosts = self.two_sites()
+                hosts["b"] = dict(hosts["b"], **{var: [2]})
+                rc, installed, out = run(hosts, {"goatnet_hub_site": "zagros_a", "island_write_classes": [],
+                                                 "test_island_surface": surface})
+                self.assertNotEqual(rc, 0, f"{var} {surface}: {out}")
+                self.assertNotIn("b", installed, f"{var} {surface}")
+                self.assertIn(var, out, f"{var} {surface}")
+
+    def test_no_extra_var_stands_in_for_the_open_classes(self):
+        # -e beats set_fact: the classes G3 checks are computed where it decides.
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [2]},
+                                 g3={c: False for c in "12345"},
+                                 extra=("-e", '{"_admin_write_island_open": [], "_admin_write_island_classes": []}'))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("GB-475", out)
+
+    def test_a_surface_list_is_held_by_g3_too(self):
+        # A surface list equal to island_write_classes still needs the record.
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [3],
+                                                    "portal_island_write_classes": [3]},
+                                 g3=dict(ALL_PASSED, **{"3": False}))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("GB-475", out)
+        self.assertIn("class 3", out)
+
+    def test_a_surface_list_outside_1_to_5_is_refused(self):
+        rc, installed, out = run(self.two_sites(), {"goatnet_hub_site": "zagros_a", "island_write_classes": [],
+                                                    "onboard_runner_island_write_classes": [7],
+                                                    "test_island_surface": False})
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("onboard_runner_island_write_classes", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
