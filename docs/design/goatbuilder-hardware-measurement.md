@@ -790,7 +790,8 @@ between still copies it. A recorded table no
 longer there stops the step (GB-488). The journal and the export are written
 to disk (`fsync`) before the truncate, and an export written again over one
 with another digest keeps the older beside it. The replay step, like the
-export step, uses an export file only when its rows give the accepted digest. Run again after it, step
+export step, uses an export file only when its rows give the accepted digest.
+Run again after it, step
 5 keeps the accepted export (the file beside the journal when a refusal
 dropped its name from the journal), resumes a copy that an earlier run marked
 but did not start, because it stopped before enabling the subscription from
