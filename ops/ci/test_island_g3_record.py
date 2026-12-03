@@ -394,13 +394,19 @@ class Record(unittest.TestCase):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
         self.assertEqual(g3.compute()["1"], [])
 
-    def verified(self, job=None, at=None, token="t", others=None, on_main=True, tree=True, real_git=False):
+    def verified(self, job=None, at=None, token="t", others=None, on_main=True, tree=True, real_git=False,
+                 run=None):
         """compute(verify=True) with the Actions API answering `job` for the
         attested job id, the workflow at the attested sha as `at`, the other
         workflow files there as `others` ({path: text}), the sha on main or
         not, and the tree that decides the run equal to HEAD's or not. With
         real_git, git answers all but the API."""
-        real_job = {"id": 11, "run_id": 22, "head_sha": "a" * 40, "name": "harness", "head_branch": "main",
+        real_run = {"id": 22, "name": "partition harness", "event": "push", "path": g3.WORKFLOW,
+                    "head_repository": {"full_name": "o/r"}, "head_branch": "main", "head_sha": "a" * 40,
+                    "run_attempt": 1}
+        if isinstance(run, dict):
+            real_run.update(run)
+        real_job = {"id": 11, "run_id": 22, "run_attempt": 1, "head_sha": "a" * 40, "name": "harness", "head_branch": "main",
                     "workflow_name": "partition harness", "status": "completed", "conclusion": "success",
                     "steps": [{"name": "Set up job", "conclusion": "success"},
                               {"name": "inside a delay", "conclusion": "success"}]}
@@ -410,21 +416,30 @@ class Record(unittest.TestCase):
         calls = []
 
         def fetch_job(job_id, tok):
-            calls.append(job_id)
+            calls.append(("job", job_id))
             if job == "error":
                 raise OSError("HTTP 500")
             return real_job
 
-        seams = ("fetch_job", "workflow_at", "other_workflows_at", "on_main", "tree_equal")
+        def fetch_run(run_id, tok):
+            calls.append(("run", run_id))
+            if run == "error":
+                raise OSError("HTTP 500")
+            return real_run
+
+        seams = ("fetch_job", "fetch_run", "workflow_at", "other_workflows_at", "on_main", "tree_equal")
         old = {s: getattr(g3, s, None) for s in seams}
-        g3.fetch_job = fetch_job
+        g3.fetch_job, g3.fetch_run = fetch_job, fetch_run
         if not real_git:
             g3.workflow_at = lambda sha: wf if at is None else at
             g3.other_workflows_at = lambda sha: {} if others is None else others
             g3.on_main = lambda sha: on_main
             g3.tree_equal = lambda sha, paths: tree
+        import os
+        from unittest import mock
         try:
-            return g3.compute(verify=True, token=token), calls
+            with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
+                return g3.compute(verify=True, token=token), calls
         finally:
             for s, f in old.items():
                 setattr(g3, s, f)
@@ -435,7 +450,7 @@ class Record(unittest.TestCase):
         wf = self.root / g3.WORKFLOW
         c, calls = self.verified()
         self.assertEqual(c["1"], [])
-        self.assertEqual(calls, [11], "one Actions API call per attestation")
+        self.assertEqual(calls, [("job", 11), ("run", 22)], "two Actions API calls per attestation: the job, its run")
         other = wf.read_text().replace("          portal-c1-a\n", "          portal-c1-b\n")
         for why, kw in {
             "a run that failed": {"job": {"conclusion": "failure"}},
@@ -528,7 +543,7 @@ class Record(unittest.TestCase):
 
         def check(why, held):
             self.attest(["portal-c1-a"], head_sha=sha)
-            c, _ = self.verified(job={"head_sha": sha}, real_git=True)
+            c, _ = self.verified(job={"head_sha": sha}, run={"head_sha": sha}, real_git=True)
             self.assertEqual(bool(c["1"]), held, why)
             git("reset", "-q", "--hard", sha)
 
@@ -549,7 +564,7 @@ class Record(unittest.TestCase):
         git("commit", "-q", "--allow-empty", "-m", "side")
         side = git("rev-parse", "HEAD")
         self.attest(["portal-c1-a"], head_sha=side)
-        c, _ = self.verified(job={"head_sha": side}, real_git=True)
+        c, _ = self.verified(job={"head_sha": side}, run={"head_sha": side}, real_git=True)
         self.assertTrue(c["1"], "a commit that is not on main")
 
     def test_the_paths_that_decide_a_run_are_the_workflows_own_filter(self):
@@ -600,16 +615,6 @@ class Record(unittest.TestCase):
         self.assertGreater(len(read), 20)
         self.assertEqual(sorted(p for p in read if not covered(p, filt)), [])
 
-    def test_docs_guards_runs_the_record_check_on_every_path_that_decides_it(self):
-        # A change to any path that decides a delay run, or to the record, its
-        # script or its attestations, re-checks the committed record.
-        repo = HERE.parent.parent
-        import yaml
-        guards = yaml.safe_load((repo / ".github/workflows/docs-guards.yml").read_text())[True]["pull_request"]["paths"]
-        need = g3.decisive_paths((repo / g3.WORKFLOW).read_text()) + [g3.RECORD, g3.ATTESTATIONS, g3.INVENTORY]
-        missing = [p for p in need if not any(p == q or (q.endswith("/**") and p.startswith(q[:-2])) for q in guards)]
-        self.assertEqual(missing, [])
-
     def test_an_attested_id_that_is_not_a_whole_number_counts_nothing_unverified(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
         (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
@@ -617,6 +622,51 @@ class Record(unittest.TestCase):
         for over in ({"job_id": True}, {"run_id": True}, {"job_id": 1.0}):
             self.attest(["portal-c1-a"], **over)
             self.assertTrue(g3.compute()["1"], over)
+
+    def test_the_run_is_a_push_or_dispatch_of_the_harness_workflow_on_main_in_this_repository(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        self.assertEqual(self.verified()[0]["1"], [])
+        self.assertEqual(self.verified(run={"event": "workflow_dispatch"})[0]["1"], [])
+        for why, run in {
+            "a pull request from main into another branch": {"event": "pull_request"},
+            "a pull request from a fork's branch named main": {"event": "pull_request",
+                                                               "head_repository": {"full_name": "fork/r"}},
+            "a run from another repository": {"head_repository": {"full_name": "fork/r"}},
+            "a run with no head repository": {"head_repository": None},
+            "another workflow path": {"path": ".github/workflows/other.yml"},
+            "a run of another branch": {"head_branch": "fix/x"},
+            "a run of another commit": {"head_sha": "b" * 40},
+            "another attempt": {"run_attempt": 2},
+            "another run": {"id": 23},
+            "a run of another workflow name": {"name": "other"},
+            "a run the API cannot give": "error",
+        }.items():
+            c, _ = self.verified(run=run)
+            self.assertTrue(c["1"], why)
+        for field in ("event", "path", "head_repository", "head_branch", "head_sha", "run_attempt", "id", "name"):
+            c, _ = self.verified(run={field: None})
+            self.assertTrue(c["1"], f"a run with no {field}")
+        c, _ = self.verified(job={"run_attempt": 2}, run={"run_attempt": 2})
+        self.assertEqual(c["1"], [], "a later attempt whose job is that attempt's")
+        c, _ = self.verified(job={"run_attempt": None})
+        self.assertTrue(c["1"], "a job with no attempt")
+
+    def test_the_record_check_runs_on_every_pull_request_and_push_to_main(self):
+        # Any later change to what decided a run re-checks the record, so the
+        # check that runs --verify has no path filter.
+        repo = HERE.parent.parent
+        import yaml
+        wf = yaml.safe_load((repo / ".github/workflows/island-g3-record.yml").read_text())
+        self.assertEqual(wf[True], {"pull_request": None, "push": {"branches": ["main"]}})
+        self.assertEqual(wf["permissions"], {"contents": "read", "actions": "read"})
+        steps = [s for j in wf["jobs"].values() for s in j["steps"]]
+        verify = [s for s in steps if "island-g3-record.py --verify" in s.get("run", "")]
+        self.assertEqual(len(verify), 1)
+        self.assertEqual(verify[0]["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
+        self.assertEqual([s for s in steps if "GITHUB_TOKEN" in (s.get("env") or {})], verify)
+        checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+        self.assertEqual(checkout[0]["with"]["fetch-depth"], 0)
 
     def test_write_and_explain_say_unverified_too(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
