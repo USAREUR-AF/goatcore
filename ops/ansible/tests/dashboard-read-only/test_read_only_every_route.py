@@ -14,7 +14,9 @@ dashboard-deploy.yml's read-only store gate against a stand-in docker.
 
 Skipped, and saying so, when ansible-playbook is not on PATH.
 """
+import grp
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -239,6 +241,13 @@ class ReadOnlyRoleWritesNoClientHere(unittest.TestCase):
         extra = dict(SITE_VARS, netbird_dashboard_read_only=True, router_role="A")
         extra.update(overrides)
         with tempfile.TemporaryDirectory() as tmp:
+            # The role's rollback-ledger dependency runs before any task of the
+            # role and records a pending row: keep it in the temp dir, owned by
+            # this user, and run without privilege escalation.
+            extra.update(ansible_become=False,
+                         rollback_ledger_dir=str(Path(tmp) / "ledger"),
+                         rollback_ledger_owner=pwd.getpwuid(os.getuid()).pw_name,
+                         rollback_ledger_group=grp.getgrgid(os.getgid()).gr_name)
             play = Path(tmp) / "role.yml"
             play.write_text(yaml.safe_dump([{
                 "hosts": "localhost", "gather_facts": False, "connection": "local",
@@ -258,9 +267,14 @@ class ReadOnlyRoleWritesNoClientHere(unittest.TestCase):
                 rc, out = self.run_role(**overrides)
                 self.assertNotEqual(rc, 0, out)
                 self.assertIn("read-only dashboard's client is written at the hub", out)
-                self.assertIn("Nothing was written", out)
-                self.assertEqual(out.count("changed="), 1, out)
-                self.assertIn("changed=0", out)
+                self.assertIn("No client and no dashboard was written", out)
+                # The guard is the role's first task after its prerequisites:
+                # no task of the role that writes ran before it.
+                role_tasks = [line for line in out.splitlines()
+                              if line.startswith("TASK [netbird-dashboard :")]
+                self.assertEqual(len(role_tasks), 2, out)
+                self.assertIn("Require site_id", role_tasks[0])
+                self.assertIn("read-only dashboard's client is written at the hub", role_tasks[1])
 
 
 class LabPlaysPastTraefik(unittest.TestCase):

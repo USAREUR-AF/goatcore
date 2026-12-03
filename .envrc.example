@@ -347,7 +347,7 @@ export PAGERDUTY_INTEGRATION_KEY=""  # SECRET
 # ops/ansible/roles/deadman-watch/defaults/main.yml
 export PAGERDUTY_INTEGRATION_KEY_EU=""  # SECRET
 
-# ops/ansible/group_vars/all.yml, ops/scripts/node-seed.py
+# crates/goatbuilder/src/joinnode.rs, ops/ansible/group_vars/all.yml …
 export PLATFORM_ADMIN_SSH_PUBKEYS=""  # SECRET
 
 # ops/scripts/create-decode-health-identity.sh, ops/scripts/create-provenance-guard-identity.sh
@@ -1143,10 +1143,10 @@ export FED_DECLARATION=""
 # ops/scripts/peering-standup.sh
 export FED_DIRECTORY_URL=""
 
-# ops/federation/standup/acceptance_surfaces.py
+# ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/edge-trace.sh
 export FED_EDGE_GROUP=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_EDGE_LOG_OURS=""
 
 # ops/federation/standup/acceptance.sh
@@ -1335,7 +1335,7 @@ export FED_SPIRE_OURS=""
 # ops/federation/standup/acceptance.sh
 export FED_SPIRE_THEIRS=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_SSH_KNOWN_HOSTS=""
 
 # ops/federation/standup/acceptance_sig_double.py
@@ -1460,6 +1460,12 @@ export FOUNDER_SSH_PORT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_STEP_TIMEOUT=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_FAREND=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TP_MB=""
 
 # ops/ci/ansible-galaxy-install.sh
 export GALAXY_ATTEMPTS=""
@@ -3140,6 +3146,9 @@ export STATE_DIR=""
 
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
+
+# ops/federation/standup/test_edge_trace_half.py
+export STUB_SSH_RC=""
 
 # ops/federation/standup/test_probe_identities.py
 export STUB_START_RC=""

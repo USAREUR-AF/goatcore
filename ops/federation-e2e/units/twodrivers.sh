@@ -40,13 +40,16 @@ td_edge_driver() { # $1 sovereign
     -v "$(goat_of "$s"):/usr/local/bin/goat:ro" -v "$GB:/usr/local/bin/goatbuilder:ro" \
     -e container=docker "$HOST_IMAGE" >/dev/null
   wait_ready "$HP-$s-edrv"
+  # The inventory names the edge host by its address on the sovereign's network, as goatbuilder's
+  # probe and plays use it; the edge driver reaches that address through its own network only.
+  docker exec "$HP-$s-edrv" ip route add "$(edge_ip "$s")/32" via "$(edrv_edge_ip "$s")"
   # The controller has no route to the edge host.
   docker exec "$HP-$s-ops" ip route add blackhole "$(edge_ip "$s")/32"
 }
 
 td_topology_checks() { # $1 sovereign
   local s="$1" ssh="ssh -o BatchMode=yes -o ConnectTimeout=5 -i /etc/fed-e2e/id_ed25519"
-  rec "td-$s-edge-driver-reaches-the-edge" --expect-in "$HP-$s-edge" -- docker exec "$HP-$s-edrv" $ssh "goat@$(edrv_edge_ip "$s")" hostname
+  rec "td-$s-edge-driver-reaches-the-edge" --expect-in "$HP-$s-edge" -- docker exec "$HP-$s-edrv" $ssh "goat@$(edge_ip "$s")" hostname
   rec "td-$s-edge-driver-cannot-reach-the-core" --expect-exit 1 -- docker exec "$HP-$s-edrv" bash -c "exec 3<>/dev/tcp/$(core_ip "$s")/22"
   rec "td-$s-controller-cannot-reach-the-edge" --expect-exit 1 -- docker exec "$HP-$s-ops" bash -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$(edge_ip "$s")/22'"
   rec "td-$s-controller-reaches-the-core" --expect-in "$HP-$s-core" -- docker exec "$HP-$s-ops" ssh -o BatchMode=yes -o ConnectTimeout=5 "goat@$(core_ip "$s")" hostname
@@ -70,6 +73,11 @@ unit_main() {
   say "two drivers per sovereign: the topology the contract asks for, enforced by the network"
   for s in "$A" "$B"; do td_topology_checks "$s"; done
 
+  # Each controller holds its operator's goat context (profile, CA roots, the declaration) and
+  # its working directory, as peer_agree gives the one-driver units; A listens first.
+  prepare_edge "$A" "$B" true
+  prepare_edge "$B" "$A" false
+
   # The operator's declaration that this peering is run from two drivers: `drivers: two` on
   # its peerings: entry, in the controller's checkout, committed (a hand-off needs a clean tree).
   for s in "$A" "$B"; do td_declare_two "$s" "$(other "$s")"; done
@@ -81,7 +89,15 @@ unit_main() {
     rec "td-$s-edge-driver-offers-side-edge" --expect-in="--side" -- docker exec "$HP-$s-edrv" goatbuilder federate --help
   done
   [ "$FAILS" = "$f0" ] || die "the two-driver run is not built: the controller's phase 1 gives no hand-off to an edge driver (docs/design/federation-two-drivers.md, What has to be built)"
-  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")"; done
+  # Phase 5 stops for a person on each side; the signed packages, CA certificates and SPIFFE
+  # bundles are exchanged by hand (FED_NO_DIRECTORY), as for the one-driver units.
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" "" 5; done
+  exchange "$A" "$B" goatbuilder td
+  # Phase 10 stops for a person on each side: review what apply rendered, admit the edge on the core.
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 6 10; done
+  review_and_admit "$A" "$B" td
+  review_and_admit "$B" "$A" td
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 11 ""; done
   td_end_state
 }
 
@@ -93,26 +109,47 @@ export TD_HANDOFF
 TD_EDGE_PHASES="1,2,3,11,12,13,14"
 
 td_declare_two() { # $1 us, $2 them
-  local s="$1" them="$2"
-  docker exec -i "$HP-$s-ops" python3 - "$them" <<'PY'
+  # A reviewed change merged into the sovereign's trunk and fast-forwarded on the controller
+  # (core_declare): the plays' preflight refuses a local main that has diverged from origin.
+  local s="$1" them="$2" f="$WORK/$1/td-goatbuilder.yaml"
+  python3 - "$WORK/$s/clone/ops/goatbuilder/goatbuilder.yaml" "$them" "$f" <<'PY' || return 1
 import sys, yaml
-p = "/opt/goat/ops/goatbuilder/goatbuilder.yaml"
-cfg = yaml.safe_load(open(p)); them = sys.argv[1]
+p, them, out = sys.argv[1:4]
+cfg = yaml.safe_load(open(p))
 peers = [e for e in (cfg.get("peerings") or []) if e.get("with") == them]
 if len(peers) != 1:
     sys.exit(f"no single peerings: entry with {them} in {p}")
 peers[0]["drivers"] = "two"
-open(p, "w").write(yaml.safe_dump(cfg, sort_keys=False))
+open(out, "w").write(yaml.safe_dump(cfg, sort_keys=False))
 print(f"declared drivers: two for the peering with {them}")
 PY
-  docker exec "$HP-$s-ops" sh -c "cd /opt/goat && git config user.name '$s operator' && git config user.email 'ops@$s.test' && git add ops/goatbuilder/goatbuilder.yaml && git commit -q -m '$s: the peering with $them is run from two drivers' && git log --oneline -1"
+  core_declare "$s" ops/goatbuilder/goatbuilder.yaml "$f" "$s: the peering with $them is run from two drivers"
+  docker exec "$HP-$s-ops" git -C /opt/goat log --oneline -1
 }
 
 # The controller's goatbuilder, as an operator runs it there; $1 us, $2 them, then arguments.
+# The controller is the operator's machine of record: each command there runs in the environment
+# drive gives the one-driver avenue (lib/engine.sh), the same variables; the harness checks they match.
+td_ctl_exec() { # $1 us, $2 them, then the argv to run on the controller
+  local s="$1" them="$2"; shift 2
+  local env=(
+    -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
+    -e "FED_WORK=/var/lib/goat-federation/$them"
+    -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
+    -e "FED_CA_CERT=/etc/fed-e2e/ca.pem" -e "FED_CA_KEY=/etc/fed-e2e/ca-key.pem"
+    -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
+    -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
+    -e "FED_CORE_CONFIG_PATH=$(core_config "$s")"
+    -e GOAT_AWS_MODE=none -e GOAT_BIN=/usr/local/bin/goat -e HOME=/root -e GOAT_ANSIBLE_TRUNK_REMOTE=origin
+    -e "GOATBUILDER_LEVEL=${GOATBUILDER_LEVEL:-verbose}"
+    -e "FED_COUNTERPARTY_ID=$them" -e SSL_CERT_FILE=/etc/fed-e2e/directory-ca.pem
+  )
+  if nodir "$s" "$them"; then env+=(-e FED_NO_DIRECTORY=1); else env+=(-e "FED_DIRECTORY_URL=https://$DIRECTORY_IP:8443"); fi
+  docker exec "${env[@]}" -w /opt/goat "$HP-$s-ops" "$@"
+}
 td_ctl() {
   local s="$1" them="$2"; shift 2
-  docker exec -e "FED_WORK=/var/lib/goat-federation/$them" -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat \
-    "$HP-$s-ops" goatbuilder -C /opt/goat --yes "$@"
+  td_ctl_exec "$s" "$them" goatbuilder -C /opt/goat --yes "$@"
 }
 # The edge driver's, the same way.
 td_edge() {
@@ -136,26 +173,37 @@ td_sync_checkout() { # $1 us, $2 commit
   echo "the edge driver's checkout is at $c, clean"
 }
 
-# One side, from phase 1 to the end, following every hand-off the command gives.
-td_follow() { # $1 us, $2 them
-  local s="$1" them="$2" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase cl il tl
-  out="$RECORD/td-$s-ctl-0.json"
-  rec "td-$s-controller-run" -- bash -c "td_ctl '$s' '$them' -o json federate '$them' --as '$s' > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+# One side, from a phase to the next stop for a person or the end, following every hand-off.
+td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that stops for a person]
+  # Each hand-off in turn, until a run hands none off: at a phase that stops for a person
+  # (5, the packages exchanged by hand; 10, review and admission) the status must show that stop.
+  local s="$1" them="$2" from="${3:-}" stop="${4:-}" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase cl il tl
+  out="$RECORD/td-$s-ctl-${from:-1}-0.json"
+  rec "td-$s-controller-run-from-${from:-1}" -- bash -c "td_ctl '$s' '$them' -o json federate '$them' --as '$s' ${from:+--from $from} > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   while [ "$i" -lt 20 ]; do
     i=$((i + 1))
     nx="$(python3 "$TD_HANDOFF" next "$out")" || { rec "td-$s-handoff-$i-reads" -- false; return 0; }
     run_on="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["run_on"] or "")' "$nx")"
-    [ -n "$run_on" ] || { echo "$s: no hand-off after $((i - 1)) hand-off(s)" >> "$RECORD/td-$s-follow.txt"; return 0; }
+    if [ -z "$run_on" ]; then
+      echo "$s: no hand-off after $((i - 1)) hand-off(s) from ${from:-1}" >> "$RECORD/td-$s-follow.txt"
+      if [ -n "$stop" ]; then
+        td_ctl "$s" "$them" -o json federate status "$them" > "$RECORD/td-$s-status-$stop.json" 2>&1 || true
+        rec "td-$s-stops-at-phase-$stop" -- python3 "$TD_HANDOFF" stopped "$RECORD/td-$s-status-$stop.json" "$stop"
+      fi
+      return 0
+    fi
     printf '%s\n' "$nx" >> "$RECORD/td-$s-handoffs.jsonl"
+    # Steps and files are named by the hand-off's phase, unique across the follows of one side.
+    phase="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["phase"])' "$nx")"
     # The person's text of this stop names the same argvs as its object.
-    rec "td-$s-handoff-$i-stop-text" -- python3 "$TD_HANDOFF" stop-text "$out"
-    [ "$run_on" = edge ] || { rec "td-$s-handoff-$i-run-on-$run_on" -- bash -c "echo 'a controller-side hand-off from the controller itself: $nx'; exit 1"; return 0; }
+    rec "td-$s-handoff-$phase-stop-text" -- python3 "$TD_HANDOFF" stop-text "$out"
+    [ "$run_on" = edge ] || { rec "td-$s-handoff-$phase-run-on-$run_on" -- bash -c "echo 'a controller-side hand-off from the controller itself: $nx'; exit 1"; return 0; }
     cmd="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["command"]))' "$nx")"
     commit="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["commit"])' "$nx")"
     # The controller's tree is clean before a hand-off: the command emits none otherwise.
-    rec "td-$s-handoff-$i-controller-clean" -- docker exec "$HP-$s-ops" sh -c "cd /opt/goat && test -z \"\$(git status --porcelain)\" && git rev-parse HEAD | grep -qx '$commit'"
+    rec "td-$s-handoff-$phase-controller-clean" -- docker exec "$HP-$s-ops" sh -c "cd /opt/goat && test -z \"\$(git status --porcelain)\" && git rev-parse HEAD | grep -qx '$commit'"
     f0="$FAILS"
-    rec "td-$s-handoff-$i-edge-at-the-commit" -- bash -c "td_sync_checkout '$s' '$commit'"
+    rec "td-$s-handoff-$phase-edge-at-the-commit" -- bash -c "td_sync_checkout '$s' '$commit'"
     [ "$FAILS" = "$f0" ] || return 0
     : > "$RECORD/td-$s-carry-mismatch.txt"
     # Each carried work file, copied to the same path under the edge driver's <work> and checked.
@@ -165,39 +213,38 @@ td_follow() { # $1 us, $2 them
       docker cp -q "$WORK/$s/td-carry" "$HP-$s-edrv:/var/lib/goat-federation/$them/$f"
       [ "$(sha256sum "$WORK/$s/td-carry" | cut -d' ' -f1)" = "$h" ] || echo "carry $f: sha256 differs" >> "$RECORD/td-$s-carry-mismatch.txt"
     done
-    rec "td-$s-handoff-$i-carry-matches" -- bash -c "[ ! -s '$RECORD/td-$s-carry-mismatch.txt' ] || { cat '$RECORD/td-$s-carry-mismatch.txt'; exit 1; }"
-    way="$RECORD/td-$s-edge-$i.json"
+    rec "td-$s-handoff-$phase-carry-matches" -- bash -c "[ ! -s '$RECORD/td-$s-carry-mismatch.txt' ] || { cat '$RECORD/td-$s-carry-mismatch.txt'; exit 1; }"
+    way="$RECORD/td-$s-edge-$phase.json"
     # Each argv as the operator types it, with --yes: the harness has no terminal (GB-008).
-    cl="$(python3 "$TD_HANDOFF" run-line "$cmd")" || { rec "td-$s-handoff-$i-command-reads" -- false; return 0; }
-    phase="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["phase"])' "$nx")"
+    cl="$(python3 "$TD_HANDOFF" run-line "$cmd")" || { rec "td-$s-handoff-$phase-command-reads" -- false; return 0; }
     if [ "$s" = "$A" ] && [ "$phase" = "${TD_KILL_PHASE:-11}" ] && [ ! -e "$RECORD/td-kill-tried" ]; then
       # Killed during the edge half, then run again with the same --from on the same machine.
       : > "$RECORD/td-kill-tried"
       rec "td-edge-half-killed-and-resumed" -- bash -c \
         "td_kill_resume '$HP-$s-edrv' '$them' '$way' '${TD_KILL_MARK:-ansible-playbook}' $cl"
-      rec "td-$s-handoff-$i-edge-ran" -- test -s "$way"
+      rec "td-$s-handoff-$phase-edge-ran" -- test -s "$way"
     else
-      rec "td-$s-handoff-$i-edge-ran" -- bash -c \
+      rec "td-$s-handoff-$phase-edge-ran" -- bash -c \
         "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-edrv $cl -o json > '$way'; rc=\$?; tail -c 2000 '$way'; exit \$rc"
     fi
     # The confirm code from the edge run's own output, and nothing else.
     f0="$FAILS"
-    rec "td-$s-handoff-$i-way-back" -- python3 "$TD_HANDOFF" wayback "$way"
+    rec "td-$s-handoff-$phase-way-back" -- python3 "$TD_HANDOFF" wayback "$way"
     [ "$FAILS" = "$f0" ] || return 0
     res="$(python3 "$TD_HANDOFF" wayback "$way")"
     rp="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result_path"])' "$res")"
     code="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["confirm_code"])' "$res")"
-    docker cp -q "$HP-$s-edrv:$rp" "$WORK/$s/td-result-$i"
-    docker cp -q "$WORK/$s/td-result-$i" "$HP-$s-ops:/root/td-result-$i"
-    imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/root/td-result-$i" --code "$code")"
+    docker cp -q "$HP-$s-edrv:$rp" "$WORK/$s/td-result-$phase"
+    docker cp -q "$WORK/$s/td-result-$phase" "$HP-$s-ops:/root/td-result-$phase"
+    imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/root/td-result-$phase" --code "$code")"
     thn="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["then"]))' "$nx")"
     il="$(python3 "$TD_HANDOFF" run-line "$imp")" && tl="$(python3 "$TD_HANDOFF" run-line "$thn")" \
-      || { rec "td-$s-handoff-$i-import-then-read" -- false; return 0; }
-    rec "td-$s-handoff-$i-imported" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-ops $il"
-    out="$RECORD/td-$s-ctl-$i.json"
-    rec "td-$s-handoff-$i-then" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat $HP-$s-ops $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+      || { rec "td-$s-handoff-$phase-import-then-read" -- false; return 0; }
+    rec "td-$s-handoff-$phase-imported" -- bash -c \
+      "td_ctl_exec '$s' '$them' $il"
+    out="$RECORD/td-$s-ctl-$phase.json"
+    rec "td-$s-handoff-$phase-then" -- bash -c \
+      "td_ctl_exec '$s' '$them' $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   done
   rec "td-$s-hand-offs-ended" -- bash -c "echo 'more than 20 hand-offs on $s'; exit 1"
 }
@@ -221,4 +268,4 @@ td_end_state() {
   [ -e "$RECORD/td-kill-tried" ] || rec "td-edge-half-killed-and-resumed" -- bash -c \
     "echo 'phase ${TD_KILL_PHASE:-11}: $A never handed its edge half off, so nothing was killed'; exit 1"
 }
-export -f td_ctl td_edge td_sync_checkout
+export -f td_ctl_exec td_ctl td_edge td_sync_checkout

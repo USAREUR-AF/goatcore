@@ -47,7 +47,7 @@
       netbird_dashboard_oidc_client_at_hub, and a client written at the hub is
       netbird-dashboard-{{ site_id }} (netbird_dashboard_oidc_client_id is
       {{ netbird_dashboard_oidc_client_id }}). Write it with
-      dashboard-oidc-client-at-hub.yml. Nothing was written.
+      dashboard-oidc-client-at-hub.yml. No client and no dashboard was written.
     quiet: true
 
 - name: "dashboard | a read-only dashboard runs no admin container"
