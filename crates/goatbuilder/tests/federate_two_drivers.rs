@@ -2506,6 +2506,16 @@ fn ipsec_result(peering: &str) -> serde_json::Value {
 /// xaa and xab, link 169.254.10.0/31, xaa first), with the edge group's IPsec
 /// declaration in the checkout, at phase 11's stop. Returns the stop's object.
 fn at_ipsec_phase_11(w: &World) -> serde_json::Value {
+    ipsec_two_drivers(w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "11", "--to", "11"]);
+    assert!(out.status.success(), "{}", says(&out));
+    v["handoff"].clone()
+}
+
+/// The world of `at_ipsec_phase_11`, before any run: the stand-in plays, the
+/// ipsec-fips agreement, the edge group's IPsec declaration and the role's
+/// defaults, committed with two drivers.
+fn ipsec_two_drivers(w: &World) {
     plays_writing_phase_11(w, &ipsec_result("hello-ally").to_string());
     rendered_for_the_edge(w);
     let fixture = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/federation/agreement-far-term.json")).unwrap();
@@ -2516,9 +2526,27 @@ fn at_ipsec_phase_11(w: &World) -> serde_json::Value {
     let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(defaults);
     federate_world::write(&w.repo.join(defaults), &std::fs::read_to_string(real).unwrap());
     two_drivers(w);
-    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "11", "--to", "11"]);
-    assert!(out.status.success(), "{}", says(&out));
-    v["handoff"].clone()
+}
+
+/// A rotation of a two-driver ipsec-fips peering's IPsec credentials is
+/// refused before it acts (GB-267): the edge driver's phase 11 command is the
+/// plain transport run, which carries no rotation, so the edge would converge
+/// without switching while the controller journaled the rotation's phase 11.
+/// Nothing runs, no rotation is recorded and no object is given.
+#[test]
+fn rotating_a_two_driver_peerings_ipsec_credentials_is_refused() {
+    let w = world();
+    ipsec_two_drivers(&w);
+    let readback = "ab".repeat(32);
+    for args in [vec!["rotate", "hello-ally", "ipsec-leaf"], vec!["rotate", "hello-ally", "ipsec-ca", "--partner-holds-ipsec-ca", &readback]] {
+        let (out, v) = w.run(&args);
+        let all = says(&out);
+        assert!(!out.status.success(), "{args:?}: {all}");
+        assert!(all.contains("GB-267"), "{args:?}: {all}");
+        assert!(v["handoff"].is_null(), "{args:?}: {all}");
+        assert!(!w.log().contains("play "), "{args:?}: {}", w.log());
+        assert!(!w.work.join(".rotation-ipsec").exists(), "{args:?}: a rotation was recorded");
+    }
 }
 
 /// Phase 11 over ipsec-fips stops with the object, carrying the agreement
