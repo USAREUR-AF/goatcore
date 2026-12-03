@@ -81,6 +81,8 @@ unit_main() {
   # The operator's declaration that this peering is run from two drivers: `drivers: two` on
   # its peerings: entry, in the controller's checkout, committed (a hand-off needs a clean tree).
   for s in "$A" "$B"; do td_declare_two "$s" "$(other "$s")"; done
+  # The edge driver manages its edge over SSH from its own address.
+  for s in "$A" "$B"; do td_fw_admit_edge_driver "$s"; done
   say "two drivers per sovereign: the controller hands off what only the edge reaches"
   local f0="$FAILS"
   for s in "$A" "$B"; do
@@ -130,6 +132,23 @@ PY
 # The controller's goatbuilder, as an operator runs it there; $1 us, $2 them, then arguments.
 # The controller is the operator's machine of record: each command there runs in the environment
 # drive gives the one-driver avenue (lib/engine.sh), the same variables; the harness checks they match.
+td_fw_admit_edge_driver() { # $1 sovereign
+  # The edge's host firewall refuses (GB-213) a rule set that does not admit the managing SSH
+  # session by source: with two drivers that session comes from the edge driver (edrv_ip).
+  # Added to the management sources lib/hostfw.sh writes, through the trunk (core_declare).
+  local s="$1" rel=ops/ansible/group_vars/peering_edges/host-firewall.yml f="$WORK/$1/td-host-firewall-edge.yml"
+  [ -f "$WORK/$s/clone/$rel" ] || return 0
+  python3 - "$WORK/$s/clone/$rel" "$(edrv_ip "$s")" "$f" <<'PY' || return 1
+import sys
+src, ip, out = sys.argv[1:]
+lines = open(src).read().splitlines(keepends=True)
+i = next(n for n, l in enumerate(lines) if l.startswith("goat_host_firewall_management_sources:"))
+lines.insert(i + 1, f'  - "{ip}/32"  # the edge driver, which runs the edge plays over SSH (two drivers)\n')
+open(out, "w").write("".join(lines))
+PY
+  core_declare "$s" "$rel" "$f" "$s: the edge driver manages the edge over SSH"
+}
+
 td_ctl_exec() { # $1 us, $2 them, then the argv to run on the controller
   local s="$1" them="$2"; shift 2
   local env=(
@@ -171,6 +190,16 @@ td_sync_checkout() { # $1 us, $2 commit
   docker exec "$HP-$s-edrv" sh -c "cd /opt/goat && git fetch -q /root/td.bundle '+refs/*:refs/remotes/td/*' && git checkout -q --detach '$c' && test -z \"\$(git status --porcelain)\" && test \"\$(git rev-parse HEAD)\" = '$c'" \
     || { echo "the edge driver's checkout is not clean at $c"; return 1; }
   echo "the edge driver's checkout is at $c, clean"
+}
+
+# The driver's latest goatbuilder run (its run.json and logs/, where a failed play's fatal line
+# is), copied into the record: $1 container, $2 record name.
+td_run_logs() {
+  local c="$1" name="$2" r
+  r="$(docker exec "$c" sh -c 'ls -1dt /root/.goat/state/runs/*/ 2>/dev/null | head -1')" || return 0
+  [ -n "$r" ] || return 0
+  mkdir -p "$RECORD/$name"
+  docker cp -q "$c:$r." "$RECORD/$name/" 2>/dev/null || true
 }
 
 # One side, from a phase to the next stop for a person or the end, following every hand-off.
@@ -217,6 +246,7 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
     way="$RECORD/td-$s-edge-$phase.json"
     # Each argv as the operator types it, with --yes: the harness has no terminal (GB-008).
     cl="$(python3 "$TD_HANDOFF" run-line "$cmd")" || { rec "td-$s-handoff-$phase-command-reads" -- false; return 0; }
+    f0="$FAILS"
     if [ "$s" = "$A" ] && [ "$phase" = "${TD_KILL_PHASE:-11}" ] && [ ! -e "$RECORD/td-kill-tried" ]; then
       # Killed during the edge half, then run again with the same --from on the same machine.
       : > "$RECORD/td-kill-tried"
@@ -227,6 +257,7 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
       rec "td-$s-handoff-$phase-edge-ran" -- bash -c \
         "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-edrv $cl -o json > '$way'; rc=\$?; tail -c 2000 '$way'; exit \$rc"
     fi
+    [ "$FAILS" = "$f0" ] || td_run_logs "$HP-$s-edrv" "td-$s-edge-$phase-run"
     # The confirm code from the edge run's own output, and nothing else.
     f0="$FAILS"
     rec "td-$s-handoff-$phase-way-back" -- python3 "$TD_HANDOFF" wayback "$way"
@@ -243,8 +274,10 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
     rec "td-$s-handoff-$phase-imported" -- bash -c \
       "td_ctl_exec '$s' '$them' $il"
     out="$RECORD/td-$s-ctl-$phase.json"
+    f0="$FAILS"
     rec "td-$s-handoff-$phase-then" -- bash -c \
       "td_ctl_exec '$s' '$them' $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+    [ "$FAILS" = "$f0" ] || td_run_logs "$HP-$s-ops" "td-$s-ctl-$phase-run"
   done
   rec "td-$s-hand-offs-ended" -- bash -c "echo 'more than 20 hand-offs on $s'; exit 1"
 }
@@ -268,4 +301,4 @@ td_end_state() {
   [ -e "$RECORD/td-kill-tried" ] || rec "td-edge-half-killed-and-resumed" -- bash -c \
     "echo 'phase ${TD_KILL_PHASE:-11}: $A never handed its edge half off, so nothing was killed'; exit 1"
 }
-export -f td_ctl_exec td_ctl td_edge td_sync_checkout
+export -f td_ctl_exec td_ctl td_edge td_sync_checkout td_kill_resume
