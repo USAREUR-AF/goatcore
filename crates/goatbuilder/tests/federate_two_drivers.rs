@@ -2457,21 +2457,207 @@ fn phase_11_with_nothing_rendered_hands_off_nothing() {
     assert!(!w.log().contains("play "), "{}", w.log());
 }
 
-/// Phase 11 over IPsec (`ipsec-fips`, peering-edge.yml) on two drivers is
-/// not built: refused with its own reason, before anything runs, no object.
+/// Phase 11 for an agreement whose transport has no play (neither wireguard
+/// nor ipsec-fips) on two drivers: refused with its own reason, before
+/// anything runs, no object.
 #[test]
-fn an_ipsec_phase_11_is_refused_as_not_built() {
+fn a_phase_11_with_no_play_for_the_transport_is_refused_as_not_built() {
     let w = world();
     plays_writing_phase_11(&w, &phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]));
     rendered_for_the_edge(&w);
-    let ag = std::fs::read_to_string(w.work.join("agreement.json")).unwrap().replace("\"wireguard\"", "\"ipsec-fips\"");
+    let ag = std::fs::read_to_string(w.work.join("agreement.json")).unwrap().replace("\"wireguard\"", "\"quic\"");
     std::fs::write(w.work.join("agreement.json"), ag).unwrap();
     two_drivers(&w);
     let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "11", "--to", "11"]);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
     assert!(v["handoff"].is_null(), "{all}");
-    assert!(all.contains("GB-267") && all.contains("ipsec-fips"), "{all}");
+    assert!(all.contains("GB-267") && all.contains("no play for the agreement's transport"), "{all}");
+    assert!(!w.log().contains("play "), "{}", w.log());
+}
+
+// --- phase 11 over ipsec-fips: peering-edge.yml on the edge alone -----------
+
+/// The sha256 of our IPsec leaf and of the partner's per-peering IPsec CA, as
+/// the edge's play reads them (any 64 hex digits: the controller holds neither).
+const IPSEC_LEAF_SHA256: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const IPSEC_PARTNER_CA_SHA256: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// Phase 11's edge result as peering-edge.yml writes it on the driver: the
+/// link's interface and service, the two peering identities, our leaf's
+/// subject and sha256, the partner CA's sha256, the interface's addresses.
+fn ipsec_result(peering: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "goatbuilder.phase11-edge/v1",
+        "peering": peering,
+        "side": "edge",
+        "transport": "ipsec-fips",
+        "interface": "ipsec-xab",
+        "link_service": {"unit": "goat-peering-link@xab.service", "active": true},
+        "local_id": "fed.xaa.xab.01",
+        "remote_id": "fed.xab.xaa.01",
+        "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": IPSEC_LEAF_SHA256},
+        "partner_ca": {"sha256": IPSEC_PARTNER_CA_SHA256},
+        "addresses": ["169.254.10.0/31"],
+    })
+}
+
+/// A two-driver world whose agreement chose ipsec-fips (the far-term fixture:
+/// xaa and xab, link 169.254.10.0/31, xaa first), with the edge group's IPsec
+/// declaration in the checkout, at phase 11's stop. Returns the stop's object.
+fn at_ipsec_phase_11(w: &World) -> serde_json::Value {
+    plays_writing_phase_11(w, &ipsec_result("hello-ally").to_string());
+    rendered_for_the_edge(w);
+    let fixture = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/federation/agreement-far-term.json")).unwrap();
+    std::fs::write(w.work.join("agreement.json"), fixture).unwrap();
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/ipsec.yml"), "peering_edge_name: xab\n");
+    two_drivers(w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "11", "--to", "11"]);
+    assert!(out.status.success(), "{}", says(&out));
+    v["handoff"].clone()
+}
+
+/// Phase 11 over ipsec-fips stops with the object, carrying the agreement
+/// alone: peering-edge.yml reads its values from the checkout (the edge runs
+/// at the stop's commit) and nothing from `<work>`, and the edge driver's
+/// plan reads the agreement to choose the play. Nothing ran here.
+#[test]
+fn an_ipsec_phase_11_stops_carrying_the_agreement_alone() {
+    let w = world();
+    let h = at_ipsec_phase_11(&w);
+    assert_eq!(h["phase"], 11, "{h}");
+    assert_eq!(h["run_on"], "edge");
+    assert_eq!(h["result"], "handoff/11/edge.json");
+    assert_eq!(h["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12", "--edge-group", "hello-ally_edge"]));
+    let carry = h["carry"].as_array().unwrap();
+    assert_eq!(carry.len(), 1, "{h}");
+    assert_eq!(carry[0]["file"], "agreement.json", "{h}");
+    let sha = carry[0]["sha256"].as_str().unwrap();
+    assert_eq!(format!("sha256:{sha}"), sha256_hex(&std::fs::read(w.work.join("agreement.json")).unwrap()));
+    let command = argv_of(&h, "command", "", "");
+    assert!(command.windows(2).any(|p| p[0] == "--expect" && p[1] == format!("agreement.json={sha}")), "{command:?}");
+    assert_eq!(command.iter().filter(|a| *a == "--expect").count(), 1, "{command:?}");
+    assert!(!w.log().contains("play "), "the controller ran the transport: {}", w.log());
+    let st = w.state();
+    assert_eq!(st["phases"]["11"]["outcome"], "stopped", "{st}");
+}
+
+/// The edge driver runs peering-edge.yml alone with the result it writes and
+/// the peering it names (no partner package: the IPsec play reads none), and
+/// prints the way back with `then` at 12. The controller imports the result,
+/// journals phase 11 passed bound to its sha256, and names the partner CA's
+/// sha256 for the operator to read against the partner's.
+#[test]
+fn the_edge_driver_runs_an_ipsec_phase_11_and_the_controller_imports_it() {
+    let w = world();
+    let h = at_ipsec_phase_11(&w);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    w.clear_log();
+    let (out, v) = run_edge_command(&w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let written = edge_work.join("handoff/11/edge.json");
+    let log = w.log();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    assert_eq!(plays.len(), 1, "the edge driver ran one play: {log}");
+    assert!(
+        plays[0].starts_with("play peering-edge.yml")
+            && plays[0].contains(&format!("\"peering_transport_result\":\"{}\"", written.display()))
+            && plays[0].contains("\"peering_transport_peering\":\"hello-ally\""),
+        "{log}"
+    );
+    assert!(!plays[0].contains("\"fed_counterparty\""), "the IPsec play is pointed at a package it was not carried: {log}");
+    let back = &v["handoff"];
+    assert_eq!(back["run_on"], "controller", "{}", says(&out));
+    assert_eq!(back["then"], strings(&["goatbuilder", "federate", "hello-ally", "--from", "12", "--edge-group", "hello-ally_edge"]));
+    let bytes = std::fs::read(&written).expect("the edge driver wrote its result");
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["commit"], h["commit"], "{doc}");
+    assert_eq!(doc["carried"], carried_digest(&h).as_str(), "{doc}");
+    let code = confirm_code(&bytes);
+
+    let carried = w.root.path().join("carried-11.json");
+    std::fs::copy(&written, &carried).unwrap();
+    let a = argv_of(&h, "import", carried.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, v) = w.run(&rest);
+    assert!(out.status.success(), "the import: {}", says(&out));
+    assert_eq!(v["exit"], 0, "{}", says(&out));
+    assert!(rows(&v, "partner-ca").iter().any(|d| d.contains(IPSEC_PARTNER_CA_SHA256)), "{}", says(&out));
+    assert!(rows(&v, "next").iter().any(|d| d.contains("--from 12")), "{}", says(&out));
+    let st = w.state();
+    assert_eq!(st["phases"]["11"]["outcome"], "passed", "{st}");
+    assert!(st["phases"]["11"]["detail"].as_str().unwrap().contains(&sha256_hex(&bytes)), "{st}");
+}
+
+/// What an IPsec phase 11's import refuses, each with GB-277 and nothing
+/// placed or recorded: a result not bound to this hand-off, another
+/// transport's, identities that are not the agreement's, a leaf that is not
+/// our identity's, a link service that is not active, an address that is not
+/// ours, an interface the edge group does not declare.
+#[test]
+fn an_ipsec_phase_11_edge_result_that_does_not_hold_is_not_imported() {
+    let w = world();
+    let h = at_ipsec_phase_11(&w);
+    let journal = w.state();
+    let good = ipsec_result("hello-ally");
+    let with = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&stamped(&h, &good.to_string())).unwrap();
+        f(&mut v);
+        v.to_string()
+    };
+    for (why, body) in [
+        ("no commit or carried digest", good.to_string()),
+        ("another commit", with(&|v| v["commit"] = "0".repeat(40).into())),
+        ("another carried set", with(&|v| v["carried"] = "0".repeat(64).into())),
+        ("the wireguard transport", with(&|v| v["transport"] = "wireguard".into())),
+        ("another peering", with(&|v| v["peering"] = "hello-other".into())),
+        ("the core side", with(&|v| v["side"] = "core".into())),
+        ("our identity is not the agreement's", with(&|v| v["local_id"] = "fed.xaa.xab.02".into())),
+        ("their identity is not the agreement's", with(&|v| v["remote_id"] = "fed.xac.xaa.01".into())),
+        ("a leaf for another identity", with(&|v| v["leaf"]["subject_cn"] = "fed.xaa.xac.01".into())),
+        ("a leaf with no sha256", with(&|v| v["leaf"]["sha256"] = "".into())),
+        ("a partner CA with no sha256", with(&|v| v["partner_ca"]["sha256"] = "not-hex".into())),
+        ("a link service that is not active", with(&|v| v["link_service"]["active"] = false.into())),
+        ("an address that is not ours", with(&|v| v["addresses"] = serde_json::json!(["169.254.10.1/31"]))),
+        ("another interface than the edge group declares", with(&|v| v["interface"] = "ipsec-xac".into())),
+        ("an interface that is not a name", with(&|v| v["interface"] = "ipsec xab; true".into())),
+        ("a wireguard result", stamped(&h, &phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY]))),
+    ] {
+        let f = w.root.path().join("bad-11.json");
+        std::fs::write(&f, &body).unwrap();
+        let code = confirm_code(body.as_bytes());
+        let (out, _) = w.run(&["import", "hello-ally", "11", f.to_str().unwrap(), "--sha256", &code]);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/11/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    }
+}
+
+/// The edge driver's IPsec phase 11 runs on exactly the carried agreement: a
+/// carried file beside it (the IPsec play reads none from `<work>`) is
+/// refused, and nothing runs.
+#[test]
+fn the_edge_driver_refuses_an_ipsec_phase_11_carrying_more_than_the_agreement() {
+    let w = world();
+    let h = at_ipsec_phase_11(&w);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    let extra = "applied/ops/ansible/group_vars/hello-ally_edge/federation-xab-transport.yml";
+    std::fs::create_dir_all(edge_work.join(extra).parent().unwrap()).unwrap();
+    std::fs::copy(w.work.join(extra), edge_work.join(extra)).unwrap();
+    let sha = sha256_hex(&std::fs::read(w.work.join(extra)).unwrap());
+    let mut a = argv_of(&h, "command", "", "");
+    a.extend(["--expect".to_string(), format!("{extra}={}", sha.trim_start_matches("sha256:"))]);
+    a.extend(["--work".to_string(), edge_work.to_str().unwrap().to_string()]);
+    w.clear_log();
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, _) = w.run(&rest);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("GB-278") && all.contains("agreement.json"), "{all}");
     assert!(!w.log().contains("play "), "{}", w.log());
 }
 
