@@ -19,6 +19,12 @@
 -- remote transaction; a slot that two arriving ranges both hold is the hub's
 -- (version 5, portal_slot_owner).
 --
+-- A site with a name claims a slot only from a range stored for it: while no
+-- range is stored (before the hub declares any, or while the hub replaces the
+-- list), such a site claims nothing. Version 5 let every claim through then,
+-- so every running site could take any slot. A portal with no site name
+-- claims any slot, as before.
+--
 -- Every site reaches this version before the registry joins a replication set
 -- (spock-mesh-peering refuses a join below spock_mesh_schema_floor).
 
@@ -67,3 +73,8 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+CREATE OR REPLACE FUNCTION portal_slot_claimable(p_idx bigint) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT portal_site() = '' OR portal_slot_owner(p_idx) = portal_site()
+$$;

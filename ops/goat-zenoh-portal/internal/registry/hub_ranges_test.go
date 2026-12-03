@@ -271,3 +271,49 @@ func openDSN(t *testing.T, dsn string) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
+
+// A site with a name claims only from a range stored for it. While no range
+// is stored, before the hub declares any or while the hub replaces the list,
+// it claims nothing; otherwise every running site would take any slot.
+func TestANamedSiteClaimsNothingWhileNoRangeIsStored(t *testing.T) {
+	r, dsn := openWithHub(t, "site_a")
+	ctx := t.Context()
+	if _, err := r.InitializeSlotPool(ctx, "salt", 6); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := r.AllocateSlot(ctx, "before-ranges"); !errors.Is(err, registry.ErrSlotPoolExhausted) {
+		t.Fatalf("site_b claimed with no range stored: slot %+v, err %v", s, err)
+	}
+
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplySlotRanges(ctx, mustRanges(t, "site_a:0-1,site_b:2-3"), "site_a", "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.AllocateSlot(ctx, "in-range")
+	if err != nil || s.Idx != 2 {
+		t.Fatalf("site_b claiming in its range: slot %+v, err %v, want idx 2", s, err)
+	}
+
+	// The hub removes the ranges to replace the list: until it writes the
+	// new one, site_b claims nothing.
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openDSN(t, dsn).ExecContext(ctx, `DELETE FROM slot_ranges`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := r.AllocateSlot(ctx, "between-lists"); !errors.Is(err, registry.ErrSlotPoolExhausted) {
+		t.Fatalf("site_b claimed while the hub replaced the ranges: slot %+v, err %v", s, err)
+	}
+}
