@@ -118,6 +118,12 @@ use is what that session does.
     items above. This is a change to
     the NetBird fork. **Designed**, not built.
 
+  The read-only dashboard's OAuth2 client is public
+  (`netbird_dashboard_oidc_public_client`, on with the flag):
+  `token_endpoint_auth_method: none` with PKCE, which Hydra enforces for public
+  clients, no secret in its env, and no refresh grant or `offline_access`.
+  **Built**.
+
   The role refuses the flag together with `netbird_dashboard_split_enabled`.
   The dashboard's audience (`netbird_dashboard_oidc_audience`, default the
   client id) is the one its client whitelists, and must equal the site's

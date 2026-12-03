@@ -214,6 +214,15 @@ class ReadOnlyStoreGate(unittest.TestCase):
 
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
+class ReadOnlyDashboardIsAPublicClient(unittest.TestCase):
+    def test_the_env_carries_no_secret_and_no_offline_access(self):
+        env = dashboard_env()
+        self.assertEqual(env["AUTH_CLIENT_SECRET"], "")
+        self.assertNotIn("offline_access", env["AUTH_SUPPORTED_SCOPES"].split())
+        self.assertNotIn(SECRET, "\n".join(env.values()))
+
+
 class LabPlaysPastTraefik(unittest.TestCase):
     """Plays that expose management straight on a host port, past Traefik,
     refuse a read-only site before they start the sidecar."""

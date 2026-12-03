@@ -20,7 +20,8 @@
     that:
       - site_id is defined and (site_id | length) > 0
       - site_dns_zone is defined and (site_dns_zone | length) > 0
-      - netbird_dashboard_oidc_client_secret is defined and (netbird_dashboard_oidc_client_secret | length) >= 16
+      # A public client (the read-only dashboard) has no secret.
+      - (netbird_dashboard_oidc_public_client | bool) or (netbird_dashboard_oidc_client_secret is defined and (netbird_dashboard_oidc_client_secret | length) >= 16)
     fail_msg: |
       Block 21D.1 prerequisites not met. Required:
         - site_id (e.g. "vega")

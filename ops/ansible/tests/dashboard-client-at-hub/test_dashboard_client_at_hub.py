@@ -21,7 +21,6 @@ import threading
 import unittest
 
 PLAY = Path(__file__).resolve().parents[2] / "dashboard-oidc-client-at-hub.yml"
-SECRET = "d" * 48
 SITE_URL = "https://dashboard.zagros-b.zagros.example.org"
 
 
@@ -85,7 +84,7 @@ class DashboardClientAtHub(unittest.TestCase):
         Hydra.clients = {}
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
-                 joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None):
+                 joining_group="zagros_b_hosts", hub_hosts=None, extra_groups=None):
         hub_vars = {"site_id": "zagros", "site_dns_zone": "zagros.example.org",
                     "auth_audience": "zagros-mgmt"}
         hub_vars.update(hub or {})
@@ -98,15 +97,13 @@ class DashboardClientAtHub(unittest.TestCase):
                            "zagros_hosts": {"hosts": {name: dict(local, **hv) for name, hv in (hub_hosts or {"hub-1": {}}).items()},
                                             "vars": hub_vars},
                            "zagros_b_hosts": {"hosts": {"joiner-1": local}, "vars": joining_vars}}}}
+        for name, (host, gvars) in (extra_groups or {}).items():
+            inv["all"]["children"][name] = {"hosts": {host: local}, "vars": gvars}
         if (all_vars or {}).get("goatnet_hub_site") == "":
             del inv["all"]["vars"]["goatnet_hub_site"]
         env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
                    ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini",
                    ANSIBLE_ROLES_PATH=str(PLAY.parent / "roles"))
-        env.pop("ZAGROS_B_DASHBOARD_OIDC_CLIENT_SECRET", None)
-        env.pop("GOAT_SECRET_REF_PREFIX", None)
-        if secret is not None:
-            env["ZAGROS_B_DASHBOARD_OIDC_CLIENT_SECRET"] = secret
         with tempfile.TemporaryDirectory() as tmp:
             yml = Path(tmp) / "inventory.yml"
             yml.write_text(json.dumps(inv))
@@ -125,17 +122,21 @@ class DashboardClientAtHub(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "/admin/clients"))
         self.assertEqual(body["client_id"], "netbird-dashboard-zagros-b")
         self.assertEqual(body["client_name"], "netbird-dashboard (zagros-b)")
-        self.assertEqual(body["client_secret"], SECRET)
+        # A public client: no secret, PKCE (Hydra enforces it for public
+        # clients), no refresh grant and no offline_access.
+        self.assertNotIn("client_secret", body)
+        self.assertEqual(body["token_endpoint_auth_method"], "none")
+        self.assertEqual(body["grant_types"], ["authorization_code"])
+        self.assertNotIn("offline_access", body["scope"].split())
+        self.assertEqual(body["metadata"], {"goat_site": "zagros-b"})
         # The joining site's management checks its own audience, never the hub's.
         self.assertEqual(body["audience"], ["zagros-b-mgmt"])
         self.assertEqual(body["redirect_uris"], [SITE_URL + "/peers", SITE_URL + "/access-control",
                                                  SITE_URL + "/silent-auth"])
         self.assertEqual(body["post_logout_redirect_uris"], [SITE_URL + "/"])
-        self.assertEqual(body["token_endpoint_auth_method"], "client_secret_post")
         self.assertIs(body["skip_consent"], True)
         self.assertEqual(body["access_token_strategy"], "jwt")
         self.assertIn("created", out)
-        self.assertNotIn(SECRET, out, "the secret is never printed")
         # The hub's management does not read this client: nothing restarts.
         self.assertNotIn("RUNNING HANDLER", out)
 
@@ -199,15 +200,47 @@ class DashboardClientAtHub(unittest.TestCase):
                 self.assertIn("declares no site_id, site_dns_zone or", out)
                 self.assertEqual(Hydra.seen, [])
 
-    def test_a_missing_short_or_unresolved_secret_is_refused(self):
-        for secret in (None, "short", "op://vault/item/" + "x" * 32, "bao://kv/" + "x" * 32):
-            with self.subTest(secret=secret and secret[:5]):
+    def test_a_client_of_this_id_another_site_owns_is_not_rewritten(self):
+        for metadata in ({"goat_site": "zagros-c"}, {}, None):
+            with self.subTest(metadata=metadata):
                 Hydra.seen = []
-                rc, out = self.run_play(secret=secret)
+                Hydra.clients = {"netbird-dashboard-zagros-b": {
+                    "client_id": "netbird-dashboard-zagros-b", "metadata": metadata,
+                    "redirect_uris": ["https://dashboard.zagros-c.zagros.example.org/peers"]}}
+                rc, out = self.run_play()
                 self.assertNotEqual(rc, 0, out)
-                self.assertIn("ZAGROS_B_DASHBOARD_OIDC_CLIENT_SECRET", out)
-                self.assertEqual(Hydra.seen, [])
+                self.assertIn("Nothing was written", out)
+                self.assertEqual(writes(), [], out)
 
+    def test_a_site_id_another_group_declares_is_refused(self):
+        rc, out = self.run_play(extra_groups={"zagros_b2_hosts": (
+            "other-1", {"site_id": "zagros-b", "site_dns_zone": "zagros.example.org",
+                        "auth_audience": "zagros-b2-mgmt"})})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("is declared by another site", out)
+        self.assertEqual(writes(), [], out)
+
+    def test_an_audience_another_site_declares_is_refused(self):
+        for audience in ("zagros-mgmt", "zagros-c-mgmt"):
+            with self.subTest(audience=audience):
+                Hydra.seen = []
+                rc, out = self.run_play(joining={"auth_audience": audience}, extra_groups={"zagros_c_hosts": (
+                    "other-1", {"site_id": "zagros-c", "site_dns_zone": "zagros.example.org",
+                                "auth_audience": "zagros-c-mgmt"})})
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("is declared by another site", out)
+                self.assertEqual(writes(), [], out)
+
+    def test_a_site_id_or_zone_that_is_not_a_dns_name_is_refused(self):
+        for joining in ({"site_id": "zagros-b/x"}, {"site_id": "Zagros_B"}, {"site_id": "a@b"},
+                        {"site_dns_zone": "evil.example.org/#"}, {"site_dns_zone": "zagros.example.org?x"},
+                        {"site_dns_zone": "org"}):
+            with self.subTest(joining=joining):
+                Hydra.seen = []
+                rc, out = self.run_play(joining=joining)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("must be one DNS label", out)
+                self.assertEqual(writes(), [], out)
 
 if __name__ == "__main__":
     unittest.main()

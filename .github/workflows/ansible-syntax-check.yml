@@ -214,4 +214,6 @@ jobs:
           python3 ops/ansible/tests/dashboard-read-only/test_read_only_every_route.py
 
       - name: A joining site's NetBird dashboard client is written only at the hub (localhost only)
-        run: python3 ops/ansible/tests/dashboard-client-at-hub/test_dashboard_client_at_hub.py
+        run: |
+          python3 ops/ansible/tests/dashboard-client-at-hub/test_dashboard_client_at_hub.py
+          python3 ops/ansible/tests/dashboard-client-at-hub/test_dashboard_client_secret.py

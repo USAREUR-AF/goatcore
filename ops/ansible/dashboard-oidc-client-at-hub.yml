@@ -13,7 +13,11 @@
 # own secret, and the joining site's management audience (its `auth_audience`,
 # management.json AuthAudience), which management checks on every token.
 #
-# The client tasks are the netbird-dashboard role's own
+# The client is public, as a read-only dashboard's is: no secret,
+# token_endpoint_auth_method none with PKCE, no refresh grant. Its metadata
+# records the site that owns it (goat_site), and the play refuses to rewrite a
+# client of that id another site owns or that records no owner. The client
+# tasks are the netbird-dashboard role's own
 # (roles/netbird-dashboard/tasks/oidc-client.yml). This play restarts nothing:
 # the hub's management does not read the joining site's client.
 #
@@ -31,14 +35,13 @@
 # The play refuses, before any write, when the inventory holds no host of
 # either group, when the hub's group has no single admin writer, when the
 # joining site's group declares no site_id, site_dns_zone or auth_audience,
-# when the goatnet names no hub (goatnet_hub_site), when the target is not the
-# hub (its Spock node name, derived as spock-mesh-peering derives it, must
-# equal goatnet_hub_site), and when the joining site is the hub's own site.
-#
-# The secret is read from the environment under the joining site's name,
-# <SITE>_DASHBOARD_OIDC_CLIENT_SECRET (the joining site's site_id upper-cased,
-# '-' as '_'; ops/scripts/newsite-secrets.sh mints it), the value the joining
-# site's dashboard is deployed with.
+# when its site_id is not one DNS label or its site_dns_zone not a host name,
+# when another group of the inventory declares the same site_id, when its
+# auth_audience is another site's, when the goatnet names no hub
+# (goatnet_hub_site), when the target is not the hub (its Spock node name,
+# derived as spock-mesh-peering derives it, must equal goatnet_hub_site), when
+# the joining site is the hub's own site, and when Hydra holds a client of
+# that id another site owns.
 
 - name: Check the hub and the joining site before any write
   hosts: localhost
@@ -98,7 +101,15 @@
     admin_write_surface: "a joining site's NetBird dashboard OAuth2 client (Hydra, class 5)"
     _joining: "{{ hostvars[groups[joining_site_group][0]] }}"
     _joining_site: "{{ _joining.site_id | default('') }}"
-    _joining_env: "{{ _joining_site | upper | replace('-', '_') }}"
+    # The hosts of every other group that declares the joining site's site_id,
+    # and the audiences every other site's hosts declare.
+    _same_site_elsewhere: >-
+      {{ hostvars | dict2items | selectattr('value.site_id', 'defined')
+         | selectattr('value.site_id', 'equalto', _joining_site)
+         | map(attribute='key') | reject('in', groups[joining_site_group]) | list }}
+    _other_audiences: >-
+      {{ hostvars | dict2items | rejectattr('key', 'in', groups[joining_site_group])
+         | selectattr('value.auth_audience', 'defined') | map(attribute='value.auth_audience') | unique | list }}
     _joining_url: "https://dashboard.{{ _joining_site }}.{{ _joining.site_dns_zone | default('') }}"
     _this_node: "{{ (site_id | default('') | replace('-', '_')) ~ ('_a' if (intra_site_pair | default(false) | bool) else '') }}"
 
@@ -106,7 +117,9 @@
     netbird_dashboard_hydra_admin_url: "http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
     netbird_dashboard_oidc_client_id: "netbird-dashboard-{{ _joining_site }}"
     netbird_dashboard_oidc_client_name: "netbird-dashboard ({{ _joining_site }})"
-    netbird_dashboard_oidc_client_secret: "{{ lookup('env', _joining_env ~ '_DASHBOARD_OIDC_CLIENT_SECRET') }}"
+    netbird_dashboard_oidc_public_client: true
+    netbird_dashboard_oidc_client_metadata:
+      goat_site: "{{ _joining_site }}"
     netbird_dashboard_oidc_audience: "{{ _joining.auth_audience | default('') }}"
     netbird_dashboard_oidc_redirect_uris_effective:
       - "{{ _joining_url }}/peers"
@@ -146,6 +159,29 @@
           audience are built from them.
         quiet: true
 
+    - name: The joining site's name and zone are DNS names
+      ansible.builtin.assert:
+        that:
+          - _joining_site is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+          - _joining.site_dns_zone is match('^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
+        fail_msg: >-
+          {{ joining_site_group }}'s site_id must be one DNS label (lower-case
+          letters, digits and '-') and its site_dns_zone a host name; the
+          client's redirect URIs are built from them.
+        quiet: true
+
+    - name: The joining site's name and audience are its own
+      ansible.builtin.assert:
+        that:
+          - _same_site_elsewhere | length == 0
+          - _joining.auth_audience not in _other_audiences
+        fail_msg: >-
+          {{ joining_site_group }}'s site_id {{ _joining_site }} or auth_audience
+          {{ _joining.auth_audience }} is declared by another site in this
+          inventory ({{ _same_site_elsewhere | join(', ') or 'audience' }}). Each
+          site's client and its management audience are its own.
+        quiet: true
+
     - name: This is the goatnet's hub
       ansible.builtin.assert:
         that:
@@ -167,20 +203,6 @@
           written by dashboard-deploy.yml at its own Hydra.
         quiet: true
 
-    - name: The client secret is present, resolved and long enough
-      ansible.builtin.assert:
-        that:
-          - netbird_dashboard_oidc_client_secret is string
-          - (netbird_dashboard_oidc_client_secret | length) >= 16
-          # The references require-secret.sh refuses: op://, bao://, bw:// and
-          # the goatnet's own prefix.
-          - netbird_dashboard_oidc_client_secret is not match('^(' ~ (['op://', 'bao://', 'bw://', lookup('env', 'GOAT_SECRET_REF_PREFIX')] | reject('equalto', '') | map('regex_escape') | join('|')) ~ ')')
-        fail_msg: >-
-          {{ _joining_env }}_DASHBOARD_OIDC_CLIENT_SECRET needs a resolved value of
-          at least 16 characters. Mint it with ops/scripts/newsite-secrets.sh
-          {{ _joining_site }} and run through the declared secrets posture.
-        quiet: true
-
     - name: Wait for the Hydra admin API
       ansible.builtin.uri:
         url: "{{ netbird_dashboard_hydra_admin_url }}/health/ready"
@@ -191,6 +213,23 @@
       delay: 2
 
   tasks:
+    - name: Read any client of this id at the hub's Hydra
+      ansible.builtin.uri:
+        url: "{{ netbird_dashboard_hydra_admin_url }}/admin/clients/{{ netbird_dashboard_oidc_client_id }}"
+        status_code: [200, 404]
+        return_content: true
+      register: _existing
+
+    - name: A client of this id is this site's own
+      ansible.builtin.assert:
+        that:
+          - _existing.status == 404 or ((_existing.json.metadata | default({}, true)).goat_site | default('')) == _joining_site
+        fail_msg: >-
+          Hydra holds a client {{ netbird_dashboard_oidc_client_id }} that records
+          owner '{{ (_existing.json.metadata | default({}, true)).goat_site | default('') }}',
+          not {{ _joining_site }}. Nothing was written.
+        quiet: true
+
     - name: Write the client with the netbird-dashboard role's client tasks
       ansible.builtin.include_role:
         name: netbird-dashboard
