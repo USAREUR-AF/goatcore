@@ -487,6 +487,55 @@ class SigningCA(unittest.TestCase):
         self.assertEqual(r.outcome, live.PASS, r)
 
 
+class LoadedByPath(unittest.TestCase):
+    """join-node's clock check (ops/scripts/join-node-clock-check.py) loads
+    preflight_live.py by path, from a checkout that may carry only that file,
+    with another working directory and sys.path. It must load there, and
+    check_signing_ca must read phase 8's rule from preflight_live.py's own
+    directory."""
+
+    def load(self, folder):
+        cwd = os.getcwd()
+        saved_path = list(sys.path)
+        try:
+            os.chdir(tempfile.gettempdir())
+            sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != HERE]
+            sys.modules.pop("ca_key_source", None)
+            spec = importlib.util.spec_from_file_location("preflight_live_by_path", folder / "preflight_live.py")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+        finally:
+            os.chdir(cwd)
+            sys.path[:] = saved_path
+            sys.modules.pop("preflight_live_by_path", None)
+
+    def test_preflight_live_alone_loads_for_the_clock_check(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "preflight_live.py").write_text((HERE / "preflight_live.py").read_text())
+            mod = self.load(d)
+            self.assertTrue(callable(mod.check_signing_ca))
+            self.assertNotIn(str(d), sys.path)
+
+    @unittest.skipUnless(subprocess.run(["which", "openssl"], capture_output=True).returncode == 0, "no openssl")
+    def test_check_signing_ca_reads_the_rule_beside_it(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            for f in ("preflight_live.py", "ca_key_source.py"):
+                (d / f).write_text((HERE / f).read_text())
+            mod = self.load(d)
+            key, cert = d / "ca-key.pem", d / "ca.pem"
+            openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", str(key), "-out", str(cert), "-days", "2", "-subj", "/CN=zagros test CA",
+                    "-addext", "basicConstraints=critical,CA:TRUE")
+            with tempfile.NamedTemporaryFile() as enc:
+                r = mod.check_signing_ca(str(cert), "", enc.name, "", from_age="")
+                self.assertEqual((r.outcome, r.code), (mod.BLOCKED, "GB-130"), r)
+                self.assertIn("FED_CA_KEY_FROM_AGE=1", r.fix)
+
+
 class CaKeyInput(unittest.TestCase):
     """preflight.py's inputs row reads the same rule as check_signing_ca and
     phase 8: an age-encrypted key without the opt-in is a missing key."""
