@@ -509,6 +509,41 @@ def main():
         assert groups_of(IDENTITY) == '[7, "new"]', "a removal the reinstating site never saw was lost"
         print("PASS only goat_reinstate_identity_group gives a group back; an unseen removal still wins", flush=True)
 
+        # A whole-row save built from a read taken before a replicated grant
+        # landed drops that group, and is recorded as its removal: the hub's
+        # next grant of it is then held, and names the reinstatement.
+        sql(G, f"""SET session_replication_role=replica;
+                   UPDATE identities SET metadata_public=jsonb_set(metadata_public,'{{groups}}','[7,"new","late"]') WHERE id='{IDENTITY}';""")
+        sql(G, f"""UPDATE identities SET metadata_public=jsonb_set(metadata_public,'{{groups}}','[7,"new"]') WHERE id='{IDENTITY}';""")
+        assert group_events(IDENTITY, "late", "revoke") == "1", "a stale save after a replicated grant was not recorded"
+        print("PASS a local save built from a read before a replicated grant records that group's removal", flush=True)
+
+        # Rollback without the remove script: an older copy of kratos.sql
+        # replaces goat_revocation_apply with one that has no group branch
+        # and leaves the group triggers. The kind then reads as not live and
+        # not accepted: a local removal saves and records nothing.
+        sql(G, """CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
+                  LANGUAGE plpgsql AS $$
+                  BEGIN
+                    CASE p_kind
+                      WHEN 'kratos.identity' THEN RETURN 0;
+                      WHEN 'kratos.identity.deleted' THEN RETURN 0;
+                    END CASE;
+                  END $$;""")
+        check(G, "NOT goat_revocation_kind_live('kratos.identity.group')", "the kind stays live under an apply without it")
+        check(G, "NOT (goat_revocation_kinds_report()->'accepts' ? 'kratos.identity.group') "
+                 "AND NOT (goat_revocation_kinds_report()->'live' ? 'kratos.identity.group')",
+              "the report still offers the kind to peers")
+        before = sql(G, "SELECT count(*) FROM goat_revocations;")
+        sql(G, f"""UPDATE identities SET metadata_public=jsonb_set(metadata_public,'{{groups}}','[7]') WHERE id='{IDENTITY}';""")
+        assert sql(G, "SELECT count(*) FROM goat_revocations;") == before, "a removal was recorded under an apply without the kind"
+        assert sql(G, "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));") == "{}", \
+            "reconcile made the kind live under an apply without it"
+        sql(G, guards["kratos"])
+        sql(G, "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check(G, "goat_revocation_kind_live('kratos.identity.group')", "reinstalling the guard did not bring the kind back")
+        print("PASS an older apply installed over the guard turns the group kind off: removals save, nothing is offered", flush=True)
+
         sql(G, (GUARDS / "kratos-identity-group-remove.sql").read_text())
         check(G, "NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname IN ('goat_guard_groups','goat_capture_groups'))",
               "the removal script left a group trigger")
