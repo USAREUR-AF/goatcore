@@ -459,7 +459,7 @@ an ADR edits no shared file: write the ADR, then run
 
 | # | Title | Status | Notes |
 |---|---|---|---|
-| 1235 | [Every site that replicates runs its own mesh DNS, as its own nameserver group](1235-per-site-mesh-dns-nameserver-groups.md) | Proposed | Amends 1056 |
+| 1235 | [Every site that replicates runs its own mesh DNS, as its own nameserver group](1235-per-site-mesh-dns-nameserver-groups.md) | Accepted — built: `join-node` phase 13 and `standup` run a joining site's mesh DNS replica as the site's own nameserver group (#678; `crates/goatbuilder/src/joinnode.rs`, `crates/goatbuilder/src/standup.rs`, `ops/ansible/goat-coredns.yml`) | Amends 1056 |
 | 1236 | [A site's SPIRE server is made redundant by two independent servers, adopted only after a gated trial](1236-a-sites-spire-server-is-made-redundant-by-two-independent-servers-after-a-gated-trial.md) | **Proposed.** Nothing in a running goatnet changes on merge. The decision is the direction and the gates; the build follows a trial that passes them | Amends 1164 |
 | 1237 | [A site is rebuilt from nothing and a combed extract of its identities](1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) | Proposed | — |
 | 1238 | [The learning program: ten rungs, then fourteen stages beyond](1238-the-learning-program-is-a-ten-rung-ladder-and-a-lane-beyond-it-in-use-while-proposed.md) | Proposed — in use now. It is a best guess, open for comment | — |
