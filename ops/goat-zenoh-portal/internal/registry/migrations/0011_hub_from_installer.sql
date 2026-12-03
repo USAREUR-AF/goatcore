@@ -18,10 +18,10 @@
 -- schema belong to the installer: the database's bootstrap role, oid 10. This
 -- assumes the bootstrap role is the role goat-zenoh-portal-store connects as
 -- (postgres, the role initdb made in its container). installer/hub.sql stops
--- when any other role runs it, and the store role's owner check compares
--- every object to the role it connected as, so a different installer fails
--- the deploy rather than leaving a record read as no hub. A reader any other
--- role made is not read.
+-- when any other role runs it, so a different installer fails the deploy
+-- rather than leaving a record read as no hub; the store role's owner check
+-- then compares every object in goat_installer to current_user. A reader any
+-- other role made is not read.
 CREATE FUNCTION portal_hub_reader_is_installed(p_reader text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
   SELECT EXISTS (
