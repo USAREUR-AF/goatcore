@@ -274,7 +274,7 @@ class Side:
         num, _, ver = r.stdout.strip().partition("|")
         if r.returncode != 0 or not num.isdigit():
             err = redact(" ".join(r.stderr.split()))[-600:]
-            raise RuntimeError(f"{self.name}: psql in postgres failed: {err or r.returncode}")
+            raise RuntimeError(f"{self.name}: reading the server version failed: {err or r.returncode}")
         if int(num) < SESSION_FLOOR:
             raise Refused("GB-490", f"the Postgres server at the {self.name} runs version {ver} (server_version_num {num}); "
                                     "the rebuild's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later")
@@ -288,7 +288,7 @@ class Side:
         p = list(self.prefix)
         idx = [i for i, a in enumerate(p[:-1]) if a in ("-U", "--username") and p[i + 1] == "postgres"]
         if len(idx) != 1:
-            raise RuntimeError(f"{self.name}: the psql command must name -U postgres once, so the rebuild can connect as {user} instead")
+            raise RuntimeError(f"{self.name}: the connection command must give the user postgres with one -U, so the rebuild can connect as {user} instead")
         p[idx[0] + 1] = user
         other = Side(f"{self.name} as {user}", "")
         other.prefix, other.floor_checked = p, self.floor_checked
@@ -1666,7 +1666,7 @@ def self_test():
     assert Side("node", "docker exec -i c psql -U postgres").as_user("postgres").prefix[-1] == "postgres"
     try:
         Side("node", "docker exec -i c psql").as_user("store")
-        raise AssertionError("a psql command without -U postgres gave an owner connection")
+        raise AssertionError("a connection command naming no user gave an owner connection")
     except RuntimeError:
         pass
     assert list(RUN) == list(STEPS)
