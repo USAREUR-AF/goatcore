@@ -32,6 +32,16 @@ def inventory(paths, verdicts, total=None):
 
 
 ATTESTATIONS = "ops/ansible/files/island-write-class-g3-attestations.json"
+FILTER = ("      - 'ops/postgres/spock/**'\n"
+          "      - 'ops/goat-zenoh-portal/internal/pgstore/**'\n"
+          "      - 'docs/design/island-mode-write-inventory.md'\n"
+          "      - '.github/workflows/partition-harness.yml'\n")
+# The harness workflow's name and triggers: the same paths on a pull request
+# and on a push to main.
+WORKFLOW_TOP = ("name: partition harness\non:\n  pull_request:\n    paths:\n" + FILTER
+                + "  push:\n    branches: [main]\n    paths:\n" + FILTER + "  workflow_dispatch:\n")
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
+       "-c", "core.hooksPath=/dev/null"]
 DELAY_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
 
 
@@ -80,7 +90,7 @@ class Record(unittest.TestCase):
         wf = self.root / g3.WORKFLOW
         wf.parent.mkdir(parents=True, exist_ok=True)
         wf.write_text(
-            "jobs:\n  harness-cut:\n    steps:\n"
+            WORKFLOW_TOP + "jobs:\n  harness-cut:\n    steps:\n"
             "      - name: across a cut\n        run: >-\n          run.sh\n          cut-only-x\n"
             "  harness:\n    steps:\n"
             "      - name: inside a delay\n        env:\n          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
@@ -370,11 +380,16 @@ class Record(unittest.TestCase):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
         self.assertEqual(g3.compute()["1"], [])
 
-    def verified(self, job=None, at=None, token="t"):
+    def verified(self, job=None, at=None, token="t", others=None, on_main=True, tree=True, real_git=False):
         """compute(verify=True) with the Actions API answering `job` for the
-        attested job id and the delay step at the attested sha as `at`."""
-        real_job = {"id": 11, "run_id": 22, "head_sha": "a" * 40, "name": "harness",
-                    "workflow_name": "partition harness", "status": "completed", "conclusion": "success"}
+        attested job id, the workflow at the attested sha as `at`, the other
+        workflow files there as `others` ({path: text}), the sha on main or
+        not, and the tree that decides the run equal to HEAD's or not. With
+        real_git, git answers all but the API."""
+        real_job = {"id": 11, "run_id": 22, "head_sha": "a" * 40, "name": "harness", "head_branch": "main",
+                    "workflow_name": "partition harness", "status": "completed", "conclusion": "success",
+                    "steps": [{"name": "Set up job", "conclusion": "success"},
+                              {"name": "inside a delay", "conclusion": "success"}]}
         if isinstance(job, dict):
             real_job.update(job)
         wf = (self.root / g3.WORKFLOW).read_text()
@@ -386,18 +401,24 @@ class Record(unittest.TestCase):
                 raise OSError("HTTP 500")
             return real_job
 
-        old = g3.fetch_job, g3.workflow_at
-        g3.fetch_job, g3.workflow_at = fetch_job, (lambda sha: wf if at is None else at)
+        seams = ("fetch_job", "workflow_at", "other_workflows_at", "on_main", "tree_equal")
+        old = {s: getattr(g3, s, None) for s in seams}
+        g3.fetch_job = fetch_job
+        if not real_git:
+            g3.workflow_at = lambda sha: wf if at is None else at
+            g3.other_workflows_at = lambda sha: {} if others is None else others
+            g3.on_main = lambda sha: on_main
+            g3.tree_equal = lambda sha, paths: tree
         try:
             return g3.compute(verify=True, token=token), calls
         finally:
-            g3.fetch_job, g3.workflow_at = old
+            for s, f in old.items():
+                setattr(g3, s, f)
 
     def test_a_verified_delay_run_opens_what_it_ran_and_nothing_else_does(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
         (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
         wf = self.root / g3.WORKFLOW
-        wf.write_text("name: partition harness\n" + wf.read_text())
         c, calls = self.verified()
         self.assertEqual(c["1"], [])
         self.assertEqual(calls, [11], "one Actions API call per attestation")
@@ -424,6 +445,126 @@ class Record(unittest.TestCase):
             self.attest(["portal-c1-a"], **over)
             c, _ = self.verified()
             self.assertTrue(c["1"], why)
+
+    def test_the_verified_job_is_the_delay_job_itself(self):
+        # The API job is the delay job only when nothing else at that commit
+        # carries its name or its workflow's name, and its own steps show the
+        # delay step succeeded.
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        wf = self.root / g3.WORKFLOW
+        self.assertEqual(self.verified()[0]["1"], [])
+        text = wf.read_text()
+        decoy = "  decoy:\n    name: harness\n    steps:\n      - run: 'true'\n"
+        same_id_named = text.replace("  harness:\n", "  harness:\n    name: other\n", 1)
+        for why, kw in {
+            "another job named as the delay job": {"at": text + decoy},
+            "the delay job named otherwise": {"at": same_id_named},
+            "another workflow with the same name": {"others": {".github/workflows/x.yml": "name: partition harness\non: push\njobs: {}\n"}},
+            "another workflow that cannot be read": {"others": {".github/workflows/x.yml": "name: [\n"}},
+            "a job of another workflow named as the delay job": {"others": {".github/workflows/x.yml":
+                "name: other\non: push\njobs:\n  j:\n    name: harness\n    steps: []\n"}},
+            "a job whose steps do not show the delay step": {"job": {"steps": [{"name": "Set up job", "conclusion": "success"}]}},
+            "a delay step that was skipped": {"job": {"steps": [{"name": "inside a delay", "conclusion": "skipped"}]}},
+            "a job with no steps": {"job": {"steps": None}},
+        }.items():
+            c, _ = self.verified(**kw)
+            self.assertTrue(c["1"], why)
+        # Another workflow under its own name is no concern.
+        c, _ = self.verified(others={".github/workflows/x.yml": "name: other\non: push\njobs: {}\n"})
+        self.assertEqual(c["1"], [])
+        # A job id or run id that is not a whole number (true reads as 1) counts nothing.
+        for over in ({"job_id": True}, {"run_id": True}):
+            self.attest(["portal-c1-a"], **over)
+            c, _ = self.verified(job={"id": True, "run_id": 22} if "job_id" in over else {"run_id": True})
+            self.assertTrue(c["1"], over)
+
+    def test_a_run_counts_only_on_main_with_the_tree_that_decides_it_unchanged(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        self.assertEqual(self.verified()[0]["1"], [])
+        for why, kw in {
+            "a pull request's run": {"job": {"head_branch": "fix/x"}},
+            "a commit that is not on main": {"on_main": False},
+            "a tree that decides the run, changed since": {"tree": False},
+        }.items():
+            c, _ = self.verified(**kw)
+            self.assertTrue(c["1"], why)
+
+    def test_the_tree_that_decides_a_run_is_compared_with_git(self):
+        import subprocess
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        run_sh = self.root / "ops/postgres/spock/tests/partition-harness/run.sh"
+        migration = self.root / "ops/goat-zenoh-portal/internal/pgstore/migrations/0001.sql"
+        for f in (run_sh, migration, self.root / "README.md"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("one\n")
+        (self.root / g3.ATTESTATIONS).unlink()
+
+        def git(*args):
+            return subprocess.run(GIT + ["-C", str(self.root)] + list(args), check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "attested")
+        sha = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", sha)
+
+        def check(why, held):
+            self.attest(["portal-c1-a"], head_sha=sha)
+            c, _ = self.verified(job={"head_sha": sha}, real_git=True)
+            self.assertEqual(bool(c["1"]), held, why)
+            git("reset", "-q", "--hard", sha)
+
+        check("the attested commit itself", False)
+        for why, path, held in (
+            ("a file outside the filter", self.root / "README.md", False),
+            ("run.sh", run_sh, True),
+            ("a scenario", self.root / g3.SCENARIOS / "portal-c1-a.sh", True),
+            ("a portal migration", migration, True),
+            ("the workflow", self.root / g3.WORKFLOW, True),
+        ):
+            path.write_text(path.read_text() + "# changed\n")
+            git("commit", "-q", "-am", why)
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            check(why, held)
+            git("update-ref", "refs/remotes/origin/main", sha)
+        git("checkout", "-q", "-b", "side")
+        git("commit", "-q", "--allow-empty", "-m", "side")
+        side = git("rev-parse", "HEAD")
+        self.attest(["portal-c1-a"], head_sha=side)
+        c, _ = self.verified(job={"head_sha": side}, real_git=True)
+        self.assertTrue(c["1"], "a commit that is not on main")
+
+    def test_the_paths_that_decide_a_run_are_the_workflows_own_filter(self):
+        real = (HERE.parent.parent / g3.WORKFLOW).read_text()
+        import yaml
+        on = yaml.safe_load(real)[True]
+        self.assertEqual(on["push"]["paths"], on["pull_request"]["paths"])
+        self.assertEqual(on["push"]["branches"], ["main"])
+        self.assertEqual(g3.decisive_paths(real), on["pull_request"]["paths"] + ["ops/ci/island-g3-record.py"])
+        for why, text in {
+            "a push filter that differs": WORKFLOW_TOP.replace(
+                "    branches: [main]\n    paths:\n      - 'ops/postgres/spock/**'\n", "    branches: [main]\n    paths:\n"),
+            "a push to another branch": WORKFLOW_TOP.replace("branches: [main]", "branches: [main, dev]"),
+            "no push trigger": WORKFLOW_TOP.split("  push:")[0],
+            "no filter": "name: partition harness\non: [push]\n",
+        }.items():
+            with self.assertRaises(g3.Refused, msg=why):
+                g3.decisive_paths(text + "jobs: {}\n")
+
+    def test_write_and_explain_say_unverified_too(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        import contextlib
+        import io
+        for argv in (["--write"], ["--explain"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(g3.main(argv), 0)
+            self.assertIn("unverified: 1 attestation", out.getvalue(), argv)
 
     def test_without_verify_attested_names_count_and_the_check_says_unverified(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
