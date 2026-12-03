@@ -34,7 +34,7 @@ func openWithHub(t *testing.T, hub string) (*registry.Registry, string) {
 func openWithHubEpoch(t *testing.T, hub, epoch string) (*registry.Registry, string) {
 	t.Helper()
 	dsn := registrytest.DSN(t)
-	registrytest.InstallHub(t, dsn, hub, epoch)
+	registrytest.InstallHub(t, dsn, hub, epoch, "")
 	r, err := registry.Open(dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)

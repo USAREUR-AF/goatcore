@@ -15,7 +15,7 @@ import (
 func TestHubRepairVerbs(t *testing.T) {
 	dsn := registrytest.DSN(t)
 	// The hub is the one the installer records (installer/hub.sql).
-	registrytest.InstallHub(t, dsn, "site_a", "")
+	registrytest.InstallHub(t, dsn, "site_a", "", "")
 	r, err := registry.Open(dsn)
 	if err != nil {
 		t.Fatal(err)

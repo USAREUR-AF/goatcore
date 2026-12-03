@@ -7,8 +7,10 @@
 # Installs installer/hub.sql as the superuser, then writes its one row from
 # goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
 # unset. The portal reads the hub only from this
-# record (schema version 11), never from a setting, and its own login can
-# neither read nor write the table.
+# record (schema version 11), never from a setting. Only portal_db_user may
+# call the two readers; it can neither read nor write the table. hub.sql
+# refuses to install over objects another role made, and the task fails
+# unless the superuser owns the schema, the table and both readers.
 - name: goat-zenoh-portal-store | postgres — record the hub in the registry database
   ansible.builtin.command:
     argv:
@@ -29,12 +31,36 @@
       - "hub={{ goatnet_hub_site | default('') }}"
       - -v
       - "epoch={{ goatnet_hub_epoch | default('') }}"
-      - -q
+      - -v
+      - "login={{ portal_db_user }}"
+      - -qtA
     stdin: |
-      {{ lookup('ansible.builtin.file', portal_hub_installer_sql) }}
+      SELECT to_regprocedure('goat_installer.hub_site()') IS NOT NULL AS hub_installed \gset
+      \if :hub_installed
+      SELECT 'state=' || coalesce((SELECT site || '|' || coalesce(epoch, '') FROM goat_installer.hub), '') || '|' ||
+        has_function_privilege(:'login', 'goat_installer.hub_site()', 'EXECUTE')::text;
+      \else
+      SELECT 'state=absent';
+      \endif
+      {{ lookup('ansible.builtin.file', portal_hub_installer_sql) | indent(6) }}
       BEGIN;
       DELETE FROM goat_installer.hub;
       INSERT INTO goat_installer.hub (site, epoch)
         SELECT :'hub', nullif(:'epoch', '') WHERE :'hub' <> '';
+      GRANT USAGE ON SCHEMA goat_installer TO :"login";
+      GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch() TO :"login";
       COMMIT;
-  changed_when: true
+      SELECT 'state=' || coalesce((SELECT site || '|' || coalesce(epoch, '') FROM goat_installer.hub), '') || '|' ||
+        has_function_privilege(:'login', 'goat_installer.hub_site()', 'EXECUTE')::text;
+      SELECT 'not_installer_owned=' || count(*) FROM (
+        SELECT nspowner AS o FROM pg_namespace WHERE nspname = 'goat_installer'
+        UNION ALL SELECT c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = 'goat_installer'
+        UNION ALL SELECT p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'goat_installer') x
+        JOIN pg_roles r ON r.oid = x.o WHERE NOT r.rolsuper;
+  register: gzps_hub_record
+  changed_when: >-
+    (gzps_hub_record.stdout_lines | select('match', '^state=') | list | unique | length) > 1
+  failed_when: >-
+    gzps_hub_record.rc != 0 or 'not_installer_owned=0' not in gzps_hub_record.stdout_lines
