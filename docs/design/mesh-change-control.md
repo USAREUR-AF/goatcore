@@ -138,8 +138,11 @@ use is what that session does.
   `test_read_only_every_route.py` (both templates rendered and requests routed
   through them as Traefik picks a router; the dashboard's env against the read
   route's name; the deploy gate against a stand-in store) and
-  `roles/netbird-dashboard/tests/test-structure.py`. The client at the hub and
-  the join-node step are **not built**; **not measured** on a joined site.
+  `roles/netbird-dashboard/tests/test-structure.py`. The client at the hub is
+  **built** (`ops/ansible/tests/dashboard-client-at-hub/`), and the join-node
+  step is **built** on the fixture
+  (`a_read_only_joiner_takes_its_dashboard_client_from_the_hub`); neither is
+  **measured** on a joined site.
 - All three names (`admin-dashboard`, `mgmt-read`, and `mgmt-admin` where
   membership is governed) are mesh-only: an `isitup_services` row each (the mesh
   zone is generated from those rows), a SAN on the site-CA dashboard
