@@ -12,3 +12,7 @@ audience. No secret is read. Before any phase the run is refused with GB-476
 when the goatnet names no hub that a group of the inventory is, the site is
 the hub, or the site declares no `auth_audience`. The end-state model then
 names no gap for the dashboard at that site; without the flag it stays a gap.
+
+join-node now reads `goatnet_founder` as Ansible 2.20's `bool` filter does,
+as site-bootstrap already reads it: `y`, `t` and a value padded with spaces
+are false, so a site that sets one of them is a joining site.
