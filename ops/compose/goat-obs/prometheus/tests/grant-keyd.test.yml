@@ -369,31 +369,3 @@ tests:
                 Containment while it is stuck is the read side: withdraw the
                 keys/<release-set>/** scope on the edge (grant-keyed-encryption.md
                 §4, ADR 1169) rather than waiting for the rotation.
-
-  # Case: TWO WRITERS. Two key services report grant_keyd_standby 0 to the same
-  # Prometheus: both publish keys/**. One writer and one standby is the designed
-  # state and stays silent; so does a lone writer.
-  - interval: 1m
-    input_series:
-      - series: 'grant_keyd_standby{job="grant-keyd",instance="core-a:9464"}'
-        values: '0x30'
-      - series: 'grant_keyd_standby{job="grant-keyd",instance="core-b:9464"}'
-        values: '1x10 0x20'
-    alert_rule_test:
-      - eval_time: 9m
-        alertname: GrantKeydMoreThanOneWriter
-        exp_alerts: []
-      - eval_time: 25m
-        alertname: GrantKeydMoreThanOneWriter
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              component: identity
-            exp_annotations:
-              summary: "CRITICAL: 2 grant-keyd instances publish keys/** (one writer per goatnet)"
-              description: |
-                More than one grant-keyd scraped here reports grant_keyd_standby 0,
-                so more than one publishes key bundles on keys/**. Each signs its own
-                generations, and recipients can receive bundles from either. Set
-                grant_keyd_standby: true in the group_vars of every site but the
-                goatnet's writer, then run grant-keyd-deploy.yml for those sites.

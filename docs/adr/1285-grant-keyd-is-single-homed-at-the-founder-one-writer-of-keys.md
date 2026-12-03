@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built in the change that adds this record: the standby a joining site declares, its refusal (GB-487), the router's grant, the gauge and the per-site alert |
+| Status | Proposed. Built in the change that adds this record: the standby a joining site declares, its refusal (GB-487), the role's check against the site's founder flag (GB-492), the router's grant and the gauge |
 | Date | 2026-12-03 |
-| Repo scope | goat core (`crates/goatbuilder/src/joinnode.rs`, `ops/ansible/roles/grant-keyd/`, `ops/ansible/roles/goat-zenoh/templates/config.json5.j2`, `ops/grant-crypto/keyd/`, `ops/compose/goat-obs/prometheus/rules/grant-keyd.yml`, `ops/pins/fleet-pins.yaml`) |
+| Repo scope | goat core (`crates/goatbuilder/src/joinnode.rs`, `ops/ansible/roles/grant-keyd/`, `ops/ansible/roles/goat-zenoh/templates/config.json5.j2`, `ops/grant-crypto/keyd/`, `ops/pins/fleet-pins.yaml`) |
 | Supersedes | — |
 | Superseded by | — |
 | Related | [ADR 1164](1164-per-site-spire-trust-domains.md) (a SPIRE trust domain per site, which gives each joining site a key service of its own), [ADR 1084](1084-block-64r-mgmt-repset-and-two-node-federation.md) §D3 (single-homed admin surfaces, a different class), [ADR 1165](1165-island-mode-multi-writer-every-site-admits.md) (which writes stay at one site) |
@@ -45,15 +45,16 @@ surfaces of ADR 1084 §D3 and does not name grant-keyd.
 3. **A standby cannot write `keys/**`.** At a site that declares the standby, the router
    grants the key service's identity (`infra-keyd`) read and deliver only, not the
    `infra-w-keys` rule.
-4. **Each key service reports its role.** grant-keyd exports `grant_keyd_standby` (1 in
-   standby, 0 for the writer). `GrantKeydMoreThanOneWriter` fires when more than one key
-   service scraped by one Prometheus reports 0. Each site's Prometheus scrapes its own
-   site.
+4. **Each key service reports its role, and the role checks it.** grant-keyd exports
+   `grant_keyd_standby` (1 in standby, 0 for the writer). The grant-keyd role stops a
+   deploy whose standby disagrees with `goatnet_founder` (GB-492), whichever playbook or
+   script runs it.
 5. **Designed, not built:**
    - Moving the writer to another site (a standby taking over).
-   - A goatnet-wide check from the key service's side: a standby that receives a
-     `keys/**` bundle signed by a signer other than the goatnet's writer counts it in a
-     metric, so a second writer anywhere on the goatnet is seen at every standby site.
+   - Detecting a second writer that is running: a goatnet-wide check from the key
+     service's side, where a standby that receives a `keys/**` bundle signed by a signer
+     other than the goatnet's writer counts it in a metric, so a second writer anywhere
+     on the goatnet is seen at every standby site.
 
 ## Alternatives considered
 
@@ -73,21 +74,22 @@ decision to check against.
 ## Consequences
 
 **Positive.** A second writer is refused when join-node makes the plan, refused by the
-router if deployed anyway, and visible on the site's alerts. Each joining site holds a
+grant-keyd role at deploy (GB-492), and refused by the router if deployed anyway. Each joining site holds a
 ready key service.
 
 **Negative.** While the founder site is cut off, no other site rotates keys: a grant or
 revoke made elsewhere is not distributed until the founder is back. Containment of a
 revoke in that window is on the read side, by withdrawing the release-set's scope at the
-edge (grant-keyed-encryption, ADR 1169). The per-site alert does not see a writer at
-another site until the goatnet-wide check in decision 5 is built.
+edge (grant-keyed-encryption, ADR 1169). A second writer that is running is not detected
+until the check in decision 5 is built.
 
 ## Assessor view (SCA-R)
 
 This concentrates key distribution (SC-12, key establishment and management) in one
 service per goatnet, with the write right enforced by the data fabric's access control
 (AC-3, AC-6) and not only by configuration. A misconfigured second writer is refused at
-planning, refused at the router and alerted on at its site (SI-4). The residual risk is
+planning, at deploy and at the router; detecting one that is running (SI-4) is designed,
+not built. The residual risk is
 that a revoke does not reach recipients while the writer's site is partitioned; the
 compensating control is the edge scope withdrawal. No waiver is needed.
 

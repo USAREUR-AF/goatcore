@@ -958,8 +958,8 @@ mod tests {
         }
     }
 
-    /// The standby gauge: 0 for the goatnet's writer, 1 for a standby, so an
-    /// alert can count writers (more than one active key service).
+    /// The standby gauge: 0 for the goatnet's writer, 1 for a standby, the role
+    /// each daemon runs in.
     #[test]
     fn the_standby_gauge_reports_the_daemons_role() {
         let m = Metrics::new(
