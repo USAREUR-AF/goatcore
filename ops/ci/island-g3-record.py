@@ -54,6 +54,7 @@ RECORD = "ops/ansible/files/island-write-class-g3.json"
 WORKFLOW = ".github/workflows/partition-harness.yml"
 # Each delay run that counts: committed beside the record, checked by --verify.
 ATTESTATIONS = "ops/ansible/files/island-write-class-g3-attestations.json"
+RECORD_SCRIPT = "ops/ci/island-g3-record.py"
 ATTEST_KEYS = {"workflow", "job", "job_id", "run_id", "head_sha", "conclusion", "names"}
 UNVERIFIED = 0
 CLASSES = ["1", "2", "3", "4", "5"]
@@ -307,20 +308,20 @@ def workflow_at(sha):
     show = ["git", "-C", str(ROOT), "show", f"{sha}:{WORKFLOW}"]
     r = subprocess.run(show, capture_output=True, text=True)
     if r.returncode != 0:
-        subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "--depth=1", "origin", sha],
+        subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "origin", sha],
                        capture_output=True, text=True)
         r = subprocess.run(show, capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else ""
 
 
-def attestation_names(a, verify, token):
+def attestation_names(a, verify, token, paths=()):
     """The names attestation `a` lets count: none unless it is well formed and,
     with verify, the Actions API says its job is the harness workflow's job,
     run and commit, completed and successful, and the delay step of that job
     at that commit runs each name."""
     if not isinstance(a, dict) or set(a) != ATTEST_KEYS or a["workflow"] != WORKFLOW \
             or a["conclusion"] != "success" or not re.fullmatch(r"[0-9a-f]{40}", str(a["head_sha"])) \
-            or not isinstance(a["job_id"], int) or not isinstance(a["run_id"], int) \
+            or type(a["job_id"]) is not int or type(a["run_id"]) is not int \
             or not isinstance(a["names"], list) \
             or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9-]+", n) for n in a["names"]):
         return set()
@@ -331,22 +332,111 @@ def attestation_names(a, verify, token):
         return set()
     try:
         job = fetch_job(a["job_id"], token)
-    except Exception:  # an API, network or decoding error verifies nothing
-        return set()
-    text = workflow_at(a["head_sha"])
-    if not text:
-        return set()
-    try:
+        text, others = workflow_at(a["head_sha"]), other_workflows_at(a["head_sha"])
+        if not text or not on_main(a["head_sha"]) or not tree_equal(a["head_sha"], paths):
+            return set()
         steps = read_delay_steps(text)
-        name = (yaml.load(text, Loader=StrictLoader) or {}).get("name")
-    except (Refused, yaml.YAMLError, AttributeError):
+        doc = yaml.load(text, Loader=StrictLoader)
+        own = delay_job_identity(doc, a["job"], WORKFLOW)
+        for path, other in others.items():
+            if path == WORKFLOW:
+                continue
+            other_doc = yaml.load(other, Loader=StrictLoader)
+            if not isinstance(other_doc, dict) or other_doc.get("name", path) == own["workflow"] \
+                    or own["job"] in job_names(other_doc):
+                return set()
+    except Exception:  # an API, network, git or reading error verifies nothing
         return set()
-    if not isinstance(job, dict) or job.get("id") != a["job_id"] or job.get("run_id") != a["run_id"] \
-            or job.get("head_sha") != a["head_sha"] or job.get("name") != a["job"] \
-            or job.get("workflow_name") != name or job.get("status") != "completed" \
-            or job.get("conclusion") != "success":
+    if not own or not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != a["job_id"] \
+            or type(job.get("run_id")) is not int or job["run_id"] != a["run_id"] \
+            or job.get("head_sha") != a["head_sha"] or job.get("head_branch") != "main" \
+            or job.get("name") != own["job"] or job.get("workflow_name") != own["workflow"] \
+            or job.get("status") != "completed" or job.get("conclusion") != "success":
         return set()
+    ran = job.get("steps")
+    if not isinstance(ran, list) or not all(isinstance(s, dict) for s in ran):
+        return set()
+    for step in own["delay_steps"]:
+        mine = [s for s in ran if s.get("name") == step]
+        if not mine or any(s.get("conclusion") != "success" for s in mine):
+            return set()
     return names if names <= steps.get(a["job"], set()) else set()
+
+
+def job_names(doc):
+    """Every job's name as the Actions API gives it: its name:, else its id."""
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return []
+    return [j.get("name", k) if isinstance(j, dict) else k for k, j in jobs.items()]
+
+
+def delay_job_identity(doc, job_id, path):
+    """The names the Actions API gives job `job_id` of the workflow `doc` at
+    `path`, and its delay steps; empty when another job carries its name or a
+    delay step has no name of its own."""
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    job = jobs.get(job_id) if isinstance(jobs, dict) else None
+    if not isinstance(job, dict):
+        return {}
+    name = job.get("name", job_id)
+    if job_names(doc).count(name) != 1:
+        return {}
+    delay = [s.get("name") for s in job.get("steps") or []
+             if isinstance(s, dict) and isinstance(s.get("env"), dict) and str(s["env"].get("HARNESS_MODE", "")) == "delay"]
+    if not delay or not all(isinstance(n, str) and n for n in delay):
+        return {}
+    return {"job": name, "workflow": doc.get("name", path), "delay_steps": delay}
+
+
+def decisive_paths(text):
+    """The paths whose content decides a harness run: the workflow's own
+    pull_request paths filter, which its push to main must repeat exactly,
+    and this script."""
+    try:
+        doc = yaml.load(text, Loader=StrictLoader)
+    except yaml.YAMLError as e:
+        raise Refused(f"{WORKFLOW} cannot be read: {e}")
+    on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
+    pr = on.get("pull_request") if isinstance(on, dict) else None
+    push = on.get("push") if isinstance(on, dict) else None
+    paths = pr.get("paths") if isinstance(pr, dict) else None
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
+        raise Refused(f"{WORKFLOW} has no pull_request paths filter: it names what decides a delay run")
+    if not isinstance(push, dict) or push.get("branches") != ["main"] or push.get("paths") != paths:
+        raise Refused(f"{WORKFLOW} must run on a push to main (branches: [main]) with its pull_request paths "
+                      f"filter, so a run on main is one of what that filter names")
+    return paths + [RECORD_SCRIPT]
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT)] + list(args), capture_output=True, text=True)
+
+
+def on_main(sha):
+    """Whether commit `sha` is on main (an ancestor of origin/main)."""
+    return git("merge-base", "--is-ancestor", sha, "refs/remotes/origin/main").returncode == 0
+
+
+def tree_equal(sha, paths):
+    """Whether every path in `paths` (workflow filter globs) is the same at
+    `sha` as at HEAD."""
+    return git("diff", "--quiet", sha, "HEAD", "--", *[f":(glob){p}" for p in paths]).returncode == 0
+
+
+def other_workflows_at(sha):
+    """{path: text} of every workflow file at commit `sha`."""
+    r = git("ls-tree", "--name-only", sha, "--", ".github/workflows/")
+    if r.returncode != 0:
+        raise OSError(r.stderr)
+    out = {}
+    for path in r.stdout.split():
+        if path.endswith((".yml", ".yaml")):
+            s = git("show", f"{sha}:{path}")
+            if s.returncode != 0:
+                raise OSError(s.stderr)
+            out[path] = s.stdout
+    return out
 
 
 def attested_names(verify, token):
@@ -361,9 +451,10 @@ def attested_names(verify, token):
     entries = doc.get("attestations") if isinstance(doc, dict) else None
     if not isinstance(entries, list):
         raise Refused(f"{ATTESTATIONS} has no attestations list")
+    paths = decisive_paths((ROOT / WORKFLOW).read_text()) if verify and entries else []
     names = set()
     for a in entries:
-        names |= attestation_names(a, verify, token)
+        names |= attestation_names(a, verify, token, paths)
     if not verify:
         UNVERIFIED = len(entries)
     return names
@@ -527,6 +618,9 @@ def main(argv):
         print(f"island-g3-record: {e}", file=sys.stderr)
         return 1
     target = ROOT / RECORD
+    if UNVERIFIED:
+        print(f"island-g3-record: unverified: {UNVERIFIED} attestation(s) not checked against the Actions API; "
+              f"CI checks each with --verify")
     if "--explain" in argv:
         for c, blocking in classes.items():
             print(f"class {c}: " + ("passed" if not blocking else f"not passed, {len(blocking)} items"))
@@ -542,9 +636,6 @@ def main(argv):
         return 1
     passed = [c for c, ok in json.loads(text)["passed"].items() if ok]
     print(f"island-g3-record: {RECORD} is current; classes passed: {', '.join(passed) or 'none'}")
-    if UNVERIFIED:
-        print(f"island-g3-record: unverified: {UNVERIFIED} attestation(s) not checked against the Actions API; "
-              f"CI checks each with --verify")
     return 0
 
 

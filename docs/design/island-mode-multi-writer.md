@@ -555,8 +555,12 @@ Status: built in code; no goatnet sets the list.
   exactly as the script lists it: an action at its commit with its inputs and condition,
   or a command; a name there counts only once a delay run is attested for it in
   `ops/ansible/files/island-write-class-g3-attestations.json`, which docs-guards checks
-  with one Actions API call per attestation: the run, its commit, the job and the workflow,
-  completed and successful, and the name on the delay step at that commit; a bump of a
+  with one Actions API call per attestation: a push-to-main or dispatch-on-main run of a
+  commit on main, the delay job itself (no other job or workflow at that commit under its
+  name) completed with its delay step successful, and the name on the delay step at that
+  commit; the paths the workflow's own filter names, and the record script, must be
+  unchanged since that commit, so a later change to any of them holds the class until a
+  new run is attested; a bump of a
   pinned action makes the record refuse until the script's pin list is edited to match),
   and the path is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.
