@@ -4323,9 +4323,12 @@ mod tests {
             assert_eq!(c, "GB-482", "{why}: {m}");
             assert!(m.contains("group_vars/all"), "{why}: {m}");
         }
-        // The founder's trust domain templated: its own entry cannot be judged its founder's.
+        // The founder's trust domain templated: its own entry cannot be judged
+        // its founder's, and the message says how to make it judgeable.
         std::fs::write(gv.join("all.yml"), founder).unwrap();
-        assert_eq!(code(core()).map(|c| c.0).as_deref(), Some("GB-482"), "an entry beside a templated founder name");
+        let (c, m) = code(core()).expect("an entry beside a templated founder name");
+        assert_eq!(c, "GB-482", "{m}");
+        assert!(m.contains("set spire_trust_domain plainly in the founder's group_vars, or its site_id and site_dns_zone"), "{m}");
         // The switch alone in all, the founder's trust domain templated: GB-468, as in the site's group.
         std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
         let (c, m) = code(core()).expect("the switch in all: not refused");
@@ -4337,6 +4340,34 @@ mod tests {
         std::fs::write(gv.join("all.yml"), "spire_federation_enabled: true\n").unwrap();
         std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_federation_enabled: false\n").unwrap();
         assert!(core().unwrap().iter().any(|p| p.kind == "SKIP" && p.label.contains("not federated by this run")));
+    }
+
+    /// The checks above read group_vars files; Ansible also applies host_vars,
+    /// the inventory line and parent groups. So phase 13 judges the same rules
+    /// again on the node's effective values (`ansible-inventory --host`), as a
+    /// gate before the site's own spire-deploy.yml: with the founder's trust
+    /// domain when both can be read, else naming the sites that cannot.
+    #[test]
+    fn a_joiners_spire_federation_is_judged_again_on_the_nodes_effective_values() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        let gate = |ph: &[Phase]| {
+            let g = ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("spire-federation-effective-check.py")).expect("the effective-values gate");
+            let d = ph.iter().position(|p| p.cmd.contains("spire-deploy.yml -e target=zagros_b_hosts")).expect("the site's spire-deploy");
+            assert!(g < d, "the gate runs before the site's own SPIRE server is deployed");
+            assert!(ph[g].cmd.contains("cd '") && ph[g].cmd.contains("/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b "), "{}", ph[g].cmd);
+            assert!(ph[g].cmd.contains(" -i inventory/mgmt-hosts.ini"), "{}", ph[g].cmd);
+            assert!(ph[g].label.contains("GB-482") && ph[g].label.contains("GB-468"), "{}", ph[g].label);
+            ph[g].cmd.clone()
+        };
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let cmd = gate(&core());
+        assert!(cmd.contains("--unread zagros") && !cmd.contains("--founder-td"), "{cmd}");
+        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        let cmd = gate(&core());
+        assert!(cmd.contains("--founder-td zagros.zagros.example.org") && !cmd.contains("--unread"), "{cmd}");
     }
 
     /// A sibling's federation entry takes its bundle from `bootstrap_from`
