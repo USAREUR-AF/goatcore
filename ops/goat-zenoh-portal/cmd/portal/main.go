@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/kratosadmin"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/schemastore"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/siteid"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/zenohproxy"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/web"
 )
@@ -66,6 +68,20 @@ func main() {
 	case "rr3p-reissue":
 		if err := cmdRR3PReissue(os.Args[2:]); err != nil {
 			slog.Error("rr3p-reissue failed", "err", err)
+			os.Exit(1)
+		}
+	case "carriage-drift":
+		n, err := cmdCarriageDrift(os.Args[2:])
+		if err != nil {
+			slog.Error("carriage-drift failed", "err", err)
+			os.Exit(2)
+		}
+		if n > 0 {
+			os.Exit(1)
+		}
+	case "hub-view-forget", "slot-range-remove":
+		if err := cmdHubRepair(os.Args[1], os.Args[2:]); err != nil {
+			slog.Error(os.Args[1]+" failed", "err", err)
 			os.Exit(1)
 		}
 	case "healthcheck":
@@ -99,6 +115,9 @@ usage:
   goat-zenoh-portal serve       --listen ... --db ... --operator-api-key ... [flags]
   goat-zenoh-portal render-acl  --db ... --acl-config ... --acl-storage-dir-prefix ... [flags]
   goat-zenoh-portal rr3p-reissue [--dry-run|--apply] --db ... [--acl-config ...]
+  goat-zenoh-portal carriage-drift --db-dsn ... --acl-config ... [--roster-path ...]   (exit 1 = drift)
+  goat-zenoh-portal hub-view-forget --db-dsn ... <site>          (at the hub)
+  goat-zenoh-portal slot-range-remove --db-dsn ... <site>:<lo>-<hi>  (at the hub)
   goat-zenoh-portal healthcheck [--url http://127.0.0.1:8090/api/health] [--timeout 3s]
   goat-zenoh-portal problem-pages [--listen 0.0.0.0:8091]
   goat-zenoh-portal version
@@ -122,6 +141,24 @@ func cmdServe(args []string) error {
 	if err := cfg.CanonicalizeVendorBundleDir(); err != nil {
 		return err
 	}
+	// Which site of the goatnet this portal serves, and the goatnet's hub
+	// (design island-mode-multi-writer.md §9.1 P5). Stated once at start; the
+	// registry refuses, at this site, a change to a record another site owns
+	// (schema version 5). Empty runs the portal at one site only.
+	site, err := siteid.FromEnv()
+	if err != nil {
+		return err
+	}
+	site.Log(slog.Default())
+	// The write classes open at every site (design §9.2). None of the
+	// portal's write classes is built for two writers, so away from the hub
+	// the portal refuses every write, whatever the list holds
+	// (siteid.RefuseWritesAwayFromHub below).
+	classes, err := siteid.WriteClassesFromEnv()
+	if err != nil {
+		return err
+	}
+	siteid.LogWriteClasses(slog.Default(), site, classes)
 
 	reg, err := registry.Open(cfg.DBDSN)
 	if err != nil {
@@ -131,6 +168,49 @@ func cmdServe(args []string) error {
 	// GHSA-qc75: a tarball no row names any more (rotated, deleted, cleared)
 	// holds an old private key; the registry removes it from this directory.
 	reg.SetBundleDir(cfg.VendorBundleDir)
+
+	// Island mode (ADR 1165 step B): the site this portal runs at and each
+	// site's share of the slot pool. Both empty is a portal at one site.
+	ranges, err := registry.ParseSlotRanges(cfg.SlotRanges)
+	if err != nil {
+		return fmt.Errorf("PORTAL_SLOT_RANGES: %w", err)
+	}
+	if err := registry.RequireRangesForSite(site.Site, ranges); err != nil {
+		return err
+	}
+	if err := reg.SetSite(context.Background(), site.Site); err != nil {
+		return err
+	}
+	if err := reg.SetHub(context.Background(), site.Hub); err != nil {
+		return err
+	}
+	if views, err := reg.HubViews(context.Background()); err == nil {
+		for s, h := range views {
+			if h != site.Hub {
+				slog.Warn("a site records another hub: no site changes a record with no owner until every site names one hub",
+					"site", s, "its_hub", h, "this_hub", site.Hub)
+			}
+		}
+	}
+	// The registry's hub checks read the server setting goat.hub_site, so
+	// GOAT_HUB_SITE must name the same hub; then the slot ranges, which only
+	// the hub writes and every other site must match (design island-mode-multi-writer.md §5.2).
+	if err := reg.RequireHub(context.Background(), site.Hub); err != nil {
+		return err
+	}
+	if err := reg.ApplySlotRanges(context.Background(), ranges, site.Site, site.Hub); err != nil {
+		return err
+	}
+	// The data fixes made at start run only at the hub (or a single-site
+	// portal) and write only values that are empty or wrong (design
+	// island-mode-multi-writer.md §5.2); away from the hub they write nothing.
+	fills, err := reg.RunStartFills(context.Background())
+	if err != nil {
+		return err
+	}
+	slog.Info("start fills", "at_hub", site.SingleSite() || site.IsHub(),
+		"labels", fills.Labels, "grants", fills.Grants, "stamps", fills.Stamps)
+	slog.Info("registry site", "site", site.Site, "hub", site.Hub, "slot_ranges", cfg.SlotRanges)
 
 	// Per-uuid slot-pool mode (ADR 1025): bake the deterministic slot pool into
 	// the registry once. Idempotent (no-op once populated). The salt + size MUST
@@ -188,7 +268,7 @@ func cmdServe(args []string) error {
 	// next render and the live config matches the registry. Not fatal: the
 	// router keeps the subjects it has, and every slot change re-renders.
 	if cfg.IdentityModel == config.IdentityModelPerUUID {
-		if res, err := api.SyncSlotFragment(context.Background(), reg, aclR); err != nil {
+		if res, err := api.SyncSlotFragment(context.Background(), reg, aclR, cfg); err != nil {
 			slog.Warn("slot fragment: boot render failed", "err", err)
 		} else {
 			slog.Info("slot fragment rendered", "digest", res.Digest, "config_changed", res.ConfigChanged)
@@ -201,7 +281,7 @@ func cmdServe(args []string) error {
 			t := time.NewTicker(time.Minute)
 			defer t.Stop()
 			for range t.C {
-				if res, err := api.SyncSlotFragment(context.Background(), reg, aclR); err != nil {
+				if res, err := api.SyncSlotFragment(context.Background(), reg, aclR, cfg); err != nil {
 					slog.Warn("slot fragment: periodic render failed", "err", err)
 				} else if res.ConfigChanged {
 					slog.Info("slot fragment: periodic render changed the router config", "digest", res.Digest)
@@ -239,7 +319,7 @@ func cmdServe(args []string) error {
 
 	httpSrv := &http.Server{
 		Addr:    cfg.Listen,
-		Handler: srv.Routes(),
+		Handler: siteid.RefuseWritesAwayFromHub(site, srv.Routes()),
 		// Block 50A.1 timeout discipline.
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -448,6 +528,84 @@ func cmdRenderACL(args []string) error {
 	return renderACLFromRegistry(context.Background(), reg, aclR2)
 }
 
+// cmdCarriageDrift compares the router's carry-<anchor> subjects (the live
+// config and, when present, the reload watcher's loaded record beside it) with
+// the carriers the registry's carriage rules give, prints one line per
+// difference and returns how many there were (ADR 1251 phase 4). It opens the
+// registry without migrating it.
+//
+// It reads only the three settings it needs (no operator keys are loaded).
+func cmdCarriageDrift(args []string) (int, error) {
+	fs := flag.NewFlagSet("carriage-drift", flag.ContinueOnError)
+	cfg := &config.Config{}
+	fs.StringVar(&cfg.DBDSN, "db-dsn", os.Getenv("PORTAL_DB_DSN"), "Postgres DSN of the registry database")
+	fs.StringVar(&cfg.ACLConfigPath, "acl-config", envDefault("PORTAL_ACL_CONFIG", "/etc/goat-zenoh/config.json5"), "the router's live config.json5")
+	fs.StringVar(&cfg.RosterPath, "roster-path", os.Getenv("PORTAL_ROSTER_PATH"), "the data roster org membership comes from")
+	if err := fs.Parse(args); err != nil {
+		return 0, err
+	}
+	if cfg.DBDSN == "" {
+		return 0, errors.New("registry DSN is required (PORTAL_DB_DSN or --db-dsn)")
+	}
+	reg, err := registry.OpenExisting(cfg.DBDSN)
+	if err != nil {
+		return 0, errors.New("cannot open the registry: check --db-dsn, and that a portal has migrated this database")
+	}
+	defer reg.Close()
+	rep, err := api.CarriageDrift(context.Background(), reg, cfg, cfg.ACLConfigPath)
+	if err != nil {
+		return 0, err
+	}
+	for _, d := range rep.Differences {
+		fmt.Println(d.String())
+	}
+	if rep.InSync {
+		fmt.Printf("in sync (%s)\n", strings.Join(rep.Compared, ", "))
+	}
+	return len(rep.Differences), nil
+}
+
+// cmdHubRepair runs one of the two repairs only the hub makes to the site
+// records (design island-mode-multi-writer.md §5.1): hub-view-forget removes a
+// retired or severed site's row of portal_hub_views; slot-range-remove removes
+// one slot range. The registry's own recorded site decides whether this is the
+// hub; the change replicates to every site.
+func cmdHubRepair(verb string, args []string) error {
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
+	dsn := fs.String("db-dsn", os.Getenv("PORTAL_DB_DSN"), "Postgres DSN of the registry database")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dsn == "" {
+		return errors.New("registry DSN is required (PORTAL_DB_DSN or --db-dsn)")
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("%s takes one argument", verb)
+	}
+	reg, err := registry.OpenExisting(*dsn)
+	if err != nil {
+		return errors.New("cannot open the registry: check --db-dsn, and that a portal has migrated this database")
+	}
+	defer reg.Close()
+	ctx := context.Background()
+	if verb == "hub-view-forget" {
+		if err := reg.ForgetHubView(ctx, fs.Arg(0)); err != nil {
+			return err
+		}
+		fmt.Printf("removed the hub view of %s\n", fs.Arg(0))
+		return nil
+	}
+	ranges, err := registry.ParseSlotRanges(fs.Arg(0))
+	if err != nil || len(ranges) != 1 {
+		return fmt.Errorf("want one range <site>:<lo>-<hi>, got %q", fs.Arg(0))
+	}
+	if err := reg.RemoveSlotRange(ctx, ranges[0]); err != nil {
+		return err
+	}
+	fmt.Printf("removed slot range %s\n", fs.Arg(0))
+	return nil
+}
+
 // cmdRR3PReissue is GHSA-rr3p migration step 3: every assigned slot that was
 // handed to someone else before slot generations existed has its generation
 // advanced, so the earlier holders' bare-anchor leaves stop matching at the
@@ -555,9 +713,14 @@ func cmdRR3PReissue(args []string) error {
 		fmt.Println("dry run: nothing changed (the bundle leaves were counted in a rolled-back transaction). Re-run with --apply to record them, advance these slots and end the inherited allowances.")
 		return nil
 	}
-	done := 0
+	done, elsewhere := 0, 0
 	for _, c := range cands {
 		ok, err := reg.ApplyReissue(ctx, "rr3p-reissue", c)
+		if errors.Is(err, registry.ErrNotOwnerSite) {
+			fmt.Printf("  skipped %s: %v\n", c.SlotID, err)
+			elsewhere++
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("after %d slot(s): %w", done, err)
 		}
@@ -566,8 +729,11 @@ func cmdRR3PReissue(args []string) error {
 		}
 	}
 	fmt.Printf("applied to %d slot(s); the audit log (action rr3p-reissue) names each anchor and its path\n", done)
+	if elsewhere > 0 {
+		fmt.Printf("%d slot(s) belong to another site and were not changed: run this command at that site\n", elsewhere)
+	}
 	if cfg.ACLConfigPath != "" {
-		res, err := api.SyncSlotFragment(ctx, reg, &acl.Renderer{ConfigPath: cfg.ACLConfigPath, ReloadFake: true})
+		res, err := api.SyncSlotFragment(ctx, reg, &acl.Renderer{ConfigPath: cfg.ACLConfigPath, ReloadFake: true}, cfg)
 		if err != nil {
 			return fmt.Errorf("slot fragment: %w (the registry change is done; the portal re-renders at its next slot change or restart)", err)
 		}
@@ -626,4 +792,12 @@ func logOperatorKeyNotice(logger *slog.Logger, shadowed, envRevoked []string) {
 		logger.Warn("env operator key refused: the operator-key directory holds a revocation tombstone for this handle; remove the env pin, then the tombstone, to restore it",
 			"handle", handle, "env", "PORTAL_OPERATOR_API_KEYS", "tombstone", config.RevokedFilePrefix+"*")
 	}
+}
+
+// envDefault is the value of an environment variable, or dflt when unset.
+func envDefault(key, dflt string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return dflt
 }

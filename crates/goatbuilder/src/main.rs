@@ -11,40 +11,63 @@
 //! later verb lands in this binary and deletes the script it replaces, behind
 //! the parity gate (docs/design/goatbuilder-conformance.md).
 
+mod ansible_yaml;
 #[cfg(test)]
 mod argv_secrets;
 mod assay;
 mod awake;
+mod billie_machine;
+mod bundle;
 mod complete;
 mod config;
+mod controller;
 mod converger;
 mod deprecation;
 mod docs;
 mod doctor;
 mod endstate;
+mod envrefs;
 mod explain_phase;
 mod fastlane;
 mod federate;
+mod first_bite_machine;
 mod fresh;
 mod fun;
 mod grow;
+mod image;
 mod i18n;
 mod inputs;
 mod inspect;
+mod joinmany;
 mod joinnode;
+mod labels;
+mod ladder;
 mod output;
 mod pins;
 mod preflight;
+mod progress;
 mod promote;
 mod push;
 mod release;
+mod release_deploy;
+mod release_file;
+mod release_play;
+mod redact;
+mod reseed;
 mod rollback;
 mod runner;
 mod runs;
 mod secrets;
+mod services;
 mod settings;
+mod small_computer;
+mod source;
 mod standup;
 mod survey;
+mod tap;
+mod tap_machine;
+mod sensors;
+mod targets;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -52,7 +75,11 @@ mod testdir;
 mod trace;
 mod tutor;
 mod update;
+mod updates_machine;
+mod vendor_bridges_machine;
+mod simple_bn_machine;
 mod verbs;
+mod zenoh_stack;
 
 use std::path::PathBuf;
 
@@ -123,11 +150,27 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = output::ColorChoice::Auto)]
     pub color: output::ColorChoice,
 
-    /// Log what a run does — the external commands it shells out to, and the
-    /// network phase of `update` — to stderr, so `-o json|yaml` stays a clean
-    /// document. Or set RUST_LOG=goatbuilder=debug.
-    #[arg(long, short = 'v', global = true)]
-    pub verbose: bool,
+    /// Show more while a command runs, on stderr: -v adds the full output of
+    /// the tools underneath (ansible, the scripts), -vv also every command run
+    /// and the name and source of each setting and input it reads, never a
+    /// value. The default shows one line per step. The whole
+    /// output always goes to the run's log, output.log, whose path prints at
+    /// the start of a run with steps and on any failure. -o json|yaml stays a
+    /// clean document at every level. RUST_LOG still sets the trace filter.
+    #[arg(long, short = 'v', global = true, action = clap::ArgAction::Count, conflicts_with = "quiet")]
+    pub verbose: u8,
+
+    /// Show only failures on stderr, and only the verdict and the problems in
+    /// the table. Each failure prints in full, as at every level.
+    #[arg(long, short = 'q', global = true)]
+    pub quiet: bool,
+
+    /// How progress reaches stderr: text for a person, or json, one event per
+    /// line (goatbuilder.progress/v1: run-start, step-start, step-running,
+    /// step-finish, run-finish) for a program, with the tools' output in the
+    /// run's log only. Results stay on stdout either way.
+    #[arg(long, global = true, value_enum, default_value_t = ProgressFormat::Text)]
+    pub progress: ProgressFormat,
 
     /// Seconds to bound the connect/reach phase before failing fast — the one
     /// phase that can block on an unreachable host (`update`'s fetch of the
@@ -138,6 +181,12 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub cmd: Cmd,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ProgressFormat {
+    Text,
+    Json,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -184,6 +233,58 @@ pub enum Cmd {
         /// is a note, not a failure.
         #[arg(long)]
         browser_tests: bool,
+        /// Check the site's machines of one target type (ops/goatbuilder/targets/)
+        /// instead: the platform family each declares, and that the type's plays
+        /// are in this tree. Reads only; reaches no host. Needs --site
+        #[arg(long, requires = "site")]
+        target: Option<String>,
+        /// With --target: check this machine alone, by its inventory name
+        #[arg(long, requires = "target")]
+        node: Option<String>,
+        /// With --target: also read each machine over Ansible and check the end
+        /// state its type declares (a network tap's), and, as root, that of each
+        /// machine of the small-computer family against what its model delivers.
+        /// It changes nothing
+        #[arg(long, requires = "target")]
+        live: bool,
+    },
+    /// Build a model's golden path one proven step at a time (rpi5: ops/rpi-base-image)
+    ///
+    /// The model's own builder runs each step, or its directions are printed
+    /// where a person is needed; each step runs only once the step before it
+    /// is proven, and its own result is read after. A step whose result holds
+    /// already runs nothing. With no --step, every proof that can be read is
+    /// read and the next step is named; nothing is changed, and it exits 3
+    /// until the last step's proof holds. A step that is refused or fails
+    /// exits 1.
+    Image {
+        /// The model: a platform of ops/bootstrap/hardware-classes.yaml whose
+        /// builder goatbuilder wraps (rpi5)
+        model: String,
+        /// Run this step (after its prerequisite step's proof is read), then read its proof
+        #[arg(long)]
+        step: Option<String>,
+        /// With --step: read the step's proof only, and run nothing
+        #[arg(long, requires = "step")]
+        check: bool,
+        /// The machine, as ssh reaches it (user@address)
+        #[arg(long)]
+        host: Option<String>,
+        /// The card to flash or read back: a whole disk (/dev/sdX, /dev/mmcblkN, /dev/diskN)
+        #[arg(long)]
+        device: Option<String>,
+        /// The golden image file, if it is not in $IMAGES_DIR or ~/Downloads
+        #[arg(long)]
+        image: Option<PathBuf>,
+        /// How the root unlocks at boot
+        #[arg(long, value_enum, default_value = "yubikey")]
+        unlock: image::Unlock,
+        /// Encrypt over SSH into the initramfs (03b), not at the console
+        #[arg(long)]
+        headless: bool,
+        /// Print the steps, what each runs and what proves it; run and read nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Declared against recorded, per machine: converged, pending or unknown
     /// (C7, C8). Reads only. Exit 3 while any machine is not converged.
@@ -209,18 +310,31 @@ pub enum Cmd {
         /// One component. Required on real hosts; on a fixture, default every component declared for the environment.
         #[arg(long)]
         component: Option<String>,
-        /// Who is declaring (C4: every declaration and record carries the actor).
+        /// Who is declaring (C4: every declaration and record carries the actor);
+        /// with --skip-rung, the operator the skip is attributed to.
         #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
         ack: String,
         /// One member group of the environment instead of every member.
         #[arg(long)]
         group: Option<String>,
+        /// One machine of --group, by its inventory name: the play and the
+        /// reading back touch no other. Real hosts only
+        #[arg(long, requires = "group")]
+        node: Option<String>,
         /// Decide everything and print it; touch no host.
         #[arg(long)]
         dry_run: bool,
         /// Skip the play; only read the ledgers back.
         #[arg(long)]
         verify_only: bool,
+        /// Deploy above a rung of the release ladder (ADR 1120, GB-373) whose
+        /// rung below has not run this digest. Needs --reason and --ack; both
+        /// are written into the deploy ledger row (ladder_skip).
+        #[arg(long)]
+        skip_rung: bool,
+        /// With --skip-rung: why the rung below is skipped.
+        #[arg(long, value_name = "WHY", default_value = "")]
+        reason: String,
     },
     /// Before a rollout, the readiness and reversibility readout (ADR 1211):
     /// three facts — State (stateless | stateful), Rollback (pin-revert |
@@ -275,9 +389,10 @@ pub enum Cmd {
     /// Replaces ops/scripts/rollback.sh: exit 3 refused unsafe (data, cert,
     /// forward-only, reversible:false), 4 guided (config, acl).
     Rollback {
-        /// The component (an Ansible role with a deploy-history.yml).
+        /// The component (an Ansible role with a deploy-history.yml, or a release
+        /// component of the pins).
         component: String,
-        /// Steps back (1..7).
+        /// Steps back (1..7; a release component: 1).
         #[arg(default_value_t = 1)]
         n: u32,
         /// Show the deploy history, newest first (host ledger if reachable, else in-repo).
@@ -340,7 +455,9 @@ pub enum Cmd {
         /// Topology profile, lan|internet; default read from the site's config.
         #[arg(long)]
         profile: Option<String>,
-        /// Who is declaring (C4).
+        /// Who is declaring (C4). Phase 14 passes it to the deploy of a
+        /// listed service whose rollout is not cleanly reversible (ADR 1211),
+        /// which a run needs it for and records in the ledger row.
         #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
         ack: String,
         /// Resume from this phase, 1..14 (every phase is idempotent).
@@ -358,15 +475,36 @@ pub enum Cmd {
         /// Print every phase and command; run nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Run phase 12's independent steps together, wave by wave, as
-        /// ops/goatbuilder/standup-dag.yaml declares (the script's --parallel).
-        #[arg(long)]
+        /// How the steps run: max-speed (the default), everything the graph
+        /// allows side by side: the observability legs and the image pull
+        /// beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml);
+        /// or sequential, one step at a time.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// Kept for one release: --mode max-speed.
+        #[arg(long, conflicts_with = "mode")]
         parallel: bool,
+        /// The view of the run's graph drawn before its first step: main (one
+        /// node per phase, the legs and their joins; a run's default) or
+        /// detailed (every step, and which run together; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
+        /// A site bundle (goatbuilder bundle): its images are loaded on the
+        /// hosts before the pre-pull, which then fetches only what the bundle
+        /// lacked and names each one. Refused before phase 1 when it is not this
+        /// run's (GB-458).
+        #[arg(long, value_name = "DIR")]
+        bundle: Option<PathBuf>,
         /// Run the acceptance phase (13) on a goatlite, where it is off by
         /// default; `goatbuilder assay <site>` runs it on its own. Every other
         /// goatnet runs it always.
         #[arg(long)]
         check: bool,
+        /// Show the single-use setup key phase 6 makes, once, at the end of
+        /// the run, to this terminal only. Without it the key is never shown;
+        /// no log ever holds it. Refused when stderr is not a terminal (GB-434).
+        #[arg(long)]
+        show_setup_key: bool,
     },
     /// A site from verified to nothing — standup's mirror, records kept (a
     /// burn-down appends teardown rows, never erases). On a fixture (`--mock`)
@@ -418,6 +556,18 @@ pub enum Cmd {
         /// Not taken with `--via usb`.
         #[arg(long)]
         address: Option<String>,
+        /// Another machine of the same site and class, joined in the same run:
+        /// <node>=<address>. Repeat for each. --mode sequential joins them one
+        /// after another; --mode max-speed joins them side by side, each its own
+        /// leg and log, the phases that write the mesh account (10) and a core
+        /// machine's replication set (13) one machine at a time.
+        #[arg(long = "and", value_name = "NODE=ADDRESS", conflicts_with_all = ["reseed", "slots"])]
+        and: Vec<String>,
+        /// A site bundle (goatbuilder bundle): its images are loaded on the
+        /// node first in phase 13, whose plays then pull only what the bundle
+        /// lacked. Refused before phase 1 when it is not this run's (GB-458).
+        #[arg(long, value_name = "DIR")]
+        bundle: Option<PathBuf>,
         /// The env var holding the node's first-login password (default <SITE>_NODE_PASS).
         #[arg(long)]
         pass_var: Option<String>,
@@ -434,6 +584,67 @@ pub enum Cmd {
         #[arg(long, default_value_t = 99)]
         to: u32,
         /// Print every phase and command; run nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// How the steps run: sequential or max-speed. join-node's graph is a
+        /// chain of its phases until its edges are proved, so both run today's
+        /// order; the graph drawn before the first step says so.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// The view of the run's graph drawn before its first step: main (a
+        /// run's default) or detailed (every step; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
+        /// Rebuild the node from its founder after a slot it needs was lost (a
+        /// joiner site or a phone cut off past its slot cap): eight steps,
+        /// journaled, resumed where one refused. Rows only the node holds are
+        /// exported first and replayed after the copy, never dropped silently.
+        /// `--from`/`--to` count those steps. Takes the node's mesh address
+        /// from the mesh inventory.
+        #[arg(long)]
+        reseed: bool,
+        /// List every Spock subscription and slot of the node, each slot's
+        /// wal_status read where it lives (the node, its founder, each --peer),
+        /// and name the ones that cannot recover (refused GB-387 when one is
+        /// lost). Reads only; needs no --yes.
+        #[arg(long, conflicts_with = "reseed")]
+        slots: bool,
+        /// Another site the node replicates with, whose side of the slots
+        /// `--slots` and `--reseed` also read (at its first host in the mesh
+        /// inventory). Repeat for each.
+        #[arg(long)]
+        peer: Vec<String>,
+        /// With `--reseed`: the digest the export step (or the replay step)
+        /// printed, after reading the file it names. Those steps refuse until
+        /// the rows only the node holds, or the rows not written back, are
+        /// accepted.
+        #[arg(long)]
+        accept: Option<String>,
+        /// Who accepts the risk of a service the type lists whose rollout is
+        /// not cleanly reversible (ADR 1211): phase 13 passes it to that
+        /// service's deploy, which records it in the ledger row. A run needs it
+        /// for such a service and refuses before its first phase without it.
+        #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
+        ack: String,
+    },
+    /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
+    /// the site's pins name, copied by digest with crane into one OCI layout, and
+    /// a manifest of every item, for a stand-up that downloads nothing. The
+    /// package mirror and the binaries are not in it yet.
+    Bundle {
+        /// The environment (goatnet).
+        env: String,
+        /// The site the bundle is for.
+        #[arg(long)]
+        site: String,
+        /// The architecture of the site's machines.
+        #[arg(long, default_value = "amd64")]
+        arch: String,
+        /// Where to write the bundle (default: the state directory,
+        /// site-bundle-<env>-<site>-<arch>).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print what would be copied; write nothing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -520,6 +731,12 @@ pub enum Cmd {
         /// the package for this peering (its digest, as the stop shows it).
         #[arg(long, value_name = "SHA256")]
         place_pointer_package: Option<String>,
+        /// Phase 5: use the partner's new package, signed by the key already
+        /// bound (after it rotated its WireGuard key, for example), after
+        /// comparing its digest on the call (as the stop shows it). --yes
+        /// never confirms it.
+        #[arg(long, value_name = "SHA256")]
+        accept_partner_package: Option<String>,
         /// Phase 10: approve exactly this admission digest, after reading
         /// what our core will admit. --yes never approves it.
         #[arg(long, value_name = "SHA256")]
@@ -644,6 +861,36 @@ pub enum Cmd {
     AcceptanceResult {
         #[command(subcommand)]
         cmd: AcceptanceResultCmd,
+    },
+    /// Hidden: a component's play from its source repository, for
+    /// ops/scripts/deploy-component.sh (src/source.rs).
+    #[command(hide = true, name = "source-play")]
+    SourcePlay {
+        component: String,
+        /// The script goes on to run the play: a tag taken is recorded.
+        #[arg(long)]
+        record: bool,
+    },
+    /// Hidden: a target type's kept source held to its commit again, just
+    /// before a phase runs one of its plays (src/targets.rs).
+    #[command(hide = true, name = "type-source")]
+    TypeSource {
+        type_name: String,
+        play: String,
+        /// The commit the run's plan named; a type file that pins another now is refused.
+        #[arg(long)]
+        commit: Option<String>,
+        /// The pin the run's plan was made with (a tag's), as a digest; a type file whose source: differs now is refused.
+        #[arg(long)]
+        pin: Option<String>,
+    },
+    /// Hidden: a release component's fetch and verify, and the verdict on a
+    /// host's installed file, for ops/scripts/deploy-component.sh, so both
+    /// avenues run one implementation (src/release_deploy.rs).
+    #[command(hide = true, name = "release-file")]
+    ReleaseFile {
+        #[command(subcommand)]
+        cmd: release_deploy::ReleaseFileCmd,
     },
     /// The declared secrets posture (ADR 1204): which store is in force
     /// (1password, openbao, sops, git-crypt, env-file, env), what is available,
@@ -842,6 +1089,16 @@ pub enum Cmd {
         #[arg(long, value_name = "FILE")]
         html: Option<PathBuf>,
     },
+    /// Write the label sheet of a site's machines (ADR 1282), from the inventory.
+    /// Reads the inventory only
+    ///
+    /// A front, a top and a box label for each machine of an inventory group,
+    /// with its name, its role in words, its rung, site and location, its
+    /// persistent port and that port's MAC (a blank line until `goat_mac` is
+    /// declared), and on the box its model and serial. One self-contained HTML file per paper size; print it
+    /// from a browser. Every name is held to ADR 1282 first (GB-473), and a
+    /// label that cannot be filled is refused (GB-474); nothing is written then.
+    Labels(LabelsArgs),
     /// Replace this binary with the release its goatnet serves at
     /// `get.<site>.<zone>/goatbuilder/`: the download is checked against its
     /// `.sha256` and the signed `SHA256SUMS` before anything is touched, and the
@@ -858,9 +1115,12 @@ pub enum Cmd {
         /// Report running against served; change nothing.
         #[arg(long)]
         check: bool,
-        /// Reinstall even when already current (re-verifies the checksum).
+        /// Reinstall the running version (re-verifies the checksum); never an older one.
         #[arg(long, conflicts_with = "check")]
         force: bool,
+        /// Install the served release even when it is older than this binary.
+        #[arg(long, conflicts_with = "check")]
+        allow_downgrade: bool,
     },
     /// Print a shell completion script to stdout (`goatbuilder completion zsh >>
     /// ~/.zshrc`). For live candidates a static script cannot know — the sites,
@@ -928,6 +1188,34 @@ impl Serialize for Check {
     }
 }
 
+/// One graded machine row of `status` or `verify` (contract C7, gate D): the
+/// state the row's first word says, as data. `check` is the name of the
+/// `checks` row it grades.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub environment: String,
+    pub host: String,
+    pub component: String,
+    /// `converged`, `pending` (read, and not there) or `unknown` (not read).
+    pub state: &'static str,
+    /// Why, from a closed set (docs/design/goatbuilder-output.md, "Machines").
+    pub reason: &'static str,
+    pub check: String,
+}
+
+impl Machine {
+    pub fn new(environment: &str, host: &str, component: &str, state: &'static str, reason: &'static str, check: &str) -> Self {
+        Machine {
+            environment: environment.to_string(),
+            host: host.to_string(),
+            component: component.to_string(),
+            state,
+            reason,
+            check: check.to_string(),
+        }
+    }
+}
+
 /// The one shape every verb renders (C10): versioned, so a consumer can pin to it.
 #[derive(Serialize, Debug)]
 pub struct Report {
@@ -936,6 +1224,11 @@ pub struct Report {
     pub ok: bool,
     pub exit: i32,
     pub checks: Vec<Check>,
+    /// `status` and `verify`: each graded machine's state, always present on
+    /// those two verbs (an empty list when nothing was graded) and absent on
+    /// every other verb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<Machine>>,
     /// A federate run that stopped to hand a phase to the other driver: the
     /// hand-off object (docs/design/federation-two-drivers.md).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -967,6 +1260,7 @@ impl Report {
             ok,
             exit: if ok { EXIT_OK } else { exit_when_refused },
             checks,
+            machines: None,
             handoff: None,
             printed: false,
             view_rows: None,
@@ -1060,7 +1354,7 @@ fn explain(input: &[String], report: bool, list: bool, format: OutputFormat) -> 
     };
     let text = text.trim().to_string();
     if text.is_empty() {
-        eprintln!("goatbuilder explain: give a code or an error text, or `-` to read stdin");
+        progress::human("goatbuilder explain: give a code or an error text, or `-` to read stdin");
         return EXIT_USAGE;
     }
     // One token that is a code: the entry, no interpretation ceremony.
@@ -1085,8 +1379,8 @@ fn explain(input: &[String], report: bool, list: bool, format: OutputFormat) -> 
     }
     if report {
         match goat_errors::write_report(&text, &interp, "goatbuilder") {
-            Ok(p) => eprintln!("report written: {}", p.display()),
-            Err(e) => eprintln!("report not written: {e}"),
+            Ok(p) => progress::human(&format!("report written: {}", p.display())),
+            Err(e) => progress::human(&format!("report not written: {e}")),
         }
     }
     if interp.unrecognised { EXIT_REFUSED } else { EXIT_OK }
@@ -1136,6 +1430,35 @@ fn takes_fixture(cmd: &Cmd) -> bool {
     )
 }
 
+/// `goatbuilder labels`' arguments, built by their own function so the verb
+/// adds nothing to the frame of the command tree's builder.
+#[derive(clap::Args, Debug)]
+pub struct LabelsArgs {
+    /// The inventory group whose machines are labelled, directly or through
+    /// its child groups (a site's group, e.g. `zagros_site`).
+    pub group: String,
+    /// The INI inventory [default: ops/ansible/inventory/mgmt-hosts.ini of the checkout].
+    #[arg(long, value_name = "FILE")]
+    pub inventory: Option<PathBuf>,
+    /// The group_vars directory [default: the inventory's ../group_vars].
+    #[arg(long = "group-vars", value_name = "DIR")]
+    pub group_vars: Option<PathBuf>,
+    /// The paper size of the sheet.
+    #[arg(long, value_enum, default_value_t = LabelPaper::Both)]
+    pub paper: LabelPaper,
+    /// The directory the sheet is written to.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub out: PathBuf,
+}
+
+/// `goatbuilder labels --paper`.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub enum LabelPaper {
+    Letter,
+    A4,
+    Both,
+}
+
 /// `goatbuilder update`'s subcommands.
 #[derive(Subcommand, Debug)]
 pub enum UpdateAction {
@@ -1178,6 +1501,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
     match cmd {
         Cmd::Validate { .. } => "validate",
         Cmd::Doctor { .. } => "doctor",
+        Cmd::Image { .. } => "image",
         Cmd::Update { .. } => "update",
         Cmd::Release { .. } => "release",
         Cmd::Fastlane { .. } => "fastlane",
@@ -1185,9 +1509,11 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Promote { .. } => "promote",
         Cmd::Secrets { .. } => "secrets",
         Cmd::Endstate { .. } => "endstate",
+        Cmd::Labels(_) => "labels",
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::Grow { .. } => "grow",
+        Cmd::Bundle { .. } => "bundle",
         Cmd::Explain { .. } => "explain",
         _ => "this verb",
     }
@@ -1244,6 +1570,50 @@ fn run_verb(cmd: &Cmd) -> &'static str {
     }
 }
 
+/// The verbs whose output follows the levels and goes to a run's log
+/// (goatbuilder-output-levels.md, "Where it applies").
+fn shows_progress(cmd: &Cmd) -> bool {
+    long_running(cmd)
+        || matches!(
+            cmd,
+            Cmd::Validate { .. }
+                | Cmd::Doctor { .. }
+                | Cmd::Status { .. }
+                | Cmd::Preflight { .. }
+                | Cmd::Image { .. }
+                | Cmd::Grow { .. }
+        )
+}
+
+/// A setup key the run withheld from every output (redact.rs, #1586) is shown
+/// once here, at the end, when the person asked with `standup
+/// --show-setup-key`, to a terminal only: it is in no log, and a pipe or a file
+/// never gets it.
+fn show_setup_keys_once() {
+    let keys = redact::setup_keys();
+    if !redact::showing_setup_keys() || keys.is_empty() || progress::json() || !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    let (what, it) = if keys.len() == 1 { ("key", "it") } else { ("keys", "them") };
+    eprintln!("\nThe single-use setup {what} this run made, shown once and kept in no log. Copy {it} now:");
+    for k in &keys {
+        eprintln!("  {k}");
+    }
+}
+
+/// The verb's name in its run log's id.
+fn progress_verb(cmd: &Cmd) -> &'static str {
+    match cmd {
+        Cmd::Validate { .. } => "validate",
+        Cmd::Doctor { .. } => "doctor",
+        Cmd::Status { .. } => "status",
+        Cmd::Preflight { .. } => "preflight",
+        Cmd::Image { .. } => "image",
+        Cmd::Grow { .. } => "grow",
+        _ => run_verb(cmd),
+    }
+}
+
 /// The verbs that drive hosts for minutes to an hour; a fixture run takes
 /// milliseconds and needs no sleep assertion.
 fn long_running(cmd: &Cmd) -> bool {
@@ -1270,6 +1640,14 @@ fn usage_exit(e: clap::Error) -> ! {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         e.exit()
     }
+    // --progress json: the refusal is the run-finish event, as every refusal is.
+    if progress::preparse_json(std::env::args()) {
+        progress::set_json(true);
+        let text = e.render().to_string();
+        let text = text.trim_end().strip_prefix("error: ").unwrap_or(text.trim_end());
+        progress::run_finish_error(e.exit_code(), text, Some("GB-242"));
+        std::process::exit(e.exit_code())
+    }
     let _ = e.print();
     eprintln!("  (GB-242 — goatbuilder explain GB-242)");
     std::process::exit(e.exit_code())
@@ -1285,11 +1663,11 @@ fn warn_deprecated(matches: &clap::ArgMatches) {
         Ok(deps) => {
             let used = deprecation::in_use(&deps, &Cli::command(), matches, &argv, env!("CARGO_PKG_VERSION"));
             for u in &used {
-                eprintln!("{}", u.warning);
+                progress::human(&u.warning);
             }
             deprecation::record(used);
         }
-        Err(e) => eprintln!("goatbuilder: {e}"),
+        Err(e) => progress::human(&format!("goatbuilder: {e}")),
     }
 }
 
@@ -1310,14 +1688,59 @@ fn main() {
         .try_get_matches()
         .unwrap_or_else(|e| usage_exit(e));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| usage_exit(e));
+    // --progress json first: from here every stderr line is an event, a refusal
+    // of the level or of a flag included.
+    progress::set_json(cli.progress == ProgressFormat::Json);
     if cli.offline {
         // The plays and the ledger row read it from the environment, as from the script avenue.
         // main only, before any thread starts, so set_var is sound here; nowhere else in
         // goatbuilder writes the process environment (tests/no_process_env_in_unit_tests.rs).
         std::env::set_var("GOAT_DEPLOY_OFFLINE", "1");
     }
-    // `-v` (or RUST_LOG) raises goatbuilder's own events to stderr; off by default.
-    trace::init(cli.verbose);
+    if cli.yes {
+        // A step that would wait on the operator's terminal (the token step, for a secret
+        // store that stopped answering) fails at once instead. Set here for the same reason.
+        std::env::set_var("GOAT_ASSUME_YES", "1");
+    }
+    // The output level every verb shares (goatbuilder-output-levels.md). At
+    // debug (-vv) goatbuilder's own events go to stderr; RUST_LOG otherwise.
+    // A harness that keeps a run's output sets GOATBUILDER_LEVEL once; a flag wins.
+    let level = match progress::Level::resolve(cli.quiet, cli.verbose, std::env::var("GOATBUILDER_LEVEL").ok().as_deref()) {
+        Ok(l) => l,
+        Err(text) => {
+            progress::refuse_if_json(EXIT_USAGE, &text, Some("GB-433"));
+            eprintln!("goatbuilder: {text}");
+            if goat_errors::explain_on_stderr() {
+                eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-433", &text), "goatbuilder"));
+            } else {
+                eprintln!("  (GB-433 \u{2014} goatbuilder explain GB-433)");
+            }
+            std::process::exit(EXIT_USAGE);
+        }
+    };
+    progress::set_level(level);
+    // standup --show-setup-key: shown once at the end, to a terminal only (#1586).
+    if let Cmd::Standup { show_setup_key: true, .. } = &cli.cmd {
+        // Under --progress json stderr is a program's events, never a person's
+        // terminal, and the key goes in no log: refused as for a pipe.
+        progress::refuse_if_json(
+            EXIT_USAGE,
+            "--show-setup-key shows the key to a terminal only, and --progress json makes stderr a program's events: leave out one of the two flags, or make another key in the NetBird dashboard under Setup Keys",
+            Some("GB-434"),
+        );
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            let text = "--show-setup-key shows the key to a terminal only, and stderr is not one: run it at a terminal, or leave the flag out and make another key in the NetBird dashboard under Setup Keys";
+            eprintln!("goatbuilder: GB-434: {text}");
+            if goat_errors::explain_on_stderr() {
+                eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-434", text), "goatbuilder"));
+            } else {
+                eprintln!("  (GB-434 \u{2014} goatbuilder explain GB-434)");
+            }
+            std::process::exit(EXIT_USAGE);
+        }
+        redact::show_setup_keys(true);
+    }
+    trace::init(level == progress::Level::Debug);
     // completion scripts, the reference and the candidate lists are machine-
     // consumed stdout: no human notice, no translation warning.
     let machine_surface = matches!(cli.cmd, Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. });
@@ -1341,6 +1764,7 @@ fn main() {
         // inventory in the checkout it names (federate/measure.rs).
         let over_ssh = matches!(&cli.cmd, Cmd::Federate { measure, .. } if !measure.is_empty());
         if cli.mock.is_some() || (cli.repo.is_some() && !over_ssh) || !matches!(cli.output, OutputFormat::Table) {
+            progress::refuse_if_json(2, "--mock, -C/--repo and -o/--output do not apply to goatbuilder federate init|lint|compose|diff|verify|apply: drop the flag (the verbs take --json for a JSON report; -C/--repo is taken only by init --over-ssh)", Some("GB-239"));
             eprintln!(
                 "goatbuilder: --mock, -C/--repo and -o/--output do not apply to goatbuilder federate init|lint|compose|diff|verify|apply: \
                  the verbs read only the files they are named and the party's context, and run for real; \
@@ -1379,7 +1803,7 @@ fn main() {
             let exit = match docs::run(*markdown) {
                 Ok(()) => EXIT_OK,
                 Err(e) => {
-                    eprintln!("goatbuilder: {e}");
+                    progress::human(&format!("goatbuilder: {e}"));
                     EXIT_USAGE
                 }
             };
@@ -1401,6 +1825,7 @@ fn main() {
             verb_name(&cli.cmd),
             FIXTURE_VERBS.join(", "),
         );
+        progress::refuse_if_json(EXIT_USAGE, &text, Some("GB-276"));
         eprintln!("goatbuilder: {text}");
         if goat_errors::explain_on_stderr() {
             eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-276", &text), "goatbuilder"));
@@ -1415,6 +1840,7 @@ fn main() {
         Ok(p) => p,
         Err(e) => {
             let text = format!("cannot resolve the repository root: {e}");
+            progress::refuse_if_json(EXIT_USAGE, &text, Some("GB-027"));
             eprintln!("goatbuilder: {text}");
             if goat_errors::explain_on_stderr() {
                 eprint!("{}", goat_errors::render_human(&goat_errors::interpret_coded("GB-027", &text), "goatbuilder"));
@@ -1428,6 +1854,18 @@ fn main() {
     // A verb that drives hosts runs inside a run: every process it starts is framed,
     // logged and recorded under <state>/runs/<id>/ (runner.rs).
     // A run that changes nothing (a dry run, a listing, a read) leaves no record.
+    // Every verb that shows progress writes its whole output to the run's log
+    // (goatbuilder-output-levels.md): <state>/runs/<id>/output.log, or under the
+    // system's temporary directory for a --mock run.
+    if shows_progress(&cli.cmd) {
+        let root = match &cli.mock {
+            Some(_) => progress::mock_runs_root(),
+            None => std::path::Path::new(&settings::state_dir_abs(&repo)).join("runs"),
+        };
+        progress::start(&root, progress_verb(&cli.cmd));
+        progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
+        progress::run_start(progress_verb(&cli.cmd));
+    }
     if cli.mock.is_none() && long_running(&cli.cmd) && !writes_no_record(&cli.cmd) {
         runner::begin(std::path::Path::new(&settings::state_dir_abs(&repo)), run_verb(&cli.cmd), std::env::args().skip(1).collect(), runs::tree_commit(&repo));
     }
@@ -1459,8 +1897,9 @@ fn main() {
         let mut r = Report::new("explain", rows, exit);
         r.exit = exit;
         if let Some(done) = tutor::log_run(&cli, &Ok(r)) {
-            eprintln!("{done}");
+            progress::human(&done);
         }
+        progress::run_finish(exit, None);
         std::process::exit(exit);
     }
 
@@ -1468,6 +1907,9 @@ fn main() {
         Cmd::Explain { .. } => unreachable!("explain exits above"),
         Cmd::Make { .. } | Cmd::Argan | Cmd::Bound | Cmd::AcceptanceResult { .. } => unreachable!("the hidden verbs exit above"),
         Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. } => unreachable!("the machine surfaces exit above"),
+        Cmd::SourcePlay { component, record } => std::process::exit(source::run(&repo, component, *record)),
+        Cmd::TypeSource { type_name, play, commit, pin } => std::process::exit(targets::source_check(&repo, type_name, play, commit.as_deref(), pin.as_deref())),
+        Cmd::ReleaseFile { cmd } => std::process::exit(release_deploy::run(&repo, cmd)),
         Cmd::Validate { config: path } => {
             // A checkout with no config of its own (the open-source export) is judged by
             // the file that declares its goatnet, goatlite.yaml, when that is all it has.
@@ -1476,7 +1918,12 @@ fn main() {
             let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own });
             config::validate_report(&path)
         }
-        Cmd::Doctor { env, site, all, credentials, browser_tests } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
+        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run } => image::run(
+            &repo,
+            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run },
+        ),
+        Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
+        Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
             if let Some(site) = site {
                 let extra = doctor::site_inputs(&repo, site);
                 r = r.with_checks(extra);
@@ -1492,40 +1939,36 @@ fn main() {
             r
         }),
         Cmd::Update { action: Some(UpdateAction::VerifyRelease { dir, signer, version, trusted_root }), .. } => update::verify_release(&update::VerifyRelease { dir, repo: signer, version, trusted_root: trusted_root.as_deref() }),
-        Cmd::Update { action: None, site, check, force } => update::run(&repo, &update::Options { site: site.as_deref(), check: *check, force: *force, output: cli.output, timeout: cli.timeout }),
-        Cmd::Status { env, component } => match &cli.mock {
-            Some(dir) => verbs::Fixture::open(dir).and_then(|f| verbs::status(&f, env, component.as_deref())).map(|mut r| {
-                // The rows stay on the report for -o json and the tutor's log.
-                if matches!(cli.output, OutputFormat::Table) {
-                    println!("{}", verbs::status_page(&r, env, output::want_color(cli.color)));
-                    r.printed = true;
-                }
-                r
-            }),
-            // Real hosts, read as diff reads them and graded as verify grades them (gate row C3).
-            None => inspect::status(&repo, env, component.as_deref()),
-        },
-        Cmd::Deploy { env, component, ack, group, dry_run, verify_only } => match &cli.mock {
-            Some(dir) => {
-                if *dry_run {
-                    verbs::Fixture::open(dir).and_then(|f| verbs::deploy_plan(&f, env, component.as_deref()))
-                } else if !cli.yes && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    Err(goat_errors::coded("GB-008", "deploy is a mutation: pass --yes without a terminal (C10)").into())
-                } else {
-                    verbs::Fixture::open(dir).and_then(|mut f| verbs::deploy(&mut f, env, component.as_deref(), ack, cli.frozen))
-                }
+        Cmd::Update { action: None, site, check, force, allow_downgrade } => update::run(&repo, &update::Options { site: site.as_deref(), check: *check, force: *force, allow_downgrade: *allow_downgrade, output: cli.output, timeout: cli.timeout }),
+        // Every converging verb goes through the one converger `select` gives
+        // (gate D): the fixture's under --mock, else the push converger.
+        Cmd::Status { env, component } => converger::select(&repo, cli.mock.as_deref()).and_then(|t| t.status(env, component.as_deref())).map(|mut r| {
+            // The rows stay on the report for -o json and the tutor's log. On real
+            // hosts the rows are the page (gate row C3).
+            if cli.mock.is_some() && matches!(cli.output, OutputFormat::Table) {
+                println!("{}", verbs::status_page(&r, env, output::want_color(cli.color)));
+                r.printed = true;
             }
-            None => match component.as_deref() {
-                None => Err(goat_errors::coded("GB-018", "deploy on real hosts takes one --component").into()),
-                Some(c) => {
-                    if !cli.yes && !*dry_run && !*verify_only && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                        Err(goat_errors::coded("GB-008", "deploy is a mutation: pass --yes without a terminal (C10)").into())
-                    } else {
-                        push::deploy(&repo, &push::Options { component: c, goatnet: env, only_group: group.as_deref(), dry_run: *dry_run, verify_only: *verify_only, ack })
-                    }
-                }
-            },
-        },
+            r
+        }),
+        Cmd::Deploy { env, component, ack, group, node, dry_run, verify_only, skip_rung, reason } => {
+            // A mutation without a terminal needs --yes (C10); a fixture's deploy has
+            // no read-only form, so --verify-only does not lift that on --mock.
+            let unconfirmed = !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin());
+            if cli.mock.is_some() && node.is_some() {
+                Err(goat_errors::coded("GB-242", "--node is for real hosts; a fixture has no inventory to name one from").into())
+            } else if cli.mock.is_none() && component.is_none() {
+                Err(goat_errors::coded("GB-018", "deploy on real hosts takes one --component").into())
+            } else if let Err(e) = ladder::check_flags(*skip_rung, reason) {
+                Err(e)
+            } else if unconfirmed && (cli.mock.is_some() || !*verify_only) {
+                Err(goat_errors::coded("GB-008", "deploy is a mutation: pass --yes without a terminal (C10)").into())
+            } else {
+                let ladder = if *skip_rung { ladder::Mode::SkipRung { reason, ack } } else { ladder::Mode::Gate };
+                let req = converger::Converge { env, component: component.as_deref(), group: group.as_deref(), node: node.as_deref(), actor: ack, dry_run: *dry_run, verify_only: *verify_only, frozen: cli.frozen, ladder };
+                converger::select(&repo, cli.mock.as_deref()).and_then(|mut t| t.deploy(&req))
+            }
+        }
         Cmd::Preflight { component, env, site } => match &cli.mock {
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| preflight::run_mock(f, env, component)),
             None => preflight::run(&repo, &preflight::Options { component, goatnet: env, site: site.as_deref() }),
@@ -1574,10 +2017,10 @@ fn main() {
                 rollback::roll(&repo, component, *n, *dry_run, site.as_deref())
             }
         }
-        Cmd::Verify { component, env, group, dry_run } => match &cli.mock {
-            Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::verify_mock(&f, component, env)),
-            None => inspect::verify(&repo, component, env, group.as_deref(), *dry_run),
-        },
+        Cmd::Verify { component, env, group, dry_run } => {
+            let req = converger::Converge { env, component: Some(component), group: group.as_deref(), node: None, actor: "", dry_run: *dry_run, verify_only: true, frozen: false, ladder: Default::default() };
+            converger::select(&repo, cli.mock.as_deref()).and_then(|t| t.verify(&req))
+        }
         Cmd::Diff { component, env, all: _ } => match &cli.mock {
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::diff_mock(&f, env, component.as_deref())),
             None => inspect::diff(&repo, env, component.as_deref()),
@@ -1621,6 +2064,20 @@ fn main() {
             &repo,
             &assay::Options { site, plan: *plan, only: only.as_deref(), vars, json_out: rows_out.as_deref(), values: values.as_deref(), stream: matches!(cli.output, OutputFormat::Table) },
         ),
+        Cmd::Labels(LabelsArgs { group, inventory, group_vars, paper, out }) => labels::run(
+            &repo,
+            &labels::Options {
+                group,
+                inventory: inventory.as_deref(),
+                group_vars: group_vars.as_deref(),
+                papers: match paper {
+                    LabelPaper::Letter => vec![labels::Paper::Letter],
+                    LabelPaper::A4 => vec![labels::Paper::A4],
+                    LabelPaper::Both => vec![labels::Paper::Letter, labels::Paper::A4],
+                },
+                out,
+            },
+        ),
         Cmd::Survey { envs, all, intra, inter, html } => {
             let html = html.as_deref().map(survey::html_path);
             let o = survey::Options { envs, all: *all, intra: *intra || !*inter, inter: *inter || !*intra, html: html.as_deref(), output: cli.output };
@@ -1633,7 +2090,7 @@ fn main() {
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::adopt_mock(&f, env, cli.yes)),
             None => inspect::adopt(&repo, env, cli.yes),
         },
-        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, parallel, check } => match &cli.mock {
+        Cmd::Standup { env, site, profile, ack, from, to, skip_obs, obs_only, dry_run, mode, parallel, graph, bundle, check, .. } => match &cli.mock {
             // The site is derived when --site is left out (one box, ADR 1213), and a
             // rehearsal still honours --dry-run, --from and --to.
             Some(dir) => verbs::Fixture::open(dir).and_then(|mut f| {
@@ -1644,7 +2101,14 @@ fn main() {
                 if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                     Err(goat_errors::coded("GB-008", "standup is a mutation: pass --yes without a terminal (C10)").into())
                 } else {
-                    standup::standup(&repo, &standup::Options { env, site: &site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: *skip_obs, obs_only: *obs_only, dry_run: *dry_run, parallel: *parallel, check: *check })
+                    {
+                    if *parallel {
+                        progress::human("goatbuilder: --parallel is --mode max-speed, and is kept for one release; use --mode max-speed");
+                    }
+                    let max_speed = *parallel || *mode != Some(standup::RunMode::Sequential);
+                    let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+                    standup::standup(&repo, &standup::Options { ack, env, site: &site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: *skip_obs, obs_only: *obs_only, dry_run: *dry_run, parallel: max_speed, graph, bundle: bundle.as_deref(), check: *check })
+                }
                 }
             }),
         },
@@ -1653,15 +2117,41 @@ fn main() {
             None if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
                 Err(goat_errors::coded("GB-008", "teardown is a mutation: pass --yes without a terminal (C10)").into())
             }
-            None => standup::teardown(&repo, &standup::Options { env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, check: false }, *services),
+            None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, bundle: None, check: false }, *services),
         },
-        Cmd::JoinNode { env, site, node, class, address, pass_var, via, from, to, dry_run } => {
-            if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        Cmd::JoinNode { env, site, node, class, address, and, bundle, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
+            let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+            let o = joinnode::Options { ack, env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph, bundle: bundle.as_deref() };
+            if !peer.is_empty() && !*slots && !*reseed {
+                Err(goat_errors::coded("GB-247", "--peer names a site whose side of the slots --slots or --reseed reads; give it with one of them").into())
+            } else if accept.is_some() && !*reseed {
+                Err(goat_errors::coded("GB-247", "--accept takes the digest the export or replay step of --reseed printed; give it with --reseed").into())
+            } else if *slots {
+                reseed::slots(&repo, &o, peer)
+            } else if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "join-node is a mutation: pass --yes without a terminal (C10)").into())
+            } else if *reseed {
+                if peer.is_empty() && accept.is_none() {
+                    joinnode::reseed(&repo, &o)
+                } else {
+                    reseed::rebuild(&repo, &o, peer, accept.as_deref())
+                }
+            } else if !and.is_empty() {
+                let mut machines = vec![(node.clone(), address.clone().unwrap_or_default())];
+                let parsed: std::result::Result<Vec<(String, String)>, String> = and.iter().map(|a| joinmany::parse_and(a)).collect();
+                if let Err(e) = &parsed {
+                    Err(goat_errors::coded("GB-247", e.clone()).into())
+                } else if machines[0].1.is_empty() || *via == "usb" {
+                    Err(goat_errors::coded("GB-247", "--and joins machines reached at an address: give --address for --node, and no --via usb").into())
+                } else {
+                    machines.extend(parsed.unwrap_or_default());
+                    joinmany::join_many(&repo, &o, &machines)
+                }
             } else {
-                joinnode::join_node(&repo, &joinnode::Options { env, site, node, class, address: address.as_deref(), pass_var: pass_var.as_deref(), via, from: *from, to: *to, dry_run: *dry_run })
+                joinnode::join_node(&repo, &o)
             }
         }
+        Cmd::Bundle { env, site, arch, out, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
@@ -1696,14 +2186,14 @@ fn main() {
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {
             if !site.is_empty() {
-                Err(anyhow::anyhow!("--context-dir, --cert, --ca-roots, --context and --profile-dir apply to the six verbs (goatbuilder federate init|lint|compose|diff|verify|apply), not to goatbuilder federate plan"))
+                Err(goat_errors::coded("GB-239", "--context-dir, --cert, --ca-roots, --context and --profile-dir apply to the six verbs (goatbuilder federate init|lint|compose|diff|verify|apply), not to goatbuilder federate plan").into())
             } else if !measure.is_empty() {
-                Err(anyhow::anyhow!("--over-ssh and its host flags apply to `goatbuilder federate init`, not to goatbuilder federate plan"))
+                Err(goat_errors::coded("GB-239", "--over-ssh and its host flags apply to `goatbuilder federate init`, not to goatbuilder federate plan").into())
             } else {
                 federate::plan::run(&repo, stage, cli.mock.as_deref())
             }
         }
-        Cmd::Federate { verb: None, site, measure, edge_run, with, partner, plan, approve_plan, confirm, no_confirm, partner_key, partner_ca_fingerprint, agreement_digest, place_pointer_package, approve_admission, review_in_pr, env, as_party, edge_group, work, from, to, dry_run, resume, no_resume, bilateral } => {
+        Cmd::Federate { verb: None, site, measure, edge_run, with, partner, plan, approve_plan, confirm, no_confirm, partner_key, partner_ca_fingerprint, agreement_digest, place_pointer_package, accept_partner_package, approve_admission, review_in_pr, env, as_party, edge_group, work, from, to, dry_run, resume, no_resume, bilateral } => {
             let with = with.as_deref().unwrap_or_default();
             let cfg_path = cli.mock.as_ref().map(|m| m.join("goatbuilder.yaml")).unwrap_or_else(|| repo.join("ops/goatbuilder/goatbuilder.yaml"));
             // `--side edge` alone on a peering run is the edge driver's run of
@@ -1721,7 +2211,14 @@ fn main() {
                 } else {
                     let o = federate::Options { with, env: env.as_deref(), r#as: as_party.as_deref(), edge_group: edge_group.as_deref(), work: work.as_deref(), mock: cli.mock.as_deref(), from: *from, to: *to, dry_run: *dry_run, table: matches!(cli.output, OutputFormat::Table) };
                     let at = federate::work_dir(&o);
-                    federate::handoff::edge_run(&repo, edge_run, *from, *to, std::path::Path::new(&at)).and_then(|e| {
+                    // The edge group the edge driver's run uses, and the scope its
+                    // printed commands carry back to the controller.
+                    let group = edge_group.clone().unwrap_or_else(|| format!("{with}_edge"));
+                    let mut scope = vec!["--edge-group".to_string(), group.clone()];
+                    if let Some(e) = env.as_deref() {
+                        scope.extend(["--env".to_string(), e.to_string()]);
+                    }
+                    federate::handoff::edge_run(&repo, edge_run, *from, *to, std::path::Path::new(&at), &group, scope).and_then(|e| {
                         let mut s = federate::Surface { edge: Some(e), ..Default::default() };
                         federate::federate_with(&repo, &o, &mut s)
                     })
@@ -1739,8 +2236,8 @@ fn main() {
                 Err(goat_errors::coded("GB-189", format!("`goatbuilder federate {with}` needs the partner: goatbuilder federate {with} <partner>")).into())
             } else if partner.is_some() && !matches!(with, "deploy" | "test" | "allocate") {
                 Err(goat_errors::coded("GB-189", format!("unexpected argument '{}': only a stage word (status, deploy, test) takes a partner after it, and `allocate` the one peering to allocate", partner.as_deref().unwrap_or_default())).into())
-            } else if (partner_key.is_some() || partner_ca_fingerprint.is_some() || agreement_digest.is_some() || place_pointer_package.is_some()) && matches!(with, "deploy" | "test") {
-                Err(goat_errors::coded("GB-189", format!("--partner-key, --partner-ca-fingerprint, --agreement-digest and --place-pointer-package belong to phases 5 and 6 of `goatbuilder federate <partner>`, not to {with}")).into())
+            } else if (partner_key.is_some() || partner_ca_fingerprint.is_some() || agreement_digest.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && matches!(with, "deploy" | "test") {
+                Err(goat_errors::coded("GB-189", format!("--partner-key, --partner-ca-fingerprint, --agreement-digest, --place-pointer-package and --accept-partner-package belong to phases 5 and 6 of `goatbuilder federate <partner>`, not to {with}")).into())
             } else if bilateral.is_some() && with != "test" {
                 Err(goat_errors::coded("GB-189", "--bilateral belongs to `goatbuilder federate test <partner>`: it runs phase 14 on a session both sides derive").into())
             } else if (*confirm || approve_admission.is_some() || *review_in_pr) && with == "test" {
@@ -1749,8 +2246,8 @@ fn main() {
                 Err(goat_errors::coded("GB-189", "--approve-admission, --review-in-pr and --confirm are for phase 10, and deploy --from 11 starts after it").into())
             } else if (approve_admission.is_some() || *review_in_pr) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--approve-admission and --review-in-pr belong to `goatbuilder federate deploy <partner>`: phase 10 is admitted by the command only from an approved plan").into())
-            } else if ((partner_key.is_some() || partner_ca_fingerprint.is_some() || place_pointer_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
-                Err(goat_errors::coded("GB-189", "--partner-key and --partner-ca-fingerprint are for phase 5 and --agreement-digest for phase 6; this run's --from/--to leave that phase out").into())
+            } else if ((partner_key.is_some() || partner_ca_fingerprint.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
+                Err(goat_errors::coded("GB-189", "--partner-key, --partner-ca-fingerprint, --place-pointer-package and --accept-partner-package are for phase 5 and --agreement-digest for phase 6; this run's --from/--to leave that phase out").into())
             } else if (plan.is_some() || approve_plan.is_some()) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--plan and --approve-plan belong to `goatbuilder federate deploy <partner>`").into())
             } else if matches!(with, "deploy" | "test") && (*to != 99 || *resume || *no_resume) {
@@ -1760,9 +2257,9 @@ fn main() {
                 // `federate --context-dir D init`: clap read the verb as a partner.
                 Err(goat_errors::coded("GB-238", format!("put --context-dir, --cert, --ca-roots, --context and --profile-dir after the verb: goatbuilder federate {with} --context-dir <dir> ...")).into())
             } else if !site.is_empty() {
-                Err(anyhow::anyhow!("--context-dir, --cert, --ca-roots, --context and --profile-dir apply to the six verbs (goatbuilder federate init|lint|compose|diff|verify|apply), not to a peering run"))
+                Err(goat_errors::coded("GB-239", "--context-dir, --cert, --ca-roots, --context and --profile-dir apply to the six verbs (goatbuilder federate init|lint|compose|diff|verify|apply), not to a peering run").into())
             } else if !measure.is_empty() {
-                Err(anyhow::anyhow!("--over-ssh and its host flags apply to `goatbuilder federate init`; a peering run measures phase 3 over SSH with FED_MEASURE=ssh (for init, put the flags after the word init)"))
+                Err(goat_errors::coded("GB-239", "--over-ssh and its host flags apply to `goatbuilder federate init`; a peering run measures phase 3 over SSH with FED_MEASURE=ssh (for init, put the flags after the word init)").into())
             } else if !cli.yes && !*dry_run && cli.mock.is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "federate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
@@ -1774,7 +2271,7 @@ fn main() {
                     // `allocate <peering>`: that peering alone, beside hand-written ones.
                     "allocate" if partner.is_some() => federate::peering_files::run_scoped(&repo, &federate::Options { with, ..o }, partner.as_deref()),
                     _ => {
-                        let values = federate::Values { ask: federate::prompt::ask_by_default(*confirm, *no_confirm), partner_key: partner_key.clone(), partner_ca_fingerprint: partner_ca_fingerprint.clone(), agreement_digest: agreement_digest.clone(), pointer_package: place_pointer_package.clone() };
+                        let values = federate::Values { ask: federate::prompt::ask_by_default(*confirm, *no_confirm), partner_key: partner_key.clone(), partner_ca_fingerprint: partner_ca_fingerprint.clone(), agreement_digest: agreement_digest.clone(), pointer_package: place_pointer_package.clone(), partner_package: accept_partner_package.clone() };
                         let admission = federate::Admission { approve: approve_admission.clone(), review_in_pr: *review_in_pr };
                         let ask = values.ask;
                         // With a person at the terminal, phase 10 hands over to
@@ -1801,8 +2298,8 @@ fn main() {
             }
         };
         match runs::write(&run, exit, error.as_deref(), &stop) {
-            Ok(path) => eprintln!("run record: {}", path.display()),
-            Err(e) => eprintln!("goatbuilder: the run record was not written: {e:#}"),
+            Ok(path) => progress::human(&format!("run record: {}", path.display())),
+            Err(e) => progress::human(&format!("goatbuilder: the run record was not written: {e:#}")),
         }
     }
 
@@ -1827,9 +2324,11 @@ fn main() {
                     println!("{rows}");
                 }
             }
-            if let Some(done) = &tutor_done {
+            if let Some(done) = tutor_done.as_ref().filter(|_| !progress::json()) {
                 eprintln!("{done}");
             }
+            show_setup_keys_once();
+            progress::run_finish(report.exit, runner::failed_step().as_deref());
             std::process::exit(report.exit);
         }
         Err(e) => {
@@ -1843,6 +2342,18 @@ fn main() {
                 Some(c) => goat_errors::interpret_coded(c, &text),
                 None => goat_errors::interpret(&text),
             };
+            let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            // --progress json: stderr is the events, so the error is the run-finish
+            // event's; a document on stdout is still written below.
+            if progress::json() {
+                progress::run_finish_error(exit, &text, code.as_deref());
+                match cli.output {
+                    OutputFormat::Table => {}
+                    OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default()),
+                    OutputFormat::Yaml => println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default()),
+                }
+                std::process::exit(exit);
+            }
             match cli.output {
                 OutputFormat::Table => {
                     let terminal = std::io::IsTerminal::is_terminal(&std::io::stderr());
@@ -1877,7 +2388,7 @@ fn main() {
                     println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
             }
-            let exit = code.as_deref().and_then(goat_errors::explain).and_then(|e| e.exit).unwrap_or(EXIT_USAGE);
+            show_setup_keys_once();
             std::process::exit(exit);
         }
     }

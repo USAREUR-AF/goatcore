@@ -82,6 +82,15 @@
     # the play, so a publisher change (e.g. a new extra target) reaches a
     # sunset Thor. The peer-name resolver and the zenoh probe are re-rendered
     # below for the same reason.
+    # A host declared with the dashboard off from its first deploy has never
+    # run the enabled path, so the directory the feeders below install into
+    # does not exist yet.
+    - name: relay-health | sunset — the feeders' directory exists on a host that never served
+      ansible.builtin.file:
+        path: "{{ relay_health_dir }}"
+        state: directory
+        mode: "0755"
+
     - name: relay-health | sunset — keep the cloud-feeder allowlist publisher current
       ansible.builtin.include_tasks: allowlist-publisher.yml
 
@@ -323,6 +332,7 @@
         mode: "0755"
 
     - name: relay-health | render goatnet-summary-publish env (mode 0600 — carries the token)
+      diff: false
       ansible.builtin.template:
         src: goatnet-summary-publish.env.j2
         dest: "{{ relay_health_dir }}/goatnet-summary-publish.env"
@@ -424,7 +434,7 @@
 # --- iperf3 capacity-probe target (cloud box only; mesh-bound) ---
 - name: relay-health | install iperf3 (capacity-probe target)
   ansible.builtin.apt:
-    name: iperf3
+    name: "{{ relay_health_packages }}"
     state: present
     update_cache: true
   when: relay_health_iperf3_target_enabled | bool
@@ -694,6 +704,7 @@
 #    Standalone (ADR 1061): a self-contained compose, no oauth2-proxy.
 # ---------------------------------------------------------------------------
 - name: relay-health | render oauth2-proxy env (mode 0600)
+  diff: false
   ansible.builtin.template:
     src: oauth2-proxy-relay-health.env.j2
     dest: "{{ relay_health_oauth2_proxy_envfile }}"
@@ -839,6 +850,7 @@
     - restart relay-health oauth2-proxy
 
 - name: relay-health | render PUBLIC oauth2-proxy env → Dex (mode 0600)
+  diff: false
   ansible.builtin.template:
     src: oauth2-proxy-relay-health-public.env.j2
     dest: "{{ relay_health_dir }}/oauth2-proxy.env"

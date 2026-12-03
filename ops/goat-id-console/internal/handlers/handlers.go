@@ -454,6 +454,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/onboard/actions/{id}/result", m(s.runnerFollowUpFence7788(onboardstore.ActionResult7788, "onboard_action_result", s.apiActionResult)))
 	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard", m(s.runnerActionFence7788(onboardstore.ActionOffboard7788, "onboard_offboard", s.apiOffboardProposal)))
 	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-claim", m(s.apiOffboardClaim))
+	// ADR 1272 section 6: the departures register for machines, and the finish
+	// step's report (the run on an admin's own computer that completes it).
+	mux.HandleFunc("GET /api/onboard/departures", m(s.apiListDepartures))
+	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-finish", m(s.apiOffboardFinish))
 	// Per-onboardee repo-access "audibles" (docs/design/onboarding-github-repo-grants.md
 	// §2/§4): GET the effective set (policy ⊕ overrides), POST the full desired
 	// override set (replaces the stored one). Read-scoped like the proposal GET.
@@ -546,6 +550,8 @@ func (s *Server) Routes() http.Handler {
 	// across the four identity planes. Admin-gated — it reads across every
 	// plane, the same altitude as the portal's operator-only roster.
 	mux.HandleFunc("GET /offboard-verify", admin(s.handleOffboardVerify))
+	mux.HandleFunc("GET /departures", admin(s.handleDepartures))
+	mux.HandleFunc("GET /access-review", admin(s.handleAccessReview))
 
 	mux.HandleFunc("GET /permissions", admin(s.handlePermissions))
 	mux.HandleFunc("GET /audit", admin(s.handleAudit))
@@ -637,6 +643,9 @@ func (s *Server) Routes() http.Handler {
 // deeper in, so a future self-service route cannot quietly serve an anonymous
 // caller. DevBypassAuth is honored because actorFromHeaders applies it.
 func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if strings.TrimSpace(actor.Email) == "" {
@@ -664,6 +673,9 @@ func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
 // today, and future grants are a YAML edit). Threads the resolved IdP
 // into context. Fail-closed: nil/unloaded matrix admits nobody.
 func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if !s.Cfg.DevBypassAuth {
@@ -935,6 +947,8 @@ type pageVars struct {
 	User  *userDetail
 	// Offboard-verification page (goat#319).
 	OffboardVerify *offboardVerifyVars
+	Departures     *departuresVars
+	AccessReview   *accessReviewVars
 	// Reset2FAOK drives the post-reset success banner on the user-detail page,
 	// set from the ?reset2fa=ok redirect the reset handler issues.
 	Reset2FAOK          bool
@@ -2148,6 +2162,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 403, tierGrantRefusal)
 		return
 	}
+	// ADR 1205 D10: a platform admin is made only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAudit(r, actor, "create_identity", nil, idp.Key, nil, map[string]interface{}{"email": email, "groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
+		return
+	}
 	mintVerified := false
 	if s.stepUpRequired("mint_recovery_link") {
 		out := s.requireStepUp(w, r, actor, "create_identity")
@@ -2495,6 +2515,13 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 	if groupsOutrankActor(actorFromCtx(r.Context()), groups) {
 		s.emitAuditWithInviteToken(r, actorFromCtx(r.Context()), "mint_invite", "", idp.Key, nil, map[string]interface{}{"preset_groups": groups}, false, "refused", tierGrantRefusal)
 		s.renderError(w, r, 403, tierGrantRefusal)
+		return
+	}
+	// ADR 1205 D10: an invite that redeems into a platform admin is made
+	// only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAuditWithInviteToken(r, actorFromCtx(r.Context()), "mint_invite", "", idp.Key, nil, map[string]interface{}{"preset_groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
 		return
 	}
 	ttlH, err := strconv.Atoi(r.FormValue("ttl_hours"))

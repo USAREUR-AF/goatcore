@@ -35,8 +35,17 @@
 #                                        # group I) or that decision, never as absent. The site's own flag
 #                                        # turning it on closes the gap; a pin, which only
 #                                        # names a version, does not
+#         closes_with: <group_vars key>  # a site switch that closes the gap when true,
+#                                        # without voting on presence (a founder's
+#                                        # value is never read); the site then runs
+#         containers: [...]              # these containers, surfaces and OIDC
+#         surfaces: [...]                # clients in place of the row's own
+#         oidc_clients: [...]
 #       containers: [<name or glob>]     # every one must be running; {site} and
-#                                        # {zenoh_stack} expand from group_vars
+#                                        # {zenoh_stack} expand from group_vars.
+#                                        # Empty (and no oneshot): the service has no
+#                                        # container of its own, and its assay rows
+#                                        # grade it active; with no row it is UNKNOWN
 #       oneshot: [<glob>]                # run-to-completion containers; exited 0 is right
 #       ledger: <component> | null       # /var/lib/goat/<ledger>/deploy-history.jsonl
 #       surfaces: [<isitup_services id>] # the served names it owns: each must resolve
@@ -106,13 +115,19 @@ services:
     ledger: signal-federation-transport
     guard: [ops/ansible/signal-federation-transport.yml, ops/ansible/mgmt-host.yml]
   # The NetBird dashboard is an admin surface: declared at every site; a joining
-  # site does not run it yet (gate rows I1, I4).
+  # site does not run it yet (gate rows I1, I4), unless it runs the read-only
+  # dashboard (netbird_dashboard_read_only; docs/design/mesh-change-control.md
+  # §2): the dashboard container alone, with its own client, written at the hub.
   netbird-dashboard:
     class: mgmt
     present: {every_site: true}
     gap:
       row: "I1, I4"
       why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      closes_with: netbird_dashboard_read_only
+      containers: [dashboard]
+      surfaces: [dashboard]
+      oidc_clients: ["netbird-dashboard-{site}"]
     containers: [dashboard, dashboard-admin, oauth2-proxy-dashboard, oauth2-proxy-dashboard-admin]
     ledger: netbird-dashboard
     surfaces: [dashboard, admin-dashboard]
@@ -142,11 +157,14 @@ services:
   # when has_durable_independent_state (default true); a site that sets it false
   # carries durability another way (Spock, or an intra-site A->B standby), and
   # its phase-13 backup row (requires: [pgbackrest]) is then N/A, not a FAIL.
+  # pgBackRest has no container of its own: the binary runs inside postgres-*,
+  # so its acceptance rows (stanza info and check), not a container, grade it
+  # active. A running database is no evidence that backups work.
   pgbackrest:
     class: mgmt
     play: site-bootstrap.yml
     present: {var: has_durable_independent_state, default: true}
-    containers: [pgbackrest-runner]
+    containers: []
     ledger: null
     assay: [pgbackrest]
     guard: [ops/ansible/site-bootstrap.yml]
@@ -179,23 +197,17 @@ services:
     present: {var: lan_coredns_enabled}
     containers: [lan-dns]
     ledger: lan-coredns
-  # A site's own SPIRE server and trust domain (ADR 1164) is designed, not
-  # built: a joining site is declared to run it and does not yet. Its gap waits
-  # on that decision's build, not on join-node.
+  # Every site runs its own SPIRE server and agent under its own trust domain
+  # (ADR 1164): join-node builds them at a joining site's core node
+  # (spire-deploy.yml, the site-spire step), standup at the founder's.
   spire:
     class: mgmt
     present: {every_site: true, pin: spire}
-    gap:
-      decision: ADR 1164
-      why: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built
     containers: [spire-server]
     ledger: spire
   spire-agent:
     class: mgmt
     present: {every_site: true, pin: spire-agent}
-    gap:
-      decision: ADR 1164
-      why: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built, and its agents need that server
     containers: [spire-agent]
     ledger: null
   portal:
@@ -204,6 +216,9 @@ services:
     gap:
       row: "I1, I4"
       why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [goat-zenoh-portal]
     ledger: goat-zenoh-portal
     surfaces: [zenoh-portal]
@@ -223,6 +238,9 @@ services:
     gap:
       row: "I1, I4"
       why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [goat-id-console, goat-id-console-spiffe-helper, oauth2-proxy-id-console]
     ledger: id-admin-console
     surfaces: [id-admin-console, onboarding-guide, onboard-api]
@@ -247,6 +265,9 @@ services:
     gap:
       row: "I1, I4"
       why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [onboard-runner, onboard-runner-spiffe-helper]
     ledger: onboard-runner
     spiffe: [/onboard-runner]

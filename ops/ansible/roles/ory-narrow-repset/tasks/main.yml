@@ -123,6 +123,10 @@
       site_id={{ site_id }} replicates ory_narrow against peers:
       {{ ory_spock_peer_sites | default([]) | join(', ') or '(none)' }}
 
+- name: "ory-narrow-repset | the expected subscriptions, for the missing-subscription alert"
+  ansible.builtin.include_tasks: expected-metrics.yml
+  when: ory_spock_wire_subscriptions | bool
+
 - name: "ory-narrow-repset | wire subscriptions per database x peer"
   ansible.builtin.include_tasks: per_subscription.yml
   loop: "{{ ory_spock_databases | product(ory_spock_peer_sites) | list }}"
@@ -145,3 +149,14 @@
     - ory_spock_peer_sites | length > 0
     - ory_spock_wire_subscriptions | bool
     - ory_spock_reconcile_history | bool
+
+# After every peer's guard is installed and wired: a staged kind goes live
+# here only once each peer accepts it (revocation-kinds.yml).
+- name: "ory-narrow-repset | reconcile staged revocation kinds per database"
+  ansible.builtin.include_tasks: revocation-kinds.yml
+  loop: "{{ ory_spock_databases }}"
+  loop_control:
+    loop_var: ory_spock_db
+  when:
+    - ory_spock_revocation_guard | bool
+    - ory_spock_db in ory_spock_revocation_guard_sql

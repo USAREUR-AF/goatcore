@@ -76,11 +76,21 @@
     grafana_server_domain: "grafana.{{ site_id }}.{{ site_dns_zone }}"
 
     # grafana-oidc-client role overrides — point at SITE Hydra (the host
-    # loopback :4445), not the operator-IdP Hydra the role's defaults
-    # target.
-    grafana_oidc_hydra_admin: "http://127.0.0.1:4445"
+    # loopback hydra_admin_host_port, 4445 unless set, and its public port),
+    # not the operator-IdP Hydra the role's defaults target.
+    grafana_oidc_hydra_admin: "http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
+    grafana_oidc_hydra_public: "http://127.0.0.1:{{ hydra_public_host_port | default(4444) }}"
     grafana_oidc_issuer_url: "https://oauth2.{{ site_id }}.{{ site_dns_zone }}"
     grafana_oidc_redirect_uri: "https://{{ grafana_server_domain }}/login/generic_oauth"
+    # The client id Grafana logs in with. A site that writes its own client
+    # at its own Hydra keeps `grafana`. A joining site's client is written at
+    # the goatnet's hub instead (grafana-oidc-client-at-hub.yml, run first by
+    # `goatbuilder join-node`), under its own id, `grafana-<site_id>`: Hydra's
+    # clients replicate between sites, and two sites writing one id would each
+    # replace the other's redirect URI and secret. That run passes
+    # obs_grafana_oidc_client_at_hub=true, so this play does not write the
+    # client at the site's Hydra.
+    grafana_oidc_client_id: "{{ obs_grafana_oidc_client_id | default('grafana', true) }}"
 
     # Read secrets at controller side; never write plaintext into the
     # repo or onto the host outside of /opt/<site>-obs/.env (mode 0600).
@@ -149,15 +159,18 @@
         that:
           - (postgres_superuser_password | default('')) | length > 0
           - (postgres_exporter_password | length) >= 16
-          - (grafana_admin_password | length) >= 16
-          - (operator_idp_grafana_client_secret | length) >= 32
+          # Grafana's two secrets only when this site runs Grafana: a site
+          # with grafana_enabled: false neither registers its OAuth2 client
+          # nor starts it.
+          - not (grafana_enabled | default(true) | bool) or (grafana_admin_password | length) >= 16
+          - not (grafana_enabled | default(true) | bool) or (operator_idp_grafana_client_secret | length) >= 32
         fail_msg: |
           One or more required inputs missing. Set:
             -e postgres_superuser_password="${{ _site_env_prefix }}_PG_PASS"
           And in .envrc.local:
             {{ _site_env_prefix }}_POSTGRES_EXPORTER_PASS (16+ chars)
-            {{ _site_env_prefix }}_GRAFANA_ADMIN_PASS (16+ chars)
-            {{ _site_env_prefix }}_GRAFANA_OIDC_CLIENT_SECRET (32+ chars; openssl rand -hex 32)
+            {{ _site_env_prefix }}_GRAFANA_ADMIN_PASS (16+ chars; not with grafana_enabled: false)
+            {{ _site_env_prefix }}_GRAFANA_OIDC_CLIENT_SECRET (32+ chars; openssl rand -hex 32; not with grafana_enabled: false)
 
     - name: Pre-flight | mgmt-host compose is up (postgres-a expected to be healthy)
       ansible.builtin.command: docker inspect -f '{{ "{{" }}.State.Health.Status{{ "}}" }}' postgres-a
@@ -209,7 +222,9 @@
     - name: Provision Grafana OAuth2 client at site Hydra
       ansible.builtin.include_role:
         name: grafana-oidc-client
-      when: grafana_enabled | default(true) | bool
+      when:
+        - grafana_enabled | default(true) | bool
+        - not (obs_grafana_oidc_client_at_hub | default(false) | bool)
 
     # ---------------------------------------------------------------------
     # 3. Sync compose tree to /opt/<site>-obs/.
@@ -457,6 +472,7 @@
       failed_when: _docker_bridge_gw.rc != 0 or (_docker_bridge_gw.stdout | trim | length) == 0
 
     - name: Render the obs stack .env (mode 0600)
+      diff: false
       ansible.builtin.copy:
         dest: "{{ compose_dest_dir }}/.env"
         owner: root
@@ -469,6 +485,7 @@
           GRAFANA_ADMIN_USER=admin
           GRAFANA_ADMIN_PASSWORD={{ grafana_admin_password }}
           GRAFANA_SERVER_DOMAIN={{ grafana_server_domain }}
+          GRAFANA_OIDC_CLIENT_ID={{ grafana_oidc_client_id }}
           GRAFANA_OIDC_CLIENT_SECRET={{ operator_idp_grafana_client_secret }}
           GRAFANA_OIDC_ISSUER_URL={{ grafana_oidc_issuer_url }}
           # Grafana's server-side token exchange must resolve the mesh Hydra host
@@ -585,6 +602,7 @@
               PORTAL_OPERATOR_API_KEY is never used.
 
         - name: Render the identity-reconcile secret env file (mode 0600)
+          diff: false
           ansible.builtin.copy:
             dest: /etc/goat-identity-reconcile.env
             mode: "0600"
@@ -674,6 +692,7 @@
             quiet: true
 
         - name: Render the dormancy-report secret env file (mode 0600)
+          diff: false
           ansible.builtin.copy:
             dest: /etc/goat-dormancy-report.env
             mode: "0600"

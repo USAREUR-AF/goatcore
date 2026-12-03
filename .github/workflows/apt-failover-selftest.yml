@@ -10,6 +10,9 @@ on:
     paths:
       - '.github/actions/apt-failover/**'
       - 'ops/ci/apt-install-fallback.sh'
+      - 'ops/ci/docker-build-mirror-fallback.sh'
+      - 'ops/ci/test_docker_build_mirror_fallback.py'
+      - 'ops/ci/test_docker_apt_builds_take_ubuntu_mirror.py'
       - '.github/workflows/apt-failover-selftest.yml'
   schedule:
     - cron: '23 5 * * 1'
@@ -32,7 +35,7 @@ jobs:
       packages: read
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The runner image's own apt sources, as an annotation (readable without the log): the
       # failover sends only the Ubuntu archive hosts to the cache, and leaves these direct.
       - name: The runner's apt sources
@@ -135,7 +138,7 @@ jobs:
       packages: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Whether the runner's mirror answers right now, judged apart from the action.
       - name: The mirror, before the action
         id: mirror
@@ -161,6 +164,12 @@ jobs:
           [ -z "$(docker ps -aq --filter name='^ci-apt-cache$')" ] || fail "a ci-apt-cache container exists"
           if grep -qE '^0\.0\.0\.0 .*ubuntu\.com' /etc/hosts; then fail "/etc/hosts black-holes an Ubuntu host"; fi
           echo "ok: apt, docker, /etc/hosts and the environment are as the runner image left them"
+      # A mirror that answered the probe can still die mid-install, so the fixture builds go
+      # through build_with_mirror_fallback: it builds again with the image's own sources when
+      # the build with the mirror fails. Against a stand-in docker; needs no mirror.
+      - name: A fixture build retries once without the mirror when the mirror build fails
+        timeout-minutes: 5
+        run: python3 ops/ci/test_docker_build_mirror_fallback.py
       # The one thing the normal path adds: the mirror it proved, for docker builds of ubuntu
       # images, whose apt would otherwise go to archive.ubuntu.com.
       - name: The action exported the mirror it proved, and an ubuntu build takes it
