@@ -86,15 +86,10 @@
       changed_when: false
       failed_when: traefik_check.stdout == ""
 
-    # A read-only dashboard runs at a site that is not the hub, where
-    # management's store replicates from the hub. NetBird writes on an
-    # authenticated read when the caller has no account (it creates one and
-    # makes the caller its owner) and when JWT group sync is on (it writes the
-    # caller's groups). Both would be writes made away from the hub. So the
-    # dashboard is deployed read-only only once this site's store already holds
-    # the goatnet's account and its owner, and with group sync off on it. Read
-    # only: a SELECT, nothing written. Group sync is an account setting that
-    # replicates, so it is changed at the hub, never here.
+    # read_only needs exactly one replicated account with its owner and JWT
+    # group sync off (docs/design/mesh-change-control.md §2). Read only: a
+    # SELECT, nothing written. Group sync is an account setting that
+    # replicates, changed at the hub, never here.
     - name: "read-only | read the site's NetBird account, owner and group sync"
       ansible.builtin.command:
         argv:
@@ -125,8 +120,6 @@
       ansible.builtin.assert:
         that:
           - _n | length == 3
-          # Exactly one account: with two, NetBird leaves single-account
-          # mode and a new person gets an account of their own.
           - _n[0] == 1
           - _n[1] >= 1
           - _n[2] == 0
@@ -134,11 +127,10 @@
           The read-only dashboard is not deployed at {{ inventory_hostname }}:
           its NetBird store holds {{ _n[0] | default('?') }} account(s),
           {{ _n[1] | default('?') }} owner(s) in them, and {{ _n[2] | default('?') }}
-          account(s) with JWT group sync on. It needs exactly one account with
-          its owner, replicated from the goatnet's hub, and group sync off:
-          otherwise the first person to sign in here would create an account
-          or write groups away from the hub. Let replication catch up, or turn
-          group sync off at the hub, then run this play again.
+          account(s) with JWT group sync on. read_only needs exactly one
+          replicated account with its owner and JWT group sync off. Let
+          replication catch up, or turn group sync off at the hub, then run
+          this play again.
         quiet: true
       when: netbird_dashboard_read_only | default(false) | bool
 
