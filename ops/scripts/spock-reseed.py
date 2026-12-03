@@ -912,6 +912,13 @@ def has_marker(side, db):
     return is_true(side.one(db, f"SELECT to_regclass({lit(MARKER)}) IS NOT NULL;"))
 
 
+def copy_name_fits(sub):
+    """Whether the copy's application_name, <sub>_copy, fits the 63 bytes
+    Postgres keeps of it, so the guard can tell this subscription's copy
+    from another's."""
+    return len((sub + "_copy").encode()) <= 63
+
+
 def founder_is_hub(node, db, founder):
     """True when the node's guard takes `founder` to be the hub."""
     if not is_true(node.one(db, "SELECT to_regprocedure('goat_is_hub_node(text)') IS NOT NULL;")):
@@ -1085,6 +1092,10 @@ def step_reseed(node, site, peers, j, a):
                               f"to empty them too, losing those rows, run this step again with --accept {sha({'db': db, 'emptied': added})}")
             reopen_export(j, "the truncate would empty a table the accepted export does not name")
             raise Refused("GB-388", f"{line}; run again, from the export step")
+        if copy and has_marker(node, db) and not copy_name_fits(fsub) and founder_is_hub(node, db, d["site_node"]):
+            raise Refused("GB-489", f"{db}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
+                          "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
+                          f"strip the hub's platform admins: {state or f'nothing was truncated in {db}'}; give the subscription a name of 58 bytes or fewer")
         if copy:
             # The copy runs as the subscription's roles: each side's copy role
             # is made before the truncate, so a refusal here empties nothing.
@@ -1165,6 +1176,12 @@ def step_synced(node, site, peers, j, a):
                               + ("; the subscription from the founder is disabled, so nothing copies: run the reseed step again, which resumes the copy" if off else ""))
             time.sleep(2)
         print(f"synced: {db} {sub}: replicating, every table copied")
+        # The copy is over: each side's copy role is dropped, found by its
+        # name, not the journal; a step run again after a stop drops the rest.
+        for label, side in (("node", node), ("founder", site)):
+            role = copy_role_name(side, db, name)
+            if drop_copy_role(side, role):
+                print(f"synced: {db}: the copy is over, at the {label}: role {role} dropped")
         # The copy is over: its marker goes, and the node's platform admins
         # must be the hub's; one the hub does not hold is refused, not
         # stripped.
@@ -1181,12 +1198,6 @@ def step_synced(node, site, peers, j, a):
                                       "only the hub makes a platform admin: remove the group from each at the node, or grant it at the hub, then run this step again")
                     time.sleep(2)
                 print(f"synced: {db}: the node's platform admins are the hub's")
-        # The copy is over: each side's copy role is dropped, found by its
-        # name, not the journal; a step run again after a stop drops the rest.
-        for label, side in (("node", node), ("founder", site)):
-            role = copy_role_name(side, db, name)
-            if drop_copy_role(side, role):
-                print(f"synced: {db}: the copy is over, at the {label}: role {role} dropped")
         waits = [(node, s["sub"], "the node's") for s in d["other_in"] if f"{db}:{s['sub']}" in paused]
         for _, s, _ in waits:
             node.q(db, f"SELECT spock.sub_enable({lit(s)}, immediate := true);")
