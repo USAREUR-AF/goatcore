@@ -1751,6 +1751,23 @@ def self_test():
                 assert not n_side.sql or all(x.lstrip().startswith("SELECT") and "sub_" not in x for x in n_side.sql), n_side.sql
     finally:
         globals().update(saved)
+    # A copy marker an earlier run left is deleted and named, unless a copy
+    # is under way for its subscription.
+    class MarkerSide:
+        def __init__(self, busy):
+            self.busy, self.deleted = busy, []
+
+        def q(self, db, sql):
+            if sql.lstrip().startswith("DELETE"):
+                self.deleted.append(sql)
+                return []
+            return [["sub_gone", "replicator", "2026-12-03 14:01:01+00", "f"], ["sub_a_to_b", "replicator", "2026-12-03 14:02:02+00", self.busy]]
+    ms = MarkerSide("t")
+    lines = clear_left_markers(ms, "kratos", "lost")
+    assert lines == ["lost: kratos: a copy marker an earlier run left: sub_gone (role replicator, 2026-12-03 14:01:01+00): deleted",
+                     "lost: kratos: a copy marker for sub_a_to_b (role replicator, 2026-12-03 14:02:02+00): its copy is under way: kept, "
+                     "the synced step deletes it"], lines
+    assert len(ms.deleted) == 1 and "'sub_gone'" in ms.deleted[0] and "'sub_a_to_b'" not in ms.deleted[0], ms.deleted
     print("spock-reseed: self-test ok")
     return 0
 
