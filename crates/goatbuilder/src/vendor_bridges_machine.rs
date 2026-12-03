@@ -31,18 +31,28 @@ const FILE_RULE: &str = "root:vendor-bridges 640";
 const CONNECT_SECONDS: u64 = 20;
 const READ_SECONDS: u64 = 120;
 
-/// What is read: one `GBVG <what> <value...>` line per fact. Ansible fills the bridge
-/// names from the machine's inventory before the shell runs; the shell neither
-/// globs nor runs them.
+/// The play's rule for a bridge's name (`^[a-z0-9]+(-[a-z0-9]+)*$`), as Jinja reads it.
+const NAME_RULE: &str = "'^[a-z0-9]+(-[a-z0-9]+)*$'";
+
+/// What is read: one `GBVG <what> <value...>` line per fact, each printed with
+/// printf, which reads no backslash in a value. Ansible fills the bridge names from
+/// the machine's inventory before the shell runs, keeping only names the play
+/// accepts and counting the others; the shell neither globs nor runs them.
 fn read_cmd() -> String {
+    let names = "(vendor_bridges | default({})) | list | map('string')";
     format!(
-        "set -f; B={{{{ (vendor_bridges | default({{}})) | list | join(' ') | quote }}}}; \
-echo \"GBVG declared $B\"; \
+        "set -f; B={{{{ {names} | select('match', {NAME_RULE}) | join(' ') | quote }}}}; \
+printf 'GBVG declared %s\\n' \"$B\"; \
+printf 'GBVG rejected %s\\n' {{{{ {names} | reject('match', {NAME_RULE}) | list | length }}}}; \
 for b in $B; do \
-echo \"GBVG $b current $(readlink -e \"{OPT}/$b/current\" 2>/dev/null)\"; \
-echo \"GBVG $b release $(readlink -e \"{RELEASES}/vendor-bridge-$b/current\" 2>/dev/null)\"; \
-for f in \"$b.yml\" fabric.json5 \"$b.env\"; do echo \"GBVG $b file $f $(stat -c '%U:%G %a' \"{ETC}/$f\" 2>/dev/null || echo missing)\"; done; \
-echo \"GBVG $b unit $(systemctl show \"vendor-bridges-$b.service\" --property=LoadState,ActiveState,SubState,NRestarts,User 2>/dev/null | tr '\\n' ' ')\"; \
+c=\"{OPT}/$b/current\"; h=\"{RELEASES}/vendor-bridge-$b\"; r=$(readlink \"$h/current\" 2>/dev/null); \
+printf 'GBVG %s link %s\\n' \"$b\" \"$(test -L \"$c\" && printf yes || printf no)\"; \
+printf 'GBVG %s current %s\\n' \"$b\" \"$(readlink -e \"$c\" 2>/dev/null)\"; \
+printf 'GBVG %s home %s\\n' \"$b\" \"$(realpath -e \"$h\" 2>/dev/null)\"; \
+printf 'GBVG %s release %s\\n' \"$b\" \"$r\"; \
+printf 'GBVG %s release-file %s\\n' \"$b\" \"$(test -n \"$r\" && test -f \"$r\" && test ! -L \"$r\" && printf yes || printf no)\"; \
+for f in \"$b.yml\" fabric.json5 \"$b.env\"; do printf 'GBVG %s file %s %s\\n' \"$b\" \"$f\" \"$(stat -c '%U:%G %a' \"{ETC}/$f\" 2>/dev/null || printf missing)\"; done; \
+printf 'GBVG %s unit %s\\n' \"$b\" \"$(systemctl show \"vendor-bridges-$b.service\" --property=LoadState,ActiveState,SubState,UnitFileState,NRestarts,User 2>/dev/null | tr '\\n' ' ')\"; \
 done"
     )
 }
@@ -66,10 +76,29 @@ fn read(repo: &Path, inv: &[String], node: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// A bridge name as vendor-bridges names its bridges (the release component is
-/// `vendor-bridge-<bridge>`): lower-case letters, digits and hyphens.
+/// A bridge name as the play accepts it (the release component is
+/// `vendor-bridge-<bridge>`): words of lower-case letters and digits joined by single
+/// hyphens, the rule `NAME_RULE` gives Jinja.
 fn is_bridge_name(b: &str) -> bool {
-    !b.is_empty() && !b.starts_with('-') && b.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    b.split('-').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
+/// A version as the play's release file names it (`vendor-bridge-deploy.yml`, step 1).
+fn is_version(v: &str) -> bool {
+    !v.is_empty() && v != "current" && v != "previous" && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~' | '-'))
+}
+
+/// The version of a release in place, when its path has the play's shape:
+/// `<home>/<64 hex>/vendor-bridges-<bridge>_<version>_linux_(amd64|arm64).tar.gz`.
+fn release_version(home: &str, bridge: &str, release: &str) -> Option<String> {
+    let rest = release.strip_prefix(home)?.strip_prefix('/')?;
+    let (sha, file) = rest.split_once('/')?;
+    if sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return None;
+    }
+    let mid = file.strip_prefix(&format!("vendor-bridges-{bridge}_"))?;
+    let v = mid.strip_suffix("_linux_amd64.tar.gz").or_else(|| mid.strip_suffix("_linux_arm64.tar.gz"))?;
+    (is_version(v) && v != "current" && v != "previous").then(|| v.to_string())
 }
 
 /// What one bridge on the machine is: its installed version and the service's
@@ -101,8 +130,17 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
     };
     let need = |what: &str| line(what).ok_or_else(|| format!("{what} was not read"));
     let declared = need("declared")?;
+    let rejected: usize = need("rejected")?.parse().map_err(|_| "the count of names left out was not read".to_string())?;
     let mut bridges = Vec::new();
     let mut off = Vec::new();
+    if rejected > 0 {
+        off.push(format!(
+            "vendor_bridges names {rejected} {} that {} not a bridge's name (words of lower-case letters and digits joined by hyphens), so nothing is read for {}",
+            if rejected == 1 { "key" } else { "keys" },
+            if rejected == 1 { "is" } else { "are" },
+            if rejected == 1 { "it" } else { "them" }
+        ));
+    }
     if declared.is_empty() {
         off.push("the machine's vendor_bridges names no bridge, so none is configured (GB-469)".to_string());
     }
@@ -111,19 +149,50 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
             off.push(format!("vendor_bridges names {b:?}, which is not a bridge's name"));
             continue;
         }
+        let link = need(&format!("{b} link"))?;
         let current = need(&format!("{b} current"))?;
+        let home = need(&format!("{b} home"))?;
         let release = need(&format!("{b} release"))?;
+        let release_file = need(&format!("{b} release-file"))?;
         let unit = need(&format!("{b} unit"))?;
         let prop = |k: &str| unit.split_whitespace().find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
         if prop("LoadState").is_empty() || prop("ActiveState").is_empty() {
             return Err(format!("the state of vendor-bridges-{b}.service was not read"));
         }
         let before = off.len();
-        if current.is_empty() {
+        // The installed version: `current` a link to <OPT>/<bridge>/<version>.
+        let installed = if current.is_empty() {
             off.push(format!("no version of {b} is installed ({OPT}/{b}/current is absent): phase 13 installed none, or its last install failed"));
-        }
-        if release.is_empty() {
-            off.push(format!("the release {b} is installed from is not in place ({RELEASES}/vendor-bridge-{b}/current is absent)"));
+            None
+        } else if link != "yes" {
+            off.push(format!("{OPT}/{b}/current is not a link to an installed version"));
+            None
+        } else {
+            match current.strip_prefix(&format!("{OPT}/{b}/")).filter(|v| is_version(v)) {
+                Some(v) => Some(v.to_string()),
+                None => {
+                    off.push(format!("{OPT}/{b}/current names {current}, which is not {OPT}/{b}/<version>"));
+                    None
+                }
+            }
+        };
+        // The release in place: the verified archive the release-file role put there.
+        let released = if home.is_empty() || release.is_empty() || release_file != "yes" {
+            off.push(format!("the release {b} is installed from is not in place ({RELEASES}/vendor-bridge-{b}/current does not name an archive)"));
+            None
+        } else {
+            match release_version(&home, b, &release) {
+                Some(v) => Some(v),
+                None => {
+                    off.push(format!("{RELEASES}/vendor-bridge-{b}/current names {release}, which is not a verified archive of {b}"));
+                    None
+                }
+            }
+        };
+        if let (Some(i), Some(r)) = (&installed, &released) {
+            if i != r {
+                off.push(format!("the installed version {i} is not the release in place, {r}: phase 13's last install of {b} did not finish"));
+            }
         }
         for f in [format!("{b}.yml"), "fabric.json5".to_string(), format!("{b}.env")] {
             let got = need(&format!("{b} file {f}"))?;
@@ -134,14 +203,20 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
         let service = format!("vendor-bridges-{b}.service");
         if prop("LoadState") != "loaded" {
             off.push(format!("{service} is {}", prop("LoadState")));
-        } else if prop("ActiveState") != "active" || prop("SubState") != "running" {
-            off.push(format!("{service} is {}/{}, not active/running", prop("ActiveState"), prop("SubState")));
-        } else if prop("User") != USER {
-            let user = prop("User");
-            off.push(format!("{service} runs as {}, not {USER}", if user.is_empty() { "root" } else { &user }));
+        } else {
+            if prop("ActiveState") != "active" || prop("SubState") != "running" {
+                off.push(format!("{service} is {}/{}, not active/running", prop("ActiveState"), prop("SubState")));
+            } else if prop("User") != USER {
+                let user = prop("User");
+                off.push(format!("{service} runs as {}, not {USER}", if user.is_empty() { "root" } else { &user }));
+            }
+            if prop("UnitFileState") != "enabled" {
+                let state = prop("UnitFileState");
+                off.push(format!("{service} is {}, not enabled: it does not start again after a reboot", if state.is_empty() { "unread" } else { &state }));
+            }
         }
         if off.len() == before {
-            bridges.push(Bridge { name: b.to_string(), version: current.rsplit('/').next().unwrap_or("").to_string(), restarts: prop("NRestarts") });
+            bridges.push(Bridge { name: b.to_string(), version: installed.unwrap_or_default(), restarts: prop("NRestarts") });
         }
     }
     Ok(Judged { bridges, off })
@@ -157,7 +232,7 @@ pub(crate) fn row(repo: &Path, inv: &[String], node: &str) -> Check {
             Check {
                 name,
                 ok: true,
-                detail: format!("installed and running: {}; each from its release in place, its configuration {FILE_RULE}, and its service running as {USER}", each.join(", ")),
+                detail: format!("installed and running: {}; each the version of its release in place, its configuration {FILE_RULE}, and its service enabled and running as {USER}", each.join(", ")),
                 fix: None,
             }
         }
