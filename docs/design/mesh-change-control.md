@@ -141,8 +141,8 @@ use is what that session does.
   `roles/netbird-dashboard/tests/test-structure.py`. The client at the hub is
   **built** (`ops/ansible/tests/dashboard-client-at-hub/`), and the join-node
   step is **built** on the fixture
-  (`a_read_only_joiner_takes_its_dashboard_client_from_the_hub`); neither is
-  **measured** on a joined site.
+  (`a_read_only_joiner_takes_its_dashboard_client_from_the_hub`); both are
+  **not measured** on a joined site.
 - All three names (`admin-dashboard`, `mgmt-read`, and `mgmt-admin` where
   membership is governed) are mesh-only: an `isitup_services` row each (the mesh
   zone is generated from those rows), a SAN on the site-CA dashboard
