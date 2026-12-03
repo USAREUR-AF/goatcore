@@ -2511,6 +2511,10 @@ fn at_ipsec_phase_11(w: &World) -> serde_json::Value {
     let fixture = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/federation/agreement-far-term.json")).unwrap();
     std::fs::write(w.work.join("agreement.json"), fixture).unwrap();
     federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/ipsec.yml"), "peering_edge_name: xab\n");
+    // The role's own defaults, which name the link interface ipsec-<peering_edge_name>.
+    let defaults = "ops/ansible/roles/goat-peering-edge/defaults/main.yml";
+    let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(defaults);
+    federate_world::write(&w.repo.join(defaults), &std::fs::read_to_string(real).unwrap());
     two_drivers(w);
     let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "11", "--to", "11"]);
     assert!(out.status.success(), "{}", says(&out));

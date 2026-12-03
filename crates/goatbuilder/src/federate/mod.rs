@@ -1260,8 +1260,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 exit = EXIT_REFUSED;
                 break;
             }
-            // Phase 11 carries what its play reads from <work>, and is built
-            // for the wireguard play only. Phase 13 carries what the SPIRE
+            // Phase 11 carries what its transport play reads from <work>, and is
+            // built for each transport's one play. Phase 13 carries what the SPIRE
             // play's edge half reads, and is built for that one play.
             let mut carry = Vec::new();
             if ph.n == 13 {
