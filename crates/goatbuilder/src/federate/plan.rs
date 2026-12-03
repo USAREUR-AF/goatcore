@@ -533,6 +533,29 @@ pub fn inventory_hosts(repo: &Path, group: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether `host` is a host of the peering inventory
+/// ([`peering_inventory_text`]), in any group or in none, as Ansible's
+/// `hostvars` holds it for the plays of a peering.
+pub fn inventory_has_host(repo: &Path, host: &str) -> bool {
+    // Lines before any section are hosts of no group.
+    let mut hosts = true;
+    for raw in peering_inventory_text(repo).lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            hosts = !rest.split(']').next().unwrap_or_default().contains(':');
+            continue;
+        }
+        let body = line.split(" #").next().unwrap_or(line);
+        if hosts && body.split_whitespace().next() == Some(host) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A plain value from host_vars/<host>.yml, then host_vars/<host>/*.yml in
 /// name order (the last that sets it wins).
 fn host_var(repo: &Path, host: &str, key: &str) -> Option<String> {
