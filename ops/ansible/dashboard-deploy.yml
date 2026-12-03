@@ -86,6 +86,59 @@
       changed_when: false
       failed_when: traefik_check.stdout == ""
 
+    # A read-only dashboard runs at a site that is not the hub, where
+    # management's store replicates from the hub. NetBird writes on an
+    # authenticated read when the caller has no account (it creates one and
+    # makes the caller its owner) and when JWT group sync is on (it writes the
+    # caller's groups). Both would be writes made away from the hub. So the
+    # dashboard is deployed read-only only once this site's store already holds
+    # the goatnet's account and its owner, and with group sync off on it. Read
+    # only: a SELECT, nothing written. Group sync is an account setting that
+    # replicates, so it is changed at the hub, never here.
+    - name: "read-only | read the site's NetBird account, owner and group sync"
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - postgres-a
+          - psql
+          - -U
+          - postgres
+          - -d
+          - netbird
+          - -tA
+          - -F
+          - ","
+          - -c
+          - >-
+            SELECT (SELECT count(*) FROM accounts),
+                   (SELECT count(*) FROM users WHERE role = 'owner'),
+                   (SELECT count(*) FROM accounts WHERE settings_jwt_groups_enabled)
+      register: netbird_read_only_store
+      changed_when: false
+      when: netbird_dashboard_read_only | default(false) | bool
+
+    - name: "read-only | the site holds the goatnet's account and owner, with group sync off"
+      vars:
+        _n: "{{ (netbird_read_only_store.stdout | trim).split(',') | map('int') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _n | length == 3
+          - _n[0] >= 1
+          - _n[1] >= 1
+          - _n[2] == 0
+        fail_msg: >-
+          The read-only dashboard is not deployed at {{ inventory_hostname }}:
+          its NetBird store holds {{ _n[0] | default('?') }} account(s) and
+          {{ _n[1] | default('?') }} owner(s), and {{ _n[2] | default('?') }}
+          account(s) with JWT group sync on. It needs at least one account and
+          one owner, replicated from the goatnet's hub, and group sync off:
+          otherwise the first person to sign in here would create an account
+          or write groups away from the hub. Let replication catch up, or turn
+          group sync off at the hub, then run this play again.
+        quiet: true
+      when: netbird_dashboard_read_only | default(false) | bool
+
     # Delivery (#387). On a traefik_services: [] site nothing else puts the
     # pair on the host: site-bootstrap.yml skips Phase 2.5 there. When the
     # controller holds the pair (goat_leaf: the manifest out_dir, then the old

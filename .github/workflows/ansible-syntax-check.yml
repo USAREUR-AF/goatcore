@@ -119,7 +119,9 @@ jobs:
         run: python3 ops/ansible/tests/admin-write-guard/test_admin_write_guard.py
 
       - name: A read-only NetBird dashboard reaches management only to read (localhost only)
-        run: python3 ops/ansible/tests/dashboard-read-only/test_dashboard_read_only.py
+        run: |
+          python3 ops/ansible/tests/dashboard-read-only/test_dashboard_read_only.py
+          python3 ops/ansible/tests/dashboard-read-only/test_read_only_every_route.py
 
       - name: Back out one peering of two on one edge, core and forwarder (localhost only)
         run: |
