@@ -108,6 +108,9 @@ impl Site {
 /// `prepared`: the VM already runs Debian's kernel with the boot settings,
 /// Docker Engine and the deploy user. Otherwise it is as the Terminal app
 /// installs it: the kernel Android supplies, and its first user `droid`.
+/// The trunk commit the stand-in fresh-source check names.
+const FRESH_TRUNK: &str = "0123456789abcdef0123456789abcdef01234567";
+
 fn site(prepared: bool) -> Site {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -134,9 +137,11 @@ fn site(prepared: bool) -> Site {
         // Phase 3's clock check and the federation clock code it shares.
         "ops/scripts/join-node-clock-check.py",
         "ops/federation/standup/preflight_live.py",
+        "ops/federation/standup/ca_key_source.py",
         "ops/scripts/signal-federation-check.py",
         "ops/scripts/standup-mesh-record.py",
         "ops/scripts/inventory-hosts.py",
+        "ops/scripts/spire-federation-effective-check.py",
         "ops/scripts/with-secrets",
         "ops/secrets/posture.py",
         // The gate before a joiner's mesh DNS step (phase 13).
@@ -370,6 +375,10 @@ fn site(prepared: bool) -> Site {
         ),
     );
 
+    // ansible-inventory answers the joining node's resolved values for phase
+    // 13's federation gate: none beyond the founder's.
+    executable(&root.join("bin/ansible-inventory"), "#!/bin/sh\nprintf '{}\\n'\n");
+
     // ---- ssh ----
     // With -F it carries the connection as ssh does: through the file's proxy
     // command. The deploy user answers only once the guest script made it.
@@ -405,6 +414,7 @@ fn site(prepared: bool) -> Site {
         &checkout.join("ops/scripts/with-aws"),
         &format!(
             "#!/bin/sh\nprintf 'play %s\\n' \"$*\" >> '{l}'\n\
+             printf '%s\\n' \"${{GOAT_FRESH_SOURCE_TRUNK:-unpinned}}\" >> '{st}/preflight-trunk'\n\
              case \"$*\" in\n\
              *ory-deploy.yml*) touch '{st}/ory-up' ;;\n\
              *mesh-enroll-host.yml*)\n\
@@ -425,6 +435,13 @@ fn site(prepared: bool) -> Site {
     executable(
         &checkout.join("ops/scripts/join-site-secrets.py"),
         &format!("import sys\nopen('{l}', 'a').write('secrets ' + ' '.join(sys.argv[1:]) + '\\n')\n"),
+    );
+    // The fresh-source check join-node runs once before its first play: it
+    // judges the checkout current and names the trunk it judged (with-aws
+    // above records the trunk each play is handed).
+    executable(
+        &checkout.join("ops/scripts/fresh-source.sh"),
+        &format!("#!/bin/sh\nprintf 'fresh-source %s\\n' \"$*\" >> '{l}'\necho {FRESH_TRUNK}\n"),
     );
     executable(
         &checkout.join("ops/scripts/ansible-preflight.sh"),
@@ -697,6 +714,11 @@ fn a_phone_joins_over_usb_from_phase_1_to_15() {
         says(&out)
     );
     the_joiners_gaps_are_the_admin_surfaces("delta", &log);
+    // The fresh-source check ran once, before the first play, and every play
+    // was judged against the trunk it pinned.
+    assert_eq!(log.lines().filter(|l| l.starts_with("fresh-source ")).count(), 1, "{log}");
+    let seen = std::fs::read_to_string(s.root.join("state/preflight-trunk")).unwrap_or_default();
+    assert!(!seen.is_empty() && seen.lines().all(|t| t == FRESH_TRUNK), "{seen}");
 
     // H4: the VM was prepared by the real guest script.
     let config: serde_json::Value = serde_json::from_str(

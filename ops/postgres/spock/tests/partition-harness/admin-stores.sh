@@ -20,10 +20,13 @@
 # (58081). Images built here are tagged with the run's prefix.
 
 DBS+=(portal_registry id_console_onboard id_console_orgs)
-EXTRA+=("$PFX-console-a" "$PFX-console-b")
+EXTRA+=("$PFX-console-a" "$PFX-console-b" "$PFX-operator-proxy")
 CONSOLE_PORT_a="${HARNESS_PORT_CONSOLE_A:-58080}"
 CONSOLE_PORT_b="${HARNESS_PORT_CONSOLE_B:-58081}"
 CONSOLE_TOKEN="partition-harness-runner-token-not-secret"
+# A second operator principal, for the operator-key two-person rule: a request
+# filed with the runner's key is decided with this one (requester != decider).
+CONSOLE_DECIDER_TOKEN="partition-harness-decider-token-not-secret"
 CONSOLE_ENV="zagros"
 # Each site's console and runner know their site's Spock node name (site_a,
 # site_b: ../lib/two-site.sh) and the hub, site A (design §9.1 P5), so the
@@ -77,15 +80,28 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       "host=$PFX-$s user=postgres password=$PW dbname=portal_registry sslmode=disable"
   done
   echo "  portal registry at the portal's schema at both sites: $("${PY[@]}" tables portal_registry | wc -l | tr -d ' ') declared tables"
+  # The operator pages are reached the way a deployment reaches them: through
+  # one trusted proxy, which sets the X-Forwarded-* identity. Here that proxy is
+  # a curl container on the harness network (op, below), named in each
+  # console's TRUSTED_PROXY_HOSTS. The console trusts that identity from no
+  # other peer (checked below).
+  docker run -d --name "$PFX-operator-proxy" --network "$NET" --entrypoint sleep "$IMAGE" infinity >/dev/null
   for s in a b; do
     port="CONSOLE_PORT_$s"
+    # Each site's operator-key directory (OPERATOR_KEY_DIR, read by that site's
+    # portal in a deployment) is a scratch directory here; the console runs as
+    # the harness user so the scenarios can read it and the run can remove it.
+    mkdir -p "$WORK/operator-keys-$s"
     ts_run_published "${!port}" docker run -d --name "$PFX-console-$s" --network "$NET" -p "127.0.0.1:${!port}:8080" \
+      --user "$(id -u):$(id -g)" \
       -e ONBOARD_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
       -e ORG_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_orgs sslmode=disable" \
-      -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN" \
+      -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN,harness-decider:$CONSOLE_DECIDER_TOKEN" \
+      -e OPERATOR_KEY_DIR=/operator-keys -v "$WORK/operator-keys-$s:/operator-keys" \
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
+      -e TRUSTED_PROXY_HOSTS="$PFX-operator-proxy" \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
       -v "$REPO/ops/permissions/group-permissions.yml:/etc/goat-id-console/group-permissions.yml:ro" \
       "$CONSOLE_IMAGE" >/dev/null
@@ -99,6 +115,37 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
   echo "  console at both sites, its two stores migrated by the console"
 }
 
+admin_stores_seed() { # at A, before the baseline: the operator the proxy signs in, an IAM-ADMIN identity
+  # The console checks the signed-in operator against its own Kratos on each
+  # request (liveActor): the identity must exist there, active, with a group
+  # that grants admin on id-admin-console (ops/permissions/group-permissions.yml).
+  kratos_create a operator@example.org "Harness operator" '{"groups": ["IAM-ADMIN"]}' > "$WORK/operator.id"
+  [[ "$(cat "$WORK/operator.id")" =~ ^[0-9a-f-]{36}$ ]] || { echo "::error::the operator identity was not created at A"; exit 1; }
+  # The second operator principal (harness-decider) is a per-person key: the
+  # console accepts it only while an onboarding record names its holder and
+  # that login is live with an admin group (operatorOwnerGate). Its record is
+  # this operator's, filed under its own env so no runner cycle (--only-env)
+  # mints it.
+  con_admit a harness-decider operator@example.org "$CONSOLE_ENV-roster" > "$WORK/decider.proposal" \
+    || { echo "::error::the second operator's onboarding record was not filed at A"; exit 1; }
+}
+
+admin_stores_check_proxy() { # the operator identity is taken from the trusted proxy only
+  local s got
+  for s in a b; do
+    got="$(op_code "$s" docker exec "$PFX-operator-proxy")"
+    [[ "$got" == 200 ]] || { echo "::error::site $s: the operator page answered $got through the trusted proxy"; exit 1; }
+    got="$(op_code "$s" docker run --rm --network "$NET" --entrypoint /usr/bin/env "$IMAGE")"
+    [[ "$got" != 200 ]] || { echo "::error::site $s: the console took X-Forwarded-Email from a peer that is not its proxy"; exit 1; }
+  done
+  echo "  operator pages: the identity is taken from the trusted proxy, and refused from another peer"
+}
+op_code() { # op_code <site> <command that runs curl ...>  -> the HTTP status of GET /onboarding with the operator's headers
+  local s="$1"; shift
+  # shellcheck disable=SC2046  # op_headers is a list of words
+  "$@" curl -s -o /dev/null -w '%{http_code}' $(op_headers) "http://$PFX-console-$s:8080/onboarding" || true
+}
+
 admin_stores_wire() {
   wire portal_registry    "$("${PY[@]}" repset portal_registry)"
   wire id_console_onboard "$("${PY[@]}" repset id_console_onboard)"
@@ -106,6 +153,17 @@ admin_stores_wire() {
 }
 
 # ---------------------------------------------------------------- helpers for scenarios
+op_headers() { # the operator's identity as the proxy sets it (admin_stores_seed); words without spaces
+  echo "-H X-Forwarded-Email:operator@example.org -H X-Forwarded-User:$(cat "$WORK/operator.id") -H X-Forwarded-Groups:IAM-ADMIN"
+}
+op() { # op <site> <METHOD> <path> [curl args ...]   an operator page, through the trusted proxy; prints the body
+  local s="$1" m="$2" p="$3"; shift 3
+  # shellcheck disable=SC2046  # op_headers is a list of words
+  docker exec "$PFX-operator-proxy" curl -sS -X "$m" $(op_headers) "$@" "http://$PFX-console-$s:8080$p"
+}
+op_csrf() { # op_csrf <site>  -> the console's form token, read from the invite page's form
+  op "$1" GET /onboarding/invite | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -1
+}
 reg() { q "$1" portal_registry "$2"; }
 cdb() { q "$1" id_console_onboard "$2"; }
 now_s() { date +%s; }
@@ -201,15 +259,16 @@ con() { # con <site> <METHOD> <path> [json]   the console's machine API, with th
 }
 con_status() { # con_status <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
   # For a write the scenario expects may be refused: con fails on any 4xx.
+  # CON_TOKEN set on the call picks another operator principal (con_decide).
   local port="CONSOLE_PORT_$1" out code
   out="$(curl -sS -o "$SCRATCH/con_status.body" -w '%{http_code}' -X "$2" "http://127.0.0.1:${!port}$3" \
-    -H "Authorization: Bearer $CONSOLE_TOKEN" -H 'Content-Type: application/json' ${4:+-d "$4"})"
+    -H "Authorization: Bearer ${CON_TOKEN:-$CONSOLE_TOKEN}" -H 'Content-Type: application/json' ${4:+-d "$4"})"
   code="$(jq -r '.error.code // "-"' "$SCRATCH/con_status.body" 2>/dev/null || echo -)"
   echo "$out $code"
 }
-con_intake() { # con_intake <site> <handle> <email>  -> the id of a new proposal filed at that site, not yet decided
+con_intake() { # con_intake <site> <handle> <email> [env]  -> the id of a new proposal filed at that site, not yet decided
   local body id
-  body="$(jq -cn --arg h "$2" --arg e "$3" --arg env "$CONSOLE_ENV" '{env: $env, manifest: {
+  body="$(jq -cn --arg h "$2" --arg e "$3" --arg env "${4:-$CONSOLE_ENV}" '{env: $env, manifest: {
     identity: {handle: $h, email: $e, name: $h, status: "active", added_by: "admin@example.org"},
     affiliation: {id: "harness-unit", kind: "organic", nation: "USA"},
     netbird: {enabled: true, sites: [$env], role: "peer", usage_limit: 1, auto_groups: ["OBSERVER"]},
@@ -220,12 +279,27 @@ con_intake() { # con_intake <site> <handle> <email>  -> the id of a new proposal
   [[ -n "$id" && "$id" != null ]] || { echo "con_intake: the console at site $1 returned no proposal id" >&2; return 1; }
   echo "$id"
 }
-con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+con_admit() { # con_admit <site> <handle> <email> [env]  -> the proposal id, sponsor-approved and approved at that site
   local id
-  id="$(con_intake "$1" "$2" "$3")"
+  id="$(con_intake "$1" "$2" "$3" "${4:-}")"
   con "$1" POST "/api/onboard/proposals/$id/sponsor-approve" '{}' >/dev/null
   con "$1" POST "/api/onboard/proposals/$id/approve" '{}' >/dev/null
   echo "$id"
+}
+
+con_opkey_request() { # con_opkey_request <site> <handle>  -> "<http status> <error code> <request id>", filed by the runner's principal
+  local st id
+  st="$(con_status "$1" POST /api/onboard/operator-keys \
+    "$(jq -cn --arg h "$2" --arg env "$CONSOLE_ENV" '{handle: $h, env: $env, reason: "partition harness"}')")"
+  id="$(jq -r '.id // "-"' "$SCRATCH/con_status.body" 2>/dev/null || echo -)"
+  echo "$st $id"
+}
+con_decide() { # con_decide <site> <operator key id> <approve|revoke>  -> "<http status> <error code>", by the second principal
+  CON_TOKEN="$CONSOLE_DECIDER_TOKEN" con_status "$1" POST "/api/onboard/operator-keys/$2/$3" '{}'
+}
+opkey_file() { # opkey_file <site> <handle>  -> the sha256 of the handle's key file in that site's key directory, or "absent"
+  local f="$WORK/operator-keys-$1/$2.key"
+  if [[ -f "$f" ]]; then sha256sum < "$f" | cut -c1-64; else echo absent; fi
 }
 
 # Slots, ranges and a slot's enrolment record (schema version 10). The
@@ -338,6 +412,8 @@ admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>
 }
 
 admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   each mint's NetBird key and Kratos identity
+  # The identity carries metadata_public.groups, empty, as the real mint always writes it
+  # (crates/goat-cli/src/cmd/admin.rs): with no groups list the console ranks a person at the platform tier.
   local s="$1" handle email key code
   [[ -f "$2" ]] || return 0
   while IFS=$'\t' read -r handle email key; do
@@ -349,7 +425,7 @@ admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   eac
     code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${!port}/admin/identities" \
       -H 'Content-Type: application/json' \
       -d "$(jq -cn --arg e "$email" --arg n "$handle" --arg o "site_$s" \
-            '{schema_id: "default", traits: {email: $e, name: $n}, metadata_admin: {owner_site: $o}}')")"
+            '{schema_id: "default", traits: {email: $e, name: $n}, metadata_public: {groups: []}, metadata_admin: {owner_site: $o}}')")"
     case "$code" in
       201|409) ;;  # 409: the identity is already at this site, as the native mint's Ory leg allows
       *) echo "admin_stores_apply_mints: Kratos at site $s answered $code for $email" >&2; return 1 ;;

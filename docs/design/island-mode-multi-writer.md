@@ -144,9 +144,10 @@ Built, for the two-person rule on operator keys (inventory C26, C27): who filed 
 request, `operator_key_requesters`, replicates with the onboarding store through its own
 list, `onboardstore.ReplicatedTables`, held with `Tables` to
 `spock_mesh_id_console_onboard_tables` by `ops/ci/check-admin-repset-tables.py`, so that
-every site compares a decider with the same filer. That cross-site reading is built, not
-measured: no harness scenario on main yet files a request at one site and decides it at
-another. Its rows are class 1 and insert-only: a trigger enabled `ALWAYS` refuses every
+every site compares a decider with the same filer. That cross-site reading is measured:
+in the partition harness (`console-c2-operator-key-approve-owner-only`) a request filed at
+one site is approved there while cut off, and the other site refuses its own approval as
+not its own (409 `not_owner`). Its rows are class 1 and insert-only: a trigger enabled `ALWAYS` refuses every
 `UPDATE` and `DELETE` at every site, also when replication applies it. `TRUNCATE` is not
 refused, since a replication resync of the table uses it. The console writes the filer row
 and the key row in one transaction. `store-migrate` copies `Tables` only, and an import
@@ -367,7 +368,8 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
-registry joins a replication set.
+registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
+while any site is below version 10 (`spock_mesh_schema_floor`).
 
 - **Version 6, slot ranges at the hub.** The hub is the server setting `goat.hub_site`,
   which `ory-narrow-repset` writes from `goatnet_hub_site`; a portal whose
@@ -514,7 +516,7 @@ admin surfaces stay single-homed (ADR 1084 §D3) until 9.2's switch names a clas
 |---|---|---|---|---|
 | P1 | Gate G0: the ADR 1193 revocation guard and the `postgres-spock` image with the apply settings (`discard`, `save_resolutions = on`) on every replicating node | goatnet group_vars, rolled per site with the operator present | `00-verify-config.sql` at start; the harness's own check of the two settings | the previous image pin; the guard stays (it only refuses) |
 | P2 | Every site subscribes to every other site. With `forward_origins` empty, a write made at one non-hub site reaches the hub and not a third site | `spock-mesh-peering` per database, goatnet group_vars | `spock.sub_show_status()` `replicating` for every pair | drop the added subscriptions |
-| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables (`Tables`; for the portal, `ReplicatedTables` and `TablesSince1`; for the onboarding store, also its `ReplicatedTables`) less the §3.2 local tables (the portal's `LocalTables`). The lists are written (`spock_mesh_portal_registry_tables`, `spock_mesh_id_console_onboard_tables`, `spock_mesh_id_console_orgs_tables` in the `spock-mesh-peering` defaults, held to the Go source by `ops/ci/check-admin-repset-tables.py`); no goatnet uses them yet. The harness (§6, `admin-stores.sh`) replicates every declared table, the local ones included. The role refuses to wire a database whose schema (`schema_migrations`) is below its floor at this site or any peer, or cannot be read there (`spock_mesh_schema_floor`, `tasks/schema-floor.yml`); built, and no store has a floor yet: a store gets one with the first migration an older copy could not apply beside it | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
+| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables (`Tables`; for the portal, `ReplicatedTables` and `TablesSince1`; for the onboarding store, also its `ReplicatedTables`) less the §3.2 local tables (the portal's `LocalTables`). The lists are written (`spock_mesh_portal_registry_tables`, `spock_mesh_id_console_onboard_tables`, `spock_mesh_id_console_orgs_tables` in the `spock-mesh-peering` defaults, held to the Go source by `ops/ci/check-admin-repset-tables.py`); no goatnet uses them yet. The harness (§6, `admin-stores.sh`) replicates every declared table, the local ones included. The role refuses to wire a database whose schema (`schema_migrations`) is below its floor at this site or any peer, or cannot be read there (`spock_mesh_schema_floor`, `tasks/schema-floor.yml`); built. The portal registry's floor is version 10 (§5.1, §5.2); the console's stores have none yet: a store gets one with the first migration an older copy could not apply beside it | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
 | P4 | Drift-watch reads `spock.resolutions` as well as rows. A row that last-write-wins replaced on heal compares equal afterwards, so a rows-only compare passes over a lost write (registered as `portal-c1-same-topic-both-sides-loss-reported`) | `spock-drift-watch` role | a harness scenario that loses a row on heal and must fail drift-watch | the previous role version |
 | P5 | Each site's name and the goatnet's hub: the per-host Spock node name (`site_<x>`) and `goatnet_hub_site` (ADR 1205 D1), passed by the portal, console and runner roles as `GOAT_SITE` and `GOAT_HUB_SITE`. A surface given one without the other refuses to start, and a host that declares its site with no hub fails the deploy. Built in the three binaries and roles; no goatnet sets it yet | site: `goatnet_site` in host vars; hub: `goatnet_hub_site` in goatnet group_vars | each surface logs its site and the hub at start | remove `goatnet_site`; the surfaces then run single-site |
 
@@ -550,7 +552,10 @@ Status: built in code; no goatnet sets the list.
   replication delay and is on the `HARNESS_MODE: delay` step of
   `.github/workflows/partition-harness.yml` (a step holding only a name, the harness's
   own environment and exactly `run.sh` with scenario names, in a job and workflow with no
-  defaults, needs, matrix, container, condition or env of their own), and the path is safe at every site, or one
+  defaults, needs, matrix, container, condition or env of their own, running the image the
+  job builds with the workflow's delay, after only steps that prepare the harness, each
+  exactly as the script lists it: an action at its commit with its inputs and condition,
+  or a command), and the path is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.
   Every scenario a §11 cell names must exist and be neither pending nor failing. The
   result, only whether each class passed, is committed as
