@@ -251,7 +251,7 @@
       # this spool by design — resets the clock on every file and the rule
       # quietly matches nothing.
       e {{ audit_subscriber_local_ndjson_dir }} - - - m:{{ audit_subscriber_local_ndjson_retain_days }}d
-    dest: /etc/tmpfiles.d/audit-subscriber-tail.conf
+    dest: /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
     owner: root
     group: root
     mode: "0644"
@@ -260,13 +260,13 @@
 
 - name: audit-subscriber | remove local-tail retention rule when tail is off
   ansible.builtin.file:
-    path: /etc/tmpfiles.d/audit-subscriber-tail.conf
+    path: /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
     state: absent
   when: audit_subscriber_local_ndjson_dir | length == 0
 
 - name: audit-subscriber | apply local-tail retention now
   ansible.builtin.command:
-    cmd: systemd-tmpfiles --clean /etc/tmpfiles.d/audit-subscriber-tail.conf
+    cmd: systemd-tmpfiles --clean /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
   when: _audit_tail_tmpfiles is changed
   changed_when: true
 

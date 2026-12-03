@@ -1,0 +1,29 @@
+---
+# ops/ansible/rustfs-bootstrap.yml
+#
+# Stand up RustFS on the host as an S3 object store, beside MinIO (ADR 1222).
+# It mirrors minio-bootstrap.yml: one role, one compose project, the same three
+# buckets, the same Object Lock settings and the same per-service users.
+#
+# A site runs this only when its group_vars set `rustfs_enabled: true`. With the
+# flag unset the role does nothing, so a goatnet that has not started its move
+# is unchanged.
+#
+#   cd ops/ansible
+#   ansible-playbook -i inventory/mgmt-hosts.ini rustfs-bootstrap.yml -e target=<site>_hosts
+#
+# Pre-flight (operator-side):
+#   1. /opt/docker-data exists on the host (same data volume MinIO uses).
+#   2. <SITE>_RUSTFS_ROOT_USER and <SITE>_RUSTFS_ROOT_PASSWORD are exported.
+#      They are new credentials. Do not reuse the MinIO root credentials.
+#   3. Every entry in `rustfs_extra_users` has its secret env var exported.
+#
+# Idempotent. A second run creates nothing and re-applies the same settings.
+
+- name: deploy RustFS per-site object storage
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: rustfs

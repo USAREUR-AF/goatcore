@@ -15,7 +15,7 @@ services:
     # neighbour on the shared mgmt bridge. Nothing here uses raw sockets.
     cap_drop:
       - NET_RAW
-    container_name: audit-subscriber
+    container_name: {{ audit_subscriber_container_name }}
     # Memory ceiling: 4x the 7-day peak working set, floor 512M. An unbounded
     # leak on a shared host takes the identity plane down with it.
     deploy:

@@ -35,6 +35,13 @@ audit_fifo_evict_alias: evictor
 # a service evicting against the wrong ceiling is worse than one not running.
 audit_fifo_evict_quota_gib: "{{ minio_audit_bucket_quota_gib | default(0) }}"
 
+# The quota the server enforces on the bucket this service evicts from. Unset,
+# it is minio_audit_bucket_quota_gib. A site whose evictor points at RustFS
+# (ADR 1222) sets it to rustfs_audit_bucket_quota_gib, together with
+# audit_fifo_evict_quota_gib, audit_fifo_evict_endpoint and the secret env var
+# of the evictor user on that store.
+# audit_fifo_evict_server_quota_gib: "{{ rustfs_audit_bucket_quota_gib }}"
+
 # Water marks, as a percentage of the quota.
 #
 # 90/80 comes from the design doc. The gap matters more than the values: too

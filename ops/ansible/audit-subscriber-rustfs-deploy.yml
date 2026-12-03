@@ -1,0 +1,63 @@
+---
+# ops/ansible/audit-subscriber-rustfs-deploy.yml
+#
+# Deploy a SECOND goat-audit-subscriber that writes to RustFS, beside the one
+# that writes to MinIO (ADR 1222). It exists only while a goatnet moves its
+# object store. Both writers subscribe to the same audit stream, so every
+# audit event lands in both stores for as long as both run.
+#
+# It is the same role as audit-subscriber-deploy.yml with five values changed:
+# container name, compose dir, metrics port, S3 endpoint and S3 credentials.
+# The subscriber id stays the same, so object keys keep their prefix and the
+# readers need no new prefix when they move to RustFS.
+#
+# Two things are switched off for this instance:
+#   - the local NDJSON tail. The first writer already writes it, and two
+#     writers appending to one file would give the log shipper every event
+#     twice.
+#   - the lifecycle tasks. They administer MinIO; the rustfs role applies the
+#     RustFS bucket's lifecycle itself.
+#
+# A site runs this only when it sets BOTH rustfs_enabled and
+# rustfs_audit_writer_enabled. Unset, the play does nothing.
+#
+#   ansible-playbook -i inventory/mgmt-hosts.ini audit-subscriber-rustfs-deploy.yml -e target=<site>_hosts
+#
+# Pre-flight (operator-side):
+#   1. rustfs-bootstrap.yml has run, with an `audit-subscriber` entry in
+#      rustfs_extra_users (policy audit-write).
+#   2. <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY and _SECRET_KEY are
+#      exported. Use the name and secret of that RustFS user.
+#
+# To stop this writer without losing its last batch, send SIGINT, which makes
+# it flush. A plain `docker stop` sends SIGTERM, which it does not handle:
+#
+#   docker stop --signal INT --time 30 audit-subscriber-rustfs
+
+- name: deploy the second goat-audit-subscriber, writing to RustFS (ADR 1222)
+  hosts: "{{ target | mandatory }}"   # -e target=<site>_hosts
+  become: true
+  gather_facts: true
+  vars:
+    admin_write_surface: "goat-audit-subscriber (second writer, RustFS)"
+    _site_env: "{{ site_id | upper | replace('-', '_') }}"
+
+  pre_tasks:
+    - name: "Guard: the audit writer is single-homed (ADR 1084 §D3)"
+      ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+
+  roles:
+    - role: audit-subscriber
+      when:
+        - rustfs_enabled | default(false) | bool
+        - rustfs_audit_writer_enabled | default(false) | bool
+      vars:
+        audit_subscriber_container_name: "audit-subscriber-rustfs"
+        audit_subscriber_compose_dir: "/opt/audit-subscriber-rustfs"
+        audit_subscriber_metrics_port: "{{ rustfs_audit_writer_metrics_port | default(9304) }}"
+        audit_subscriber_s3_endpoint: "{{ rustfs_audit_writer_s3_endpoint | default('http://' ~ (mesh_ip_a | default('127.0.0.1')) ~ ':' ~ (rustfs_api_port | default(9010))) }}"
+        audit_subscriber_s3_bucket: "{{ rustfs_audit_bucket | default('audit-integrity') }}"
+        audit_subscriber_s3_access_key_envvar: "{{ _site_env }}_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"
+        audit_subscriber_s3_secret_key_envvar: "{{ _site_env }}_RUSTFS_AUDIT_SUBSCRIBER_S3_SECRET_KEY"
+        audit_subscriber_local_ndjson_dir: ""
+        audit_subscriber_apply_lifecycle: false

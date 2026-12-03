@@ -1,0 +1,6 @@
+---
+- name: rustfs compose changed
+  ansible.builtin.command:
+    cmd: docker compose up -d rustfs
+    chdir: "{{ rustfs_compose_dir }}"
+  changed_when: true
