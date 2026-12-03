@@ -87,7 +87,7 @@ verify_image_main() {
         [ "$(id -u)" -eq 0 ] && die "$DISK cannot be read"
         info "Reading $DISK needs root: sudo asks once, for every read."
         local rc=0
-        as_root env NO_COLOR="${NO_COLOR:-}" "${BASH:-bash}" "$SCRIPT_DIR/01b-verify-image.sh" "$DISK" "$IMAGE" || rc=$?
+        as_root env NO_COLOR="${NO_COLOR:-}" bash "$SCRIPT_DIR/01b-verify-image.sh" "$DISK" "$IMAGE" || rc=$?
         exit "$rc"
     fi
     MT="env MTOOLS_SKIP_CHECK=1"

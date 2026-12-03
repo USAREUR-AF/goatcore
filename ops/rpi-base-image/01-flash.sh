@@ -549,7 +549,7 @@ as_root() {
 # caches). Only NO_COLOR is carried in: nothing in the caller's environment
 # chooses where root writes.
 flash_as_root() {
-    as_root env NO_COLOR="${NO_COLOR:-}" "${BASH:-bash}" "$SCRIPT_DIR/01-flash.sh" --as-root "$1" "$2" "$3" "$4"
+    as_root env NO_COLOR="${NO_COLOR:-}" bash "$SCRIPT_DIR/01-flash.sh" --as-root "$1" "$2" "$3" "$4"
 }
 
 # as_root_main <os> <disk> <image> <allow>: the step, already root
@@ -568,7 +568,7 @@ as_root_main() {
 
 # read_back <disk> <image>: 01b-verify-image.sh, which reads as root here without asking.
 read_back() {
-    "${BASH:-bash}" "$SCRIPT_DIR/01b-verify-image.sh" "$1" "$2"
+    bash "$SCRIPT_DIR/01b-verify-image.sh" "$1" "$2"
 }
 
 # flash_step <os> <disk> <image>, as root: write, copy the boot files, read the
