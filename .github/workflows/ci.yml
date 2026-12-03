@@ -41,7 +41,7 @@ jobs:
     steps:
       # A pull_request checkout is the test merge commit; its first parent is
       # the base, so depth 2 is enough to diff the pull request's own changes.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: classify
@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # A pinned toolchain: rustfmt's output is toolchain-dependent, so a floating
       # `stable` can turn the format check red on an unchanged tree.
       - uses: dtolnay/rust-toolchain@1.95.0
@@ -117,9 +117,9 @@ jobs:
       packages: read
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
       # signal-server's gen/ packages are protoc output, generated at build time
@@ -160,22 +160,26 @@ jobs:
       packages: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: deps
-        # The Galaxy download is bounded (three attempts of at most 90 s), so the step's bound
-        # covers it; each command names itself in an annotation when it fails.
+        # The collections come from the image this repository publishes
+        # (ops/ci/ansible-collections.sh); Galaxy only when their inputs changed, bounded
+        # (three attempts of at most 90 s), so the step's bound covers it. Each command
+        # names itself in an annotation when it fails.
         timeout-minutes: 8
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           dep() { what="$1"; shift; "$@" || { rc=$?; echo "::error title=deps::$what failed (exit $rc)"; exit "$rc"; }; }
           dep "pip install" python3 -m pip install -q pyyaml jsonschema pytest ansible-core yamllint
           dep "apt-get update" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
           dep "apt-get install" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y shellcheck ripgrep dosfstools mtools parted xz-utils openssh-server
-          dep "ansible collections" ops/ci/ansible-galaxy-install.sh -r ops/ansible/requirements.yml
+          dep "ansible collections" ops/ci/ansible-collections.sh install
       - name: every Python file compiles
         run: python3 -m compileall -q .
       # Plain scripts: pytest finds no tests in them, and one exits at import.
@@ -297,22 +301,26 @@ jobs:
       packages: read
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
-        # The Galaxy download is bounded (three attempts of at most 90 s), so the step's bound
-        # covers it; each command names itself in an annotation when it fails.
+        # The collections come from the image this repository publishes
+        # (ops/ci/ansible-collections.sh); Galaxy only when their inputs changed, bounded
+        # (three attempts of at most 90 s), so the step's bound covers it. Each command
+        # names itself in an annotation when it fails.
         timeout-minutes: 8
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           dep() { what="$1"; shift; "$@" || { rc=$?; echo "::error title=deps::$what failed (exit $rc)"; exit "$rc"; }; }
           dep "pip install" python3 -m pip install -q pyyaml jsonschema pytest ansible-core yamllint
           dep "apt-get update" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
           dep "apt-get install" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y shellcheck ripgrep dosfstools mtools parted xz-utils openssh-server
-          dep "ansible collections" ops/ci/ansible-galaxy-install.sh -r ops/ansible/requirements.yml
+          dep "ansible collections" ops/ci/ansible-collections.sh install
       - name: Python tests
         # openssh-server (deps) lets tests reach a host over a real loopback sshd,
         # as the edge role's core-on-another-host tests do; with
@@ -351,8 +359,8 @@ jobs:
     name: federation-standup-python (${{ matrix.shard }})
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: deps
@@ -389,9 +397,9 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: deps
@@ -438,9 +446,9 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: deps
@@ -472,12 +480,12 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
 
       - name: Cache GNU Bash 3.2.57
         id: bash32
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/goat-ci-bash32
           key: bash-3.2.57-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ops/ci/build-bash32.sh') }}
@@ -486,7 +494,7 @@ jobs:
         if: steps.bash32.outputs.cache-hit != 'true'
         run: bash ops/ci/build-bash32.sh "$RUNNER_TEMP/goat-ci-bash32"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -503,7 +511,7 @@ jobs:
           echo "BASH_UNDER_TEST=$RUNNER_TEMP/goat-ci-bash32/bin/bash" >> "$GITHUB_ENV"
           echo "HOST_BASH_UNDER_TEST=/bin/bash" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.26.11'
 
@@ -564,9 +572,9 @@ jobs:
           - ops/wg-cp0-mesh-reach
           - ops/zenoh/loadgen
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           # A patched Go release for the standard-library scan.
           go-version: '1.26.11'
@@ -599,7 +607,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: no lockfile pairs published zenoh-link-tls with rustls >= 0.23.46
         run: python3 ops/ci/check-zenoh-link-tls-rustls.py
       - name: every patched zenoh-link-tls copy is identical and carries the stream change
@@ -609,7 +617,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - name: no keys, equipment addresses or live values in the tree
@@ -635,8 +643,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: deps
@@ -656,6 +664,8 @@ jobs:
         run: python3 ops/ci/check-netbird-service-identities.py --self-test
       - name: check-no-default-allow --self-test
         run: bash ops/ci/check-no-default-allow.sh --self-test
+      - name: check-machine-names --self-test
+        run: python3 ops/ci/check-machine-names.py --self-test
       - name: tree guards (each runs; every failure is named)
         run: |
           set +e  # the step shell is bash -e; run every guard and name each failure
@@ -669,6 +679,7 @@ jobs:
             ops/ci/check-goatmap-groups-header.py \
             ops/ci/check-goatmap-no-hardcoded-site.sh \
             ops/ci/check-goatnet-ca-hygiene.py \
+            ops/ci/check-machine-names.py \
             ops/ci/check-netbird-service-identities.py \
             ops/ci/check-netbird-url-container-pin.py \
             ops/ci/check-netbird-user-sql.sh \
