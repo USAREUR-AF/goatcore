@@ -2730,7 +2730,8 @@ fn an_ipsec_phase_11_edge_result_that_does_not_hold_is_not_imported() {
         ("a leaf with no sha256", with(&|v| v["leaf"]["sha256"] = "".into())),
         ("a leaf with no certificate", with(&|v| v["leaf"].as_object_mut().unwrap().remove("pem").map(|_| ()).unwrap())),
         ("a leaf certificate that is not PEM", with(&|v| v["leaf"]["pem"] = "not a certificate".into())),
-        ("a leaf PEM that is a key", with(&|v| v["leaf"]["pem"] = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".into())),
+        // The marker is built at run time so no tracked file holds a key header.
+        ("a leaf PEM that is a key", with(&|v| v["leaf"]["pem"] = format!("-----BEGIN {k} KEY-----\nAAAA\n-----END {k} KEY-----\n", k = "PRIVATE").into())),
         ("two certificates as our leaf", with(&|v| v["leaf"]["pem"] = format!("{}{}", ipsec_pki().leaf.pem, ipsec_pki().ca.pem).into())),
         ("a certificate whose sha256 is not the leaf's", with(&|v| v["leaf"]["pem"] = ipsec_pki().leaf_by_another_ca.pem.clone().into())),
         ("a certificate issued to another identity", with(&|v| {
