@@ -236,7 +236,7 @@ linked to its authoritative upstream source.
 | 0861 | [Minimalism under network constraints (doctrine adoption)](0861-minimalism-under-network-constraints.md) | Proposed | |
 | 0862 | [Two-tier web architecture: Tier-1 canonical, Tier-2 coprocessor](0862-two-tier-web-architecture-canonical-coprocessor.md) | Proposed | goat core | Composes with 0861; load-bearing architectural decision inside the doctrine |
 | 0863 | [Resilient end-node design philosophy](0863-resilient-end-node-design-philosophy.md) | Proposed | goat core | Parent of 0861 + 0862; cross-cutting principles for any user-facing end-node surface under DIL conditions |
-| 0864 | [portal topic retire vs delete](0864-portal-topic-retire-vs-delete.md) | Proposed | |
+| 0864 | [portal topic retire vs delete](0864-portal-topic-retire-vs-delete.md) | Accepted — built | |
 
 ## 0900-series — operating system and hardware
 
