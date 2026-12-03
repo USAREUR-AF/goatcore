@@ -12,7 +12,8 @@ joining site (goatnet_founder: false) refuse it too:
     group (join_founder_site), or entries while that cannot be resolved; a list of
     federated edges, live or retired, that is not empty;
   - GB-467: the founder's entry carrying bundle_b64, or naming no bootstrap_from.
-A founder (goatnet_founder true or unset) is not judged here.
+A site is judged when goatnet_founder is false or join_founder_site names a
+founder, whichever the other says; a founder (neither) is not judged here.
 
 Every read of spire_federation_enabled in the role uses Ansible's bool.
 
@@ -52,7 +53,7 @@ class JoiningSiteFederation(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         self.founder_vars = {"site_id": "zagros", "site_dns_zone": "zagros.example.org"}
 
-    def run_with(self, v, founder_in_inventory=True):
+    def run_with(self, v, founder_in_inventory=True, extra=None, host_vars=None, drop=()):
         inv = self.tmp / "hosts.ini"
         lines = ["[zagros_b_hosts]", "node-x ansible_connection=local"]
         if founder_in_inventory:
@@ -61,11 +62,18 @@ class JoiningSiteFederation(unittest.TestCase):
         gv = self.tmp / "group_vars"
         gv.mkdir(exist_ok=True)
         (gv / "zagros_hosts.yml").write_text(yaml.safe_dump(self.founder_vars))
+        if host_vars is not None:
+            (self.tmp / "host_vars").mkdir(exist_ok=True)
+            (self.tmp / "host_vars/node-x.yml").write_text(yaml.safe_dump(host_vars))
         play = self.tmp / "play.yml"
         base = {"goatnet_founder": False, "join_founder_site": "zagros", "site_id": "zagros-b"}
-        play.write_text(json.dumps([{"hosts": "node-x", "gather_facts": False, "vars": {**base, **v},
+        pv = {k: x for k, x in {**base, **v}.items() if k not in drop}
+        play.write_text(json.dumps([{"hosts": "node-x", "gather_facts": False, "vars": pv,
                                      "tasks": [{"ansible.builtin.import_tasks": str(TASKS)}]}]))
-        return subprocess.run(["ansible-playbook", "-i", str(inv), str(play)],
+        argv = ["ansible-playbook", "-i", str(inv), str(play)]
+        if extra is not None:
+            argv += ["-e", json.dumps(extra)]
+        return subprocess.run(argv,
                               env=dict(os.environ, ANSIBLE_NOCOLOR="1"), capture_output=True, text=True)
 
     def passes(self, v, **kw):
@@ -103,11 +111,21 @@ class JoiningSiteFederation(unittest.TestCase):
         self.refused({"spire_federates_with": [{**GOOD, "bundle_b64": "AAAA"}]}, "GB-467", "bundle_b64")
         bare = {k: v for k, v in GOOD.items() if k != "bootstrap_from"}
         self.refused({"spire_federates_with": [bare]}, "GB-467", "bootstrap_from")
+        for empty in ("", None, "  "):
+            self.refused({"spire_federates_with": [{**GOOD, "bootstrap_from": empty}]}, "GB-467", "bootstrap_from")
 
     def test_a_founder_is_not_judged_here(self):
         partner = {"spire_federates_with": [{"trust_domain": "partner.example.org", "bundle_b64": "AAAA"}]}
-        self.passes({**partner, "goatnet_founder": True})
-        self.passes({**partner, "goatnet_founder": "yes", "join_founder_site": ""})
+        self.passes({**partner, "goatnet_founder": True, "join_founder_site": ""})
+        self.passes({**partner, "goatnet_founder": "yes"}, drop=("join_founder_site",))
+
+    def test_a_site_naming_its_founder_is_judged_whatever_goatnet_founder_says(self):
+        partner = {"spire_federates_with": [{"trust_domain": "partner.example.org", "bundle_b64": "AAAA"}]}
+        self.refused({**partner, "goatnet_founder": True}, "GB-482", "partner.example.org")
+        self.refused(partner, "GB-482", "partner.example.org", extra={"goatnet_founder": True})
+        self.refused(partner, "GB-482", "partner.example.org", host_vars={"goatnet_founder": True}, drop=("goatnet_founder",))
+        self.refused({}, "GB-482", "partner.example.org", drop=("goatnet_founder",),
+                     host_vars={"goatnet_founder": "yes", **partner})
 
     def test_it_runs_second_before_anything_is_rendered(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
