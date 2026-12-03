@@ -315,8 +315,38 @@ check "a second transfer stamps owner_epoch 2" \
   "$(try "SELECT goat_transfer_owner('$X', 'zagros_b');") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
 check "owner: an update dropping owner_epoch keeps it" \
   "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
-check "owner: an update changing owner_epoch keeps it" \
-  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\",\"owner_epoch\":7}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
+check "owner: an update changing owner_epoch is refused" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\",\"owner_epoch\":7}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "refused: zagros_b: changing owner_epoch 2"
+
+echo "== goat_transfer_owner is the only way to move owner_site or owner_epoch"
+node zagros_b_kratos
+mk "$X" zagros_b
+q "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'unit_login') THEN CREATE ROLE unit_login LOGIN; END IF;
+                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'unit_hubrole') THEN CREATE ROLE unit_hubrole LOGIN; END IF; END \$\$;
+   GRANT USAGE ON SCHEMA public TO unit_login, unit_hubrole;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON identities, identity_credentials TO unit_login;" >/dev/null
+tl() { # tl <role> <extra docker exec args...> -- <sql>   -> allowed | refused: <first error line>
+  local role="$1" args=() sql err; shift
+  while [[ "$1" != -- ]]; do args+=("$1"); shift; done; shift; sql="$1"
+  if err=$(docker exec -i ${args[@]+"${args[@]}"} "$C" psql -U "$role" -d kratos -v ON_ERROR_STOP=1 -tAXq -c "$sql" 2>&1 >/dev/null); then
+    echo allowed; else err=${err%%$'\n'*}; echo "refused: ${err#ERROR:  }"; fi
+}
+MOVE="UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_c\"}' WHERE id = '$X';"
+site_of() { q "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$X';"; }
+check "a login at the owner, SET goat.owner_transfer: owner_site moves" \
+  "$(tl unit_login -- "SET goat.owner_transfer = '$X'; $MOVE") $(site_of)" "refused: identity $X is owned by zagros_b: moving owner_site to zagros_c is refused at zagros_b_kratos; make it at zagros_b, or from the hub by a directive (ADR 1205 D6) zagros_b"
+check "  with PGOPTIONS -c goat.owner_transfer" \
+  "$(tl unit_login -e "PGOPTIONS=-cgoat.owner_transfer=$X" -- "$MOVE") $(site_of)" "refused: identity $X is owned by zagros_b: moving owner_site to zagros_c is refused at zagros_b_kratos; make it at zagros_b, or from the hub by a directive (ADR 1205 D6) zagros_b"
+q "ALTER ROLE unit_login SET goat.owner_transfer = '$X';" >/dev/null
+check "  with ALTER ROLE unit_login SET goat.owner_transfer" \
+  "$(tl unit_login -- "$MOVE") $(site_of)" "refused: identity $X is owned by zagros_b: moving owner_site to zagros_c is refused at zagros_b_kratos; make it at zagros_b, or from the hub by a directive (ADR 1205 D6) zagros_b"
+q "ALTER ROLE unit_login RESET goat.owner_transfer;" >/dev/null
+check "a login without EXECUTE: goat_transfer_owner" \
+  "$(tl unit_login -- "SELECT goat_transfer_owner('$X', 'zagros_c');") $(site_of)" "refused: permission denied for function goat_transfer_owner zagros_b"
+q "GRANT EXECUTE ON FUNCTION goat_transfer_owner(uuid, text) TO unit_hubrole;" >/dev/null
+check "a role granted EXECUTE: goat_transfer_owner moves it" \
+  "$(tl unit_hubrole -- "SELECT goat_transfer_owner('$X', 'zagros_c');") $(site_of) $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed zagros_c 1"
+q "REVOKE EXECUTE ON FUNCTION goat_transfer_owner(uuid, text) FROM unit_hubrole;" >/dev/null
 
 echo "== a replicated row is the owner's only at the latest transfer (goat_row_from_owner)"
 from() { # from <sending node> <this site's metadata_admin> <the row's metadata_admin>  -> t|f
