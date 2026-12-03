@@ -149,7 +149,10 @@ pub enum AdminCmd {
     /// puts a key in an operator's hands. Bring people on with
     /// `goat admin invite --env <goatnet>` and the three-stage candidate flow,
     /// then reconcile the roster with ops/scripts/sync-onboarded-manifests.py.
-    /// The refusal names the override if you genuinely need it.
+    /// The refusal names the override if you genuinely need it. Under that
+    /// override, a person whose identity already exists and records an owner
+    /// site gets no recovery link from this command, at the owner site too:
+    /// mint it from the owner site's id console (ADR 1286).
     ///
     /// Two implementations underneath, both fenced for enroll and both live for
     /// revoke: a native fast path (portal + NetBird API + Ory over SSH, seconds)
