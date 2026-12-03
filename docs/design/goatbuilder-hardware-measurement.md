@@ -777,12 +777,18 @@ hub-authority guards are `ENABLE ALWAYS`) is copied only when the node's
 interface names a superuser for the founder's subscription; the runbook sets
 it for the copy and puts the replication role back once step 6 passes. A copy
 of Kratos by a role that is not a superuser is not built. The journal records
-each database step 5 truncated, before the truncate. Run again after it, step
+each database step 5 truncated, and the tables its truncate covered, before
+the truncate; a run after it copies exactly those tables, never a plan read
+again, since a table the founder changed in between was not truncated and its
+change comes through the subscription. Run again after it, step
 5 keeps the accepted export (the file beside the journal when a refusal
 dropped its name from the journal), resumes a copy that an earlier run marked
 but did not start, because it stopped before enabling the subscription from
 the founder, and takes a table the truncate would now also empty on its own
-`--accept` digest, since the export cannot be taken again.
+`--accept` digest, which covers each such table's row count (those rows are
+lost: they are not replicated), since the export cannot be taken again. A
+trigger on a partition of a copied partitioned table is checked with the
+table's own.
 
 When a side cannot be reached or a statement fails, the helper exits 2 with
 no code, and the verb stops at that step as for a refusal. The helper journals each step in

@@ -159,10 +159,12 @@ that site is running, connect to the database its oid names and run
 
 Step 5 run again after its truncate keeps the accepted export. When an
 earlier run stopped after marking tables for the copy and before enabling the
-subscription from the founder, it resumes that copy without truncating again.
+subscription from the founder, it resumes that copy without truncating again,
+marking only the tables that run truncated and had not marked.
 When, after one database was truncated, the truncate of another would also
-empty a table the export did not name, GB-388 gives a digest: run step 5 again
-with `--accept <that digest>` to empty it too (the export cannot be taken
+empty a table the export did not name, GB-388 names each such table with its
+row count and gives a digest: run step 5 again with `--accept <that digest>`
+to empty it too, losing those rows (the export cannot be taken
 again once a database was truncated).
 
 When GB-485 refuses a trigger in a database whose guards must fire during the
