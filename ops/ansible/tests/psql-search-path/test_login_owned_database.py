@@ -153,6 +153,7 @@ def tasks_of(doc):
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
 ENV.filters["quote"] = shlex.quote
 ENV.filters["bool"] = lambda v: str(v).lower() in ("1", "true", "yes", "on")
+ENV.tests["match"] = lambda v, pat: re.match(pat, str(v)) is not None
 
 
 def render(v, ctx):
@@ -165,6 +166,24 @@ def argv_of(path, name, ctx, container):
     body = t.get("ansible.builtin.command")
     argv = render(body["argv"], ctx)
     return [container if a == "postgres-a" else a for a in argv]
+
+
+def task_of(path, name):
+    doc = yaml.load((CO / path).read_text(), Loader=loader())
+    return next(t for t in tasks_of(doc) if t.get("name") == name)
+
+
+def task_failed(path, name, ctx, r):
+    """Whether the task, given this command result, fails: its failed_when, or rc
+    when it has none (ansible.builtin.command fails a non-zero rc)."""
+    t = task_of(path, name)
+    reg = {"rc": r.returncode, "stdout": r.stdout, "stdout_lines": r.stdout.splitlines()}
+    fw = t.get("failed_when")
+    if fw is None:
+        return r.returncode != 0
+    fw = fw if isinstance(fw, str) else " or ".join(f"({x})" for x in fw)
+    out = ENV.from_string("{{ (" + fw + ") }}").render(**ctx, **{t["register"]: reg})
+    return out.strip() == "True"
 
 
 def play_var(path, var):
@@ -376,6 +395,95 @@ def g_login_view():
     results.append(("portal-postgres-cutover counts a plain table", "PASS" if ok else "FAIL", r.stdout.strip()))
     print(f"  {'ok  ' if ok else 'FAIL'} portal-postgres-cutover counts a plain table the login owns: "
           f"rc {r.returncode} {r.stdout.strip()!r} {r.stderr.strip()[:200]}")
+
+
+LOCKED_SWAP_GATES = [
+    ("portal-postgres-cutover rows (phase 0)", "ops/ansible/portal-postgres-cutover.yml",
+     "gate | rows already in the target database", "portal"),
+    ("portal-postgres-cutover rows (phase 1)", "ops/ansible/portal-postgres-cutover.yml",
+     "gate | rows in the target database after provisioning", "portal"),
+    ("portal-postgres-cutover counts (phase 7)", "ops/ansible/portal-postgres-cutover.yml",
+     "gate | vendors, topics and slots in Postgres now", "portal"),
+    ("id-console-postgres-cutover rows (phase 0)", "ops/ansible/id-console-postgres-cutover.yml",
+     "gate | rows already in an existing target database", "console"),
+    ("id-console-postgres-cutover rows (phase 1)", "ops/ansible/id-console-postgres-cutover.yml",
+     "gate | rows in the target databases after provisioning", "console"),
+    ("id-console-postgres-cutover counts (phase 7)", "ops/ansible/id-console-postgres-cutover.yml",
+     "gate | proposals and orgs in Postgres now", "console"),
+]
+
+
+def gate_ctx(kind, db, login):
+    if kind == "portal":
+        return {"portal_db_container": PG, "portal_db_name": db, "portal_db_user": login, "item": "vendors",
+                "gzpc_rows_sql": play_var("ops/ansible/portal-postgres-cutover.yml", "gzpc_rows_sql"),
+                "gzpc_imported": False}
+    return {"id_admin_console_db_container": PG, "id_admin_console_db_user": login,
+            "item": db,
+            "idcc_rows_sql": play_var("ops/ansible/id-console-postgres-cutover.yml", "idcc_rows_sql"),
+            "idcc_imported": False}
+
+
+def g_locked_swap():
+    """Each cutover gate that reads a table by name, raced: the login holds a lock
+    on its plain table while the gate starts, then puts a view under that name and
+    commits. The gate must not read the view: the login stays not a superuser and
+    the task fails (its failed_when, or rc)."""
+    login = "store_login"
+    for i, (group, path, name, kind) in enumerate(LOCKED_SWAP_GATES):
+        db = f"swap_db_{i}"
+        psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+        create_login_objects(PG, db, login)
+        psql(PG, "INSERT INTO public.vendors VALUES (1), (2);", db=db, user=login)
+        ctx = gate_ctx(kind, db, login)
+        if name.startswith("gate | proposals"):
+            ctx["item"] = {"db": db, "table": "vendors"}
+        argv = argv_of(path, name, ctx, PG)
+        swap = f"""
+\\set ON_ERROR_STOP on
+BEGIN;
+LOCK TABLE public.vendors IN ACCESS EXCLUSIVE MODE;
+DO $w$ DECLARE r oid := 'public.vendors'::regclass; BEGIN
+  FOR i IN 1..400 LOOP
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.relation OPERATOR(pg_catalog.=) r AND NOT l.granted);
+    PERFORM pg_catalog.pg_sleep(0.05);
+  END LOOP; END $w$;
+ALTER TABLE public.vendors RENAME TO real_vendors;
+CREATE VIEW public.vendors AS SELECT id FROM public.real_vendors WHERE public.login_up();
+COMMIT;
+"""
+        login_s = subprocess.Popen(["docker", "exec", "-i", "-e", f"PGPASSWORD={PW}", PG, "psql", "-X", "-q", "-tA",
+                                    "-h", "127.0.0.1", "-U", login, "-d", db],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        login_s.stdin.write(swap)
+        login_s.stdin.flush()
+        for _ in range(200):
+            if psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT count(*) FROM pg_catalog.pg_locks l WHERE l.relation = 'public.vendors'::regclass"
+                        " AND l.mode = 'AccessExclusiveLock' AND l.granted", db=db) == "1":
+                break
+            time.sleep(0.05)
+        r = sh(argv)
+        login_s.stdin.close()
+        lerr = login_s.stderr.read()
+        login_s.wait(timeout=60)
+        swapped = psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT relkind FROM pg_catalog.pg_class WHERE oid = 'public.vendors'::regclass", db=db)
+        record(group + " raced by a locked swap", PG, login, [r.returncode])
+        fails = task_failed(path, name, ctx, r)
+        ok = fails and swapped == "v" and login_s.returncode == 0
+        results.append((group + ": raced read fails the task", "PASS" if ok else "FAIL",
+                        f"rc {r.returncode} out {r.stdout.strip()[:80]!r} swapped {swapped} login rc {login_s.returncode}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} {group}: raced read fails the task: rc {r.returncode} "
+              f"{(r.stdout.strip() or r.stderr.strip())[:120]!r}; view in place {swapped == 'v'} {lerr.strip()[:80]}",
+              flush=True)
+    # the phase-7 failed_when refuses a refusal line and an empty result
+    for path, name, kind in [("ops/ansible/portal-postgres-cutover.yml", "gate | vendors, topics and slots in Postgres now", "portal"),
+                             ("ops/ansible/id-console-postgres-cutover.yml", "gate | proposals and orgs in Postgres now", "console")]:
+        ctx = gate_ctx(kind, "x", login)
+        for out, want in [("refused: relkind v owned by x\n", True), ("", True), ("2\n", False)]:
+            r = subprocess.CompletedProcess([], 0, out, "")
+            got = task_failed(path, name, ctx, r)
+            results.append((f"{name}: failed_when on {out!r}", "PASS" if got == want else "FAIL", f"{got}"))
+            print(f"  {'ok  ' if got == want else 'FAIL'} {Path(path).name} failed_when on {out.strip()!r}: {got}")
 
 
 def g_census_and_reseed():
@@ -677,6 +785,7 @@ def main():
     g_argv()
     g_scripts()
     g_login_view()
+    g_locked_swap()
     g_census_and_reseed()
     g_row_text()
     g_owner_restore("inline")
