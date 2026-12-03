@@ -45,13 +45,18 @@
     executable: /bin/bash
     cmd: |
       set -euo pipefail
-      P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # A table's name is chosen by whoever made it: it travels as an oid and
+      # a psql variable, never inside SQL text.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for d in {{ _pem_pre.spock | default([]) | map(attribute='db') | map('quote') | join(' ') }}; do
-        for t in $("${P[@]}" -d "$d" -c "SELECT DISTINCT quote_ident(nspname) || '.' || quote_ident(relname) FROM spock.tables WHERE set_name IS NOT NULL ORDER BY 1"); do
-          "${P[@]}" -d "$d" -c "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
-            SELECT json_build_object('db', current_database(), 'table', '$t', 'rows', count(*),
-                   'hash', md5(coalesce(string_agg(md5(x::text), '' ORDER BY md5(x::text)), '')))
-            FROM $t x"
+        for oid in $("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null); do
+          "${P[@]}" -d "$d" -v oid="$oid" <<'SQL'
+      SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
+      SELECT format('%I.%I', n.nspname, c.relname) AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = :'oid'::oid \gset
+      SELECT json_build_object('db', current_database(), 'table', :'t', 'rows', count(*),
+             'hash', md5(coalesce(string_agg(md5(x::text), '' ORDER BY md5(x::text)), '')))
+      FROM :t x;
+      SQL
         done
       done
   register: _pem_ident_raw

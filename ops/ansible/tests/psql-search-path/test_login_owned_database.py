@@ -344,6 +344,17 @@ def g_login_view():
             print(f"  FAIL {group}: printed a count {out!r} for a view")
         else:
             print(f"  ok   {group}: no count printed for a view ({out[:80]!r})")
+    # postgres-encoding-migrate reconcile reads the tables the operator names;
+    # a view under such a name is refused, not read
+    doc = yaml.load((CO / "ops/ansible/roles/postgres-encoding-migrate/tasks/reconcile.yml").read_text(), Loader=loader())
+    t = next(t for t in tasks_of(doc) if t.get("name") == "reconcile | rows, primary key and Spock presence per table")
+    cmd = render(t["ansible.builtin.shell"]["cmd"], {"_pem_c": PG, "_pem_rec_specs": [f"{db}.public.vendors"]})
+    rr = [sh(["bash", "-c", cmd]) for _ in range(2)]
+    record("postgres-encoding-migrate reconcile.yml fetch over a view the login made", PG, login, [x.returncode for x in rr])
+    ok = rr[-1].returncode != 0 and "not a plain table" in rr[-1].stderr
+    results.append(("reconcile refuses a view", "PASS" if ok else "FAIL", rr[-1].stderr.strip()[:200]))
+    print(f"  {'ok  ' if ok else 'FAIL'} postgres-encoding-migrate reconcile.yml refuses a view: "
+          f"rc {rr[-1].returncode} {rr[-1].stderr.strip()[:160]!r}")
     # and a plain table the login owns is still counted
     path = "ops/ansible/portal-postgres-cutover.yml"
     argv = argv_of(path, "gate | vendors, topics and slots in Postgres now",
@@ -420,7 +431,8 @@ def g_hostile_names():
     name = "v'||public.login_up()||'"
     psql(SP, f'CREATE TABLE public."{name.replace(chr(34), chr(34) * 2)}" (id int PRIMARY KEY, label text); '
              f'INSERT INTO public."{name}" VALUES (1, \'a\');', db=db, user=login)
-    psql(SP, f"SELECT spock.repset_add_table('login_set', (SELECT c.oid FROM pg_class c WHERE c.relname = $n${name}$n$))",
+    psql(SP, "SET search_path = pg_catalog, pg_temp; "
+             f"SELECT spock.repset_add_table('login_set', (SELECT c.oid FROM pg_class c WHERE c.relname = $n${name}$n$))",
          db=db)
     want = 'public."' + name + '"'
     tasks = "ops/ansible/roles/postgres-encoding-migrate/tasks"
@@ -445,7 +457,7 @@ def g_hostile_names():
                 rows.append(json.loads(line))
             except ValueError:
                 pass
-        named = [r for r in rows if r.get("table") == want or r.get("rel") == "public." + name]
+        named = [r for r in rows if r.get("table") == want or r.get("rel") == want]
         ok = rr[-1].returncode == 0 and len(named) == 1
         results.append((group + ": names the table as it is", "PASS" if ok else "FAIL", ""))
         print(f"  {'ok  ' if ok else 'FAIL'} {group}: names the table as it is "

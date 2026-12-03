@@ -44,18 +44,29 @@
         executable: /bin/bash
         cmd: |
           set -euo pipefail
-          P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+          # The schema and table come from the operator's list and may be any
+          # name a login chose: they travel as psql variables, never inside SQL
+          # text. Only a plain table is read; anything else is refused, since a
+          # view's query would run as postgres.
+          P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
           for spec in {{ _pem_rec_specs | map('quote') | join(' ') }}; do
-            db=${spec%%.*}; rel=${spec#*.}
-            "${P[@]}" -d "$db" -c "SELECT json_build_object(
-                'spec', '$spec', 'rel', '$rel',
-                'spock', EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'spock'),
-                'pk', (SELECT coalesce(json_agg(a.attname ORDER BY k.ord), '[]'::json)
-                       FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
-                       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                       WHERE i.indrelid = '$rel'::regclass AND i.indisprimary),
-                'count', (SELECT count(*) FROM $rel),
-                'rows', (SELECT CASE WHEN count(*) <= 10000 THEN coalesce(json_agg(row_to_json(t)), '[]'::json) END FROM $rel t))"
+            db=${spec%%.*}; rest=${spec#*.}; schema=${rest%%.*}; table=${rest#*.}
+            "${P[@]}" -d "$db" -v spec="$spec" -v s="$schema" -v r="$table" <<'SQL'
+          SELECT c.oid AS oid, format('%I.%I', n.nspname, c.relname) AS rel, c.relkind::text AS kind
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = :'s' AND c.relname = :'r' \gset
+          SELECT CASE WHEN :'kind' = 'r' THEN 0
+                      ELSE pg_catalog.int4('reconcile refuses ' || :'rel' || ': relkind ' || :'kind' || ', not a plain table') END \g /dev/null
+          SELECT json_build_object(
+              'spec', :'spec', 'rel', :'rel',
+              'spock', EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'spock'),
+              'pk', (SELECT coalesce(json_agg(a.attname ORDER BY k.ord), '[]'::json)
+                     FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
+                     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                     WHERE i.indrelid = :'oid'::oid AND i.indisprimary),
+              'count', (SELECT count(*) FROM :rel),
+              'rows', (SELECT CASE WHEN count(*) <= 10000 THEN coalesce(json_agg(row_to_json(t)), '[]'::json) END FROM :rel t));
+          SQL
           done
       register: _pem_rec_raw
       changed_when: false
