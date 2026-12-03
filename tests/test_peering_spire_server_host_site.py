@@ -29,7 +29,7 @@ class ServerHostSite(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def run_with(self, server_vars=None, group_vars=None, half="both", extra=None):
+    def run_with(self, server_vars=None, group_vars=None, half="both", extra=None, server="core-b"):
         for d in ("host_vars", "group_vars"):
             shutil.rmtree(self.tmp / d, ignore_errors=True)
         (self.tmp / "inventory.ini").write_text(
@@ -44,7 +44,7 @@ class ServerHostSite(unittest.TestCase):
         play = self.tmp / "play.yml"
         play.write_text(json.dumps([{
             "hosts": "edge-a", "gather_facts": False,
-            "vars": {"peering_spire_server_host": "core-b", "peering_spire_half": half},
+            "vars": {"peering_spire_server_host": server, "peering_spire_half": half},
             "tasks": [{"ansible.builtin.import_tasks": str(TASKS)}]}]))
         argv = ["ansible-playbook", "-i", str(self.tmp / "inventory.ini"), str(play)]
         if extra is not None:
@@ -77,8 +77,15 @@ class ServerHostSite(unittest.TestCase):
         self.refused("goatnet_founder", extra={"goatnet_founder": False})
         self.refused("goatnet_founder", half="core", server_vars={"goatnet_founder": False})
 
+    def test_a_server_host_not_in_the_inventory_is_refused(self):
+        r = self.run_with(server="core-z")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        for w in ("GB-493", "core-z", "is not in this inventory"):
+            self.assertIn(w, r.stdout, r.stdout)
+
     def test_the_edge_half_is_not_judged(self):
         self.passes(half="edge", server_vars={"goatnet_founder": False})
+        self.passes(half="edge", server="core-z")
 
 
 if __name__ == "__main__":
