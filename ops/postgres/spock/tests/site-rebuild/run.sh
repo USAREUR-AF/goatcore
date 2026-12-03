@@ -35,7 +35,12 @@
 # (count and digest), B's 20 rows are on all three, A's deleted row is on none,
 # the changed row reads A's version everywhere and is in B's hand-back file,
 # nets still holds its one row everywhere, B's sess is empty, a write on each
-# site reaches the other two, and the detector finds no lost slot on B or C.
+# site reaches the other two, and the detector finds no lost slot on B or C;
+# and when the copy ran as the replication role, which is not a superuser,
+# through a copy role made on each side before the truncate and dropped at
+# synced: no copy role is left on any site, a grant the role held before the
+# rebuild is still held, a copy role left by a stopped run is dropped and
+# named, and none is made at A while the role is a superuser there.
 # 1 otherwise.
 #
 #   IMAGE      postgres-spock image built from ops/postgres/spock (required)
@@ -236,6 +241,15 @@ ev "detector on B: exit $rc, $(grep -c 'cannot recover:' "$OUT/b-slots-before.tx
 ok=1
 if [[ "$rc" != 1 ]] || ! grep -q '^GB-387: 3 Spock slot' "$OUT/b-slots-before.txt"; then ev "FAIL: the detector did not name the three lost slots"; ok=0; fi
 
+# Grants the replication role holds before the rebuild, which the copy role
+# also holds: each must still be held after it. A copy role a stopped run of
+# B's left behind: the reseed step must drop it and say so.
+q b "$DB" "GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_reset() TO replicator;"
+q a "$DB" "GRANT SELECT ON TABLE child TO replicator;"
+B_NODE="$(q b "$DB" "SELECT n.node_name FROM spock.local_node l JOIN spock.node n ON n.node_id = l.node_id;")"
+STALE="spock_reseed_copy_$(printf %s "$B_NODE" | sha256sum | cut -c1-12)_999999"
+q b postgres "CREATE ROLE $STALE NOLOGIN; GRANT $STALE TO replicator;"
+
 # B's rebuild. The export step refuses until its digest is accepted.
 R0="$(date +%s)"
 step b lost --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's lost step"; exit 1; }
@@ -268,27 +282,47 @@ python3 "$HELPER" slots --node-psql "$(psql_of c)" --site-psql "$(psql_of a)" --
   > "$OUT/c-slots-before.txt" 2>&1 || rc=$?
 sed 's/^/  c slots: /' "$OUT/c-slots-before.txt" >> "$EV"
 ev "detector on C: exit $rc"
+# The replication role is a superuser at A for C's rebuild: no copy role is
+# made there, only on C.
+q a postgres "ALTER ROLE replicator SUPERUSER;"
 R0="$(date +%s)"
 for st in lost caught-up export size reseed synced replay converged; do
   step c "$st" --peer-psql "b=$(psql_of b)" || { ev "FAIL: C's $st step"; exit 1; }
 done
 ev "C rebuilt in $(( $(date +%s) - R0 ))s"
+q a postgres "ALTER ROLE replicator NOSUPERUSER;"
 
 [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 0 ]] || { ev "FAIL: B's sess was not emptied by the truncate"; ok=0; }
-# The copy ran as the replication role, and what the reseed step granted it for
-# the copy was revoked again: it holds none of it now, on any site.
+# The copy ran as the replication role through a copy role on each side, and
+# each copy role was dropped by the synced step: none is left on any site, the
+# role holds nothing it did not hold before, and what it held before it holds.
 for s in $SITES; do
+  left="$(q "$s" postgres "SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'spock\_reseed\_copy\_%';")"
+  [[ -z "$left" ]] || { ev "FAIL: a copy role is left on $s: $left"; ok=0; }
   held="$(q "$s" "$DB" "SELECT has_function_privilege('replicator', 'pg_catalog.pg_replication_origin_session_setup(text)', 'EXECUTE')
                        OR has_parameter_privilege('replicator', 'session_replication_role', 'SET')
                        OR has_table_privilege('replicator', 'parent', 'SELECT')
-                       OR has_table_privilege('replicator', 'child', 'SELECT')
                        OR has_table_privilege('replicator', 'parent', 'INSERT')
                        OR has_table_privilege('replicator', 'child', 'INSERT')
                        OR has_table_privilege('replicator', 'spock.progress', 'INSERT,UPDATE');")"
-  [[ "$held" == f ]] || { ev "FAIL: the replication role on $s still holds a privilege granted for the copy"; ok=0; }
+  [[ "$held" == f ]] || { ev "FAIL: the replication role on $s holds a privilege the copy role held"; ok=0; }
 done
-grep -q "GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_setup" "$OUT/b-reseed.txt" \
-  || { ev "FAIL: B's reseed step did not grant the copy what it needs"; ok=0; }
+[[ "$(q b "$DB" "SELECT has_function_privilege('replicator', 'pg_catalog.pg_replication_origin_session_reset()', 'EXECUTE');")" == t ]] \
+  || { ev "FAIL: B's replication role lost the EXECUTE it held before the rebuild"; ok=0; }
+[[ "$(q a "$DB" "SELECT has_table_privilege('replicator', 'child', 'SELECT');")" == t ]] \
+  || { ev "FAIL: A's replication role lost the SELECT on child it held before the rebuild"; ok=0; }
+grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed.txt" \
+  || { ev "FAIL: B's reseed step did not drop and name the copy role a stopped run left"; ok=0; }
+for side in node founder; do
+  grep -q "for the copy, at the $side: role spock_reseed_copy_.* made, replicator a member of it" "$OUT/b-reseed.txt" \
+    || { ev "FAIL: B's reseed step made no copy role at the $side"; ok=0; }
+  grep -q "the copy is over, at the $side: role spock_reseed_copy_.* dropped" "$OUT/b-synced.txt" \
+    || { ev "FAIL: B's synced step did not drop the copy role at the $side"; ok=0; }
+done
+grep -q "for the copy, at the node: role spock_reseed_copy_" "$OUT/c-reseed.txt" \
+  || { ev "FAIL: C's reseed step made no copy role on C"; ok=0; }
+! grep -q "for the copy, at the founder" "$OUT/c-reseed.txt" \
+  || { ev "FAIL: C's reseed step made a copy role at A, where the replication role is a superuser"; ok=0; }
 
 # Every site writes once more; each write reaches the other two.
 for s in $SITES; do q "$s" "$DB" "INSERT INTO parent (site, v) VALUES ('$s-after', 'after the rebuild');"; done
