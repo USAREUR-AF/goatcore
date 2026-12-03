@@ -14,21 +14,17 @@
 
 Every site of a goatnet keeps its own note of which site is the hub, and the
 checks in its identity database read that note to decide who may make a
-platform admin and who owns an identity nobody has claimed. The note used to
-be a database setting that any connected program could change for itself. It
-is now a one-row table that only the installer can write, so a program
-connected to the database cannot make itself the hub for its own writes.
+platform admin and who owns an identity nobody has claimed. The note is a
+one-row table that only the installer writes.
 
 ## Context
 
 ADR 1205 D8 gives each site its own belief about which site is the hub, from
 its own configuration and never from a replicated row. The Kratos database
 read it from the server setting `goat.hub_site`, written by the
-`ory-narrow-repset` role with `ALTER SYSTEM`. A custom setting of that kind
-can also be set by any session for itself (`SET goat.hub_site = ...`), and
-the checks run inside that session. The platform-admin ceiling (D10, ADR 1240)
-and the owner rule (D6), which treats an identity with no `owner_site` as the
-hub's, both read the hub's name.
+`ory-narrow-repset` role with `ALTER SYSTEM`. The platform-admin ceiling (D10,
+ADR 1240) and the owner rule (D6), which treats an identity with no
+`owner_site` as the hub's, both read the hub's name.
 
 ## Decision
 
@@ -47,19 +43,15 @@ hub's, both read the hub's name.
 
 ## Alternatives considered
 
-- **Keep the server setting.** It is cluster-wide and survives a reload, but a
-  session can set it for itself, so it is only as trustworthy as every client
-  of the database.
-- **A setting reserved to superusers.** Postgres has no way to mark a custom
-  placeholder setting as superuser-only without an extension.
+- **Keep the server setting.** It is cluster-wide and survives a reload; a
+  table gives the value one writer, the installer, and one reader function.
 - **The applier's environment file.** The checks run inside Postgres and
   cannot read a host file without file-access privileges for the Kratos role.
 
 ## Consequences
 
-**Positive.** A session that is not the installer cannot change which site
-its own writes treat as the hub. The checks no longer need the session's
-settings at all.
+**Positive.** The value the checks depend on is written only by the
+installer, and read through one definer function.
 
 **Negative.** A site whose role has not run since this change names no hub
 until it does: platform-admin grants are refused there and identities with no
@@ -70,8 +62,7 @@ installs the file.
 
 Configuration integrity (CM-5, CM-6) and least privilege (AC-6): the value an
 access decision depends on is writable only by the installing role, and is
-read through a definer function rather than from the caller's session. The
-installer is the database superuser today; moving Kratos off that role is a
+read through a definer function. The installer is the database superuser today; moving Kratos off that role is a
 separate least-privilege item. No waiver depends on this.
 
 ## Trigger conditions for revisit
