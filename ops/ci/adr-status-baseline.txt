@@ -31,4 +31,3 @@
 1061   # `goat admin onboard` intake exists
 1062   # `goat admin onboard` three-stage onboarding exists (ZAGROS-live)
 1090   # `goat microscope` exists (status says "no code yet")
-1129   # `goat warrant` exists (ACL generated from ops/warrant/)
