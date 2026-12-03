@@ -19,6 +19,9 @@
 - name: grant-keyd | the key service is a standby exactly when the site is not the founder
   ansible.builtin.import_tasks: standby-matches-site.yml
 
+- name: grant-keyd | a standby's image knows standby
+  ansible.builtin.import_tasks: standby-image-known.yml
+
 - name: grant-keyd | pre-flight CA root exists
   ansible.builtin.stat:
     path: "{{ grant_keyd_ca_root_src }}"
@@ -202,6 +205,9 @@
   register: grant_keyd_up
   changed_when:
     - "'Started' in grant_keyd_up.stderr or 'Created' in grant_keyd_up.stderr or 'Recreated' in grant_keyd_up.stderr"
+
+- name: grant-keyd | a standby stays up
+  ansible.builtin.import_tasks: standby-running.yml
 
 - name: grant-keyd | container summary
   ansible.builtin.command:

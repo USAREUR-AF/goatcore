@@ -77,6 +77,12 @@ grant_keyd_poll_interval_secs: 30
 # keys/** write. A standby taking over as the writer is designed, not built. In
 # standby no audience source is needed, so grant_keyd_portal_url may be empty.
 grant_keyd_standby: false
+# The images that know standby (join-node reads the same file), and how long a
+# standby must stay up before the deploy calls it a success.
+grant_keyd_image_features_file: "{{ role_path }}/../../../goatbuilder/image-features.yaml"
+grant_keyd_standby_settle_secs: 20
+grant_keyd_standby_wait_retries: 24
+grant_keyd_standby_wait_delay: 5
 grant_keyd_rust_log: "grant_keyd=info,zenoh=warn"
 
 # --- Grant-row audience mode (Piece B, ADR 1102) -------------------------

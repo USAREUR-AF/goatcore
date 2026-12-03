@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built in the change that adds this record: the standby a joining site declares, its refusal (GB-487), the role's check against the site's founder flag (GB-492), the router's grant and the gauge |
+| Status | Proposed. Built in the change that adds this record: the standby a joining site declares, its refusal (GB-487), the role's check against the site's founder flag (GB-492), the role's image check and running check (GB-494), the router's grant and the gauge |
 | Date | 2026-12-03 |
 | Repo scope | goat core (`crates/goatbuilder/src/joinnode.rs`, `ops/ansible/roles/grant-keyd/`, `ops/ansible/roles/goat-zenoh/templates/config.json5.j2`, `ops/grant-crypto/keyd/`, `ops/pins/fleet-pins.yaml`) |
 | Supersedes | — |
@@ -48,7 +48,9 @@ surfaces of ADR 1084 §D3 and does not name grant-keyd.
 4. **Each key service reports its role, and the role checks it.** grant-keyd exports
    `grant_keyd_standby` (1 in standby, 0 for the writer). The grant-keyd role stops a
    deploy whose standby disagrees with `goatnet_founder` (GB-492), whichever playbook or
-   script runs it.
+   script runs it. With the standby on, it refuses before any change unless the pinned image is
+   one `ops/goatbuilder/image-features.yaml` lists with standby, and fails the deploy when the
+   standby is not running steadily, naming the image (GB-494).
 5. **Designed, not built:**
    - Moving the writer to another site (a standby taking over).
    - Detecting a second writer that is running: a goatnet-wide check from the key

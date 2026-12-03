@@ -104,6 +104,7 @@ class StandbyRunning(Base):
         bin_ = self.tmp / "bin"
         bin_.mkdir(exist_ok=True)
         (self.tmp / "states.json").write_text(json.dumps(list(states)))
+        (self.tmp / "n").unlink(missing_ok=True)
         (bin_ / "docker").write_text(
             "#!/usr/bin/env python3\n"
             "import json, sys, pathlib\n"
