@@ -89,7 +89,7 @@ def main():
             start_container()
 
         for database in ("fixture_nb", "fixture_kr", "fixture_bad", "fixture_nb_peer", "fixture_kr_peer", "kratos",
-                         "fixture_nb_role"):
+                         "fixture_nb_role", "fixture_kr_group"):
             sql("postgres", "CREATE DATABASE " + database + ";")
         sql("fixture_nb", """
             CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
@@ -434,6 +434,91 @@ def main():
                 sql(local,"SET session_replication_role=replica; "+statement+";",fail=True)
             assert snapshot(local)==union,"replica mode rewrote append-only history"
         print("PASS two-site snapshots preserve event identity, union, idempotence and atomic collision refusal",flush=True)
+
+        # Group removals (kratos.identity.group): an identity row carries its
+        # admin-managed groups in metadata_public.groups.
+        G = "fixture_kr_group"
+        groups_of = lambda i: sql(G, f"SELECT metadata_public->'groups' FROM identities WHERE id='{i}';")
+        group_events = lambda i, g, action: sql(G, "SELECT count(*) FROM goat_revocations WHERE kind='kratos.identity.group' "
+                                                f"AND subject_id='{i}/{g}' AND action='{action}';")
+        sql(G, f"""
+            CREATE TABLE identities(id uuid PRIMARY KEY,state text NOT NULL,state_changed_at timestamptz,metadata_public jsonb);
+            CREATE TABLE sessions(id text PRIMARY KEY,identity_id uuid);
+            INSERT INTO identities VALUES
+              ('{IDENTITY}','active',now(),'{{"groups":["ops","eng","team/a",7],"note":"kept"}}'),
+              ('{ACTIVE}','active',now(),'{{"groups":["ops"]}}');
+            INSERT INTO sessions VALUES ('group-session','{IDENTITY}');
+        """)
+        sql(G, guards["kratos"])
+        sql(G, f"""UPDATE identities SET metadata_public='{{"groups":["ops"]}}' WHERE id='{ACTIVE}';""")
+        sql(G, f"""UPDATE identities SET metadata_public='{{"groups":[]}}' WHERE id='{ACTIVE}';""")
+        assert group_events(ACTIVE, "ops", "revoke") == "0", "a staged group kind was recorded before it was live"
+        sql(G, f"""UPDATE identities SET metadata_public='{{"groups":["ops"]}}' WHERE id='{ACTIVE}';""")
+        assert groups_of(ACTIVE) == '["ops"]', "a group was stripped while its kind was staged"
+        print("PASS a staged group kind records and strips nothing until it is live", flush=True)
+
+        sql(G, "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check(G, "goat_revocation_kind_live('kratos.identity.group')", "the group kind did not go live")
+        sql(G, f"""UPDATE identities SET metadata_public=jsonb_set(metadata_public,'{{groups}}','["eng",7]') WHERE id='{IDENTITY}';""")
+        assert group_events(IDENTITY, "ops", "revoke") == "1", "removing ops was not captured"
+        assert group_events(IDENTITY, "team/a", "revoke") == "1", "removing a group whose name holds '/' was not captured"
+        assert group_events(IDENTITY, "eng", "revoke") == "0", "a kept group was captured"
+        check(G, f"goat_revoked('kratos.identity.group', goat_group_subject('{IDENTITY}','team/a'))",
+              "the subject of a group whose name holds '/' does not round-trip")
+        check(G, f"goat_group_subject_group(goat_group_subject('{IDENTITY}','team/a'))='team/a' "
+                 f"AND goat_group_subject_identity(goat_group_subject('{IDENTITY}','team/a'))='{IDENTITY}'",
+              "a group subject does not split back into identity and group")
+        check(G, "count(*)=1 FROM sessions WHERE id='group-session'", "a group removal ended the person's sessions")
+        print("PASS removing a group records one revoke per group, '/' in a name included; sessions stay", flush=True)
+
+        stale = '{"groups":["ops","eng","team/a",7,"new"],"note":"kept"}'
+        sql(G, f"SET session_replication_role=replica; UPDATE identities SET metadata_public='{stale}' WHERE id='{IDENTITY}';")
+        assert groups_of(IDENTITY) == '["eng", 7, "new"]', "a replicated stale row re-added a removed group: " + groups_of(IDENTITY)
+        sql(G, f"UPDATE identities SET metadata_public='{stale}' WHERE id='{IDENTITY}';")
+        assert groups_of(IDENTITY) == '["eng", 7, "new"]', "a local whole-row save re-added a removed group"
+        check(G, f"metadata_public->>'note'='kept' FROM identities WHERE id='{IDENTITY}'", "the guard changed other metadata")
+        assert group_events(IDENTITY, "ops", "revoke") == "1", "a stripped write captured the removal again"
+        sql(G, f"""SET session_replication_role=replica;
+                   INSERT INTO identities VALUES ('00000000-0000-4000-8000-000000000003','active',now(),'{{"groups":["ops"]}}');""")
+        print("PASS a replicated or local write cannot re-add a removed group; other groups and metadata kept", flush=True)
+
+        # A removal made at another site lands as a ledger row; its re-apply
+        # takes the group off here without recording a second removal.
+        event = json.dumps([{"id": str(uuid.uuid4()), "kind": "kratos.identity.group", "subject_id": IDENTITY + "/eng",
+                             "action": "revoke", "at": "2026-01-01T00:00:00Z", "actor": "peer-operator", "site": "peer",
+                             "cancels": None}])
+        assert sql(G, f"SELECT goat_revocations_merge('{event}'::jsonb);") == "1"
+        assert groups_of(IDENTITY) == '[7, "new"]', "a replicated removal was not applied: " + groups_of(IDENTITY)
+        assert group_events(IDENTITY, "eng", "revoke") == "1", "the re-apply recorded its own correction"
+        print("PASS a removal from another site is applied on arrival and records nothing new", flush=True)
+
+        sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','ops','');", fail=True)
+        sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','','fixture-operator');", fail=True)
+        assert groups_of(IDENTITY) == '[7, "new"]', "a reinstatement wrote a group"
+        assert sql(G, f"SELECT goat_reinstate_identity_group('{IDENTITY}','ops','fixture-operator');") == "t"
+        assert groups_of(IDENTITY) == '[7, "new"]', "a reinstatement wrote a group"
+        sql(G, f"""UPDATE identities SET metadata_public=jsonb_set(metadata_public,'{{groups}}','["ops","team/a",7,"new"]')
+                   WHERE id='{IDENTITY}';""")
+        assert groups_of(IDENTITY) == '["ops", 7, "new"]', "a reinstated group was stripped, or another one let back"
+        # A removal the reinstating site never saw still stands when it lands.
+        late = json.dumps([{"id": str(uuid.uuid4()), "kind": "kratos.identity.group", "subject_id": IDENTITY + "/ops",
+                            "action": "revoke", "at": "2000-01-01T00:00:00Z", "actor": "peer-operator", "site": "peer",
+                            "cancels": None}])
+        sql(G, f"SELECT goat_revocations_merge('{late}'::jsonb);")
+        assert groups_of(IDENTITY) == '[7, "new"]', "a removal the reinstating site never saw was lost"
+        print("PASS only goat_reinstate_identity_group gives a group back; an unseen removal still wins", flush=True)
+
+        sql(G, (GUARDS / "kratos-identity-group-remove.sql").read_text())
+        check(G, "NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname IN ('goat_guard_groups','goat_capture_groups'))",
+              "the removal script left a group trigger")
+        check(G, "NOT EXISTS (SELECT 1 FROM goat_revocation_kinds_live WHERE kind='kratos.identity.group')",
+              "the removal script left the group kind live")
+        check(G, "to_regprocedure('goat_revocation_kinds_report()') IS NULL", "the removal script left the kinds report")
+        sql(G, (GUARDS / "kratos-identity-group-remove.sql").read_text())
+        sql(G, guards["kratos"])
+        check(G, "NOT goat_revocation_kind_live('kratos.identity.group')", "a reinstall made the group kind live by itself")
+        print("PASS the removal script takes the group kind out at a site and is idempotent; a reinstall stages it again",
+              flush=True)
 
         # Exercise the installed privileged helper, not a copied SQL snippet.
         if cluster:
