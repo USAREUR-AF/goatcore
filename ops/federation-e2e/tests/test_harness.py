@@ -1237,7 +1237,7 @@ def twodriver_end_state_checks():
     check(dm is not None and tm is not None and names(dm.group(0)) == names(tm.group(0)),
           f"twodrivers.sh: td_ctl_exec's environment is not drive's: {sorted(names(dm.group(0)) ^ names(tm.group(0))) if dm and tm else 'no td_ctl_exec'}")
     for step in ("imported", "then"):
-        ln = [x for x in u1.splitlines() if f'"td-$s-handoff-$i-{step}"' in x]
+        ln = [x for x in u1.splitlines() if f'"td-$s-handoff-$phase-{step}"' in x]
         nxt = u1.splitlines()[u1.splitlines().index(ln[0]) + 1] if ln else ""
         check("td_ctl_exec" in nxt, f"twodrivers.sh: the controller's {step} step does not run in td_ctl_exec")
     # The controller holds the operator's goat context (profile, CA roots, declaration) and its
