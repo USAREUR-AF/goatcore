@@ -19,12 +19,15 @@ import yaml
 
 ANSIBLE = Path(__file__).resolve().parents[2]
 REPO = ANSIBLE.parents[1]
-ORDER = ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml"]
+# LUKS runs again after the baseline: the baseline reboots a host whose upgrade
+# asks for it, which locks a volume that does not unlock at boot (passphrase,
+# FIDO2), and only the LUKS play reopens and mounts it.
+ORDER = ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml", "mgmt-host-luks.yml"]
 
 
-def in_order(text):
-    at = [text.find(f" {p} ") for p in ORDER]
-    return all(a >= 0 for a in at) and at == sorted(at), at
+def plays(cmd):
+    """The playbook each `&&`-joined command of a step runs, in order."""
+    return [next(w for w in part.split() if w.endswith(".yml")) for part in cmd.split(" && ") if ".yml" in part]
 
 
 class EncryptBeforeBaseline(unittest.TestCase):
@@ -36,10 +39,10 @@ class EncryptBeforeBaseline(unittest.TestCase):
         cache = re.search(r'else SITE_CACHE_STEP="([^"]+)"', sh)
         self.assertTrue(cache and "site-cache-client.yml" in cache.group(1))
         cmd = step2.group(1).replace("${SITE_CACHE_STEP}", cache.group(1))
-        self.assertEqual(in_order(cmd)[0], True, in_order(cmd))
+        self.assertEqual(plays(cmd), ORDER, cmd)
         leg = re.search(r'^OBS_LEG_BASELINE="([^"]+)"', sh, re.M)
         self.assertTrue(leg)
-        self.assertEqual(in_order(leg.group(1))[0], True, in_order(leg.group(1)))
+        self.assertEqual(plays(leg.group(1)), ORDER, leg.group(1))
 
     def test_the_obs_types_baseline_leg_runs_in_order(self):
         obs = yaml.safe_load((REPO / "ops/goatbuilder/targets/obs.yaml").read_text())

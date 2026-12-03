@@ -2690,9 +2690,11 @@ mod tests {
                 _ => None,
             }).expect("phase 2 applies");
             assert_eq!(p2.label, "host baseline + LUKS (this site's nodes only)");
-            let at: Vec<usize> = ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml"]
-                .iter().map(|play| p2.cmd.find(&format!(" {play} -e target=")).unwrap_or_else(|| panic!("{play} in {}", p2.cmd))).collect();
-            assert!(at.windows(2).all(|w| w[0] < w[1]), "site cache, Tang, LUKS, then the baseline: {}", p2.cmd);
+            // LUKS runs again after the baseline: the baseline's reboot locks a
+            // volume that does not unlock at boot (passphrase, FIDO2), and only
+            // the LUKS play reopens and mounts it.
+            let plays: Vec<&str> = p2.cmd.split(" && ").filter_map(|s| s.split_whitespace().find(|w| w.ends_with(".yml"))).collect();
+            assert_eq!(plays, ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml", "mgmt-host-luks.yml"], "{}", p2.cmd);
         }
     }
 

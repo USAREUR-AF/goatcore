@@ -3387,7 +3387,27 @@ mod tests {
             assert_eq!((ph[cache].n, ph[cache].kind, cache + 1), (5, "A", luks), "{class}: the cache step, then LUKS");
             assert!(ph[cache].cmd.contains(&format!("site-cache-client.yml -e target={group} -l node-x")), "{class}: {}", ph[cache].cmd);
             assert!(ph[luks].cmd.contains(&format!("mgmt-host-luks.yml -e target={group} -e site_id=zagros-b -l node-x")), "{class}: {}", ph[luks].cmd);
+            // And again right after the baseline, whose reboot locks a volume
+            // that does not unlock at boot; only the LUKS play reopens it.
+            assert_eq!((ph[base + 1].n, ph[base + 1].kind), (5, "A"), "{class}");
+            assert_eq!(ph[base + 1].cmd, ph[luks].cmd, "{class}: LUKS again after the baseline");
         }
+    }
+
+    /// A LUKS list set to text that is not a template (an inventory line
+    /// `luks_encrypted_lvs=[]`) is not a list the plan can read: refused at the
+    /// run's first phase (GB-481), not counted as declared.
+    #[test]
+    fn a_luks_list_set_to_plain_text_is_refused() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::create_dir_all(&inv).unwrap();
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\nnode-x luks_encrypted_lvs=[]\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).expect("refused");
+        assert_eq!((gate.n, gate.kind), (1, "GATE"));
+        assert!(gate.cmd.contains("luks_encrypted_lvs") && gate.cmd.contains("not a list"), "{}", gate.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains(" mgmt-host-luks.yml ")), "no LUKS step from it");
     }
 
     /// A node that declares no LUKS entry gets a SKIP row in phase 5 saying so,
