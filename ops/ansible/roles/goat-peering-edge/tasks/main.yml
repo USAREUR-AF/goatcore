@@ -340,6 +340,7 @@
     mode: "0755"
 
 - name: peering-edge | link interface parameters
+  diff: false
   ansible.builtin.template:
     src: link.env.j2
     dest: "/etc/goat-peering-edge/{{ peering_edge_name }}.link.env"
@@ -449,6 +450,11 @@
 
 - name: peering-edge | flush handlers so the SA reflects this run
   ansible.builtin.meta: flush_handlers
+
+# Credential rotation (K6), only with a rotation id; the SA is loaded above.
+- name: peering-edge | credential rotation
+  ansible.builtin.include_tasks: rotate.yml
+  when: peering_edge_rotation | length > 0
 
 # F-530 fix 2: this role runs `meta: flush_handlers` before its own health/smoke,
 # so it is rollback_promote_mode: explicit (meta/main.yml) — the pending ledger row

@@ -61,6 +61,7 @@
       register: lan_cert_copied
 
     - name: lan-routes | deliver leaf key
+      diff: false
       ansible.builtin.copy:
         src: "{{ lan_key_src }}"
         dest: "{{ tls_root }}/mgmt-identity/key.pem"
@@ -99,6 +100,10 @@
         path: /etc/traefik/dynamic
         state: directory
         mode: "0755"
+
+    # lan-mesh-allowlist admits the mgmt network's own subnet, read live.
+    - name: lan-routes | read the mgmt Docker network's subnet
+      ansible.builtin.import_tasks: tasks/mgmt-network-subnet.yml
 
     - name: lan-routes | render lan-mgmt dynamic config
       ansible.builtin.template:

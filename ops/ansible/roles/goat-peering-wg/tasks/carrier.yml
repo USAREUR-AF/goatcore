@@ -20,16 +20,13 @@
       {{ peering_wg_interface }}), its own local port, two distinct carrier addresses
       on a /31 or /30 and an MTU of at least 1280.
 
-# Made here and never leaves this host. It authenticates the carrier to the
-# forwarder, and is not the peering key.
-- name: peering-wg | carrier | make the carrier's private key if there is none
-  ansible.builtin.shell:
-    cmd: "umask 077; wg genkey > {{ peering_wg_carrier_key_path }}"
-    creates: "{{ peering_wg_carrier_key_path }}"
+# Made here and never leaves this host; a rotation sets it aside first.
+- name: peering-wg | carrier | the carrier's private key
+  ansible.builtin.include_tasks: carrier-key.yml
 
 - name: peering-wg | carrier | read the carrier's public key
   ansible.builtin.shell:
-    cmd: "wg pubkey < {{ peering_wg_carrier_key_path }}"
+    cmd: "wg pubkey < {{ peering_wg_carrier_key_path | quote }}"
   register: _pw_carrier_public
   changed_when: false
 
@@ -60,6 +57,7 @@
     - peering_wg_forwarder_endpoint | length > 0
 
 - name: peering-wg | carrier | environment
+  diff: false
   ansible.builtin.template:
     src: carrier.env.j2
     dest: "{{ peering_wg_carrier_env_path }}"
@@ -80,3 +78,13 @@
   when:
     - peering_wg_forwarder_carrier_public_key | length > 0
     - peering_wg_forwarder_endpoint | length > 0
+
+# A rotation changed the key file; the running carrier still holds the old key.
+- name: peering-wg | carrier | under a rotation, the carrier holds the new key
+  ansible.builtin.include_tasks: carrier-live.yml
+  when:
+    - peering_wg_forwarder_carrier_public_key | length > 0
+    - peering_wg_forwarder_endpoint | length > 0
+
+- name: peering-wg | carrier | flush handlers so the carrier runs on its key now
+  ansible.builtin.meta: flush_handlers

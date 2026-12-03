@@ -38,12 +38,14 @@ The end state therefore uses each source only for what it is authoritative for:
 | Fact | Read from |
 |---|---|
 | What a service is: containers, class, ledger, served names, OIDC clients, SPIRE paths, acceptance tokens | `ops/goatbuilder/endstate/catalog.yaml` (not per-goatnet) |
-| Whether the site runs it | the site's group_vars flag (else the role default, else the catalog's default) where the service has one; otherwise the pin table and the founder rule. A pin that merely renders a component is its version, not a presence vote; only `absent: true` speaks to presence |
+| Whether the site runs it | the site's group_vars flag (else the role default, else the catalog's default) where the service has one; otherwise the pin table and the every-site rule (`present: {every_site: true}`): every site that replicates runs every service a site cut off from the others needs, a founder and a joiner alike ([ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md), gate group I; [ADR 1233](../adr/1233-a-joiner-runs-the-replication-core.md)). No row is founder-only. A pin that merely renders a component is its version, not a presence vote; only `absent: true` speaks to presence |
 | Which machines | the inventory group; the observability class on `<site>_obs_hosts` when `has_obs_host: true`, else on the management host |
 | The served name and health path | the site's `isitup_services` row |
 | The declared version | the site's rendered `pins.yml` |
 
 Every presence declaration consulted must give the same answer: an `absent: true` against a flag that says on is a **contradiction**; none at all is **undeclared**. Neither is guessed.
+
+A service the site turns off carries a `reason`: the declarations that say so, worded for a person ("`isitup_enabled` is false in group_vars"); the grade reads it as N/A. A service the end state declares at every site that a joining site does not run yet is not absent: it carries the catalog's `gap` ("declared, not yet built at this site", with the gate row that closes it: I1 and I4 for the admin surfaces; or, when no gate row does, the decision it waits on), and the grade reads it as `GAP`, never N/A. A gap may name a site switch that closes it (`closes_with`): the NetBird dashboard's gap closes at a joining site that sets `netbird_dashboard_read_only`, which then runs the dashboard container alone, on its `dashboard` route, with its own client `netbird-dashboard-<site_id>` (the gap's `containers`, `surfaces` and `oidc_clients`); the switch is not a presence vote, so a founder's value is never read. The grade, acceptance and the `join-node` plan all print the same text, so they cannot disagree. Built (`absent_reason` and `gap_at` in `endstate.py`, `declared_gaps` in `ops/validation/run-acceptance.py`).
 
 **The flag is what the deploy obeys.** Each role (or play) that deploys a catalog service reads the service's flag: the role's `tasks/main.yml` imports its tasks under `when: <name>_enabled | default(true) | bool`, its rollback-ledger dependency carries the same condition (so a skipped deploy writes no ledger row, F-530), and the observability plays bring up only the services the site's `prometheus_enabled`, `alertmanager_enabled`, `grafana_enabled` and `obs_exporters_enabled` select. Unset means on, so no site's deploy changed when the guards landed. `ops/ci/check-role-honours-presence-flag.py` refuses a catalog service whose flag no deploying code reads.
 
@@ -58,7 +60,7 @@ Every presence declaration consulted must give the same answer: an `absent: true
 | has no notional pub/sub | `synth_vendors_enabled: false` |
 | runs a service no flag names yet | `<catalog var>: true`, the `var:` its catalog row names (e.g. `minio_enabled`) |
 | runs on one machine | `has_obs_host: false`; the observability services are graded on the management host |
-| is a joiner | `goatnet_founder: false`; the founder-only control plane reads absent |
+| is a joiner | `goatnet_founder: false`; every service reads present, as at the founder. What it does not run yet reads `GAP` with its gate row: the admin surfaces (the NetBird dashboard, the portal, the id console, the onboarding engine; I1, I4) (ADR 1233). Mesh DNS is not a gap: `join-node` runs it (I3, ADR 1235) |
 | should not run a pinned component | `absent: true` for the member in `ops/pins/fleet-pins.yaml` (then regenerate and re-sign the pins) |
 
 `python3 ops/goatbuilder/endstate/endstate.py model <site>` prints the result: every service with present, absent, undeclared or contradicted, and the declaration behind each answer.
@@ -73,7 +75,7 @@ Every presence declaration consulted must give the same answer: an `absent: true
 |---|---|---|
 | presence | the declarations agree it runs here | the model |
 | deployed | the host ledger's newest row is `action: deploy` and names the declared digest; for a serving surface (goat-get, goat-docs) the row's `served` payloads are also the ones main declares, judged by `ops/scripts/served-payloads.py` | `/var/lib/goat/<ledger>/deploy-history.jsonl` |
-| active | every catalog container is running; a one-shot (a migration) exited 0 | `docker inspect` |
+| active | every catalog container is running; a one-shot (a migration) exited 0. A service with no container of its own (pgBackRest, inside the database container) is active when its acceptance rows pass, FAIL when one fails, UNKNOWN otherwise: an empty container list is never read as running | `docker inspect`; for a service with no container, the assay rows |
 | healthy | the docker healthcheck is `healthy`, and isitup's probe of the declared health path matches the row's `expect_codes` (default `2\|3`) | the container's own address, as isitup probes it |
 | functional | every acceptance row whose `requires` names one of the service's tokens passes, less a site-wide row its catalog entry excludes (`assay_exclude`) | `goatbuilder assay` rows (ADR 1115) |
 
@@ -98,12 +100,19 @@ Every presence declaration consulted must give the same answer: an `absent: true
 
 ## Both avenues and CI
 
-`goatbuilder endstate` and `ops/scripts/goatnet-endstate.sh` run the same `endstate.py` (ADR 1201). CI (`goatbuilder-pr.yml`) runs:
+`goatbuilder endstate` and `ops/scripts/goatnet-endstate.sh` run the same `endstate.py` (ADR 1201). goatcore's CI (`goatbuilder-pr.yml`) runs:
 
 - `endstate.py --self-test`: the edge primitives on their own (the JSON5 reader on comments, unquoted keys and `//` inside strings; key-expression inclusion with `*`, `**`, `$*` and verbatim `@` chunks; the zenoh decision order; NetBird port ranges and bidirectional rules), then three fixtures: a single-host site in its end state (exit 0), a site with its own obs host and no Grafana or sandbox (exit 0, both absent, no orphans), and a site with orphans, a missing OIDC client, a contradiction, a dead container, an over-granted fabric publisher, a participant path to postgres and a missing secret (exit 3, each named);
-- `check-role-honours-presence-flag.py --self-test` and the check itself: every catalog flag is read by the code that deploys the service;
-- `endstate.py check`: every governed site models, every catalog row is well formed, and `baseline.txt` only shrinks (GB-067);
+- `check-role-honours-presence-flag.py --self-test`: the checker's own cases;
+- `check-role-honours-presence-flag.py` on the whole catalog, **built**: it judges every row whose deploying code is in goatcore, so a goatcore role or play that does not read its flag fails CI. A row deployed from a sibling repository names it under `home:` (goatstuff, goatrodeo) and is printed as SKIP while its code is absent. Because a SKIP is an escape from the check, each `home:` row must also be listed in `ops/ci/presence-flag-allowlist.txt` as `home: <service> <repository>` with a reason; an unlisted one, or one listed with another repository, is refused, and a listed one whose row lost its `home:` is stale. A row refused for a known reason is on the same list, printed as KNOWN with the reason; a listed row that stops failing makes its line stale, and the check refuses it. Every entry needs a reason, and CI holds the list to the pull request's base (`--base`): an entry the base does not list is refused, so the list only shrinks. Today the list holds `brief`, whose deploying code is in none of goatcore, goatstuff, goatrodeo or goatenv;
 - `parity-endstate.sh`: both avenues print the same lines and exit the same on every fixture;
 - the binary's unit and golden tests.
 
-The assay runner accepts the model: `run-acceptance.py --endstate <model.json>` grades a row N/A when every service it requires is declared absent on the site (the `endstate.py model` output is the file).
+Two checks need a deployment's configuration, so they run only on an assembled tree (goatcore at its pinned commit plus the deployment's overlay), in that overlay's own CI:
+
+- `endstate.py check`: every governed site models, every catalog row is well formed, and the overlay's `baseline.txt` only shrinks (GB-067);
+- `check-role-honours-presence-flag.py` on the whole catalog of an assembled tree: every catalog flag is read by the code that deploys the service, the rows with `home:` included, since their roles are in that tree. **Designed, not built**: neither goatenv's CI nor goatstuff's runs it today. Run by hand on goatcore with goatstuff's and goatrodeo's `ops/ansible/` laid over it, every row but `brief` reads its flag.
+
+In goatcore alone, `ops/ansible/group_vars/` holds only `_examples` and `all.yml`, so `check` models the governed sites from role defaults and reports `baseline.txt` rows that hold only with the deployment's configuration. goatcore's CI running `check` against the example overlay is **not built**.
+
+The assay runner accepts the model: `run-acceptance.py --endstate <model.json>` (the `endstate.py model` output is the file). A row that requires any service the site declares absent is N/A, since it cannot pass without that service, and its evidence names the present services it would also have checked (`not checked by this row: …`). A service the model declares present (`present: true`; an undeclared service is not counted) that some row requires, where every such row is N/A for that reason, reads UNKNOWN as a row of its own, `coverage:<service>`, so the absence of one service cannot leave another unchecked without saying so. A coverage UNKNOWN fails the run (exit 1), before the rule for a run in which nothing passed; every other UNKNOWN keeps the runner's exit rules (non-zero only under `--require-pass`). Only tokens a service owns count; a capability token such as `spock-mesh-peering` names no service. `--plan` lists the same rows and services. **Built**, in the runner's self-test.

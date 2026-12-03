@@ -32,7 +32,13 @@ Checks:
      registry exists to prevent.
   4. required_by COVERAGE — every pair a set declares it is required by is
      actually granted that set somewhere. This is what makes a narrowing fail
-     loudly instead of quietly severing a class.
+     loudly instead of quietly severing a class. A pair is checked only when
+     the tree can hold it: some one goatnet (or rule template) whose rules
+     name both its source and its destination group. Otherwise it is printed
+     as "not applicable here", naming the two groups. This repository's
+     intents hold the hello-galaxy example and a one-box zagros, neither of
+     which carries a deployment's full set of classes; a deployment's tree
+     does, and there the pair fails as before.
   5. EXPIRY — a rule intent carrying `expires:` must carry an `owner:`, must
      parse as a date, and must not be past due.
 
@@ -42,7 +48,11 @@ nothing here reads a live mesh. Live posture is the cutover play's mode=propose
 report. Same boundary as check-netbird-acl-parity.py; see F-283.
 
 Usage:  python3 ops/ci/check-warrant-registry.py [--policy-dir DIR]
-Rollback: rm this file, ops/warrant/, .github/workflows/warrant-registry.yml
+
+--policy-dir moves only the registry (port-sets.yaml + rule-intents/). The
+generator, extractor and loader always come from this repository's
+ops/warrant/, so a policy directory needs no copy of the code.
+Run by: the ops-ci-guards job in .github/workflows/ci.yml, after ops/ci/test-warrant-registry.py.
 """
 
 from __future__ import annotations
@@ -62,7 +72,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WARRANT_DIR = REPO_ROOT / "ops" / "warrant"
 MATRIX = REPO_ROOT / "ops" / "ansible" / "netbird_acl_matrix.yml"
 
-# --policy-dir relocates the POLICY, never the target. The generated matrix
+# --policy-dir relocates the POLICY, never the code or the target: generate.py
+# and extract.py run from WARRANT_DIR beside this script. The generated matrix
 # always lives in this repo. Passing both explicitly matters because
 # generate.py resolves its own defaults from its own path: run a copy of it
 # out of a temp directory and it would look for the matrix beside the copy,
@@ -77,6 +88,11 @@ RULE_SECTIONS = (
     "netbird_exercise_rules_template",
     "netbird_exercise_gear_rules_template",
 )
+
+
+def host_group(name):
+    """`HOST:<GROUP>` is the host site's <GROUP>; any other name is itself."""
+    return name[5:] if isinstance(name, str) and name.startswith("HOST:") else name
 
 
 def collect_rules(intents_doc: dict) -> list[tuple[str, dict]]:
@@ -115,7 +131,7 @@ def main() -> int:
 
     # 1. byte-identical
     rc, out = run_script(
-        policy_dir / "generate.py",
+        WARRANT_DIR / "generate.py",
         "--check",
         "--policy-dir", str(policy_dir),
         "--target", str(MATRIX),
@@ -131,7 +147,7 @@ def main() -> int:
 
     # 2. faithful extraction
     rc, out = run_script(
-        policy_dir / "extract.py",
+        WARRANT_DIR / "extract.py",
         "--check",
         "--policy-dir", str(policy_dir),
         "--source", str(MATRIX),
@@ -163,7 +179,7 @@ def main() -> int:
     # 3. vocabulary integrity — generate.py's loader is the single implementation
     #    of these rules; calling it here means the guard and the generator can
     #    never disagree about what a valid vocabulary is.
-    sys.path.insert(0, str(policy_dir))
+    sys.path.insert(0, str(WARRANT_DIR))
     from generate import GenerateError, load_port_sets  # noqa: E402
 
     try:
@@ -173,12 +189,24 @@ def main() -> int:
 
     # 4. required_by coverage
     granted: dict[str, list[tuple[str, str, str]]] = {}
+    # Groups each goatnet (or rule template) names. A pair applies where one
+    # scope names both of its groups; groups named by two different goatnets
+    # are two different groups.
+    named: dict[str, set[str]] = {}
+    for scope, rule in rules:
+        named.setdefault(scope, set()).update(host_group(g) for g in rule.get("sources") or [])
+        named[scope].update(host_group(g) for g in rule.get("destinations") or [])
+    not_applicable: list[str] = []
     for scope, rule in rules:
         name = rule.get("port_set")
         if not name:
             continue
-        srcs = rule.get("sources") or []
-        dsts = rule.get("destinations") or []
+        # A rule of a subordinate scope may name a group of its host site as
+        # `HOST:<GROUP>` (ADR 1124). That is the host's <GROUP>: a grant sourced
+        # from HOST:INFRA is a grant from INFRA, and a required_by pair written
+        # with the plain name is met by it.
+        srcs = [host_group(g) for g in rule.get("sources") or []]
+        dsts = [host_group(g) for g in rule.get("destinations") or []]
         pairs = [(s, d) for s in srcs for d in dsts]
         if rule.get("bidirectional"):
             pairs += [(d, s) for s in srcs for d in dsts]
@@ -188,6 +216,12 @@ def main() -> int:
         name = entry.get("name")
         for req in entry.get("required_by") or []:
             src, dst = req.get("src"), req.get("dst")
+            if not any(src in groups and dst in groups for groups in named.values()):
+                not_applicable.append(
+                    f"port-set '{name}': {src} -> {dst} — no goatnet in this tree declares "
+                    f"both {src} and {dst} (no one goatnet's rules name the two)"
+                )
+                continue
             hits = [g for g in granted.get(name, []) if g[0] == src and g[1] == dst]
             if not hits:
                 violations.append(
@@ -232,6 +266,11 @@ def main() -> int:
                 "  Remove the rule, or move its expiry with a reason in the PR.\n"
                 "  Recertification is this check going red, not a review meeting."
             )
+
+    if not_applicable:
+        print(f"required_by: {len(not_applicable)} pair(s) not applicable here:")
+        for line in not_applicable:
+            print(f"  - {line}")
 
     if violations:
         print("warrant registry gate: FAIL\n", file=sys.stderr)

@@ -60,8 +60,23 @@ http:
         sourceRange:
           - "{{ lan_allowlist_cidr | mandatory('lan_allowlist_cidr is unset — set the site LAN CIDR in group_vars/<site>_hosts (e.g. 192.168.8.0/24)') }}"
           - "100.64.0.0/10"  # own-mesh peers (netbird CGNAT)
-          - "172.16.0.0/12"  # Docker bridge — on-host containers
+          # The mgmt Docker network only (on-host containers and docker-proxy),
+          # never 172.16.0.0/12 (GHSA-p22f). Set by tasks/mgmt-network-subnet.yml.
+{% if mgmt_docker_network_subnet | default('') %}
+          - "{{ mgmt_docker_network_subnet }}"
+{% endif %}
 
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # The read-only dashboard at a site that is not the hub
+    # (netbird_dashboard_read_only, docs/design/island-mode-multi-writer.md
+    # §9.2): the catch-all refusal for mgmt-read.<site>. No request comes from
+    # 255.255.255.255, so every request this middleware sees gets 403.
+    lan-mgmt-read-refuse:
+      ipAllowList:
+        sourceRange:
+          - "255.255.255.255/32"
+
+{% endif %}
     dashboard-root-to-access-control:
       redirectRegex:
         # Single-quoted: backslash escapes are literal in single-quoted YAML;
@@ -70,6 +85,7 @@ http:
         replacement: "https://dashboard.{{ site_id }}.{{ site_dns_zone }}/access-control"
 
   routers:
+{% set _read_host = (netbird_dashboard_mgmt_read_url | default('https://mgmt-read.' ~ site_id ~ '.' ~ site_dns_zone)) | urlsplit('hostname') %}
     lan-signal:
       priority: 100
       rule: "Host(`{{ public_mgmt_fqdn }}`) && PathPrefix(`/signalexchange.SignalExchange/`)"
@@ -86,6 +102,24 @@ http:
       service: lan-mgmt
       tls: {}
 
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # A read-only site (netbird_dashboard_read_only): no write reaches
+    # management's REST API here, from any caller or token. This twin of
+    # lan-mgmt-public takes every /api request that is not GET, HEAD or OPTIONS on
+    # the same name, entry points and certificate, at a higher priority, and
+    # answers 403. gRPC (peer login and sync) is outside /api and still passes.
+    lan-mgmt-public-api-write-refuse:
+      priority: 70
+      rule: "Host(`{{ public_mgmt_fqdn }}`) && (Path(`/api`) || PathPrefix(`/api/`)) && !(Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"
+      entryPoints:
+        - websecure
+      service: noop@internal
+      middlewares:
+        - lan-mgmt-read-refuse
+      tls: {}
+
+{% endif %}
+
     lan-mgmt-mesh:
       priority: 10
       rule: "Host(`mgmt.{{ site_id }}.{{ site_dns_zone }}`)"
@@ -95,6 +129,24 @@ http:
       middlewares:
         - lan-mesh-allowlist
       tls: {}
+
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # A read-only site (netbird_dashboard_read_only): no write reaches
+    # management's REST API here, from any caller or token. This twin of
+    # lan-mgmt-mesh takes every /api request that is not GET, HEAD or OPTIONS on
+    # the same name, entry points and certificate, at a higher priority, and
+    # answers 403. gRPC (peer login and sync) is outside /api and still passes.
+    lan-mgmt-mesh-api-write-refuse:
+      priority: 70
+      rule: "Host(`mgmt.{{ site_id }}.{{ site_dns_zone }}`) && (Path(`/api`) || PathPrefix(`/api/`)) && !(Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"
+      entryPoints:
+        - websecure
+      service: noop@internal
+      middlewares:
+        - lan-mgmt-read-refuse
+      tls: {}
+
+{% endif %}
 
     lan-kratos-api:
       priority: 100
@@ -132,6 +184,34 @@ http:
         - lan-mesh-allowlist
       tls: {}
 
+{% if netbird_dashboard_read_only | default(false) | bool %}
+    # mgmt-read.<site>: the read-only dashboard's API endpoint. Reads of the
+    # management API only, GET/HEAD/OPTIONS under /api/ (OPTIONS is the
+    # browser's CORS preflight), to the same management service mgmt.<site>
+    # uses. Everything else on this name is answered 403 below, so nothing done
+    # from dashboard.<site> at this site can write.
+    lan-mgmt-read:
+      priority: 60
+      rule: "Host(`{{ _read_host }}`) && PathPrefix(`/api/`) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"
+      entryPoints:
+        - websecure
+      service: lan-mgmt
+      middlewares:
+        - lan-mesh-allowlist
+        - goat-ratelimit
+      tls: {}
+
+    lan-mgmt-read-refuse:
+      priority: 1
+      rule: "Host(`{{ _read_host }}`)"
+      entryPoints:
+        - websecure
+      service: noop@internal
+      middlewares:
+        - lan-mgmt-read-refuse
+      tls: {}
+
+{% endif %}
     lan-dashboard:
       priority: 50
       rule: "Host(`dashboard.{{ site_id }}.{{ site_dns_zone }}`)"

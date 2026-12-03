@@ -14,8 +14,8 @@ name: peer-name-grammar
 # Rollback: rm this file (the SoT + generated code are inert config without it).
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   pull_request:
-    branches: [main]
     paths:
       - 'ops/identity/peer-name-grammar.yaml'
       - 'ops/identity/generate-peer-name.py'
@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: peer-name-grammar-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   grammar-sync:
@@ -38,9 +38,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: PyYAML
@@ -49,7 +49,7 @@ jobs:
       - name: Every implementation reproduces the SoT
         run: ./ops/ci/check-peer-name-grammar-sync.sh
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
           cache-dependency-path: ops/goat-zenoh-portal/go.sum
@@ -58,10 +58,10 @@ jobs:
         run: go test ./internal/peername/...
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
 
       - name: Cache cargo registry + git deps
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -72,7 +72,7 @@ jobs:
             cargo-peer-name-grammar-
 
       - name: Cache cargo build target
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: target-peer-name-grammar-${{ hashFiles('crates/Cargo.lock') }}

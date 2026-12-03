@@ -57,6 +57,88 @@ Run on both peers. Compare:
 
 Output one line per (db, table_pair, site_pair) to the textfile collector. The script does not attempt to identify *which* rows differ — that's L3 reconciler scope per ADR 0823.
 
+## Platform-admin grants refused
+
+The platform-admin guard (ADR 1205 D10) applies a replicated grant of
+`PLATFORM-ADMIN` that did not come from the hub without the group, and logs it
+in `goat_ceiling_refused` in the `kratos` database. When `kratos` is among the
+watched databases, drift-watch reports for every peer:
+
+```text
+spock_ceiling_guard_installed{site,peer,db}             1, or 0 when the table is missing
+spock_ceiling_refused_readable{site,peer,db}            0 when this user cannot read it
+spock_ceiling_refused_rows{site,peer,db}                the rows of goat_ceiling_refused
+spock_ceiling_refused_last_commit_seconds{site,peer,db} newest committed_at, 0 when none
+```
+
+Before counting it runs `goat_ceiling_refused_stamp()`, which fills in
+`committed_at` from each refused grant's commit timestamp, when the user has
+`UPDATE` on the table and `EXECUTE` on the function; otherwise it counts
+without it and says so on stderr. `SpockCeilingRefused`
+(`ops/compose/mgmt-host/monitoring/rules/spock.yml`, critical) alerts on an
+increase of `spock_ceiling_refused_rows` over 2h.
+## NetBird role report
+
+A NetBird role demotion caps the user's role at every site (rule X6,
+`ops/postgres/spock/revocation-guard/netbird.sql`), an owner's included. When
+`netbird` is among the watched databases, drift-watch runs each peer's
+`goat_netbird_role_report()` and reports:
+
+```text
+spock_netbird_role_caps_installed{site,peer,db}         1, or 0 when the report is missing
+spock_netbird_role_report_readable{site,peer,db}        0 when this user cannot run it
+spock_netbird_role_held_above_cap{site,peer,db}         users held above a standing role cap
+spock_netbird_accounts_owner_count_wrong{site,peer,db}  accounts without exactly one owner
+```
+
+`NetBirdAccountOwnerCount` (critical) fires while an account has no owner or
+more than one: a transfer of ownership that crossed the new owner's demotion at
+another site leaves none, and NetBird refuses a transfer then. A person decides
+who owns the account and runs `goat-reinstate-netbird-role --set-owner` on one
+NetBird site host, then restarts NetBird management there, as
+`goat-netbird-owner-promote.yml` does. `NetBirdRoleHeldAboveCap` (warning) fires when a held user
+stands for 2h, which means the guard at that peer is not acting.
+`NetBirdRoleReportUnreadable` (warning) fires when drift-watch's user cannot run
+a peer's report for 2h, since the other two cannot fire for that peer then. Two
+owners (two sites each repaired the account) clear by a transfer between them in
+the NetBird dashboard. `NetBirdRoleCapsMissing` (warning) fires when one peer
+has no role caps for 2h while another peer has them: no site records a role
+demotion until every peer has them.
+
+## Losses a heal hides
+
+The diff compares what the sites hold now. When two sites wrote different
+rows under one key while cut off, last-write-wins keeps one of them at both
+sites on heal, so the diff reports them equal and the other row is gone.
+Spock logs each such replacement in `spock.resolutions` (with
+`spock.save_resolutions = on`, set in the image's `postgresql.conf`).
+
+For every peer and every watched table, drift-watch reports how many rows that
+log shows replaced with different content:
+
+```text
+spock_ace_lww_lost_rows{site,peer,db,table}
+```
+
+It counts `insert_exists` and `update_update` rows whose local and remote
+versions differ. A resolution whose two versions are equal, such as one row
+written identically at both sites, is not a loss. A row whose versions differ
+only in a value each site stamps for itself (a `created_at`, say) still
+counts. The gauge is the count of the log as it stands, so nothing is kept
+between runs, and it falls when the log is pruned. `SpockHealReplacedRow`
+(`ops/compose/mgmt-host/monitoring/rules/spock.yml`) alerts on an increase
+over 2h, twice the hourly cadence.
+
+Reading `spock.resolutions` needs `USAGE` on schema `spock` and `SELECT` on
+the table, which a non-superuser does not have by default. When the peer's
+user cannot read it, drift-watch writes no loss count for that peer and
+database, reports `spock_ace_lww_lost_readable{site,peer,db} 0`, and still
+exits 0. It reports `1` when the count was made, or the database has no
+Spock. The partition harness
+(`ops/postgres/spock/tests/partition-harness`, scenario
+`portal-c1-same-topic-both-sides-loss-reported`) proves the count on a real
+heal.
+
 ## What this role does NOT do
 
 - **Not authoritative-mode merge.** Reports only. Per ADR 1010 §D5 + ADR 0823 §7.

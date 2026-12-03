@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::Result;
 use jsonschema::{Draft, JSONSchema};
 use serde::Deserialize;
 use serde_json::Value;
@@ -125,7 +125,8 @@ pub struct Repo {
     /// The repository whose release workflow signs the goatbuilder binaries
     /// this project installs. A deployment whose declarations live in one
     /// repository and whose goatbuilder comes from another names the second
-    /// here. Omitted: `source`.
+    /// here. Omitted: `source`. Either is trusted beside the release signers
+    /// compiled into goatbuilder, never instead of them (ADR 1252).
     #[serde(default)]
     pub release_source: Option<String>,
 }
@@ -216,6 +217,11 @@ pub struct Peering {
     /// transport). Absent: wireguard. The one field for the transport.
     #[serde(default)]
     pub tunnel: Option<String>,
+    /// The federation package version this peering runs: `v1` or `v2`
+    /// (ADR 1242). Absent: v1. Both parties select the same one before either
+    /// emits it; read through [`Peering::package_version`].
+    #[serde(default)]
+    pub package: Option<String>,
     /// Release sets this peering offers, narrowing the `[data] release` of the
     /// goat context's federation.toml, which owns them. Absent: all of them.
     /// Checked by federate/declaration.rs: it may narrow, never widen.
@@ -239,10 +245,28 @@ pub struct Peering {
     /// peering already runs from hand-written files (`federate::switches`).
     #[serde(default)]
     pub federation_toml: Option<String>,
+    /// `one` (absent) or `two`: whether a single machine drives this peering,
+    /// or an edge driver and a controller (docs/design/federation-two-drivers.md;
+    /// federate/handoff.rs reads it).
+    #[serde(default)]
+    pub drivers: Option<String>,
+    /// Where a two-driver phase 8 keeps the record of the edge keys it signed
+    /// for this peering; absent, beside our CA's state (federate/handoff.rs,
+    /// `key_record`).
+    #[serde(default)]
+    pub edge_key_record: Option<String>,
     /// Present when a peering forwarder relays the partner to our edge (ADR 1218).
     #[serde(default)]
     #[allow(dead_code)] // read where the forwarder is rendered and applied
     pub forwarder: Option<PeeringForwarder>,
+}
+
+impl Peering {
+    /// The package version this peering runs, `v1` unless it selects `v2`.
+    /// The schema admits only those two, so anything else never reaches here.
+    pub fn package_version(&self) -> &str {
+        self.package.as_deref().unwrap_or("v1")
+    }
 }
 
 /// Where the edge and the core are, as the inventory reaches them.
@@ -265,27 +289,37 @@ pub struct PeeringForwarder {
     /// The forwarder's address as the inventory reaches it (for the rendered inventory).
     #[serde(default)]
     pub ansible_host: Option<String>,
+    /// The user the forwarder play reaches the machine as (its group's `ansible_user`).
+    #[serde(default)]
+    pub ansible_user: Option<String>,
+    /// The machine's interface partners reach it on (`peering_forwarder_public_interface`).
+    #[serde(default)]
+    pub public_interface: Option<String>,
+    /// The sources it admits SSH from (`peering_forwarder_ssh_sources`).
+    #[serde(default)]
+    pub ssh_sources: Option<Vec<String>>,
 }
 
 /// Words `goatbuilder federate <word>` takes, or is reserved to take, as a
 /// subcommand, so a peering declared with one could never be run: the six
 /// federation verbs, clap's `help`, the stages of the one command (`status`,
-/// `plan`, `deploy`, `test`), `allocate`, and `backout` (one peering backed
-/// out). The one list; ops/goatbuilder/validate.py's RESERVED_PEERING_NAMES
+/// `plan`, `deploy`, `test`), `allocate`, `backout` (one peering backed
+/// out), `rotate` (one key of a peering replaced) and `import` (a two-driver
+/// peering's edge result taken in). The one list; ops/goatbuilder/validate.py's RESERVED_PEERING_NAMES
 /// mirrors it.
 pub const RESERVED_PEERING_NAMES: &[&str] = &[
     "init", "lint", "compose", "diff", "verify", "apply", "help", "status", "plan", "deploy",
-    "test", "allocate", "backout",
+    "test", "allocate", "backout", "rotate", "import",
 ];
 
 /// Read a YAML config file into a JSON value (the form the schema validates).
 pub fn load_value(path: &Path) -> Result<Value> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read config {}", path.display()))?;
+        .map_err(|e| goat_errors::coded("GB-244", format!("cannot read config {}: {e}", path.display())))?;
     let yaml: serde_yaml::Value = serde_yaml::from_str(&text)
-        .with_context(|| format!("{} is not valid YAML", path.display()))?;
+        .map_err(|e| goat_errors::coded("GB-245", format!("{} is not valid YAML: {e}", path.display())))?;
     serde_json::to_value(yaml)
-        .with_context(|| format!("{} does not convert to JSON", path.display()))
+        .map_err(|e| goat_errors::coded(REFUSED_CODE, format!("{} does not convert to JSON: {e}", path.display())).into())
 }
 
 /// The checkout's own config a lite file beside it may take `repo` and
@@ -326,7 +360,7 @@ pub fn problems_at(
     checkout: Option<&Value>,
     record_dir: Option<&Path>,
 ) -> Result<Vec<String>> {
-    let schema: Value = serde_json::from_str(SCHEMA_JSON).context("embedded schema is not JSON")?;
+    let schema: Value = serde_json::from_str(SCHEMA_JSON).map_err(|e| goat_errors::coded("GB-322", format!("embedded schema is not JSON: {e}")))?;
     let compiled = JSONSchema::options()
         .with_draft(Draft::Draft7)
         .compile(&schema)
@@ -355,7 +389,7 @@ pub fn problems_at(
         return Ok(out);
     }
     let cfg: Config = serde_json::from_value(derive_lite(value, checkout))
-        .context("config does not match the typed model")?;
+        .map_err(|e| goat_errors::coded(REFUSED_CODE, format!("config does not match the typed model: {e}")))?;
     out.extend(cross_field_at(&cfg, record_dir));
     Ok(out)
 }
@@ -457,6 +491,63 @@ pub fn derive_lite(value: &Value, checkout: Option<&Value>) -> Value {
         obj.insert("secrets".into(), serde_json::json!({"store": "env-file"}));
     }
     out
+}
+
+/// Gate row G1 (docs/design/goatlite-growth.md §6, the hand-over): the full
+/// configuration a lite one grows into, with the same values. It is what
+/// `derive_lite` computes from the `lite:` block, written as `preset: full`
+/// without that block, plus what a lite run decides from the preset, declared
+/// in `deploy:` so a full run decides the same: `ssh_user` and `owner` from
+/// `lite.ssh_user` and `lite.admin`, `cloud: none` on a LAN goatlite (else
+/// `aws_profile` from `lite.internet`), and `cross_goatnet: false`. The
+/// lite facts the full shape has no field for (host, admin, zone, disk and key
+/// choices) are already in the file set the render wrote, which the learner
+/// keeps. Refused unless the result validates: a four-fact file with no checkout
+/// config has no `repo` or `components`, and growth asks for them then.
+pub fn grow(value: &Value, checkout: Option<&Value>) -> Result<Value> {
+    if value.get("preset").and_then(Value::as_str) != Some("lite") {
+        return Err(goat_errors::coded(NOT_LITE_CODE, "grow takes a goatlite config: this one does not declare preset: lite").into());
+    }
+    let lite = value
+        .get("lite")
+        .and_then(Value::as_object)
+        .ok_or_else(|| anyhow::Error::from(goat_errors::coded(NOT_LITE_CODE, "grow takes a goatlite config: this one has no lite: block")))?;
+    let mut out = derive_lite(value, checkout);
+    let obj = out.as_object_mut().expect("derive_lite keeps an object");
+    obj.remove("lite");
+    obj.insert("preset".into(), Value::from("full"));
+    let deploy = obj.entry("deploy").or_insert_with(|| Value::Object(Default::default()));
+    if let Some(d) = deploy.as_object_mut() {
+        if let Some(user) = lite.get("ssh_user").and_then(Value::as_str) {
+            d.entry("ssh_user").or_insert_with(|| Value::from(user));
+        }
+        if let Some(admin) = lite.get("admin").and_then(Value::as_str) {
+            d.entry("owner").or_insert_with(|| Value::from(admin));
+        }
+        match lite.get("internet").and_then(|i| i.get("aws_profile")).and_then(Value::as_str) {
+            Some(profile) => {
+                d.entry("aws_profile").or_insert_with(|| Value::from(profile));
+            }
+            // A LAN goatlite declares no cloud account; growing keeps it that way.
+            None if lite.get("internet").is_none() => {
+                d.entry("cloud").or_insert_with(|| Value::from("none"));
+            }
+            None => {}
+        }
+        // A goatlite keeps to its own boxes (standup phase 14, ADR 1213).
+        d.entry("cross_goatnet").or_insert(Value::Bool(false));
+    }
+    let problems = problems_in(&out, None)?;
+    if !problems.is_empty() {
+        let missing: Vec<&str> = ["repo", "components"].into_iter().filter(|k| out.get(*k).is_none()).collect();
+        let ask = if missing.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nA full configuration declares {} of its own; the lite preset took them from the checkout's config, and this checkout has none. Add them to goatlite.yaml, then grow again.", missing.join(" and "))
+        };
+        return Err(goat_errors::coded(GROWN_INCOMPLETE_CODE, format!("the full configuration grown from this goatlite is incomplete:\n  {}{ask}", problems.join("\n  "))).into());
+    }
+    Ok(out)
 }
 
 /// The rules JSON Schema cannot express — identical in intent to validate.py's.
@@ -579,14 +670,24 @@ pub fn load(path: &Path) -> Result<Config> {
     let checkout = checkout_for(path);
     let problems = problems_at(&value, checkout.as_ref(), path.parent())?;
     if !problems.is_empty() {
-        return Err(anyhow!(
-            "{} does not validate:\n  {}",
-            path.display(),
-            problems.join("\n  ")
-        ));
+        return Err(goat_errors::coded(
+            REFUSED_CODE,
+            format!("{} does not validate:\n  {}", path.display(), problems.join("\n  ")),
+        )
+        .into());
     }
-    serde_json::from_value(derive_lite(&value, checkout.as_ref())).context("config does not match the typed model")
+    serde_json::from_value(derive_lite(&value, checkout.as_ref()))
+        .map_err(|e| goat_errors::coded(REFUSED_CODE, format!("{} does not match the typed model: {e}", path.display())).into())
 }
+
+/// `grow` was given a file that is not a goatlite (ops/errors/catalog.yaml).
+pub const NOT_LITE_CODE: &str = "GB-304";
+/// The full configuration a goatlite grows into does not pass the schema or the
+/// cross-field rules: a four-fact file names no `repo` or `components`.
+pub const GROWN_INCOMPLETE_CODE: &str = "GB-306";
+
+/// The catalog code of a config that does not validate (ops/errors/catalog.yaml).
+pub const REFUSED_CODE: &str = "GB-025";
 
 /// The `validate` verb's report: one check per problem, or one passing check.
 pub fn validate_report(path: &Path) -> Result<Report> {
@@ -600,12 +701,14 @@ pub fn validate_report(path: &Path) -> Result<Report> {
             fix: None,
         }]
     } else {
+        // Each row names the catalog code, so `goatbuilder explain GB-025` and a
+        // program reading `-o json` both find the refusal (C5).
         problems
             .into_iter()
             .map(|p| Check {
                 name: "config".into(),
                 ok: false,
-                detail: p,
+                detail: format!("{REFUSED_CODE}: {p}"),
                 fix: None,
             })
             .collect()
@@ -613,7 +716,7 @@ pub fn validate_report(path: &Path) -> Result<Report> {
     Ok(Report::new("validate", checks, EXIT_REFUSED))
 }
 
-fn schema_version() -> String {
+pub fn schema_version() -> String {
     serde_json::from_str::<Value>(SCHEMA_JSON)
         .ok()
         .and_then(|s| {
@@ -641,6 +744,33 @@ pub(crate) fn checkout_declares_a_deployment() -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A refusal names the catalog code its documents give it (GB-025), on every
+    /// failing row, so a person can `goatbuilder explain` it and a program can read it
+    /// (docs/reference/goatbuilder/03-configuration.md: "A config that does not validate is GB-025").
+    #[test]
+    fn a_refused_config_names_gb_025_on_every_failing_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("goatbuilder.yaml");
+        std::fs::write(&path, "schema: goatbuilder/v1\nflavour: vanilla\n").unwrap();
+        let r = validate_report(&path).unwrap();
+        assert!(!r.ok);
+        assert!(
+            r.checks
+                .iter()
+                .all(|c| !c.ok && c.detail.starts_with("GB-025: ")),
+            "{:?}",
+            r.checks
+        );
+        let ok = dir.path().join("ok.yaml");
+        std::fs::write(&ok, serde_yaml::to_string(&minimal()).unwrap()).unwrap();
+        let r = validate_report(&ok).unwrap();
+        assert!(
+            r.ok && !r.checks[0].detail.contains("GB-025"),
+            "{:?}",
+            r.checks
+        );
+    }
 
     fn minimal() -> Value {
         json!({
@@ -682,6 +812,29 @@ mod tests {
         v["peerings"] = json!([{"with": "velmara", "environment": "dev", "site": "alpha", "edge_class": "edge",
             "tunnel": "wireguard", "trust": "spire-federation", "ingress_prefix": "from/velmara/"}]);
         assert_eq!(problems(&v).unwrap(), Vec::<String>::new());
+    }
+
+    /// ADR 1242: a peering selects its package version, v1 or v2; absent is v1.
+    #[test]
+    fn a_peering_selects_its_package_version_and_v1_is_the_default() {
+        let peering = |extra: serde_json::Value| {
+            let mut p = json!({"with": "velmara", "environment": "dev", "site": "alpha", "edge_class": "edge"});
+            if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            p
+        };
+        for (extra, want) in [(json!({}), "v1"), (json!({"package": "v1"}), "v1"), (json!({"package": "v2"}), "v2")] {
+            let mut v = with_sites();
+            v["peerings"] = json!([peering(extra.clone())]);
+            let p: Peering = serde_json::from_value(v["peerings"][0].clone()).unwrap();
+            assert_eq!(p.package_version(), want, "{extra}");
+            // The phases run the selected version, so v2 validates.
+            assert_eq!(problems(&v).unwrap(), Vec::<String>::new(), "{extra}");
+        }
+        let mut v = with_sites();
+        v["peerings"] = json!([peering(json!({"package": "v3"}))]);
+        rejected(&v, "package");
     }
 
     #[test]
@@ -766,6 +919,8 @@ mod tests {
             assert!(RESERVED_PEERING_NAMES.contains(verb), "{verb} is a verb and must be reserved");
         }
         assert!(RESERVED_PEERING_NAMES.contains(&crate::federate::backout::VERB), "backout is a subcommand and must be reserved");
+        assert!(RESERVED_PEERING_NAMES.contains(&crate::federate::rotation::VERB), "rotate is a subcommand and must be reserved");
+        assert!(RESERVED_PEERING_NAMES.contains(&"import"), "import is a subcommand and must be reserved");
     }
 
     #[test]
@@ -969,5 +1124,172 @@ mod tests {
         assert!(cfg.components.contains_key("microscope"));
         let names: Vec<&str> = cfg.promotion.path.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["dev", "preprod", "prod"]);
+    }
+
+    /// The administrator address keeps the shape it has always validated with.
+    #[test]
+    fn an_admin_address_that_validated_before_still_validates() {
+        for a in ["admin@example.org", "me@pasture", "o$wner@example.org", "o'brien@example.org", "a$(x)@example.org", "a`b`c@example.org", "a\"b@example.org", "a\\b@example.org"] {
+            let mut v = goatlite();
+            v["lite"]["admin"] = json!(a);
+            assert_eq!(problems(&v).unwrap(), Vec::<String>::new(), "lite.admin {a} validates");
+            let mut v = goatlite();
+            v["lite"]["internet"] = json!({"zone": "pasture.example.org", "acme_email": a});
+            assert!(!problems(&v).unwrap().iter().any(|p| p.contains("acme_email")), "lite.internet.acme_email {a} validates");
+        }
+    }
+
+    // --- gate row G1: a lite configuration grows into a full one ---------------
+
+    fn lite_fixture_text() -> String {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/fixtures/goatnet-from-scratch/00-goatlite/goatbuilder.yaml")).unwrap()
+    }
+
+    fn lite_fixture() -> Value {
+        serde_json::to_value(serde_yaml::from_str::<serde_yaml::Value>(&lite_fixture_text()).unwrap()).unwrap()
+    }
+
+    /// The rewritten configuration is the full preset, carries the lite file's
+    /// values, and validates with no lite block to lean on.
+    #[test]
+    fn grow_turns_the_lite_fixture_into_a_full_config_that_validates() {
+        let lite = lite_fixture();
+        let full = grow(&lite, None).unwrap();
+        assert_eq!(full["preset"], json!("full"));
+        assert!(full.get("lite").is_none(), "the grown config has no lite block: {full:#}");
+        assert_eq!(problems(&full).unwrap(), Vec::<String>::new());
+        let derived = derive_lite(&lite, None);
+        for key in ["repo", "components", "environments", "promotion", "secrets"] {
+            assert_eq!(full[key], derived[key], "{key} carries over unchanged");
+        }
+        assert_eq!(full["deploy"]["ssh_user"], json!("ubuntu"), "lite.ssh_user is deploy.ssh_user in the full shape");
+        assert_eq!(full["deploy"]["owner"], json!("admin@example.org"), "lite.admin is deploy.owner");
+        assert_eq!((full["deploy"]["cloud"].clone(), full["deploy"]["cross_goatnet"].clone()), (json!("none"), json!(false)));
+    }
+
+    /// A grown config's deploy.owner reaches the bootstrap phases the way lite.admin
+    /// does: as data in the phase environment, arriving as written.
+    #[test]
+    fn a_grown_owner_reaches_the_bootstrap_phases_as_written() {
+        let raw = "o$wner'x@example.org";
+        let mut grown = grow(&lite_fixture(), None).unwrap();
+        grown["deploy"]["owner"] = json!(raw);
+        assert_eq!(problems(&grown).unwrap(), Vec::<String>::new(), "it validates as lite.admin would");
+        let mut lan = lite_fixture();
+        lan["lite"]["admin"] = json!("me@pasture");
+        assert_eq!(grow(&lan, None).unwrap()["deploy"]["owner"], json!("me@pasture"), "a single-label address a lite file accepts still grows");
+        let dir = crate::testdir::path("gb-grow-owner-");
+        std::fs::create_dir_all(dir.join("ops/goatbuilder")).unwrap();
+        std::fs::write(dir.join("ops/goatbuilder/goatbuilder.yaml"), serde_yaml::to_string(&grown).unwrap()).unwrap();
+        let words: Vec<String> = plan_steps(&dir)
+            .into_iter()
+            .filter_map(|(_, c)| Some(c.split_once("-e bootstrap_owner_email=")?.1.split_once(" -e 'postgres_superuser_password=")?.0.to_string()))
+            .collect();
+        assert!(!words.is_empty());
+        let o = crate::standup::Options { ack: "", env: "pasture", site: "pasture", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None, check: false };
+        let env = crate::standup::phase_env_of(&dir, &o);
+        for w in words {
+            let out = std::process::Command::new("bash").args(["-euo", "pipefail", "-c", &format!("printf '%s' {w}")]).envs(env.clone()).env_remove("OWNER_EMAIL").output().unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), raw, "{w}");
+        }
+    }
+
+    /// The four-fact file of the tutorial has no repo or components of its own; growth
+    /// asks for them then, never at first run.
+    #[test]
+    fn grow_refuses_without_repo_and_components_and_names_them() {
+        let mut four = goatlite();
+        four.as_object_mut().unwrap().retain(|k, _| ["schema", "preset", "lite"].contains(&k.as_str()));
+        let err = grow(&four, None).unwrap_err().to_string();
+        assert!(err.contains("repo") && err.contains("components"), "{err}");
+        let mut full = goatlite();
+        full["preset"] = json!("full");
+        assert!(grow(&full, None).unwrap_err().to_string().contains("preset: lite"));
+    }
+
+    /// One step of a standup dry run: its label and its command, with the checkout
+    /// path taken out so two checkouts compare.
+    fn plan_steps(repo: &Path) -> Vec<(String, String)> {
+        let o = crate::standup::Options { ack: "", env: "pasture", site: "pasture", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None, check: false };
+        let report = crate::standup::standup(repo, &o).unwrap();
+        let root = repo.display().to_string();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for c in &report.checks {
+            match c.name.as_str() {
+                "phase" => out.push((c.detail.clone(), String::new())),
+                "cmd" => {
+                    if let Some(last) = out.last_mut() {
+                        last.1 = c.detail.replace(&root, "<repo>");
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// G1's proof: a standup plan from the grown configuration runs nothing the lite
+    /// plan did not, with the same arguments. It drops exactly the two lite render
+    /// gates (their files exist by then) and the CA mint-if-missing flag (the CA
+    /// exists), and runs the acceptance gate a goatlite skips by default (a gate
+    /// measures and changes nothing). Every other step, gates included, is the same.
+    #[test]
+    fn a_standup_plan_from_the_grown_config_changes_nothing_that_exists() {
+        let lite_dir = crate::testdir::path("gb-grow-lite-");
+        std::fs::write(lite_dir.join("goatlite.yaml"), lite_fixture_text()).unwrap();
+        let full_dir = crate::testdir::path("gb-grow-full-");
+        std::fs::create_dir_all(full_dir.join("ops/goatbuilder")).unwrap();
+        let grown = grow(&lite_fixture(), None).unwrap();
+        std::fs::write(full_dir.join("ops/goatbuilder/goatbuilder.yaml"), serde_yaml::to_string(&grown).unwrap()).unwrap();
+
+        let lite_all = plan_steps(&lite_dir);
+        let full = plan_steps(&full_dir);
+        // What the grown plan loses is exactly the lite path's own steps: the two
+        // render gates (`[GATE] goatlite: `) and the one step that mints the CA if
+        // it is missing. Every other step, gates included, is the same.
+        let render_gates: Vec<&String> = lite_all.iter().map(|(l, _)| l).filter(|l| l.contains("[GATE] goatlite: ")).collect();
+        assert_eq!(render_gates.len(), 2, "the two render gates: {render_gates:?}");
+        let minting: Vec<&String> = lite_all.iter().filter(|(_, c)| c.contains(" --mint-ca-if-missing")).map(|(l, _)| l).collect();
+        assert_eq!(minting.len(), 1, "one step mints the CA if missing: {minting:?}");
+        assert!(full.iter().all(|(l, c)| !l.contains("[GATE] goatlite: ") && !c.contains("--mint-ca-if-missing")), "the grown plan has neither");
+        let lite: Vec<_> = lite_all
+            .into_iter()
+            .filter(|(label, _)| !label.contains("[GATE] goatlite: "))
+            .map(|(l, c)| (l, c.replace(" --mint-ca-if-missing", "")))
+            .collect();
+        // One gate differs by design: a goatlite skips the acceptance phase by
+        // default (goatlite.md §11, standup's phase 13), and the grown full plan
+        // runs it. A gate reads and changes nothing; no other step may differ.
+        let acceptance = "=== Phase 13 [GATE] acceptance suite";
+        // And one step goes with that gate: the acceptance probe identity
+        // (phase 12) is installed where the acceptance phase runs, so the grown
+        // plan has it and the goatlite plan, which skips the phase, does not.
+        let probe: Vec<&String> = full.iter().map(|(l, _)| l).filter(|l| l.contains("the acceptance probe identity")).collect();
+        assert_eq!(probe.len(), 1, "the grown plan installs the probe identity once: {probe:?}");
+        assert!(lite.iter().all(|(l, _)| !l.contains("the acceptance probe identity")), "a goatlite plan without --check has no probe step");
+        // And one gate the goatlite's first run does not gain: the controller
+        // builds (a goatlite has a step budget of its own; its plays build what
+        // is absent). The grown plan has it once.
+        let builds: Vec<&String> = full.iter().map(|(l, _)| l).filter(|l| l.contains("[GATE] controller builds:")).collect();
+        assert_eq!(builds.len(), 1, "the grown plan builds on the controller once, in phase 1: {builds:?}");
+        assert!(lite.iter().all(|(l, _)| !l.contains("controller builds:")), "a goatlite plan gains no step");
+        let full: Vec<_> = full.into_iter().filter(|(l, _)| !l.contains("the acceptance probe identity") && !l.contains("[GATE] controller builds:")).collect();
+        let differ: Vec<String> = lite
+            .iter()
+            .zip(full.iter())
+            .filter(|(a, b)| {
+                let skipped_on_lite = a.0 == b.0 && a.0.starts_with(acceptance) && a.1.is_empty() && b.1.contains("/ops/validation/run-acceptance.py' --env pasture");
+                // And phase 2's site-cache play, which a goatlite's first run
+                // leaves out (its step budget) and the grown plan runs before
+                // Tang and LUKS. The baseline applies the same role, so on a
+                // host the goatlite already built it changes nothing.
+                let cache_on_grown = a.0 == b.0
+                    && a.0.starts_with("=== Phase 2 [A] host baseline + LUKS")
+                    && b.1.split(" && ").filter(|s| !s.contains(" site-cache-client.yml -e target=")).collect::<Vec<_>>().join(" && ") == a.1;
+                a != b && !skipped_on_lite && !cache_on_grown
+            })
+            .map(|(a, b)| format!("lite:  {} :: {}\ngrown: {} :: {}", a.0, a.1, b.0, b.1))
+            .collect();
+        assert!(differ.is_empty() && lite.len() == full.len(), "{} step(s) differ ({} lite, {} grown):\n{}", differ.len(), lite.len(), full.len(), differ.join("\n\n"));
     }
 }

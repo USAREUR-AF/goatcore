@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: leak-gate-push-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   leak-gate-push:
@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: check out main (the gate as merged)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0

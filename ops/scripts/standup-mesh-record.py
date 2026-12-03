@@ -7,12 +7,16 @@ and writes one JSON object {inventory host: mesh IP} on the operator machine.
 This reads it and, for the site's hosts in inventory order:
 
   1. group_vars/<site>_hosts/vars.yml: mesh_ip_a = the first host's IP,
-     mesh_ip_b = the second's (a pair). The cert manifest's mesh-IP SAN
+     mesh_ip_b = the second's (a pair). The same two addresses go into
+     group_vars/<site>_obs_hosts/vars.yml as core_mesh_ip_a / core_mesh_ip_b,
+     where that file exists: the obs hosts scrape the core machines there. The cert manifest's mesh-IP SAN
      placeholders resolve from these (mint-site-certs.sh, F-544).
   2. inventory/mgmt-hosts-mesh.ini: each host's line in [<site>_hosts] gets
      ansible_host=<mesh IP>. A host with no line there keeps its current
      transport; the step says so and adds none (which door a run uses is the
-     site's choice, not this step's).
+     site's choice, not this step's). With --add-missing it adds the line
+     (and the group's section, and the file): join-node passes it, since it
+     reaches the node at its mesh address from phase 12 on.
   3. the cert manifest's router leaf: a literal SAN equal to the previous
      mesh_ip_a / mesh_ip_b is replaced with the new one.
   4. when anything above changed, or the router pair is missing: the router
@@ -21,7 +25,15 @@ This reads it and, for the site's hosts in inventory order:
 
 Idempotent: a second run with the same IPs changes nothing and mints nothing.
 
-usage: standup-mesh-record.py <site> --ips <file> [--no-mint] [--repo <dir>]
+mesh_ip_a and mesh_ip_b follow each host's place in the site's inventory, not
+its place in the IP file, so recording one node that joins a site already
+running (join-node phase 10) never moves another host's address. With
+--group <group>, a node of another class (obs, breakglass, network-jump) at the
+site, only its line in the mesh inventory is set: mesh_ip_a/b and the router
+leaf belong to the site's core pair. With --no-mint and no cert manifest,
+nothing about the certificate is done, and that is not a refusal.
+
+usage: standup-mesh-record.py <site> --ips <file> [--group <group>] [--add-missing] [--no-mint] [--repo <dir>]
 exit:  0 recorded · 1 refused (an IP file that names no site host, or a mint failure)
 """
 import argparse
@@ -34,6 +46,19 @@ import sys
 from pathlib import Path
 
 DEFAULT_REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+try:
+    import standup_written  # what this step wrote, for the source-of-record check
+except ImportError:  # a tree that carries this script without its lib: record nothing
+    standup_written = None
+
+
+def record_written(repo, paths):
+    if standup_written is not None:
+        try:
+            standup_written.record(repo, paths)
+        except OSError:
+            pass  # the record helps a later check; it never fails the step
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -76,6 +101,26 @@ def set_mesh_inventory(text, group, host, ip):
             line = new
         out.append(line)
     return "".join(out), status
+
+
+def add_mesh_line(text, group, host, ip):
+    """Add host's line, ansible_host=ip, at the end of [group], or a new
+    [group] section at the end of the file when it has none."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    new = f"{host} ansible_host={ip}\n"
+    start = next((i for i, l in enumerate(lines) if l.strip() == f"[{group}]"), None)
+    if start is None:
+        return "".join(lines) + ("\n" if lines and lines[-1].strip() else "") + f"[{group}]\n" + new
+    end = start + 1
+    while end < len(lines) and not lines[end].strip().startswith("["):
+        end += 1
+    # After the section's last line that is not blank.
+    at = end
+    while at > start + 1 and not lines[at - 1].strip():
+        at -= 1
+    return "".join(lines[:at] + [new] + lines[at:])
 
 
 def replace_router_sans(text, old_to_new):
@@ -134,54 +179,93 @@ def main(argv):
     ap.add_argument("site")
     ap.add_argument("--ips", required=True)
     ap.add_argument("--no-mint", action="store_true")
+    ap.add_argument("--group", help="the node's group, when it is not the site's core group")
+    ap.add_argument("--add-missing", action="store_true", help="add a host's mesh inventory line when it has none")
     ap.add_argument("--repo", default=str(DEFAULT_REPO))
     a = ap.parse_args(argv)
     repo = Path(a.repo)
-    group = a.site.replace("-", "_") + "_hosts"
+    core = a.site.replace("-", "_") + "_hosts"
+    group = a.group or core
 
     ips = json.loads(Path(a.ips).read_text())
     for h, ip in ips.items():
         if ipaddress.ip_address(ip) not in CGNAT:
             print(f"standup-mesh-record: {h} reported {ip}, which is not a mesh address (100.64.0.0/10); refusing", file=sys.stderr)
             return 1
-    hosts = [h for h in site_hosts(repo, group) if h in ips]
+    every = site_hosts(repo, group)
+    hosts = [h for h in every if h in ips]
     if not hosts:
         print(f"standup-mesh-record: {a.ips} names no host of [{group}]; refusing", file=sys.stderr)
         return 1
     changed = False
 
-    gv = repo / "ops/ansible/group_vars" / group / "vars.yml"
-    text = gv.read_text() if gv.exists() else ""
     old = {}
-    for key, host in zip(("mesh_ip_a", "mesh_ip_b"), hosts):
-        text, prev = set_gv(text, key, ips[host], f"{host} wt0, recorded by standup phase 8")
-        old[prev] = ips[host]
-        print(f"  {key} = {ips[host]} ({host}){'' if prev != ips[host] else ' — unchanged'}")
-        changed |= prev != ips[host]
-    if len(hosts) > 2:
-        print(f"  note: {len(hosts)} hosts enrolled; mesh_ip_a / mesh_ip_b name the first two")
-    gv.parent.mkdir(parents=True, exist_ok=True)
-    gv.write_text(text)
+    if group == core:
+        gv = repo / "ops/ansible/group_vars" / group / "vars.yml"
+        text = gv.read_text() if gv.exists() else ""
+        for host in hosts:
+            place = every.index(host)
+            if place > 1:
+                print(f"  note: {host} is host {place + 1} of [{group}]; mesh_ip_a / mesh_ip_b name the first two")
+                continue
+            key = ("mesh_ip_a", "mesh_ip_b")[place]
+            text, prev = set_gv(text, key, ips[host], f"{host} wt0, recorded by standup phase 8")
+            old[prev] = ips[host]
+            print(f"  {key} = {ips[host]} ({host}){'' if prev != ips[host] else ' — unchanged'}")
+            changed |= prev != ips[host]
+        gv.parent.mkdir(parents=True, exist_ok=True)
+        gv.write_text(text)
+        record_written(repo, [gv])
+        # The site's observability hosts scrape and probe the core machines at
+        # these addresses. Their group reads its own variables, so the same
+        # addresses are recorded there as core_mesh_ip_a / core_mesh_ip_b, where
+        # the group has a vars file. Nothing is made for a site with no obs group.
+        obs_gv = repo / "ops/ansible/group_vars" / (group[: -len("_hosts")] + "_obs_hosts") / "vars.yml" if group.endswith("_hosts") else None
+        if obs_gv is not None and obs_gv.is_file():
+            otext = obs_gv.read_text()
+            for host in hosts:
+                place = every.index(host)
+                if place > 1:
+                    continue
+                okey = ("core_mesh_ip_a", "core_mesh_ip_b")[place]
+                otext, _prev = set_gv(otext, okey, ips[host], f"{host} wt0, recorded by standup phase 8")
+            if otext != obs_gv.read_text():
+                obs_gv.write_text(otext)
+                record_written(repo, [obs_gv])
+                print(f"  core_mesh_ip_a/b recorded in {obs_gv.relative_to(repo)}")
 
     inv = repo / "ops/ansible/inventory/mgmt-hosts-mesh.ini"
-    if inv.exists():
-        itext = inv.read_text()
+    if inv.exists() or a.add_missing:
+        itext = inv.read_text() if inv.exists() else ""
         for host in hosts:
             itext, st = set_mesh_inventory(itext, group, host, ips[host])
-            if st == "absent":
+            if st == "absent" and a.add_missing:
+                itext = add_mesh_line(itext, group, host, ips[host])
+                print(f"  {host}: mgmt-hosts-mesh.ini [{group}] gains its line, ansible_host={ips[host]}")
+                changed = True
+            elif st == "absent":
                 print(f"  {host}: no line in [{group}] of inventory/mgmt-hosts-mesh.ini; its transport is unchanged")
             else:
                 print(f"  {host}: mgmt-hosts-mesh.ini ansible_host={ips[host]}{' — unchanged' if st == 'same' else ''}")
             changed |= st == "set"
+        inv.parent.mkdir(parents=True, exist_ok=True)
         inv.write_text(itext)
+        record_written(repo, [inv])
 
+    if group != core:
+        print(f"  [{group}] is not the site's core group: its router leaf is not this node's")
+        return 0
     manifest = repo / "ops/enrollment/manifests" / f"{a.site}-certs.yaml"
     if not manifest.exists():
+        if a.no_mint:
+            print(f"  --no-mint: no cert manifest {manifest.relative_to(repo)}; the certificate is left alone")
+            return 0
         print(f"standup-mesh-record: no cert manifest {manifest.relative_to(repo)}; nothing to re-mint", file=sys.stderr)
         return 1
     mtext, n = replace_router_sans(manifest.read_text(), old)
     if n:
         manifest.write_text(mtext)
+        record_written(repo, [manifest])
         print(f"  router leaf: {n} SAN(s) moved to the new mesh IP")
         changed = True
     out = leaves_dir(mtext, a.site, repo)

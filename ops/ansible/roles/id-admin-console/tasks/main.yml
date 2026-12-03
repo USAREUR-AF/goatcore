@@ -10,6 +10,22 @@
 #      oauth2-proxy-id-console:4180 (rendered by traefik-acme.yml
 #      when id_admin_console_enabled: true).
 
+# Gate G3 per write class (GB-475), in every play that runs this role and
+# whatever --tags selects: ops/ansible/tasks/assert-island-write-class-g3.yml.
+- name: "island write classes | gate G3"
+  ansible.builtin.import_tasks: ../../../tasks/assert-island-write-class-g3.yml
+  tags: [always]
+
+- name: Require the goatnet's hub when this host declares its site
+  ansible.builtin.assert:
+    that:
+      - (id_admin_console_site | trim | length) == 0 or (id_admin_console_hub_site | trim | length) > 0
+    fail_msg: >-
+      goatnet_site is {{ id_admin_console_site | trim }} for {{ inventory_hostname }} and goatnet_hub_site
+      is not set: declare the goatnet's hub in its group_vars, or remove goatnet_site to
+      run single-site (docs/design/island-mode-multi-writer.md §9.1 P5).
+    quiet: true
+
 - name: Require id-admin-console inputs
   ansible.builtin.assert:
     that:
@@ -246,6 +262,7 @@
     public: true
 
 - name: Render id-admin-console.env (mode 0600)
+  diff: false
   ansible.builtin.template:
     src: id-admin-console.env.j2
     dest: "{{ id_admin_console_envfile }}"

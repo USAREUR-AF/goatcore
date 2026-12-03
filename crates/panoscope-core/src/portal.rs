@@ -210,7 +210,12 @@ async fn non_2xx(resp: reqwest::Response) -> PortalError {
 /// characters outside `[a-z0-9_]`) is dropped rather than shown or matched.
 fn salvage_code(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let code = v.pointer("/error/code")?.as_str()?;
+    // The legacy envelope's `error.code`, else the RFC 9457 body's top-level
+    // `code` (the portal sends both today).
+    let code = v
+        .pointer("/error/code")
+        .or_else(|| v.get("code"))?
+        .as_str()?;
     let plain = !code.is_empty()
         && code.len() <= 64
         && code
@@ -1312,6 +1317,12 @@ pub struct NewSchema {
 /// client fetches NDJSON from directly (goat-cli G.6 / ADR 1038).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PresignedObject {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub schema_version: u8,
+    #[serde(default)]
+    pub audit_url: String,
     pub key: String,
     pub url: String,
 }
@@ -1400,6 +1411,11 @@ pub struct OperatorKeyReconcile {
     /// An active record with no grant: somebody holds a key the portal refuses.
     #[serde(default)]
     pub recorded_but_not_granted: Vec<String>,
+    /// Revoked in the record with no revocation tombstone on disk: a key for
+    /// the handle pinned in the portal's env is still accepted (GHSA-2w7v).
+    /// `--apply` writes the tombstone.
+    #[serde(default)]
+    pub revoked_without_tombstone: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -1482,6 +1498,16 @@ pub struct MachineEnrollSpec {
     /// attribute. Omitted = site scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exercise: Option<String>,
+    /// ADR 1251: the same keyless-source and carriage fields as a bulk entry
+    /// ([`MachineBulkSpec`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyless: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapters: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive: Option<MachineReceiveSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pods: Option<Vec<String>>,
 }
 
 /// The machine's minted bundle as the portal returns it (`POST /api/machines/enroll`
@@ -1498,7 +1524,11 @@ pub struct MachineEnrollResult {
     pub affiliation: String,
     #[serde(default)]
     pub workloads: Vec<String>,
+    /// Empty for a keyless source, which is minted no key (ADR 1251).
+    #[serde(default)]
     pub api_key: String,
+    /// Empty for a keyless source, which has no bundle (ADR 1251).
+    #[serde(default)]
     pub bundle_url: String,
     #[serde(default)]
     pub bundle_token: String,
@@ -1526,6 +1556,13 @@ pub struct MachineEnrollResult {
     /// site scope.
     #[serde(default)]
     pub mesh_scope: String,
+    /// A keyless source (ADR 1251): a slot and custody, no key.
+    #[serde(default)]
+    pub keyless: bool,
+    /// The named carriage rules the entry's `pods` asked for, one per pod:
+    /// `{pod_slot, rule_id, state, error_code, error}` (ADR 1251).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carriage: Vec<serde_json::Value>,
 }
 
 /// The per-machine half of an enrollment act — what varies machine-to-machine
@@ -1542,6 +1579,31 @@ pub struct MachineBulkSpec {
     /// ADR 1098. Omitted for a simple system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workloads: Option<Vec<String>>,
+    /// A keyless source (ADR 1251, pod-carriage-and-provenance.md §7.3): the
+    /// portal allocates a slot and records custody but mints no key or
+    /// certificate. Omitted for an ordinary machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyless: Option<bool>,
+    /// The ingress adapters (their slots) that may publish for a keyless
+    /// source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapters: Option<Vec<String>>,
+    /// How a keyless source is received by its adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receive: Option<MachineReceiveSpec>,
+    /// Pods (their slots) asked to carry this machine: each becomes a named
+    /// carriage rule request at enrollment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pods: Option<Vec<String>>,
+}
+
+/// How an ingress adapter receives a keyless source (§7.3): the interface
+/// (`udp`), the port it listens on and the one sender address it accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineReceiveSpec {
+    pub interface: String,
+    pub port: u16,
+    pub sender: String,
 }
 
 /// `POST /api/machines/enroll-bulk` body (machine-mesh-alignment D7): N
@@ -3024,7 +3086,10 @@ impl PortalClient {
                 .json::<UserMutated>()
                 .await
                 .map_err(|e| PortalError::Decode(e.to_string())),
-            s => Err(PortalError::http(s, &resp)),
+            // The console's message and code (a group a recorded removal
+            // holds, a change that landed with its read-back failed) are
+            // what the operator acts on: keep them.
+            _ => Err(non_2xx(resp).await),
         }
     }
 
@@ -3340,6 +3405,46 @@ impl PortalClient {
                 .map_err(|e| PortalError::Decode(e.to_string())),
             s => Err(PortalError::http(s, &resp)),
         }
+    }
+
+    /// One JSON call against a portal route this client has no typed method
+    /// for: `method` on `path` (starting `/api/`, query included), an optional
+    /// JSON body, the decoded JSON answer (`null` for an empty 2xx). A non-2xx
+    /// answer is [`PortalError::HttpWithBody`] when the body carried a message
+    /// (its `error.code` kept), so a caller can map refusals by code. Used by
+    /// `goat carriage` (ADR 1251), whose routes are new and versioned in one
+    /// place (pod-carriage-and-provenance.md §7.5).
+    pub async fn call_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, PortalError> {
+        let inner = self.inner.as_ref().ok_or(PortalError::Disabled)?;
+        let url = format!("{}{}", inner.base_url, path);
+        let mut req = inner
+            .http
+            .request(method, &url)
+            .bearer_auth(&inner.api_key);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| PortalError::Transient(e.to_string()))?;
+        if !resp.status().is_success() {
+            warn!(url = %url, status = %resp.status(), "call_json non-2xx");
+            return Err(non_2xx(resp).await);
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| PortalError::Transient(e.to_string()))?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|e| PortalError::Decode(e.to_string()))
     }
 
     pub async fn list_invites(&self, status: &str) -> Result<Vec<Invite>, PortalError> {
@@ -4196,20 +4301,141 @@ impl PortalClient {
         }
     }
 
-    /// `GET /api/audit/presign?since=&key=` → short-TTL presigned S3 GET
-    /// URLs for the audit objects covering the window (goat-cli G.6 / ADR
-    /// 1038). Operator-gated server-side. The caller fetches the NDJSON
-    /// directly from MinIO over the returned URLs (see
-    /// `audit_tail::fetch_presigned_events`); the portal is not in the data
-    /// path and no object-store credential leaves the server.
+    /// List authenticated portal references for metadata-only audit history.
+    /// Fetch with `audit_metadata`; no client connection to MinIO is required.
     pub async fn audit_presign(
         &self,
         since: Option<&str>,
         key: Option<&str>,
     ) -> Result<AuditPresign, PortalError> {
+        self.history_presign("audit", since, key, None).await
+    }
+
+    /// Payload history from the separately governed replay store. No fallback
+    /// to a legacy server route: missing support is a rollout error.
+    pub async fn replay_presign(
+        &self,
+        since: Option<&str>,
+        key: Option<&str>,
+    ) -> Result<AuditPresign, PortalError> {
+        self.history_presign("replay", since, key, None).await
+    }
+
+    /// Paginated, metadata-only history. No raw S3 credentials are exposed.
+    pub async fn audit_history_page(
+        &self,
+        since: &str,
+        after: Option<&str>,
+    ) -> Result<AuditPresign, PortalError> {
+        self.history_presign("audit", Some(since), None, after)
+            .await
+    }
+
+    pub async fn audit_metadata(
+        &self,
+        objects: &[PresignedObject],
+    ) -> anyhow::Result<crate::audit_tail::PresignedFetch> {
         let inner = self.inner.as_ref().ok_or(PortalError::Disabled)?;
-        let url = format!("{}/api/audit/presign", inner.base_url);
-        let mut params: Vec<(&str, &str)> = Vec::new();
+        let base = url::Url::parse(&inner.base_url)?;
+        anyhow::ensure!(
+            base.scheme() == "https" || (cfg!(test) && base.host_str() == Some("127.0.0.1")),
+            "metadata portal must use HTTPS"
+        );
+        let http = Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let mut out = crate::audit_tail::PresignedFetch::default();
+        let mut total_bytes = 0usize;
+        let mut total_rows = 0usize;
+        for object in objects {
+            let result: anyhow::Result<Vec<crate::audit_event::AuditEvent>> = async {
+                anyhow::ensure!(
+                    matches!(
+                        object.source.as_str(),
+                        "legacy-projection" | "metadata-projection"
+                    ),
+                    "history server does not support metadata projection"
+                );
+                let url = base.join(&object.url)?;
+                anyhow::ensure!(
+                    url.origin() == base.origin()
+                        && url.path() == "/api/audit/object"
+                        && url.username().is_empty()
+                        && url.password().is_none(),
+                    "invalid projection origin or route"
+                );
+                let mut response = http
+                    .get(url)
+                    .bearer_auth(&inner.api_key)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "portal request failed (no HTTP status): {}",
+                            e.without_url()
+                        )
+                    })?;
+                let status = response.status();
+                if !status.is_success() {
+                    let error = non_2xx(response).await;
+                    anyhow::bail!(
+                        "portal HTTP {status}: {}",
+                        error.server_message().unwrap_or("audit metadata request refused")
+                    );
+                }
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|e| {
+                    anyhow::anyhow!("portal body read failed: {}", e.without_url())
+                })? {
+                    total_bytes += chunk.len();
+                    anyhow::ensure!(
+                        total_bytes <= 64 * 1024 * 1024,
+                        "metadata projection aggregate byte limit exceeded"
+                    );
+                    body.extend_from_slice(&chunk);
+                }
+                let mut events = Vec::new();
+                for line in body.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+                    let raw: serde_json::Value = serde_json::from_slice(line)?;
+                    anyhow::ensure!(
+                        raw.get("payload_bytes_b64").is_none(),
+                        "body field in metadata projection"
+                    );
+                    total_rows += 1;
+                    anyhow::ensure!(
+                        total_rows <= 100_000,
+                        "metadata projection aggregate row limit exceeded"
+                    );
+                    events.push(serde_json::from_value(raw)?);
+                }
+                Ok(events)
+            }
+            .await;
+            match result {
+                Ok(events) => out.events.extend(events),
+                Err(error) => out.skipped.push(crate::audit_tail::SkippedObject {
+                    object: object.key.clone(),
+                    reason: error.to_string(),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    async fn history_presign(
+        &self,
+        store: &str,
+        since: Option<&str>,
+        key: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<AuditPresign, PortalError> {
+        let inner = self.inner.as_ref().ok_or(PortalError::Disabled)?;
+        let url = format!("{}/api/{store}/presign", inner.base_url);
+        let mut params: Vec<(&str, &str)> = vec![("projection", "1")];
+        if let Some(after) = after {
+            params.push(("after", after));
+        }
         if let Some(s) = since {
             if !s.is_empty() {
                 params.push(("since", s));
@@ -4220,8 +4446,14 @@ impl PortalClient {
                 params.push(("key", k));
             }
         }
-        let resp = inner
-            .http
+        let base = url::Url::parse(&inner.base_url).map_err(|e| PortalError::Transient(e.to_string()))?;
+        if base.scheme() != "https" && !(cfg!(test) && base.host_str() == Some("127.0.0.1")) {
+            return Err(PortalError::Transient("history portal requires HTTPS".into()));
+        }
+        let http = Client::builder().timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none()).build()
+            .map_err(|e| PortalError::Transient(e.to_string()))?;
+        let resp = http
             .get(&url)
             .query(&params)
             .bearer_auth(&inner.api_key)
@@ -4234,10 +4466,7 @@ impl PortalClient {
                 .await
                 .map_err(|e| PortalError::Decode(e.to_string())),
             StatusCode::NOT_FOUND => Err(PortalError::not_found(&resp)),
-            s => {
-                warn!(url = %url, status = %s, "audit_presign non-2xx");
-                Err(PortalError::http(s, &resp))
-            }
+            _ => Err(non_2xx(resp).await),
         }
     }
 
@@ -5639,6 +5868,10 @@ mod tests {
             display_name: None,
             workloads: None,
             exercise: None,
+            keyless: None,
+            adapters: None,
+            receive: None,
+            pods: None,
         };
         let j = serde_json::to_string(&spec).unwrap();
         assert!(!j.contains("custodian"), "custodian must be omitted when None: {j}");
@@ -5665,6 +5898,10 @@ mod tests {
             display_name: None,
             workloads: None,
             exercise: None,
+            keyless: None,
+            adapters: None,
+            receive: None,
+            pods: None,
         };
         assert!(matches!(c.enroll_machine(&spec).await, Err(PortalError::Disabled)));
         assert!(matches!(c.list_machines(None).await, Err(PortalError::Disabled)));
@@ -5791,6 +6028,10 @@ mod tests {
                 autonomy: "supervised".into(),
                 display_name: None,
                 workloads: None,
+                keyless: None,
+                adapters: None,
+                receive: None,
+                pods: None,
             }],
         };
         let j = serde_json::to_string(&spec).unwrap();

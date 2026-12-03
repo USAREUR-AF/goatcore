@@ -415,7 +415,6 @@ gb-062-cause-1 = pogoj bere vrednost, ki je znana šele med izvajanjem playa
 gb-063-title = omejitev gostiteljev koraka standupa ne izbere nobenega gostitelja
 gb-063-what = Načrt požene ta play z --limit <pattern>, vzorec pa ne ustreza nobenemu gostitelju ciljne skupine v inventarju, zato play ne teče nikjer in javi uspeh.
 gb-063-cause-1 = omejitev predpostavlja poimenovanje gostiteljev mgmt-<site>-01, to mesto pa svoje gostitelje poimenuje drugače
-gb-063-cause-2 = korak je namenjen samo ustanovitelju, to mesto pa je pridruženo
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = objavljene deklaracije so v napačnem vrstnem redu ali spremenjene
@@ -511,7 +510,7 @@ gb-073-cause-1 = ta računalnik ni v mreži (mesh) goatneta (get.<site> je samo 
 gb-073-cause-2 = površina se ravno nameščA (deploy) ali ne objavlja binarne datoteke za to platformo
 gb-073-cause-3 = povezava se je zataknila; počasna povezava je v redu, 30 sekund tišine pa ne
 gb-074-title = prenesenega goatbuilderja njegova izdaja ne potrjuje
-gb-074-what = Preden karkoli spremeni, update preveri, da se <asset>.sha256, ki ga streže površina, ujema s SHA256SUMS izdaje, da podpis SHA256SUMS drži glede na identiteto delovnega toka izdaje (če je cosign na PATH) in da ima prenesena binarna datoteka ta izvleček. Eno od tega ni uspelo, zato namestitve ni izvedel; nameščena binarna datoteka je nespremenjena.
+gb-074-what = Preden karkoli spremeni, update preveri, da se <asset>.sha256, ki ga streže površina, ujema s SHA256SUMS izdaje in da ima prenesena binarna datoteka ta izvleček. Eno od tega ni uspelo, zato namestitve ni izvedel; nameščena binarna datoteka je nespremenjena. Podpis SHA256SUMS preveri binarna datoteka sama; podpis, ki ne drži, je GB-261, starejši goatbuilder pa ga javi kot GB-074.
 gb-074-cause-1 = površina se ravno nameščA (deploy), binarna datoteka, njen izvleček in SHA256SUMS pa so iz različnih izdaj
 gb-074-cause-2 = prenos je bil med potjo spremenjen ali okrnjen
 gb-074-cause-3 = podpis nad SHA256SUMS ni iz delovnega toka izdaje repozitorija, ki ga navaja goatbuilder.yaml

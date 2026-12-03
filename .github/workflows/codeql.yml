@@ -1,34 +1,15 @@
 name: codeql
 
 # Keep the same language categories on pull requests and main so GitHub can
-# compare every baseline configuration. Path filters avoid unrelated runs;
-# within a run, Go builds every module and Python/JavaScript read source.
+# compare every baseline configuration. No path filter: every pull request
+# and every push to main is analyzed, so every merged commit carries a
+# code-scanning result. Go builds every module; Python, JavaScript, Actions and Rust read source.
 # The separately managed Code Quality scan may also run until disabled by an admin.
 
 on:
   pull_request:
-    paths:
-      - '**.go'
-      - '**/go.mod'
-      - '**/go.sum'
-      - '**.py'
-      - '**.js'
-      - '**.jsx'
-      - '**.ts'
-      - '**.tsx'
-      - '.github/workflows/codeql.yml'
   push:
     branches: [main]
-    paths:
-      - '**.go'
-      - '**/go.mod'
-      - '**/go.sum'
-      - '**.py'
-      - '**.js'
-      - '**.jsx'
-      - '**.ts'
-      - '**.tsx'
-      - '.github/workflows/codeql.yml'
   schedule:
     # Weekly full analysis of main, so query-pack updates reach the baseline.
     - cron: '23 5 * * 1'
@@ -50,7 +31,7 @@ jobs:
       languages: ${{ steps.pick.outputs.languages }}
       go_modules: ${{ steps.pick.outputs.go_modules }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - name: Select the same languages and Go modules as main
@@ -62,7 +43,7 @@ jobs:
           set -euo pipefail
           # Every tracked Go module, as the directory holding its go.mod.
           all_modules=$(git ls-files -- '*/go.mod' 'go.mod' | xargs -n1 dirname | sort -u)
-          echo 'languages=["go","python","javascript-typescript"]' >> "$GITHUB_OUTPUT"
+          echo 'languages=["go","python","javascript-typescript","actions","rust"]' >> "$GITHUB_OUTPUT"
           echo "go_modules=$(tr '\n' ' ' <<<"$all_modules")" >> "$GITHUB_OUTPUT"
           echo "full baseline coverage ($EVENT)"
 
@@ -71,7 +52,9 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.languages != '[]' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Rust is the largest language here and took 11 to 19 minutes under
+    # GitHub's default setup; the others take under five.
+    timeout-minutes: ${{ matrix.language == 'rust' && 50 || 30 }}
     permissions:
       contents: read
       actions: read
@@ -81,20 +64,21 @@ jobs:
       matrix:
         language: ${{ fromJSON(needs.detect.outputs.languages) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.language == 'go'
         with:
           go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
-      - uses: github/codeql-action/init@v4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
-          # Go's extractor traces a real build; the other two read source.
+          # Go's extractor traces a real build; the others read source.
           build-mode: ${{ matrix.language == 'go' && 'manual' || 'none' }}
           queries: security-and-quality
+          config-file: ./.github/codeql/codeql-config.yml
 
       # Build the same modules on pull requests and main for comparable coverage.
       # A module that does not build is reported and left out of the
@@ -117,6 +101,6 @@ jobs:
             echo "::endgroup::"
           done
 
-      - uses: github/codeql-action/analyze@v4
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: "/language:${{ matrix.language }}"

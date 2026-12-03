@@ -27,6 +27,11 @@ ansible-playbook \
   --connection local \
   "$SCRIPT_DIR/cert-sign-org-support.yml"
 
+# Behavioural: the carriage signer wiring (ADR 1251) writes the key 0600 only
+# when both PEMs are set, refuses an enabled goatnet without them by name, and
+# never prints the key (localhost only, no host, no docker).
+bash "$SCRIPT_DIR/carriage-signer.sh"
+
 echo "goat-zenoh-portal: syntax-check OK"
 
 # The release-set registry a goatnet declares in group_vars must render to the
@@ -36,3 +41,7 @@ bash "$SCRIPT_DIR/render-release-sets.sh"
 # An unset portal_release_sets installs the example registry only on the example
 # goatnet or on request; anywhere else the play fails.
 bash "$SCRIPT_DIR/release-sets-guard.sh"
+
+# GHSA-6828: the Docker socket tasks pass with the role defaults (no socket),
+# give back a socket an earlier deploy regrouped, and leave others alone.
+bash "$SCRIPT_DIR/docker-socket.sh"

@@ -413,7 +413,6 @@ gb-062-cause-1 = kushti lexon një vlerë që njihet vetëm kur ekzekutohet play
 gb-063-title = kufiri i hostit të një hapi standup nuk zgjedh asnjë host
 gb-063-what = Plani e ekzekuton këtë play me --limit <pattern>, dhe pattern-i nuk përputhet me asnjë host të grupit target në inventar, ndaj play-i ekzekutohet mbi asgjë dhe raporton sukses.
 gb-063-cause-1 = kufiri supozon emërtimin e hosteve mgmt-<site>-01 dhe ky site i emërton hostet ndryshe
-gb-063-cause-2 = hapi është menduar vetëm për themeluesin dhe ky site është joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = deklaratat e publikuara janë jashtë rendit ose të ndryshuara
@@ -509,7 +508,7 @@ gb-073-cause-1 = kjo makinë nuk është në mesh-in e goatnet-it (get.<site> ë
 gb-073-cause-2 = sipërfaqja është në mes të deploy-it, ose nuk publikon binarin e kësaj platforme
 gb-073-cause-3 = lidhja ngeci; një lidhje e ngadaltë është në rregull, një lidhje e heshtur për 30 sekonda jo
 gb-074-title = goatbuilder i shkarkuar nuk garantohet nga release-i i tij
-gb-074-what = Para se të prekë çfarëdo, update kontrollon që <asset>.sha256 që shërben sipërfaqja përputhet me SHA256SUMS të release-it, që nënshkrimi i SHA256SUMS verifikohet kundrejt identitetit të workflow-t të release-it (kur cosign është në PATH), dhe që binari i shkarkuar ka hash-in e atij digest-i. Një nga këto dështoi, ndaj refuzoi të instalojë; binari i instaluar mbetet i pandryshuar.
+gb-074-what = Para se të prekë çfarëdo, update kontrollon që <asset>.sha256 që shërben sipërfaqja përputhet me SHA256SUMS të release-it dhe që binari i shkarkuar ka hash-in e atij digest-i. Një nga këto dështoi, ndaj refuzoi të instalojë; binari i instaluar mbetet i pandryshuar. Nënshkrimin e SHA256SUMS e kontrollon vetë binari; një nënshkrim që nuk verifikohet është GB-261, dhe një goatbuilder më i vjetër e raporton si GB-074.
 gb-074-cause-1 = sipërfaqja është në mes të deploy-it dhe binari, checksum-i i tij dhe SHA256SUMS janë nga release-e të ndryshme
 gb-074-cause-2 = shkarkimi u ndryshua ose u cunguar gjatë rrugës
 gb-074-cause-3 = nënshkrimi mbi SHA256SUMS nuk është nga workflow-i i release-it i repozitorit që emërton goatbuilder.yaml

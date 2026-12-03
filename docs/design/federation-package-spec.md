@@ -7,7 +7,7 @@
 | Conformance vectors | [`../../ops/federation/vectors/`](../../ops/federation/vectors/) — **normative** |
 | Reference implementation | [`../../ops/federation/reference/`](../../ops/federation/reference/) |
 | Transport design | `cross-sovereign-peering-transport.md` |
-| Our tool | `goat federate init\|lint\|compose\|diff\|verify\|apply` today; moving to `goatbuilder federate` on the `goat-federation` library, **designed** ([ADR 1225](../adr/1225-federation-belongs-to-goatbuilder-one-command-one-decision.md), Proposed) |
+| Our tool | `goatbuilder federate init\|lint\|compose\|diff\|verify\|apply`, on the `goat-federation` library, **built** ([ADR 1225](../adr/1225-federation-belongs-to-goatbuilder-one-command-one-decision.md), Accepted): `crates/goatbuilder/tests/federate_verbs.rs` holds that the binary prints byte for byte what the library prints, and `ops/goatbuilder/parity-federate-verbs.sh` that `goat federate`, which runs the same library during the transition, gives the same output and exit codes |
 
 The contract between two organisations setting up a data link. This document is the
 authority; our tool is one implementation of it. **A partner must be able to implement
@@ -112,6 +112,12 @@ party; all three `accept_*` and no `release` is a **receive-only** one; both is 
 *partial* receive half — one or two of the three `accept_*` values — is refused, because a
 limit that is not stated is a limit that does not exist. That is §7's rule that a flow is never
 emitted with a limit it does not have, seen from the other end.
+
+**`accept_hz` is the lane's aggregate ceiling.** Across every key the sender publishes under
+`from/<sender>/**`, at most one message per 1/`accept_hz` seconds: a minimum spacing, not a count
+per second, and not per key or per release set ([ADR 1244](../adr/1244-a-lanes-accept-hz-is-its-aggregate-ceiling-and-the-sender-paces-to-it.md),
+Accepted). The receiver enforces it at its edge, where a second message inside the interval is
+dropped; a sender paces to it, and sheds and counts what it cannot send in time.
 
 **One-way federation is a real case, not a degenerate one.** A partner who will only receive
 has nothing to release. Were all four members required together, that partner would have to
@@ -879,7 +885,7 @@ defined**, and nothing here may be emitted without a value (§4).
 |---|---|---|
 | `envelope.bytes_per_message` | integer | Receiver's `accept_bytes_per_message` |
 | `envelope.distinct_keys` | integer | Receiver's `accept_distinct_keys` |
-| `envelope.hz` | integer | Receiver's `accept_hz` |
+| `envelope.hz` | integer | Receiver's `accept_hz`: the lane's aggregate ceiling, one message per 1/`hz` seconds across `publish_under` (§3) |
 | `from` | string, a `sovereign_id` | The originating party |
 | `publish_under` | string | Derived: `from/<from>/**` |
 | `release` | array of strings, non-empty, de-duplicated, sorted by UTF-16 code unit per §4 | The originating party's `data_offer.release`, normalised per §4. Not merged, not widened |
@@ -1143,4 +1149,4 @@ counterparty (`peering-directory-service.md` §6.3).
 
 Built: the core router declares one storage subscription on `from/<peer>/**` for each configured sovereign peering. A broader subscription on `from/**` does not fit an edge grant on `from/<peer>/**`, so it cannot establish the interest needed to receive that peer’s data. Access rules remain unchanged.
 
-Each peer store has its own `sovereign_from_<peer>` directory and uses the configured federation retention period. The existing `sovereign_from` store and directory remain in place to preserve previously retained data; this change does not migrate or delete them. New inbound samples can therefore be retained by both stores. Consolidation requires a separate retention and migration plan.
+Each peer store has its own `sovereign_from_<peer>` directory and uses the configured federation retention period, the same for every peer. There is no shared store: a peer's samples are held in its own store only, and when the peering is backed out that store is dropped whole ([ADR 1234](../adr/1234-a-partners-data-lives-in-its-own-store-dropped-whole-when-the-peering-ends.md)). Built (`roles/goat-zenoh/templates/config.json5.j2`, `tests/render-check.py`). A core that kept the earlier shared `sovereign_from` store on `from/**` keeps its directory on disk, with no retention, listed in `.undeclared-stores` until a person disposes of it.

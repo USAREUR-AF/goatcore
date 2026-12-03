@@ -31,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/certmint"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 )
@@ -49,6 +48,36 @@ type machineSpec struct {
 	// is PLATFORM; the SPIRE role registers an SVID per entry (Option B). Empty
 	// for a simple system.
 	Workloads []string `json:"workloads,omitempty"`
+
+	// ADR 1251 §7.3: a keyless source gets a slot and a custodian and no key,
+	// certificate, API key or mesh key. Adapters names the ingress adapters
+	// (machine slots with their own leaf) that may publish for it; Receive
+	// says how they receive it. Both are required with keyless and refused
+	// without it.
+	Keyless  bool         `json:"keyless,omitempty"`
+	Adapters []string     `json:"adapters,omitempty"`
+	Receive  *receiveSpec `json:"receive,omitempty"`
+	// Pods requests a named carriage rule per pod slot at enrollment (ADR
+	// 1251 §7.5). The rule is active when the caller is also the pod's
+	// custodian, otherwise it waits for the pod's custodian to accept it. A
+	// refused request does not undo the enrollment; it is reported per pod.
+	Pods []string `json:"pods,omitempty"`
+}
+
+// receiveSpec is how an ingress adapter receives a keyless source.
+type receiveSpec struct {
+	Interface string `json:"interface"`
+	Port      int64  `json:"port"`
+	Sender    string `json:"sender"`
+}
+
+// enrollCarriageResult reports one requested pod rule.
+type enrollCarriageResult struct {
+	PodSlot   string `json:"pod_slot"`
+	RuleID    string `json:"rule_id,omitempty"`
+	State     string `json:"state,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type enrollMachineRequest struct {
@@ -79,6 +108,8 @@ type enrollMachineResponse struct {
 	BundleURL      string   `json:"bundle_url"`
 	BundleToken    string   `json:"bundle_token"`
 	URISAN         string   `json:"uri_san"`
+	LeafCN         string   `json:"leaf_cn"`     // the leaf's CN, "<slot_id>.g<generation>" (GHSA-rr3p)
+	LeafStatus     string   `json:"leaf_status"` // live | pending | unknown: whether the router admits leaf_cn yet
 	QuotaRemaining int64    `json:"quota_remaining"`
 	NoteToShare    string   `json:"note_to_share"`
 
@@ -94,6 +125,12 @@ type enrollMachineResponse struct {
 	// MeshScope names the exercise the key was scoped to; empty for the goatnet
 	// site scope.
 	MeshScope string `json:"mesh_scope,omitempty"`
+
+	// ADR 1251: keyless sources and carriage requested at enrollment.
+	Keyless  bool                   `json:"keyless,omitempty"`
+	Adapters []string               `json:"adapters,omitempty"`
+	Receive  *receiveSpec           `json:"receive,omitempty"`
+	Carriage []enrollCarriageResult `json:"carriage,omitempty"`
 }
 
 // mintFailure carries an HTTP-shaped refusal out of the mint core, so the
@@ -230,6 +267,9 @@ func (s *Server) mintMeshKey(ctx context.Context, keyName, nodeClass, exercisePr
 // path rolls back its own allocations (RevokeSlot returns the quota by
 // construction), so a bulk caller can keep going.
 func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *registry.MachineGrant, spec machineSpec, exerciseName, exercisePrefix string, meshGroups []string) (*enrollMachineResponse, *mintFailure) {
+	if mf := s.validateCarriageSpec(ctx, spec); mf != nil {
+		return nil, mf
+	}
 	// Allocate the machine's own slot, then stamp the custody edge — which
 	// ATOMICALLY re-checks the quota, closing the concurrent-enroll race any
 	// pre-check can't.
@@ -246,12 +286,18 @@ func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *
 		return nil, &mintFailure{http.StatusInternalServerError, "allocate_slot", err.Error()}
 	}
 	anchor := slot.SlotID
+	// The assignment moved the slot's generation; re-render the router's slot
+	// subjects once this enrollment has either completed or rolled back.
+	defer s.syncSlotFragment(ctx)
 
 	if err := s.reg.RecordMachineEnrollment(ctx, anchor, custodian, spec.NodeClass, spec.Autonomy, grant.Affiliation, spec.Workloads); err != nil {
 		_ = s.reg.RevokeSlot(ctx, anchor)
 		if errors.Is(err, registry.ErrQuotaExhausted) {
 			return nil, &mintFailure{http.StatusConflict, "quota_exhausted",
 				fmt.Sprintf("custodian %q has no remaining machine quota", custodian)}
+		}
+		if errors.Is(err, registry.ErrNotOwnerSite) || errors.Is(err, registry.ErrSlotRestamped) {
+			return nil, &mintFailure{http.StatusConflict, "not_owner_site", err.Error()}
 		}
 		if errors.Is(err, registry.ErrAffiliationVariant) {
 			// The enrollment inherited the grant's spelling and sent nothing of
@@ -262,6 +308,10 @@ func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *
 			return nil, &mintFailure{http.StatusConflict, "affiliation_variant", err.Error()}
 		}
 		return nil, &mintFailure{http.StatusInternalServerError, "record_enrollment", err.Error()}
+	}
+
+	if spec.Keyless {
+		return s.enrollKeyless(ctx, actor, custodian, grant, spec, anchor)
 	}
 
 	// From here the mint mirrors onboardSlotSystem: api_key → vendor row → cert.
@@ -299,7 +349,9 @@ func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *
 
 	// ServerAuth: a machine's leaf doubles as its pod router's LISTEN cert;
 	// clientAuth-only leaves fail every local mTLS handshake against that listener.
-	res, err := s.minter.Mint(ctx, anchor, apiKey, certmint.MintOptions{CommonName: anchor, ServerAuth: true})
+	// CN = the slot's leaf CN at the generation the assignment gave it
+	// (GHSA-rr3p).
+	res, err := s.mintSlotLeaf(ctx, anchor, apiKey, slot.Generation, true, "")
 	if err != nil {
 		_ = s.reg.DeleteVendor(ctx, anchor)
 		_ = s.reg.RevokeSlot(ctx, anchor)
@@ -308,7 +360,7 @@ func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *
 	if err := s.reg.MarkBundle(ctx, anchor, res.BundleToken, res.TarballPath); err != nil {
 		return nil, &mintFailure{http.StatusInternalServerError, "mark_bundle", err.Error()}
 	}
-	if err := s.reg.StampSlotCert(ctx, anchor, res.BundleToken, res.TarballPath); err != nil {
+	if err := s.reg.StampSlotCertAt(ctx, anchor, res.BundleToken, res.TarballPath, slot.Generation, ""); err != nil {
 		return nil, &mintFailure{http.StatusInternalServerError, "stamp_slot", err.Error()}
 	}
 
@@ -345,7 +397,10 @@ func (s *Server) enrollOne(ctx context.Context, actor, custodian string, grant *
 		BundleURL:    bundleURL(anchor, res.BundleToken),
 		BundleToken:  res.BundleToken,
 		URISAN:       res.URISAN,
-		NoteToShare:  "Deliver the cert tarball to the machine OOB; the api_key is its portal Bearer. Node-class/autonomy are recorded in the registry (born-as); the wire ACL admits it by CN.",
+		LeafCN:       registry.LeafCN(anchor, slot.Generation),
+		LeafStatus:   s.leafStatus(anchor, slot.Generation),
+		NoteToShare: "Deliver the cert tarball to the machine OOB; the api_key is its portal Bearer. Node-class/autonomy are recorded in the registry (born-as); the wire ACL admits it by CN (leaf_cn). " +
+			leafStatusNote(s.leafStatus(anchor, slot.Generation)),
 		MeshGroups:   meshGroupNames,
 		MeshSetupKey: setupKey,
 		MeshNote:     meshNote,
@@ -403,6 +458,7 @@ func (s *Server) enrollMachine(w http.ResponseWriter, r *http.Request) {
 		s.writeMintFailure(w, mf)
 		return
 	}
+	s.requestEnrollCarriage(r, resp, req.Pods)
 	resp.QuotaRemaining = -1
 	if q, qerr := s.reg.MachineQuotaFor(r.Context(), custodian); qerr == nil {
 		resp.QuotaRemaining = q.Remaining

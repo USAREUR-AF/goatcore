@@ -13,7 +13,8 @@
 //!   or it is a by-hand phase (5, 10), or it is phase 3, whose output is our
 //!   half as already sent to the partner (re-measuring it makes a new half
 //!   that needs a new exchange, so that is asked for with `--from 3`; its
-//!   digest covers the command and the signing key's bytes);
+//!   digest covers the command, the signing key's bytes and, when a key
+//!   rotation is recorded, `<work>/rotation.json`);
 //! - its journal record says it passed;
 //! - the digest of its command and of the files it reads, measured now, is
 //!   the recorded one; and the digest of the files it left, measured now, is
@@ -22,9 +23,11 @@
 //!   is where the run starts, and every such phase after it runs too.
 //!
 //! Everything else always runs: the gates (1, 14) are live checks, the lint
-//! and verify phases (4, 7) read again what is there, minting (8) checks the
-//! leaves' expiry and the CA they chain to and renews them when needed (a
-//! renewed leaf changes phase 10's inputs, so the by-hand review stops again),
+//! and verify phases (4, 7) read again what is there, minting (8) reuses each
+//! leaf that validates (its name, the CA it chains to, at least a day of
+//! validity) and issues a missing one; a leaf that fails validation, one about
+//! to expire included, stops phase 8 until it is replaced with `--rotate` (a
+//! new leaf changes phase 10's inputs, so the by-hand review stops again),
 //! and the phases that change hosts (2, 11, 12, 13) run their idempotent plays
 //! again, which is how the actual state of a host is inspected and converged. So a resumed run
 //! never trusts a phase number, and never skips work whose result it cannot
@@ -78,6 +81,21 @@ pub struct Surface {
     pub hand_off_at_10: bool,
     /// Set by the run when it stopped at phase 10 to hand over.
     pub handed_off: bool,
+    /// `rotate <partner> leaves`: phase 8 replaces every leaf (rotation.rs).
+    pub rotate_leaves: bool,
+    /// `rotate <partner> carrier`: phase 2 sets each carrier key aside once and
+    /// makes a new one (rotation.rs, [`super::rotation::Pending`]).
+    pub rotate_carrier: Option<super::rotation::Pending>,
+    /// `rotate <partner> transport`: phase 2 sets the peering key aside once,
+    /// makes a new one and restarts the link onto it (rotation.rs).
+    pub rotate_transport: Option<super::rotation::Pending>,
+    /// `--side edge`: the edge driver's run of a two-driver peering
+    /// (handoff.rs), which runs its phase's edge half and ends with the way back.
+    pub edge: Option<super::handoff::EdgeRun>,
+    /// `rotate <partner> ipsec-leaf|ipsec-ca`: phase 11 passes the rotation to
+    /// goat-peering-edge, which checks the staged leaf, sets the live pair aside
+    /// once, switches and rolls back (rotation.rs, [`super::rotation::Ipsec`]).
+    pub rotate_ipsec: Option<super::rotation::Ipsec>,
 }
 
 impl Surface {
@@ -109,10 +127,26 @@ pub struct Paths {
     pub pki: PathBuf,
     /// The seed that signs our package (FED_SIGNING_KEY), read by phase 3.
     pub signing: Option<PathBuf>,
+    /// `<work>/rotation.json`: a key rotation asked for on this peering
+    /// (docs/design/federation-key-rotation.md §5). Read by phase 3 when it
+    /// exists, so a new key is measured into a new package.
+    pub rotation: PathBuf,
+}
+
+/// After phase 6 passes: keep a copy of the package the agreement was
+/// composed from, `<work>/ours.composed.json`, beside the agreement. Phase 3
+/// rewrites ours.canonical.json on every run, so the offer the applied
+/// agreement holds is read from this copy (goat-federation `init`, the
+/// measured_mtu cross-check after phase 11). Written whole, then renamed.
+pub fn keep_composed(p: &Paths) -> std::io::Result<()> {
+    let to = p.work.join("ours.composed.json");
+    let tmp = p.work.join(".ours.composed.json.tmp");
+    std::fs::copy(&p.ours, &tmp)?;
+    std::fs::rename(&tmp, &to)
 }
 
 fn env_or(name: &str, default: String) -> String {
-    std::env::var(name)
+    crate::federate::runenv::var(name)
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or(default)
@@ -131,8 +165,9 @@ impl Paths {
             their_ca: w.join("theirs-ca.pem"),
             agreement: w.join("agreement.json"),
             applied: w.join("applied"),
+            rotation: w.join("rotation.json"),
             pki: w.join("pki"),
-            signing: std::env::var("FED_SIGNING_KEY")
+            signing: crate::federate::runenv::var("FED_SIGNING_KEY")
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
@@ -169,7 +204,16 @@ impl Paths {
             self.applied.clone(),
         );
         match n {
-            3 => (self.signing.iter().cloned().collect(), vec![o]),
+            // The rotation record only when there is one: a journal written
+            // before it existed keeps its digest, so an upgrade reruns nothing.
+            3 => (
+                self.signing
+                    .iter()
+                    .cloned()
+                    .chain(Some(self.rotation.clone()).filter(|r| r.exists()))
+                    .collect(),
+                vec![o],
+            ),
             4 => (vec![o], vec![]),
             5 => (vec![o, t, ca], vec![k]),
             6 => (vec![o, t, k], vec![a]),
@@ -273,11 +317,20 @@ impl Run {
             Some(p) => (p.lock, p.rechecked),
             None => (PeeringLock::take(&paths.work, with)?, String::new()),
         };
+        let mut rows: Vec<Check> = lock
+            .removed
+            .iter()
+            .map(|name| {
+                row(
+                    "journal",
+                    format!("[removed] {name}: a journal write left by an interrupted run"),
+                )
+            })
+            .collect();
         let mut state = State::load(&paths.work, with)?;
         let resume = s.resume && (from <= 1 || s.only.is_some());
         let plan_hash = s.plan.as_ref().map(|p| p.hash.clone()).unwrap_or_default();
         let id = state.open_run(stage, from, to, resume, &plan_hash);
-        let mut rows = Vec::new();
         if s.resume && from > 1 && s.only.is_none() {
             rows.push(row(
                 "resume",
@@ -504,6 +557,41 @@ impl Run {
         self.save();
     }
 
+    /// Journal what a hand-off's stop at phase `n` binds the edge's result
+    /// to: the commit its object names and the digest of what it carries.
+    pub(super) fn bind_handoff(&mut self, n: u32, commit: &str, carried: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_commit = commit.to_string();
+            rec.handoff_carried = carried.to_string();
+            rec.handoff_values.clear();
+        }
+        // Phase 13's core half runs on an import of this stop's result only:
+        // an earlier stop's import, even at the same commit and carried set,
+        // is not one (the edge's address and forwards are live state).
+        if n == 13 {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
+        }
+        self.save();
+    }
+
+    /// Phase 13's stop: the sha256 of this controller's own answer, after
+    /// [`Self::bind_handoff`].
+    pub(super) fn bind_values(&mut self, n: u32, digest: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_values = digest.to_string();
+        }
+        self.save();
+    }
+
+    /// Keep a two-driver stop's hand-off object on the phase it stopped at,
+    /// for `status` to show while the run waits.
+    pub(super) fn hand_off(&mut self, n: u32, object: &serde_json::Value) {
+        if let Some(r) = self.state.phases.get_mut(&n) {
+            r.handoff = Some(object.clone());
+            self.save();
+        }
+    }
+
     pub(super) fn end(&mut self, p: &Phase, outcome: Outcome, detail: &str) {
         let inputs = Self::inputs(&self.paths, p);
         let outputs = Self::outputs(&self.paths, p.n);
@@ -666,6 +754,58 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_journal_write_a_killed_run_left_is_never_read_and_is_removed() {
+        // The journal records phase 3 as passed. A run killed mid-write left
+        // a newer, complete journal in `.state.json.<pid>.tmp` that records
+        // more phases as passed. A resumed run reads only `state.json`: it
+        // skips phase 3 alone, and the temporary file is gone.
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().display().to_string();
+        write_outputs(d.path());
+        pass(&w, 3);
+        let journal = std::fs::read(d.path().join("state.json")).unwrap();
+        for n in [5, 6, 8, 9, 10] {
+            pass(&w, n);
+        }
+        let newer = std::fs::read(d.path().join("state.json")).unwrap();
+        std::fs::write(d.path().join("state.json"), &journal).unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let stale = format!(".state.json.{}.tmp", child.id());
+        child.wait().unwrap();
+        std::fs::write(d.path().join(&stale), &newer).unwrap();
+
+        let (r, rows) = Run::begin(
+            "xab",
+            &w,
+            &phases(),
+            1,
+            99,
+            &Surface {
+                resume: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let skipped: Vec<u32> = phases()
+            .iter()
+            .filter(|p| r.skips(p))
+            .map(|p| p.n)
+            .collect();
+        assert_eq!(skipped, vec![3], "only what state.json records is skipped");
+        assert!(!d.path().join(&stale).exists(), "{stale} is still there");
+        // The run says what it removed, the way phase 8 reports a stale
+        // `.mint-*` directory.
+        assert!(
+            rows.iter().any(|c| c.name == "journal"
+                && c.detail
+                    == format!("[removed] {stale}: a journal write left by an interrupted run")),
+            "{:?}",
+            rows.iter().map(|c| &c.detail).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn without_resume_nothing_is_skipped_and_every_run_is_recorded() {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().display().to_string();
@@ -724,6 +864,48 @@ mod tests {
             phases().iter().all(|p| !r.skips(p)),
             "phase 3's output is gone: everything runs"
         );
+    }
+
+    #[test]
+    fn a_recorded_rotation_makes_phase_3_and_every_later_phase_run_again() {
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().display().to_string();
+        write_outputs(d.path());
+        for n in [3, 5, 6, 8, 9, 10] {
+            pass(&w, n);
+        }
+        // No rotation recorded: phase 3 is skipped as before, so a journal
+        // written before rotation.json existed keeps its digest.
+        let r = begin(&w, 1, true);
+        assert!(phases().iter().any(|p| p.n == 3 && r.skips(p)));
+        drop(r);
+        // A rotation names a new key: our package must be measured again.
+        std::fs::write(d.path().join("rotation.json"), r#"{"key":"transport","nonce":"1"}"#).unwrap();
+        let r = begin(&w, 1, true);
+        assert!(
+            phases().iter().all(|p| !r.skips(p)),
+            "phase 3 and every phase after it run again"
+        );
+    }
+
+    #[test]
+    fn an_outcome_a_later_goatbuilder_wrote_is_never_skipped() {
+        // Phase 6 holds a word this build does not know, with its inputs and
+        // outputs unchanged: it is not a pass, so the run starts there.
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().display().to_string();
+        write_outputs(d.path());
+        for n in [3, 5, 6, 8, 9, 10] {
+            pass(&w, n);
+        }
+        let paths = Paths::new(&w);
+        let mut st = State::load(&paths.work, "xab").unwrap();
+        let p6 = phases().into_iter().find(|p| p.n == 6).unwrap();
+        st.record("r0", 6, Outcome::Later("deferred".into()), Run::inputs(&paths, &p6), Run::outputs(&paths, 6), "");
+        st.save(&paths.work).unwrap();
+        let r = begin(&w, 1, true);
+        let skipped: Vec<u32> = phases().iter().filter(|p| r.skips(p)).map(|p| p.n).collect();
+        assert_eq!(skipped, [3, 5]);
     }
 
     #[test]

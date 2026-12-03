@@ -35,7 +35,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::lock::Want;
 use super::plan::{self as fplan, Plan};
@@ -115,7 +115,14 @@ pub fn summary(p: &Plan, path: &Path) -> String {
         }
     }
     for r in p.readiness.iter().filter(|r| r.outcome != "PASS") {
-        s.push_str(&format!("  readiness:  {} {}\n", r.check, r.outcome));
+        if r.detail.is_empty() {
+            s.push_str(&format!("  readiness:  {} {}\n", r.check, r.outcome));
+        } else {
+            s.push_str(&format!("  readiness:  {} {}: {}\n", r.check, r.outcome, r.detail));
+        }
+    }
+    for a in &p.accepted {
+        s.push_str(&format!("  accepted:   {} SKIP, as it read when accepted: {}\n", a.check, a.detail));
     }
     if !p.conflicts.is_empty() {
         s.push_str(&format!(
@@ -213,7 +220,7 @@ pub fn recheck(a: &Approved) -> Result<String> {
             r.live
                 .iter()
                 .filter(|l| !r.holds(l))
-                .map(|l| format!("{} {}", l.check, l.outcome)),
+                .map(|l| r.why_not(l)),
         );
         for c in fplan::LIVE_CHECKS {
             if !r.live.iter().any(|l| l.check == *c) {
@@ -287,7 +294,8 @@ struct Baseline {
 /// The sections deploy's own last phase left, for this approved plan; None
 /// before deploy has passed a phase of it.
 pub fn baseline(a: &Approved) -> Option<Plan> {
-    let b: Baseline = serde_json::from_str(&std::fs::read_to_string(baseline_path(a)).ok()?).ok()?;
+    let b: Baseline =
+        serde_json::from_str(&std::fs::read_to_string(baseline_path(a)).ok()?).ok()?;
     (b.plan_hash == a.hash).then_some(b.sections)
 }
 
@@ -297,13 +305,46 @@ pub fn baseline(a: &Approved) -> Option<Plan> {
 pub fn record_baseline(a: &Approved) -> Result<()> {
     let (_, now, _) = fplan::inputs_now(&a.repo, &a.path, &a.peering, None)?;
     let p = baseline_path(a);
+    let cannot = |what: &str, e: std::io::Error| {
+        goat_errors::coded("GB-184", format!("cannot write the working folder: {what} {} ({e})", p.display()))
+    };
     if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
+        std::fs::create_dir_all(d).map_err(|e| cannot("make the folder of", e))?;
     }
     let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&Baseline { plan_hash: a.hash.clone(), sections: now })?)?;
-    std::fs::rename(&tmp, &p).with_context(|| format!("{}", p.display()))?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&Baseline {
+            plan_hash: a.hash.clone(),
+            sections: now,
+        })?,
+    )
+    .map_err(|e| cannot("write", e))?;
+    std::fs::rename(&tmp, &p).map_err(|e| cannot("rename into", e))?;
     Ok(())
+}
+
+/// The check phase 11's import makes on a two-driver deploy (phase 11 ran on
+/// the edge driver and changes nothing here): when the plan at `path` is
+/// still the approved `hash`, nothing it was made from changed since deploy's
+/// last phase (phase 10's baseline), else GB-188. True when it was checked;
+/// false for a plan gone or replaced, which a deploy refuses before it runs a
+/// phase.
+pub fn holds_at_import(repo: &Path, path: &Path, peering: &str, hash: &str) -> Result<bool> {
+    match fplan::read(path) {
+        Ok(p) if p.hash == hash => {}
+        _ => return Ok(false),
+    }
+    let a = Approved {
+        repo: repo.to_path_buf(),
+        peering: peering.to_string(),
+        path: path.to_path_buf(),
+        hash: hash.to_string(),
+        how: String::new(),
+        resources: Vec::new(),
+    };
+    inputs_hold_since(&a, baseline(&a).as_ref())?;
+    Ok(true)
 }
 
 /// The command that runs deploy again with the same approval.
@@ -347,6 +388,9 @@ pub fn deploy(
             ))
         }
     };
+    // A two-driver peering reaches 11 on the edge: refused before the plan is
+    // read, approved or rechecked, and before phase 10 admits on our core.
+    super::refuse_two_drivers_before(repo, o, |n| (from..=DEPLOY_TO).contains(&n))?;
     let work = super::work_dir(o);
     let path = plan_flag
         .map(Path::to_path_buf)
@@ -457,7 +501,11 @@ pub fn whole(
     checks.extend(made.checks);
     let deployed = deploy(
         repo,
-        &Options { from: DEPLOY_FROM, to: 99, ..*o },
+        &Options {
+            from: DEPLOY_FROM,
+            to: 99,
+            ..*o
+        },
         None,
         None,
         ask,
@@ -478,11 +526,41 @@ pub fn whole(
     Ok(r)
 }
 
+/// `federate test <partner> --bilateral [<attempt>]`: phase 14 on a session both
+/// sides derive (docs/design/federation-acceptance.md §6.3), with this binary as
+/// its signer and verifier. Opt-in: without it, phase 14 is as it always was.
+///
+/// A derived session rests on the two sides' clocks agreeing within
+/// FED_SESSION_WAIT, so with `--bilateral` phase 1 runs first with its clock
+/// check alone (GB-268): a clock that drifted since phase 1 stops the run
+/// before phase 14 starts.
+pub fn test_bilateral(repo: &Path, o: &Options, attempt: Option<u32>) -> Result<Report> {
+    match attempt {
+        Some(n) => {
+            crate::federate::runenv::set("FED_ACCEPTANCE_ATTEMPT", n.to_string());
+            test_phases(repo, o, BTreeSet::from([CLOCK, TEST]))
+        }
+        None => {
+            crate::federate::runenv::unset("FED_ACCEPTANCE_ATTEMPT");
+            test(repo, o)
+        }
+    }
+}
+
+/// Phase 1, which `federate test --bilateral` runs with its clock check alone.
+const CLOCK: u32 = 1;
+
 /// `goatbuilder federate test <partner>`: acceptance alone.
 pub fn test(repo: &Path, o: &Options) -> Result<Report> {
+    test_phases(repo, o, BTreeSet::from([TEST]))
+}
+
+fn test_phases(repo: &Path, o: &Options, only: BTreeSet<u32>) -> Result<Report> {
     let again = Some(format!("goatbuilder federate test {}", o.with));
+    // --from and --to stay at phase 14: `only` names the phases that run, and
+    // the journal and "run it again" read the stage, not phase 1.
     let mut s = Surface {
-        only: Some(BTreeSet::from([TEST])),
+        only: Some(only),
         stage: "test",
         again,
         ..Default::default()

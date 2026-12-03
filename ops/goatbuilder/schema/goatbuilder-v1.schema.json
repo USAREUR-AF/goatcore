@@ -117,7 +117,7 @@
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+$"
         },
         "release_source": {
-          "description": "The repository whose release workflow signs the goatbuilder binaries this project installs, as owner/name. `goatbuilder update` checks the SHA256SUMS signature against it. Omitted: source.",
+          "description": "The repository whose release workflow signs the goatbuilder binaries this project installs, as owner/name. `goatbuilder update` trusts it beside the release signers compiled into goatbuilder, never instead of them. Omitted: source.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
         },
@@ -166,7 +166,10 @@
       "properties": {
         "aws_profile": { "type": "string", "minLength": 1, "description": "The AWS profile a run uses. GOAT_AWS_PROFILE overrides it per command; undeclared, the profile is `default`." },
         "ssh_user": { "type": "string", "minLength": 1, "description": "The account a new machine is first reached as (`join-node`). Undeclared, a plan prints a placeholder and a real run refuses." },
-        "state_dir": { "type": "string", "minLength": 1, "description": "Where this machine keeps the project's local state: goatnet CA keys under <state_dir>/<ca-name>/, standup logs and timings. `~` is the home directory. Undeclared: ~/.goat/state." }
+        "state_dir": { "type": "string", "minLength": 1, "description": "Where this machine keeps the project's local state: goatnet CA keys under <state_dir>/<ca-name>/, standup logs and timings. `~` is the home directory. Undeclared: ~/.goat/state." },
+        "cloud": { "type": "string", "enum": ["none"], "description": "`none`: this goatnet has no cloud account, so no play asks for one (every play runs with GOAT_AWS_MODE=none). Written by `goatbuilder grow` for a goatlite on its LAN (docs/design/goatlite-growth.md §6). Undeclared: plays reach the cloud account as before." },
+        "owner": { "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$", "description": "The goatnet's first administrator: the bootstrap owner the standup passes to the account seed and names the first-login file after. Written by `goatbuilder grow` from lite.admin. Undeclared: the standup reads $OWNER_EMAIL." },
+        "cross_goatnet": { "type": "boolean", "description": "`false`: this goatnet takes no part in the cross-goatnet surfaces, so standup phase 14 does not reach the relay-health boxes in ops/goatnets/cross-env.yaml. Written by `goatbuilder grow` for a goatlite. `true` means the same as undeclared: phase 14 runs." }
       }
     },
     "secrets": {
@@ -374,6 +377,11 @@
           "enum": ["wireguard", "ipsec"],
           "default": "wireguard"
         },
+        "package": {
+          "description": "The federation package version this peering runs (ADR 1242; docs/design/federation-package-v2-spec.md). v2 adds the announcement of a next CA, so a CA rotates without a gap. Both parties select the same version in reviewed configuration before either emits it: a pair of one v1 and one v2 package is refused, never composed.",
+          "enum": ["v1", "v2"],
+          "default": "v1"
+        },
         "trust": {
           "description": "Step 2: how trust material is exchanged and refreshed. v1 knows one mechanism.",
           "const": "spire-federation"
@@ -432,6 +440,16 @@
           "description": "Who writes this peering's federation.toml. Absent: rendered, unless the peering already runs from hand-written files (hand group_vars of its edge group, or the hand inventory naming it) or a hand-written file sits at the generated path; allocate then leaves it on them and says so, and declaring rendered opts it in. hand: written by hand. rendered: goatbuilder federate allocate writes ops/federation/<environment>/peerings/<with>/federation.toml from the environment's own ops/federation/<environment>/federation.toml (sovereign_id, term_days, cut_contact, [data], measured_mtu; [data] release narrowed by offer:) and the allocated values ([transport]). The environment's file stays the one owner of those values; a missing one is refused (GB-233).",
           "enum": ["hand", "rendered"]
         },
+        "drivers": {
+          "description": "How many machines drive this peering: `one` (the default), a machine that reaches both the edge host and the core host; `two`, an edge driver that reaches only the edge host and holds no CA key, and a controller that reaches the core and holds the CA key, the plan, the approvals and the journal. With `two`, the controller stops at each phase that needs the edge and hands it to the edge driver (docs/design/federation-two-drivers.md).",
+          "enum": ["one", "two"],
+          "default": "one"
+        },
+        "edge_key_record": {
+          "description": "Where a two-driver peering's phase 8 keeps the record of every edge key it has signed for this peering, so a reused key is refused after the working folder is gone. An absolute path (~ allowed), outside the peering's working folder, which holds phase 8's output folder: one that resolves inside it, links followed, is refused (GB-340). Absent: <deploy.state_dir>/<site>-ca/<peering>-edge-leaf-keys.json, beside our CA's state. Once phase 8 has signed, its journal and a marker beside our CA's state name the record, and a later phase 8 that finds no record there is refused rather than started fresh, even from a new working folder (docs/design/federation-two-drivers.md).",
+          "type": "string",
+          "minLength": 1
+        },
         "forwarder": {
           "description": "Present when a peering forwarder relays the partner to our edge (ADR 1218, docs/design/peering-forwarder.md). Allocation then gives the peering a public port on the forwarder and a carrier; the driver applies the forwarder from these values.",
           "type": "object",
@@ -452,6 +470,22 @@
               "description": "The forwarder's address as the inventory reaches it, for the rendered inventory.",
               "type": "string",
               "pattern": "^[A-Za-z0-9.:_-]+$"
+            },
+            "ansible_user": {
+              "description": "The user the forwarder play reaches the forwarder machine as. Rendered into the forwarder group's group_vars (ansible_user).",
+              "type": "string",
+              "pattern": "^[a-z_][a-z0-9_-]*$"
+            },
+            "public_interface": {
+              "description": "The forwarder machine's interface the partners and our edge reach it on. Rendered as peering_forwarder_public_interface; without it the role takes the interface of the machine's default route.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]{1,15}$"
+            },
+            "ssh_sources": {
+              "description": "The IPv4 addresses or CIDRs the forwarder admits SSH from on its public interface, as the operator's play reaches it. Rendered as peering_forwarder_ssh_sources.",
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?$"}
             }
           }
         }

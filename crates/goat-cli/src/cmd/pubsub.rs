@@ -119,6 +119,12 @@ pub struct PubArgs {
     /// spiffe://<trust-domain>/grant-keyd.
     #[arg(long)]
     pub key_service_id: Option<String>,
+    /// Sign the sample with this profile's leaf key: device-signed provenance
+    /// in the sample attachment (ADR 1251). The key must be under your own
+    /// slot. Your certificate is published once on `<anchor>/_goat/prov/cert`
+    /// so subscribers can verify (`goat sub --provenance`).
+    #[arg(long)]
+    pub sign: bool,
 }
 
 #[derive(Args, Debug)]
@@ -161,6 +167,10 @@ pub struct SubArgs {
     #[arg(long)]
     pub since: Option<String>,
 
+    /// With --since, read audit metadata through the portal without payloads.
+    #[arg(long, requires = "since", conflicts_with_all = ["decode", "open", "tui"])]
+    pub metadata: bool,
+
     /// Decrypt each received sample with the grant-keyed DEK you hold
     /// (grant-keyed encryption, ADR 1094). Query-history-then-subscribe: you
     /// get retained samples plus the live tail. A sample you have no key for
@@ -186,6 +196,13 @@ pub struct SubArgs {
     /// resolver exists for). `goat demo` sets this for its generated key.
     #[arg(long)]
     pub literal: bool,
+    /// Show each sample's provenance grade and verify its signature (ADR
+    /// 1251): device-signed, adapter-attested, pod-vouched only, unsigned, or
+    /// INVALID with the reason. Signer certificates are fetched from
+    /// `<anchor>/_goat/prov/cert` once and cached; they must chain to this
+    /// profile's goatnet CA.
+    #[arg(long, conflicts_with_all = ["open", "tui", "since"])]
+    pub provenance: bool,
 }
 
 /// The one place `goat sub` turns the operator's pattern into the key it
@@ -241,6 +258,14 @@ pub async fn run_pub(ctx: &super::Ctx, mut args: PubArgs) -> anyhow::Result<()> 
         eprintln!("sealed: payload encrypted to the granted audience for release-set {}", me.anchor);
     }
 
+    // --sign: device-signed provenance over the bytes that go on the wire
+    // (after sealing), carried in the sample attachment (ADR 1251 §7.2).
+    let attachment = if args.sign {
+        Some(super::provenance::sign_for_pub(&ctx.profile, &session, &args.key, &payload).await?)
+    } else {
+        None
+    };
+
     // --volatile-stream sets DROP congestion control so a high-rate firehose
     // never back-pressures the session; default is Zenoh's normal handling.
     let publisher = {
@@ -271,6 +296,9 @@ pub async fn run_pub(ctx: &super::Ctx, mut args: PubArgs) -> anyhow::Result<()> 
     let mut put = publisher.put(payload);
     if let Some(enc) = args.encoding.as_deref() {
         put = put.encoding(goat_encoding(enc));
+    }
+    if let Some(att) = attachment {
+        put = put.attachment(att);
     }
     put.await
         .map_err(|e| anyhow::anyhow!("put on `{}`: {e}", args.key))?;
@@ -403,12 +431,11 @@ pub async fn run_sub(ctx: &super::Ctx, args: SubArgs) -> anyhow::Result<()> {
         return crate::tui::tail::run(session, ctx.profile.router_endpoint_label(), decode, kp).await;
     }
     // --since: replay past events from the audit-tail instead of subscribing
-    // live (Phase G.6). Shares the portal-presign read path with `goat replay`
-    // and standalone `goat narrate`.
+    // live. --metadata uses the portal projection; payload replay stays gated.
     if let Some(since) = args.since.as_deref() {
         let reg = crate::alias::load_aliases(&ctx.profile).await;
         let pattern = sub_pattern(&reg, &args.key_pattern, args.literal)?;
-        let events = super::replay::fetch_events(ctx, Some(since), &pattern).await?;
+        let events = super::replay::fetch_events(ctx, Some(since), &pattern, args.metadata).await?;
         // `--take N` bounds a replay the same way it bounds a live tail, and
         // `--keys-only` reduces it to the prefix census the health runbooks
         // build with `| sort -u`.
@@ -427,6 +454,8 @@ pub async fn run_sub(ctx: &super::Ctx, args: SubArgs) -> anyhow::Result<()> {
                 "no audit events for `{}` since {since}",
                 crate::alias::display_key_volatile_aware(&reg, ctx.uuid, &pattern)
             );
+        } else if args.metadata {
+            eprintln!("{} audit metadata record(s)", events.len());
         } else {
             eprintln!("{} event(s) replayed", events.len());
         }
@@ -505,11 +534,17 @@ pub async fn run_sub(ctx: &super::Ctx, args: SubArgs) -> anyhow::Result<()> {
         deadline_after,
         count_asked: args.count.is_some(),
     };
+    let provenance = if args.provenance {
+        Some(super::provenance::verifier_for(&ctx.profile, &session)?)
+    } else {
+        None
+    };
     let mut sink = SampleSink::Lines {
         reg: &reg,
         uuid: ctx.uuid,
         keys_only: args.keys_only,
         decoder: &mut decoder,
+        provenance,
     };
     let run = run_tail(&session, subscriber.handler(), &tail, &mut sink, 0).await;
     let _ = session.close().await;
@@ -582,6 +617,8 @@ enum SampleSink<'a> {
         uuid: bool,
         keys_only: bool,
         decoder: &'a mut Option<super::decode::DecodeCache>,
+        /// `--provenance`: grade and verify each sample.
+        provenance: Option<goat_provenance::Verifier>,
     },
     Opened {
         reg: &'a panoscope_core::alias::AliasRegistry,
@@ -594,17 +631,22 @@ impl SampleSink<'_> {
     async fn emit(&mut self, sample: &zenoh::sample::Sample) {
         let key = sample.key_expr().as_str().to_string();
         match self {
-            SampleSink::Lines { reg, uuid, keys_only, decoder } => {
+            SampleSink::Lines { reg, uuid, keys_only, decoder, provenance } => {
                 // Render the (canonical) incoming key back to its alias for
                 // display; decoding still keys on the canonical `key`.
                 // Volatile-aware so a `volatile/<uuid>/...` sample renders the
                 // peer, not the literal.
-                let shown_key = crate::alias::display_key_volatile_aware(reg, *uuid, &key);
+                let mut shown_key = crate::alias::display_key_volatile_aware(reg, *uuid, &key);
+                let payload = sample.payload().to_bytes();
+                if let Some(v) = provenance.as_mut() {
+                    let att = sample.attachment().map(|a| a.to_bytes().to_vec());
+                    let grade = v.grade(&key, &payload, att.as_deref()).await;
+                    shown_key = super::provenance::with_grade(&shown_key, &grade);
+                }
                 if *keys_only {
                     println!("{shown_key}");
                     return;
                 }
-                let payload = sample.payload().to_bytes();
                 match decoder.as_mut() {
                     Some(dec) => {
                         let decoded = dec.decode(&key, &payload).await;
@@ -1293,8 +1335,10 @@ async fn open_zenoh_session_opts(
 }
 
 /// Extract this profile's slot anchor for ZID-pinning: the leaf cert's
-/// Subject CommonName, but ONLY when it is anchor-shaped (32 lowercase hex
-/// chars per `panoscope_core::alias::is_anchor_shaped`). Returns `None` for
+/// Subject CommonName, but ONLY when it is a slot leaf CN — the anchor (32
+/// lowercase hex chars per `panoscope_core::alias::is_anchor_shaped`), with
+/// the `.g<N>` generation suffix stripped when present (GHSA-rr3p; see
+/// `panoscope_core::alias::anchor_of_leaf_cn`). Returns `None` for
 /// a legacy/shared CN (`<vendor>-trial-peer`), a missing/unparseable cert,
 /// or no CN — in every such case the caller leaves the ZID random, which is
 /// the pre-4b behavior. Best-effort + fail-open by design: a cosmetic pin
@@ -1317,11 +1361,7 @@ fn slot_anchor_from_cert(profile: &Profile) -> Option<String> {
         .iter_common_name()
         .next()
         .and_then(|attr| attr.as_str().ok())?;
-    if panoscope_core::alias::is_anchor_shaped(cn) {
-        Some(cn.to_string())
-    } else {
-        None
-    }
+    panoscope_core::alias::anchor_of_leaf_cn(cn).map(str::to_string)
 }
 
 /// The zenoh-legal ZID string for a slot anchor: the anchor with any leading
@@ -1347,6 +1387,15 @@ fn slot_anchor_from_cert(profile: &Profile) -> Option<String> {
 /// rides the cert CN either way.
 fn zid_pin_value(anchor: &str) -> &str {
     anchor.trim_start_matches('0')
+}
+
+/// The Zenoh ID a pinned session of this profile carries (`open_session_for`):
+/// the slot anchor, in the ZID's minimal hex. None when the profile's
+/// certificate is not anchor-shaped, so its sessions take a random ZID and the
+/// machine has no Zenoh identity of its own. The caller compares it with the
+/// open session's `zid()`, because the pin can be refused at open.
+pub(crate) fn pinned_zid(profile: &Profile) -> Option<String> {
+    slot_anchor_from_cert(profile).map(|a| zid_pin_value(&a).to_string())
 }
 
 /// Map a `--encoding` value to a Zenoh `Encoding`. Mirrors the
@@ -1595,11 +1644,13 @@ mod tests {
             keys_only: false,
             for_: None,
             since: None,
+            metadata: false,
             open: false,
             key_service_bundle: None,
             trust_domain: None,
             key_service_id: None,
             literal: false,
+            provenance: false,
         };
         assert_eq!(zero.count, Some(0));
         assert_eq!(sub_limit(zero.count), 0, "a zero bound would satisfy instantly");
@@ -1618,11 +1669,13 @@ mod tests {
             keys_only: false,
             for_: None,
             since: None,
+            metadata: false,
             open: false,
             key_service_bundle: None,
             trust_domain: None,
             key_service_id: None,
             literal: true,
+            provenance: false,
         };
         assert_eq!(self_cmd_of(&args), "goat sub --literal 'ops/mesh/health/**'");
         args.literal = false;

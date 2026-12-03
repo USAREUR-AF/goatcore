@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | **Designed.** First instance: the two-sovereign end-to-end job (`.github/workflows/federation-e2e.yml`), in work. No workflow follows all three rules yet |
-| Related | [ci-redundant-rebuild-guard.md](ci-redundant-rebuild-guard.md) (the same idea for image builds, by changed paths) · [deployment-e2e.md](deployment-e2e.md) · [goatbuilder.md](goatbuilder.md), contract clause C1 (a deploy applies a content-addressed ref) |
+| Related | [ci-redundant-rebuild-guard.md](ci-redundant-rebuild-guard.md) (the same idea for image builds, by changed paths) · [ci-expected-workflows.md](ci-expected-workflows.md) (a pull request runs the workflows a pull request into main runs) · [deployment-e2e.md](deployment-e2e.md) · [goatbuilder.md](goatbuilder.md), contract clause C1 (a deploy applies a content-addressed ref) |
 | Audience | whoever writes or changes a CI workflow, and whoever decides whether a check may be skipped |
 
 ## What this is
@@ -30,6 +30,12 @@ Everything a job reads is either in the checkout or named by a digest.
   lock file.
 - A base image is named by digest and pulled from a registry the project
   controls or mirrors.
+- A compiler toolchain is named by its exact release, never by a channel.
+  Every workflow's Rust toolchain is an exact version
+  (`dtolnay/rust-toolchain@1.100.0`, or `toolchain: '1.100.0'`), and moving
+  it is a change of its own. Built and checked: `ops/ci/check-rust-toolchain-pinned.sh`
+  refuses `@stable`, `@beta`, `@nightly` and a `toolchain:` set to a channel,
+  and runs in the coupled-fact-guards workflow on every workflow change.
 - When a job cannot avoid a network source, that source is named in the
   workflow as an input, and the job reports a failure to reach it as
   `environment`, with a distinct exit, so it is never read as a failure of the
@@ -37,6 +43,24 @@ Everything a job reads is either in the checkout or named by a digest.
 
 A job that follows this rule passes with outbound network access limited to
 the registries its pinned inputs come from.
+
+**The Ansible collections.** Built: the jobs that install
+`ops/ansible/requirements.yml` (`ci.yml` python-and-ansible and python-tests,
+`deploy-e2e.yml` hermetic, `vm-types.yml`, `goatlite-vm-image.yml` build,
+`postgres-encoding-migrate.yml`)
+run `ops/ci/ansible-collections.sh install`. While the collections' inputs
+(`ops/ansible/requirements.yml`, `ops/ci/ansible-collections/Dockerfile`) are
+those recorded in `ops/ci/ansible-collections/pin.txt`, it pulls the image
+`ansible-collections.yml` published from main, by digest, checks its revision
+label, and installs the tarballs it holds with `ansible-galaxy collection
+install --offline`. When the inputs changed, no image is recorded, or the pull
+fails three times, it installs from Ansible Galaxy through
+`ops/ci/ansible-galaxy-install.sh`, which reports a Galaxy that does not answer
+as `environment` (exit 69). A pull request that changes the inputs builds the
+image and installs from it with Galaxy switched off. Built: `pin.txt` records
+the image main published, so these jobs install without reaching Galaxy. Not built:
+`ansible-syntax-check.yml`, which installs its own capped versions of three
+collections from Galaxy.
 
 ### Rule 2. Stages keep their results
 
@@ -118,7 +142,24 @@ earlier on another branch.
 |---|---|
 | 1 | The host image (`ops/federation-e2e/host/Dockerfile`) installs every package a scenario needs when it is built. The setup step's tools come from the same pinned image or a pinned action. No `apt-get` at run time |
 | 2 | One build job produces the two binaries and the host image as artifacts. Each scenario is a job that takes them |
-| 3 | The key is the content of the workflow's `paths:` list, the Cargo lock file, the toolchain version and the host image digest. A pass is recorded per scenario |
+| 3 | The key (`ops/ci/federation-e2e-key.sh <tree> <stage>`) is the content of whole directories: the Rust workspace, the harness, the federation tree, every Ansible role and playbook, the scripts and the error catalog, plus every path in the workflow's `paths:` list, the workflow, the pinned toolchain and the host image's base digest. The `paths:` list alone is narrower than what the job reads: it names two of goatbuilder's source paths and four roles, while the binaries are built from the whole workspace and a peering play calls other roles, such as `rollback-ledger`. **Built:** the key, checked by cases 3 and 4. **Not built:** the record and its lookup, which wait for the store decision below. A pass is recorded per scenario |
+
+## Second instance: the `go` job in `ci.yml`
+
+Status: built. On a pull request, the `go` job runs only when the change
+touches a Go module (a directory with a `go.mod`) or a path in
+`ops/ci/go-job-inputs.txt`: files outside the modules that Go code reads, such
+as the permission matrix and the federation test vectors. On `main` and in the
+merge queue it always runs, so a wrong skip is caught before the change merges.
+
+`ops/ci/check-go-job-inputs.py` keeps the list complete. It resolves every
+relative path in Go code (`"../"` strings and `filepath.Join("..", ...)`) and
+fails when one names a file outside the modules that the list does not cover.
+It runs in `ops-ci-guards`. Replayed over the last 60 merged pull requests,
+the job would have run on 6 and been skipped on 54.
+
+`go-vuln` is not gated: a new advisory can affect code that did not change, so
+it runs on every pull request until it has a schedule of its own.
 
 ## Not decided here
 

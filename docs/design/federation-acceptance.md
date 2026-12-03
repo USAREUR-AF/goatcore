@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built:** `ops/federation/standup/acceptance.sh`, phase 14 of both avenues (`goatbuilder federate` and `ops/scripts/peering-standup.sh`): the checks generated from the agreement's flows (§2), persistent reception (§2.1), refusals tied to the control's session (§2.2), existing partnerships before and after, opt-in (§2.3), run-owned probes with cleanup, opt-in (§2.4), the outcome and exit rule (§3), the evidence bundle (§4, `ops/federation/standup/acceptance_evidence.py`, unit tests `test_acceptance_evidence.py`), and a bilateral session exchanged by file (§6, `acceptance_session.py`, tests `test_acceptance_session.py`), publishing `exchanging` only as a proposed, reviewable change (§7, `acceptance_session.py propose` and `freshness`, `ops/federation/validate-partners.py`), and the in-process test fabric with the tests that run the real script against it (§5, `acceptance_fakefabric.py`, `test_acceptance.py`). The hermetic federation end-to-end test (`ops/federation-e2e/run.sh`) runs phase 14 from both sides with every check configured; it has not been run on this change. **Not built:** a required-check policy file, the driver running `--before` ahead of phase 11 and naming the other peerings itself, a launcher for the test environment's probes, ssh host-key verification by default, report signing and any automatic bilateral gate |
+| Status | **Built:** `ops/federation/standup/acceptance.sh`, phase 14 of both avenues (`goatbuilder federate` and `ops/scripts/peering-standup.sh`): the checks generated from the agreement's flows (§2), persistent reception (§2.1), refusals tied to the control's session (§2.2), existing partnerships before and after, opt-in (§2.3), run-owned probes with cleanup, opt-in (§2.4), the outcome and exit rule (§3), the evidence bundle (§4, `ops/federation/standup/acceptance_evidence.py`, unit tests `test_acceptance_evidence.py`), and a bilateral session exchanged by file (§6, `acceptance_session.py`, tests `test_acceptance_session.py`), in which each side observes the partner's refusals and SPIRE trust on its own surfaces (§6.4), publishing `exchanging` only as a proposed, reviewable change (§7, `acceptance_session.py propose` and `freshness`, `ops/federation/validate-partners.py`), and the in-process test fabric with the tests that run the real script against it (§5, `acceptance_fakefabric.py`, `test_acceptance.py`). The hermetic federation end-to-end test (`ops/federation-e2e/run.sh`) runs phase 14 from both sides with every check configured; it has not been run on this change. **Not built:** a required-check policy file, the driver running `--before` ahead of phase 11 and naming the other peerings itself, a launcher for the test environment's probes, ssh host-key verification by default, phase 14 on a session both sides derive as the default (it is built behind `federate test --bilateral`, §6.2, §6.3), the command publishing and verifying a partner's signed result (the signing library is built, §6.1), and any automatic bilateral gate |
 | Companions | [`sovereign-federation-runbook.md`](../operations/sovereign-federation-runbook.md) Steps 7 and 8 (the same checks by hand), [`ops/federation/roundtrip/README.md`](../../ops/federation/roundtrip/README.md) (the round trip), [`deployment-e2e.md`](deployment-e2e.md) §"The same pattern for a federation" |
 | Audience | An operator running phase 14; whoever changes `acceptance.sh` |
 
-Status: WIP — gate: two real environments complete phase 14 from both sides and both exit 0.
+Status: not measured: the gate names two real environments, so it waits on goatbuilder 1.0 gate row B9 — gate: two real environments complete phase 14 from both sides and both exit 0.
 
 ## 1. The job
 
@@ -58,8 +58,23 @@ Rules that keep the checks honest:
   of its own. Whether anyone else's subscriber could have carried a sample is the persistence
   check's question (§2.1).
 - **Rates.** Samples are spaced by the agreement's lowest `hz` (at least 0.5 seconds), because
-  the receiving edge drops a second sample inside its downsampling interval with nothing
-  logged. A delivery read retries up to eight times, one second apart.
+  the receiving edge drops a second sample inside its downsampling interval; the router logs
+  one INFO line for the lot, and each drop only at trace level
+  ([ADR 1244](../adr/1244-a-lanes-accept-hz-is-its-aggregate-ceiling-and-the-sender-paces-to-it.md)). A delivery or
+  persistence read retries up to eight times, one second apart. That spacing holds only among
+  this runner's samples: a lane's other traffic shares the edge's one window per lane, and in
+  a lab run an acceptance sample landing 6 ms behind a flow sample was dropped (shown in that
+  run's edge log). So, as a stopgap until every writer on the lane paces to it, a read that
+  finds nothing sends a fresh value one gap later, any value sent counts, and the row records
+  `values_sent` and `resent`. A row stored only after a resend, or not stored at all, names
+  the rule: at most one message per 1/hz on a lane, 10 ms at 100 Hz (`acceptance.sh`, built;
+  tests `test_acceptance.py`). Not yet measured on a real edge. In a bilateral session both
+  runners run the round trip at once, so our probe can reach the partner's edge just behind their responder's
+  acknowledgement of their own probe and be dropped (measured in the hermetic two-sided
+  run). So the round trip sends a fresh probe until one is acknowledged, the first resend one
+  gap after the first probe and each later one twice as long after the last, up to 4 s, never
+  closer than the gap, and any acknowledged probe passes; its reads stop at its timeout
+  (`fedcheck.sh`, built; tests `test_roundtrip.py`). Not yet measured on a real edge.
 - **Where the probes run.** From the operator's machine. Reads and writes go through
   `FED_SSH_OURS` / `FED_SSH_THEIRS` when set (curl runs on the core host), else directly. The
   round-trip script is streamed over that ssh with `bash -s`; nothing is copied to a host.
@@ -135,6 +150,27 @@ so it is evidence for that session. A forged-name or impersonation probe whose s
 nowhere is BLOCKED. (Reading only lines after a count taken at the start was tried and dropped:
 it hid the connect-time line, and the federation test environment showed both rows BLOCKED.)
 
+**Built, not measured: the trace bound by id across two drivers.** When the machine that reaches
+our core cannot reach our edge (`docs/design/federation-two-drivers.md`, phase 14), the rows
+above come in two parts. `FED_ACCEPTANCE_TRACE=deferred` fires every probe, reads our core as
+usual, reads no edge log, records each of the five trace rows as PENDING with the observation
+`pending: edge-trace`, and writes `<work>/acceptance/ids.json`
+(`goatbuilder.acceptance-ids/v1`): the run id, which every probe's key carries, the zenoh ids of
+the probe sessions it fired, and the window it fired them in. A PENDING check is always required
+and is never a pass, so this half is INCOMPLETE (exit 3) even when every other check passed, and
+its counts line ends `pending=5`. On the edge, `ops/federation/standup/edge_trace_filter.py --ids <ids> --window
+<start>/<end>` keeps only the log lines that carry one of those ids and are stamped within the
+window widened by 5 minutes on each side (`goatbuilder.phase14-edge/v1`); a line with no
+timestamp it can read is dropped. `FED_EDGE_TRACE_FILE=<that file>` then fires nothing and reads
+no surface: it refuses a file whose ids or window differ from `ids.json`, or that holds a line
+the filter would not have kept (exit 2), keeps every row the deferred run decided, and decides
+the pending rows by the same rules as above, from that run's reads of our core and the returned
+lines. A forged-name or impersonation probe whose connect-time line is older than the widened
+window is BLOCKED in this mode, so its session has to start within the run, as a run-owned probe
+does (§2.4). A derived session (§6.3) is refused in both modes, because its result is signed
+before the edge's lines return. Tests: `ops/federation/standup/test_acceptance_trace_by_id.py`,
+against the one-process fabric and a stand-in edge log.
+
 These rows run on our edge for the inbound direction. The outbound direction is refused, or
 not, by the partner's edge, so it is the partner's inbound row in their own bundle.
 
@@ -194,12 +230,146 @@ names, and no production edge, core or tunnel is started or stopped. The synthet
 themselves stay in the receiving store under its normal retention; nothing claims to delete them
 downstream.
 
-The launcher is the deployment's or the drill's: it holds whatever certificates the probes need
-(approved negative test identities, never the CA). None ships with this change.
+The launcher is the deployment's or the drill's: it is given whatever certificates the probes
+need (approved negative test identities, never the CA).
+
+**A deployment's launcher: built, not measured.** `ops/federation/standup/probe-launcher.sh`
+meets this contract on a real edge host, reached over ssh with sudo (`FED_PL_SSH`) or run on the
+edge host itself (`FED_PL_LOCAL=1`). It serves as a drill's launcher (`FED_PROBE_LAUNCHER`, on the
+partner's edge host with the partner's identities) or as a side's own (`FED_PROBE_LAUNCHER_OURS`,
+§6.4, on our edge host with our identities); which, is only where it runs and which certificates
+`FED_PL_DIR` holds. It carries no identity and mints nothing. Each probe is a zenoh client in a
+container whose image is the edge host's `zenoh_router_image` from its `pins.yml`
+(`FED_PL_PINS`), pinned by digest (X-PROBE-002 otherwise); its zenoh config is
+`ops/federation/standup/probe.json5`. Its files live under `/run/goat-probe` (tmpfs, so a key
+does not outlive a reboot), the key mode 0600 in a folder of mode 0700. Its REST port binds to
+one address (`FED_PL_REST_IP`; 0.0.0.0 is refused), because whoever reaches that port writes as
+the probe's identity. `start` prints the handle before the session answers, so a run stopped
+from then on still cleans it up, and removes a probe whose REST port does not answer within a
+minute (exit 1, X-PROBE-003). `alive` exits 1 only when the edge host answers that the probe is
+gone; an edge host that does not answer is exit 2. `stop` removes the probe's folder, the key
+with it, and prints `KEY_DELETED=verified` only once the edge host shows the key gone
+(`KEY_DELETED=failed` and exit 1 when it is still there). A `start` that does not end with a
+session that answered, whether it fails, is interrupted or is terminated, removes what it put on
+the edge host in an exit trap and prints the same line. The run records each probe's answer in
+its manifest as `key_deleted` (`verified`, `failed`, or `not reported` for a launcher that says
+nothing, such as the test environment's), and `cleanup/probes` fails, required, on a key that
+was not deleted. A value that goes into a command on the edge
+host is checked for its form first, and a handle it did not give is refused (X-PROBE-001).
+Tested with stubbed ssh, sudo, docker and curl (`tests/probe-launcher.bats`, an interrupted
+start among them) and, for the manifest's `key_deleted`, in `test_acceptance.py`; not yet run
+against a real edge host.
+
+**The identities a side's own probes hold: built, not measured.** Each side issues them from its
+own peering CA, and no key or signing act crosses goatnets. `ops/federation/standup/probe-identities.sh`
+is the launcher a side gives as `FED_PROBE_LAUNCHER_OURS`: it wraps `probe-launcher.sh`, and for
+each `start` it puts the probe's identity in a fresh folder of mode 0700 on memory-backed storage
+on this host (`FED_CA_KEY_TMP`, else `/dev/shm`; anything else is refused, X-PROBE-001) and hands
+that folder to the probe launcher as `FED_PL_DIR`:
+
+- `agreed` holds a copy of our outward leaf (`FED_PROBE_PKI/peering-outward.pem` and its key), the
+  leaf the edge already presents; nothing new is issued;
+- `forged` holds a leaf issued for this run, CN `fed.<us>.<them>.acceptance-forged.<the run id's
+  last part>`, a name in our own prefix that no agreement lists;
+- `impersonate` holds a leaf issued for this run bearing the partner's core's name. The agreement
+  does not record that name, so it is given (`FED_PROBE_PARTNER_CORE_CN`) and never defaulted.
+  It is refused when it is any name our own side gives out, compared as TLS compares names
+  (case-insensitive, without a trailing dot):
+  - a name under `fed.<us>.`, every peering's inward name (`fed.<any>.<us>.*`), and the
+    republisher's name;
+  - a name with the form of a slot's anchor (32 hexadecimal characters, or a UUID);
+  - our core's name, which must be set (`FED_CORE_CN`, which goatbuilder's preflight sets for
+    the run; never the script's default), and its SAN names (`FED_CORE_SAN`);
+  - every subject our core's ACL admits by name: the literal `cert_common_names` of the
+    goat-zenoh role's `config.json5.j2` (`goat-zenoh-router`, the services' `-trial-peer` names
+    and the rest) and its templated forms (any `*-trial-peer`, any `*.unassigned`);
+  - the names the operator lists in `FED_PROBE_OUR_NAMES`, and those the deployment's core
+    group_vars files in `FED_PROBE_GROUP_VARS` hold (`zenoh_founder_cn`, each
+    `zenoh_sovereign_peerings` entry's `cn` and `republisher_cn`, the `zenoh_release_writers`,
+    `zenoh_active_slot_anchors`, `zenoh_universal_read_cns`, each `zenoh_fabric_wide_read`
+    entry's `cn`, and the `zenoh_seed_vendors`); a file there that cannot be read, or that sets
+    one of those names with a template expression the guard cannot resolve, stops the issue;
+  - every CN and DNS name, a wildcard included, of every certificate anywhere in our peering
+    PKI folder (`--our-leaves`, which the launcher sets to `FED_PROBE_PKI`), links inside it
+    followed:
+    each certificate block of a PEM file (`CERTIFICATE`, `X509 CERTIFICATE`, `TRUSTED
+    CERTIFICATE`; a bundle's later ones and one beside its key included), any other file
+    OpenSSL reads as a DER certificate, and the previous leaves a rotation keeps in
+    `.rotation-pending/`. Who issued a
+    certificate there is not asked. A certificate that cannot be read, a folder holding none, a
+    link out of the folder, a file over 1 MiB, anything that is neither a file nor a folder, and
+    a PKCS#7 (or CMS) or PKCS#12 bundle, PEM or DER, which the guard does not read, each stop
+    the issue.
+
+  With `FED_PROBE_CORE_CONFIG` naming a copy of our core's rendered config, every name in its
+  `cert_common_names` lists is refused as well; that covers everything the core admits by name.
+  Without it, what the guard cannot see is a name our core admits that comes from a group_vars
+  file not listed in `FED_PROBE_GROUP_VARS`, or from anywhere other than the role's template
+  and those files (a value set on the core host alone), and is not in `FED_PROBE_OUR_NAMES`.
+
+  Every value that reaches the signing configuration or a subject (the run id, the party ids,
+  the partner core's name) is checked as a whole string, so a line break or another character
+  outside its set is refused before anything is written.
+
+The two issued leaves come from `mint-peering-leaves.sh --probe <run id> --probe-kind
+<forged|impersonate>`, which opens the CA key the way it does for the peering leaves. It issues a
+leaf bearing a name outside our own prefix only with `--impersonate-for-run` naming the same run.
+That flag binds the leaf to the run, so a leaf is never issued for a run other than the one
+phase 14 is starting; it is not a separate approval, since `probe-identities.sh` supplies it for
+every impersonation probe it starts. A party id read from the agreement must be an id (2 to 16 of
+`a-z`, `0-9` and `-`), and the leaf's name must be a host name, or nothing is issued.
+Each leaf is `CA:FALSE`, clientAuth only and digitalSignature only, with the SAN URI
+`urn:goat:acceptance-probe:<run id>`. It is valid from a minute back until `FED_PROBE_TTL` plus 15
+minutes, because nothing on the federation path checks revocation and the lifetime is the only
+control. It is written only into the empty 0700 probe folder, never into a folder of leaves or a
+trust file. On the driver that folder is on memory-backed storage, which the launcher checks on
+Linux only (tmpfs or ramfs; on another system the operator's choice is taken as given), and a
+folder a killed run left there is removed at a later start once its process no longer runs
+and the folder is over an hour old. The pid check sees only this process namespace, where a
+live run in another container looks dead; the age keeps that run's copy, which exists only
+while its start runs. Its certificate facts (run, kind, CN, serial, SHA-256, notBefore, notAfter, issuer)
+are appended to our CA's issued-certificates record (`FED_PROBE_ISSUED_RECORD`). On a deployment that
+file is the record the CA's other issuances go to, or a file kept with it, so that every certificate
+the CA has issued is listed in one place. The folder on
+this host lives only while the launcher's `start` copies the identity to the edge host. It is
+deleted on any exit (a success, a failure, an interrupt or a termination, which ends the start
+first so that the start removes the probe from the edge host), and checked: the wrapper prints
+`KEY_DELETED_DRIVER=verified`, or `KEY_DELETED_DRIVER=failed` and exit 1. The run records it in
+its manifest as `key_deleted_driver`, beside `key_deleted`, also for a start that gave no handle
+(status `not started`), and `cleanup/probes` fails, required, on a copy that was not deleted.
+Tested with a CA made in the test and a stand-in probe launcher (`test_probe_identities.py`, an
+interrupted start among them) and, for the manifest, in `test_acceptance.py`. It has not run
+against a real edge host or a deployment's CA. Not built: generating the probe key on the edge
+host and signing its request on the driver, so that the key never crosses the network.
+
+**A side's own launcher, in a bilateral session** (built in the runner and on the in-process
+fabric, tests `test_own_surfaces_*` in `test_acceptance.py`; §6.4). `FED_PROBE_LAUNCHER_OURS`
+takes the same contract, and its three sessions hold this side's own identities: its agreed
+leaf, a name nobody agreed and a leaf naming the partner's core, the last two from its own CA,
+each dialling the partner's edge. The run writes through them the keys the partner's refusal rows
+look for, and stages only their zenoh ids, beside this run's challenge and this run's start
+(epoch seconds), for the partner. A kind is staged only when its session answered every write
+with HTTP 2xx. Each session's zenoh id must be unique to its kind and its run: the partner refuses
+one id staged for two kinds, and counts only its edge's lines for an id that are stamped at or
+after this run's start less 30 seconds (a fixed bound for clock skew between the two hosts), so
+a line an earlier run left for a reused id proves nothing; the ids' uniqueness to their run is
+the main guard. A line for the id whose timestamp cannot be read, or an authorization with
+none, counts as an authorization; a log that cannot be read leaves the row BLOCKED. It is
+refused beside `FED_PROBE_LAUNCHER`, which is a drill's and holds the partner's identities, and
+outside a session (exit 2). The federation test environment's launcher
+(`ops/federation-e2e/lib/probe-launcher.sh`) serves both, by where it runs and which
+certificates it is given, and so does a deployment's (`ops/federation/standup/probe-launcher.sh`,
+§2.4).
+
+**What the script cannot verify.** It does not see a launcher's certificates. It cannot tell
+whether the agreed probe holds the agreed name, whether the forged name is one nobody agreed, or
+whether a certificate came from this side's CA or the partner's. The rows judge what the
+receiving edge records for each session; that the sessions hold the identities they are meant to
+is the launcher's, and its operator's, responsibility.
 
 ### 2.5 Our own surfaces, from the declarations
 
-**Built.** Status: WIP — gate: phase 14 run by `goatbuilder federate <partner>` on two real
+**Built.** Status: not measured: the gate names two real environments, so it waits on goatbuilder 1.0 gate row B9 — gate: phase 14 run by `goatbuilder federate <partner>` on two real
 environments with none of `FED_OURS_REST`, `FED_EDGE_LOG_OURS` and `FED_SPIRE_OURS` exported,
 and the refusal and SPIRE rows reaching PASS.
 
@@ -234,6 +404,7 @@ Every check ends with one of five outcome words:
 | FAIL | a violation was observed |
 | BLOCKED | a prerequisite or the evidence was unavailable (no counterparty surface, no ACL trace, no round-trip runner) |
 | SKIP | not exercised (a refusal not attempted because a delivery failed, a negative certificate or SPIRE check not configured) |
+| PENDING | exercised, and decided by a later run from evidence another machine returns (phase 14's edge trace across two drivers); always a required check, never a pass |
 | NOT APPLICABLE | excluded by the agreed scope; never a required check, always with a reason |
 
 The run's verdict and exit status come from `acceptance_evidence.py` alone:
@@ -242,14 +413,14 @@ The run's verdict and exit status come from `acceptance_evidence.py` alone:
 |---|---|---|
 | 0 | PASS | every required check passed |
 | 1 | FAIL | a check failed |
-| 3 | INCOMPLETE | none failed, but a required check was BLOCKED or SKIPPED, or no required check ran (catalog code X-ACCEPT-001; both avenues' failure text names it) |
+| 3 | INCOMPLETE | none failed, but a required check was BLOCKED, SKIPPED or PENDING, or no required check ran (catalog code X-ACCEPT-001; both avenues' failure text names it) |
 | 2 | | the agreement could not be read, or the evidence could not be written (including one check whose record failed: the bundle would lack it) |
 
-A required check becomes PASS only by passing. No flag turns FAIL, BLOCKED or SKIP into PASS.
+A required check becomes PASS only by passing. No flag turns FAIL, BLOCKED, SKIP or PENDING into PASS.
 Every check is required today.
 
 The counts line keeps its first four fields for the readers that grep it:
-`acceptance-counts: pass=N fail=N skip=N as=<us> blocked=N not_applicable=N`.
+`acceptance-counts: pass=N fail=N skip=N as=<us> blocked=N not_applicable=N pending=N`.
 
 **Built:** a check that did not run exits 3. Before this, a run with skips exited 0 unless
 `FED_ACCEPTANCE_STRICT=1` was set, so a production run with no counterparty surface passed the
@@ -284,7 +455,7 @@ two operators to review.
   "software": {"acceptance.sh": "sha256:...", "acceptance_evidence.py": "sha256:...", "...": "..."},
   "configuration": {"applied": {"<file apply rendered>": "sha256:..."}},
   "session": {"id": "ses-...", "manifest_sha256": "sha256:...", "challenge": "<ours>", "expires_at": "..."},
-  "counts": {"PASS": 14, "FAIL": 0, "BLOCKED": 0, "SKIP": 1, "NOT APPLICABLE": 0},
+  "counts": {"PASS": 14, "FAIL": 0, "BLOCKED": 0, "SKIP": 1, "NOT APPLICABLE": 0, "PENDING": 0},
   "verdict": "INCOMPLETE",
   "exit": 3,
   "why": "1 required check(s) did not run: refusal/forged-name",
@@ -328,6 +499,7 @@ broken on purpose (`Faults`). `test_acceptance.py` runs the real script against 
 | everything configured and working | exit 0, every row PASS in `result.json`, both round-trip directions |
 | no counterparty surface; no ACL trace; SPIRE not configured | exit 3, BLOCKED or SKIP rows, the outbound round trip still PASS |
 | a republisher down; a responder down | exit 1 |
+| the partner's edge drops our first round-trip probe | the next probe, one gap later, passes the round trip (exit 0) |
 | a REST surface answering HTTP 500 | no negative row PASS; delivery BLOCKED |
 | a surface answering every key with an old value | `fresh-keys` FAIL |
 | other bytes on arrival | FAIL with both digests |
@@ -340,6 +512,9 @@ broken on purpose (`Faults`). `test_acceptance.py` runs the real script against 
 | a denial logged for another session; an allow from a session that is not the probe; decision lines without session ids | denial FAIL (exit 1); control FAIL (exit 1); denials BLOCKED (exit 3) |
 | a bilateral session, each side on its own core: first runner, second runner, first again; import twice; combine | first: inbound BLOCKED, exit 3; second: inbound PASS with the partner's challenge, outbound BLOCKED naming the partner's row; first again: inbound PASS; second import refused as a replay; outbound PASS (peer-reported), scope INCOMPLETE where refusals were not configured |
 | two operators, each with their own core, edge trace, probes and SPIRE commands, run one session and exchange bundles | both `combine` results PASS |
+| a session in which each side holds only its own surfaces and its own launcher; no partner probes; probe ids from an earlier run; a forged probe our edge authorizes; an SVID from our own root; both launchers; a staged value holding key material | both `combine` results PASS; our refusal rows BLOCKED naming the partner; FAIL; FAIL; FAIL; refused; no such value is staged |
+| own surfaces: a valid unmatched line, a line with an impossible timestamp, then an authorization; an edge log the filter cannot read; our edge's clock 20 s behind; two minutes behind | FAIL; BLOCKED; PASS; BLOCKED |
+| own surfaces: a reused id whose only unmatched line is from an earlier run; a probe session that does not answer (forged; agreed); one id staged for two kinds; key material let past the certificate filter; our own launcher outside a session | BLOCKED naming the partner's run start; not staged, our row BLOCKED naming the partner's launcher (the control BLOCKED, not "did not land"); refused, ACL trace BLOCKED; the run stops, exit 1, nothing staged; exit 2 |
 | a session manifest made for another agreement | exit 2 |
 | a passing bilateral result with cleanup and two approvers; any of them missing, or a level that moves nothing; an open scope; a published record after expiry, a later failure, a changed agreement | a proposed file and diff, the deployment's file unchanged, one block after a second session; refused, nothing written; refused naming the open row; stale, degraded, stale, nothing written |
 | probes from a launcher; a launcher whose stop does nothing; an interrupted run's probe beside a session that is not ours; no launcher | refusal rows and `cleanup/probes` PASS, nothing left; `cleanup/probes` FAIL (exit 1); `cleanup/earlier-runs` PASS and the other session untouched; no `cleanup/` row |
@@ -374,7 +549,7 @@ own core and edge only: no counterparty surface, no shared credentials, no servi
 
 | Row | Here |
 |---|---|
-| `publish/outbound/<set>` | our sample is staged on our core with our challenge |
+| `publish/outbound/<set>` | our core's REST surface accepted both of our samples for the set (HTTP 2xx), each carrying our challenge; FAIL when it refused one, BLOCKED when it did not answer. A core declares no store on the staging name `release/**`, so a sample is never read back where it was staged: its arrival is the partner's `delivery/inbound/<set>` |
 | `delivery/outbound/<set>`, `persistence/outbound/<set>`, `republisher-boundary/outbound`, `out-of-lane/outbound`, `roundtrip/inbound/<their set>` | BLOCKED: observed by the partner. Each names the partner's row that observes it (`observed_by_peer`) |
 | `delivery/inbound/<set>` | the partner's sample arrived on our core with the partner's challenge, byte for byte; BLOCKED while nothing has arrived (they may not have run yet) |
 | `persistence/inbound/<set>` | only our core's own store subscribes to the key of the partner's second sample, and that sample reads back (§2.1). The scope is read when we read, not when they published |
@@ -399,11 +574,281 @@ own core and edge only: no counterparty surface, no shared credentials, no servi
    that wrote ours, and a malformed one is a FAIL. Exit 0 when
    the required scope of both sides passed, 1 on any failure, 3 otherwise.
 
-A signature would only say who reported a result, not whether their infrastructure is honest, and
-no report-signing identity exists yet. So every combined result says that peer-reported rows are
+A signature would only say who reported a result, not whether their infrastructure is honest.
+Until a command verifies one (§6.1), every combined result says that peer-reported rows are
 not authenticated and that it is for the two operators to review; nothing gates on it, and
-phase 14's own exit status stays its local verdict. Report signing, its key lifecycle and an
-automatic bilateral gate are not built.
+phase 14's own exit status stays its local verdict. An automatic bilateral gate is not built.
+
+### 6.1 A partner's signed result
+
+**Built** (`crates/goat-federation/src/acceptance_sig.rs`, with unit tests), and reached by
+`goatbuilder federate test <partner> --bilateral` through phase 14 on a derived session
+(§6.3). It is the first part of gate row B2, in which the command completes the partner's
+half of acceptance; B2 is measured (§6.3).
+
+**The key.** Each side signs its result with its federation signing key
+(`secrets.federation.signing_key`), the Ed25519 key that signs its federation package at
+phase 3. The partner verifies under the key bound to that side at phase 5 and confirmed on
+the call, never under a key the result carries. No second key and no second binding is made.
+
+**What is signed.** Not the result as JSON: a result can hold `null` and fractions, which the
+package's canonical form refuses. The signature covers a fixed-format statement, each line
+ending in a newline:
+
+```text
+goat-acceptance-result/v1
+agreement sha256:<the agreement's sha256>
+session <session id>
+attempt <n>
+by <the signer's sovereign id>
+for <the verifier's sovereign id>
+echoes <the verifier's challenge, as the signer's run observed it>
+result sha256:<the sha256 of the result file's exact bytes>
+key sha256:<the sha256 of the signer's 32-byte public key>
+```
+
+Each field is held to its shape first (the session id, sovereign ids and challenge as in §6,
+the digests as 64 lowercase hex characters), so no field can add a line. The statement is
+published beside the result as a detached document, `goat-acceptance-signature/v1`, which
+carries the same fields and the 64-byte signature in standard base64.
+
+**Why the key can sign both.** Every message this key signs begins with a byte that tells its
+kind:
+
+| What | Signed by | Begins with |
+|---|---|---|
+| a federation package (phase 3) | `goat federate init`, `goatbuilder federate init` | `{`: the package's signing input is the canonical form of a JSON object |
+| the conformance attestation | `federate verify` | `conformance ok for ` |
+| a peering directory entry | `directory.py` | `{`: the entry's canonical JSON |
+| a peering directory request | `directory.py`, `directory_withdraw.py` | `saltlick-request/v1` |
+| an acceptance result | `acceptance_sig.rs` | `goat-acceptance-result/v1` |
+
+So no package, attestation or directory signature can verify as a result's, and no result's
+as any of them. Both signers also refuse the other's input: the package signer
+(`verbs::sign_with`) and the directory signer refuse a message that begins
+`goat-acceptance-result/v1`, and a result is signed only through `acceptance_sig.rs`. Tests:
+`what_phase_3_signs_for_a_package_can_never_begin_with_the_result_domain` reads every vector
+package's signing input; `a_package_signature_is_not_a_result_signature` and, in
+`compose.rs`, `a_result_signature_is_not_a_package_signature` check the two directions;
+`tests/test_fed_directory.py` holds the directory signer to it.
+
+**Verifying.** A partner's result is refused with GB-273, before its signature is checked,
+when it is for another agreement, session or attempt, is by or for another party, or does not
+echo our challenge. It is refused with GB-272 when its signature document is malformed, names
+a key other than the one bound to the partner, signs other result bytes, or does not verify.
+
+**Rotation and revocation.** A result's signature is bound to the key in force for the
+partner when it was signed: the verified key's sha256 and the key itself are stored beside the
+evidence, in `<evidence>/bilateral/`. Rotating or revoking a party's federation key therefore
+also invalidates the acceptance evidence signed with it: that evidence still says which key
+signed it, but a result is never verified again under a later key, and the peering needs a new
+acceptance session to hold current evidence.
+
+The acceptance evidence is the files under `<evidence>/bilateral/` and, while a session runs,
+each side's result and signature under the session's key on its own core. Each side publishes
+them on its own core, and the command combines both halves (§6.3, `--bilateral`).
+
+### 6.2 A session both sides derive
+
+**Built** (`acceptance_session.py derive`, `derive_session` and `compare_sessions`, tests in
+`test_acceptance_session.py`, class `DerivedSession`); phase 14 runs on a derived session
+(§6.3). It is the second part of gate row B2.
+
+A manifest made by `new` (§6) has to pass from one operator to the other. A derived session
+does not: each side works it out from the agreement it already holds and an attempt number,
+and the two get the same bytes. It holds the agreement's sha256, the policy, both
+participants, the sample limits, the attempt, and a session id that is
+`ses-` and the first 32 hex characters of the sha256 of
+`goat-acceptance-session/v1\n<agreement sha256>\n<attempt>\n`. It lasts until the end of the
+agreement's `expires` day. Nothing in it is random or read from a clock.
+
+It holds no challenge. Each side's challenge stays its own and random, and travels with that
+side's samples.
+
+**Both sides start phase 14 within `FED_SESSION_WAIT` of each other, normally on the same
+call.** That is the one rule a derived session asks of the operators, and it follows from the
+next paragraph.
+
+**Freshness rests on the challenge alone.** A derived session has no `not_before` and no
+window of hours, so nothing about time keeps an old result out. What does is the challenge:
+each run of phase 14 draws a new one, and a partner's result must echo the challenge of our
+current run (§6.1). A result that echoes an earlier run's challenge is refused with GB-273,
+even when it is from the same session and attempt
+(`a_result_echoing_an_earlier_runs_challenge_in_the_same_session_is_refused`). The session's `digest` is the sha256 of its other
+members in canonical form (sorted keys, no whitespace). When the two sides' sessions differ,
+`compare_sessions` refuses with GB-274 and names the members that differ: the two sides hold
+different agreements, or are on different attempts.
+
+### 6.3 Phase 14 on a derived session
+
+**Built, tested on the in-process fabric and goatbuilder's stand-in world** (`acceptance.sh`
+with `FED_ACCEPTANCE_ATTEMPT`, tests in `test_acceptance.py`, the `test_derived_` cases;
+`goatbuilder federate test <partner> --bilateral [<attempt>]`, tests in
+`crates/goatbuilder/tests/federate_acceptance_bilateral.rs`). It is opt-in: without
+`--bilateral`, phase 14 runs as before and its exit is the local verdict. Measured on hosts:
+the federation test environment's `bilateral-acceptance` scenario passed on `main` at
+959ebead, run `959ebeadac57-20261119T230055-2154120`, with both sides running `--bilateral` at once on
+only their own surfaces (gate row B2).
+
+With `--bilateral`, goatbuilder gives phase 14 the attempt, its own hidden commands
+`goatbuilder acceptance-result sign` and `verify` as `FED_ACCEPTANCE_SIGNER` and
+`FED_ACCEPTANCE_VERIFIER`, and `FED_KEYRING`, the peering's keyring (`<work>/keys.txt`) that
+phase 5 writes once the partner's key is confirmed on the call. `sign` signs with our
+federation signing key (`FED_SIGNING_KEY`) and refuses one that is unset, unreadable or still
+an unresolved secret reference with GB-142. `verify` takes the partner's key from that
+keyring only, never from the result.
+
+With `FED_ACCEPTANCE_ATTEMPT=<n>` and no manifest file, a run:
+
+1. derives the session (§6.2) and draws its challenge: 128 random bits from the operating
+   system's CSPRNG (`secrets`), new for every run and never derived;
+2. stages its samples as in §6, then reads the partner's from its own core for up to
+   `FED_SESSION_WAIT` seconds (300 by default), printing
+   `waiting for <partner>'s phase 14, <n>s left` so the operator knows to start the other side.
+   The partner's challenge is the one their sample carries, held to its shape; it is never
+   taken from a file;
+3. runs its rows and writes its result, as before;
+4. signs the result with `FED_ACCEPTANCE_SIGNER` (§6.1, echoing the partner's challenge) and
+   publishes it on its own core, the result under
+   `release/<first offered set>/acceptance/<session id>/<us>/result` (base64, so its bytes
+   survive) and the signature document beside it under `.../signature`. Both travel to the
+   partner's core as any value in that offered set does;
+5. reads the partner's from its own core, again for up to `FED_SESSION_WAIT`, and verifies
+   it with `FED_ACCEPTANCE_VERIFIER` under the key bound to the partner at phase 5. A result
+   that echoes an earlier run's challenge (GB-273) is left and the run waits for this run's;
+   any other refusal (GB-272) ends the run with exit 2 and nothing is combined;
+6. imports the verified result marked `authenticated: true`, with the partner's key and its
+   sha256 kept beside it, and combines. The combined result in `<evidence>/bilateral/` says
+   `authenticated: true` and carries the key as `peer_key`. The run's exit is the combined
+   verdict: 0 PASS, 1 FAIL, 3 open.
+
+A run with no signer or no verifier is refused before it starts (exit 2): no result is
+published unsigned. When nothing of the partner's arrives, the run publishes nothing and ends
+open (exit 3, X-ACCEPT-001); a retry draws a new challenge and needs the partner to run within
+its wait.
+
+**A partner sample from an earlier run** (built, tests
+`test_derived_a_partner_sample_left_by_an_earlier_run_is_ignored_and_both_verdicts_agree`,
+`test_derived_each_run_stamps_its_challenge_and_start_time_in_one_value` and the
+`test_derived_a_partner_*` and `test_derived_clocks_*` cases beside them). Samples stay on the
+cores between runs, and an earlier run's sample carries that run's challenge. So each run stages,
+beside each sample and before it, a run stamp: `release/<set>/acceptance/<session id>/<us>/run`,
+holding `<us>-<challenge>-<set>@<started>`, the start time in seconds since the epoch (UTC). The
+challenge and the start time are one value in one write, so a reader never pairs one run's start
+time with another run's challenge, whatever order the keys arrive in and whichever write fails.
+
+A reader takes the partner's challenge from the stamp whose sample it found, and only from that
+one (tests `test_derived_a_rerun_within_twice_the_wait_is_judged_by_the_stamp_whose_sample_matched`
+and the `test_derived_two_runs_*` and `test_derived_an_unstamped_*` cases beside it). It reads each
+of the partner's sets in turn:
+
+- A stamp that started before the reader's own start minus twice `FED_SESSION_WAIT` (`2W`) is an
+  earlier run's. Its challenge is never learned, the run prints that the partner's sample is from an
+  earlier run, and it keeps waiting for a stamp started within `2W` of its own.
+- A stamp started within `2W` is read, and the sample carrying its challenge waited for. A later
+  stamp replaces it while the reader waits, so a rerun whose first run's sample never arrived is
+  judged by the rerun's stamp and sample. When an earlier set already fixed the challenge and this
+  set's stamp carries another, the set holds two of the partner's runs: its delivery and persistence
+  rows end BLOCKED ("two of the partner's runs' stamps"), never a FAIL on other bytes.
+- A stamp that cannot be read is not there yet; the reader waits. It is never taken for a partner
+  whose runner stages no stamp.
+- No stamp, read cleanly. A sample with no stamp beside it is taken only from a partner whose runner
+  stages none, and the reader concludes that only after a whole `FED_SESSION_WAIT` on one set with no
+  stamp of the partner's on any set; later sets are then read at once. Until then it waits, because
+  this run's stamp may still be in flight: the first run after the partner upgrades, on a session id
+  that its older runner used before, finds that runner's unstamped sample, and learning it would
+  have the partner refuse our result (GB-273). Once the reader has read any stamp of the partner's,
+  it never learns from an unstamped sample; that set ends BLOCKED. A garbled stamp counts as a stamp
+  read. The cost: a partner on an older runner is read one `FED_SESSION_WAIT` later than before.
+  An unstamped sample proves no run's identity: its delivery row records `run_identity:
+  unstamped: run identity not proven`, and a later set whose unstamped sample carries another
+  challenge than the one learned is BLOCKED as two runs, never a FAIL on other bytes. An earlier
+  run's unstamped sample can still pass a set alone; its result is refused (GB-273, §6.1).
+- The delivery row reads the reason a set is not this run's before it compares bytes, so the stamp
+  decides a set whenever it says the sample is not this run's. When the wait ends without the
+  sample, the row is BLOCKED and its reason names what is there: a stamp from the partner's earlier
+  run, a stamp started within `2W` beside an earlier run's sample, that stamp with no sample, two
+  runs' stamps, or an unstamped sample from a partner that stamps. The run ends open (exit 3), with
+  no FAIL row. A sample of another shape beside a stamp started within `2W` is a FAIL (other bytes),
+  as on any lane. A stamp's own sample read at the end of the wait is this run's, and passes.
+
+**The clock tolerance.** Let `W` be `FED_SESSION_WAIT`, `x` how long before us the partner's run
+started, and `D` how far the partner's clock runs behind ours (negative when ahead). A fresh sample
+is kept when `x + D <= 2W`. Both sides start within `W` of each other (`x <= W`), so a fresh sample
+is kept whenever the two clocks agree within `W`. An earlier run is told apart when it started
+more than `2W - D` before ours, that is more than `2W` with agreeing clocks. An earlier run that
+started closer than that is not told apart; its result is still refused when it echoes another
+challenge (GB-273, §6.1), so it can leave the two verdicts unequal until a rerun, never pass a
+stale result.
+
+This rests on the two sides' clocks agreeing within `FED_SESSION_WAIT`. Phase 1's preflight
+checks that each of our hosts' clocks is synchronized and within its budget (GB-268), and
+`goatbuilder federate test <partner> --bilateral` runs that clock check again, alone, right
+before phase 14 (`preflight.py --only clock`, into `<work>/preflight/clock-before-acceptance.json`),
+stopping on a FAIL (built, tests `with_bilateral_phase_1_checks_the_clock_alone_before_phase_14`
+and `a_stage_plan_table_lists_only_the_stage_phases`).
+
+### 6.4 A combined PASS with each side's own surfaces only
+
+**Built** in the runner (`acceptance.sh`, `FED_PROBE_LAUNCHER_OURS` and `FED_SPIRE_OURS` in a
+session) and tested on the in-process fabric (`test_own_surfaces_*` in `test_acceptance.py`:
+two sides holding only their own surfaces reach a combined PASS; without the partner's probes
+our refusal rows are BLOCKED naming it; probe ids from an earlier run, a forged probe our edge
+authorizes and an SVID from our own root fail; no staged value is key material). The
+federation test environment's bilateral unit gives each side its own launcher and requires both
+combined verdicts to be PASS (`federation-e2e-environment.md`, "The partner's half of
+acceptance"). **Not measured:** that unit has not been run on this change, and no two real
+environments have run it (goatbuilder 1.0 gate rows B2 and B9).
+
+In a session, each side holds only its own core, edge and SPIRE server. Before this, two groups
+of rows could not pass that way, so a combined verdict stayed open (exit 3) even when everything
+else passed:
+
+- the refusal rows (§2.2) need client sessions that hold the partner's identity: the partner's
+  agreed name, a name nobody agreed and our core's name, each on a certificate from the
+  partner's CA;
+- `spire/svid-chains` needs the partner's `spire-server` to show that their workload chains to the
+  bundle we hold for them.
+
+Each side holds what the other's rows need. So each row moves to the side that owns its surface,
+and the partner's half crosses in the signed result, as the delivery rows already do
+(`observed_by_peer`, §6):
+
+| Row | Who acts | Who observes, on what |
+|---|---|---|
+| `refusal/*` on our edge | the partner's runner starts its three probe sessions from its own side, with its own CA, against our edge, and stages each session's zenoh id and run id beside its samples | our runner, on our own edge's ACL trace (`FED_EDGE_LOG_OURS`), matching the decision lines to the session ids the partner staged (§2.2's rule, with those ids in place of `FED_PROBE_THEIRS_ZID`) |
+| `refusal/*` on the partner's edge | our runner starts our probes, with our CA, against their edge | the partner's runner, on its own trace; our row is BLOCKED and names theirs (`observed_by_peer`) |
+| `spire/refresh`, `spire/bundle-held` | none | each side on its own server (`FED_SPIRE_OURS`), as today |
+| `spire/svid-chains` | each runner stages its own server's bundle and one workload SVID certificate (never its key) beside its challenge | the other runner verifies that certificate against the bundle its own server holds for the partner, and that it does not chain to its own trust domain |
+
+Nothing new is trusted. The probe session ids and the SVID chain reach the partner as staged
+values in an offered set, and each side's verdict on them arrives in its result, signed under the
+key bound at phase 5 (§6.1). `combine` already requires a row marked `observed_by_peer` to be
+decided by the partner's mirror row. The probes are the side's own: its launcher,
+`FED_PROBE_LAUNCHER_OURS` (§2.4), starts sessions holding its own identities, so it is an own
+surface. `FED_PROBE_LAUNCHER` starts sessions holding the partner's identity, which only a drill
+owning both sides can do; the two are refused together. Every staged value is checked for private
+key material before it is written, and the run stops (exit 1) on one; the receiver also empties
+such a value and its row is BLOCKED. The partner's staged ids and certificate are taken only
+beside this run's challenge of theirs, so values from an earlier run prove nothing. The forged
+and impersonation rows count only the edge's lines for the staged id stamped at or after the
+partner's staged run start less 30 seconds, never failing open on a line whose timestamp cannot
+be read, and the three ids must differ (§2.4); a kind the partner did not
+stage, because its launcher started none or its session did not answer, leaves our row BLOCKED,
+naming the partner. The time rule rests on the two sides' clocks agreeing, as the session's
+timing does (§6.3).
+
+A session's own probes run with phase 14 in one run. Phase 14 split across two drivers
+(`FED_ACCEPTANCE_TRACE=deferred`, then `FED_EDGE_TRACE_FILE`; federation-two-drivers.md,
+"Phase 14 binds by id") is refused (exit 2) with `FED_PROBE_LAUNCHER_OURS` and in a session,
+before anything is fired. **Not built**: own probes in the split run. The forged and
+impersonation rows say "could not be read" only when the read of our edge's log failed (the
+log command's exit status, or a refused edge file); a log that reads and names no line for the
+probe is "names that session nowhere".
+
+A session run with own surfaces only can now reach a combined PASS. The lab-only variant, which
+gives each side the partner's `FED_PROBE_LAUNCHER` and `FED_SPIRE_THEIRS`, proves the same rows
+a second way. It is not a gate.
 
 ## 7. Publishing `exchanging`
 

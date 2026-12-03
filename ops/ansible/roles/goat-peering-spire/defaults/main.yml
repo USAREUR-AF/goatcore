@@ -40,10 +40,26 @@ peering_spire_remote_link_ip: "{{ goat_peering_remote_link_ip | default('') }}"
 
 peering_spire_our_bundle_file: "{{ fed_work | default('') }}/ours.spiffe-bundle"
 peering_spire_their_bundle_file: "{{ fed_work | default('') }}/theirs.spiffe-bundle"
+# Phase 13 imports the exchanged bundle only when our server holds none for the
+# partner, or the file's spiffe_sequence is newer than the held one's: the refresh
+# from the partner's bundle endpoint keeps the held one current (tasks/bundle-import.yml).
+# true imports the file over any held bundle, for a partner whose SPIRE server was
+# rebuilt with new keys, confirmed on the call.
+peering_spire_bundle_replace: false
 
 # The partner these forwards serve, in their unit names: goat-peering-bundle-in-<partner>
 # and goat-peering-bundle-out-<partner>. One edge host can carry several peerings, and
 # each has its own pair of forwards; a fixed name would make the second peering replace
 # the first's. Rendered by `goat federate apply` (federation-<them>-transport.yml).
 peering_spire_partner_id: "{{ goat_peering_partner_sovereign | default('') }}"
-
+# Two drivers (drivers: two): which half of phase 13 this run is. edge runs the
+# forwards on the edge alone; core runs the tasks on our SPIRE server host alone and
+# needs peering_spire_outbound_listen; values, on the controller, changes nothing and
+# writes what the edge half will read to peering_spire_values_result; both runs
+# everything, as with one driver (docs/design/federation-two-drivers.md).
+peering_spire_half: both
+# The edge half's result for the controller, written on the driver as
+# goatbuilder.phase13-edge/v2, and the peering it names. goatbuilder's edge driver
+# run sets both; empty, nothing is written.
+peering_spire_result: ""
+peering_spire_peering: ""

@@ -6,6 +6,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../../src/test_support.rs"]
+pub mod test_support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -26,9 +29,9 @@ pub fn write(p: &Path, text: &str) {
 }
 
 pub fn exe(p: &Path, text: &str) {
-    write(p, text);
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Written in a child process, so no fork of another test thread inherits
+    // a descriptor open for writing (ETXTBSY when the script is run).
+    test_support::executable(p, text);
 }
 
 pub fn sha256_hex(b: &[u8]) -> String {
@@ -62,6 +65,12 @@ pub fn public_b64(party: &str) -> String {
 /// A conformance-vector package, with its CA fingerprint replaced, signed
 /// again with the committed test seed (worthless keys, public on purpose).
 pub fn resigned(party: &str, fp: &str) -> Vec<u8> {
+    resigned_with_transport(party, fp, None)
+}
+
+/// As `resigned`, with `transport_offer.public_key` replaced when given: the
+/// party's package after it rotated its WireGuard key.
+pub fn resigned_with_transport(party: &str, fp: &str, transport_key: Option<&str>) -> Vec<u8> {
     use base64::Engine;
     use goat_federation::json::{canonical, parse_document, JVal};
     let bytes =
@@ -75,6 +84,15 @@ pub fn resigned(party: &str, fp: &str) -> Vec<u8> {
             for (ik, iv) in id.iter_mut() {
                 if ik == "ca_fingerprint" {
                     *iv = JVal::Str(fp.into());
+                }
+            }
+        }
+    }
+    for (k, v) in top.iter_mut() {
+        if let (Some(key), true, JVal::Obj(t)) = (transport_key, k == "transport_offer", v) {
+            for (tk, tv) in t.iter_mut() {
+                if tk == "public_key" {
+                    *tv = JVal::Str(key.into());
                 }
             }
         }
@@ -162,7 +180,7 @@ pub fn world() -> World {
     exe(
         &repo.join("ops/federation/standup/preflight.py"),
         &format!(
-            "#!/usr/bin/env python3\nimport json, os, sys\nopen('{l}','a').write('preflight\\n')\na = sys.argv\nif '--result' in a:\n    only = a[a.index('--only') + 1].split(',') if '--only' in a else ['inputs', 'edge-ports', 'core-ports', 'slot-anchors', 'core-router', 'ingress-stores', 'ca-key']\n    open(a[a.index('--result') + 1], 'w').write(json.dumps({{'ready': True, 'results': [{{'check': c, 'outcome': 'PASS', 'detail': 'stub'}} for c in only]}}))\n"
+            "#!/usr/bin/env python3\nimport json, os, sys\nopen('{l}','a').write('preflight ' + ' '.join(sys.argv[1:]) + '\\n')\na = sys.argv\nif '--result' in a and '--side' not in a:\n    only = a[a.index('--only') + 1].split(',') if '--only' in a else ['inputs', 'edge-ports', 'core-ports', 'clock', 'slot-anchors', 'core-router', 'ingress-stores', 'ca-key']\n    open(a[a.index('--result') + 1], 'w').write(json.dumps({{'ready': True, 'results': [{{'check': c, 'outcome': 'PASS', 'detail': 'stub'}} for c in only]}}))\nelif '--side' in a:\n    side = a[a.index('--side') + 1]\n    checks = ['inputs', 'core-ports', 'clock', 'slot-anchors', 'core-router', 'ingress-stores', 'signing-ca'] if side == 'core' else ['inputs', 'edge-ports', 'clock']\n    out = a[a.index('--result') + 1] if '--result' in a else os.path.join(a[a.index('--work') + 1], 'preflight', 'result.json')\n    os.makedirs(os.path.dirname(out), exist_ok=True)\n    open(out, 'w').write(json.dumps({{'schema': 'goat-federation-preflight/v1', 'peering': a[1], 'only': [], 'side': side, 'ready': True, 'results': [{{'check': c, 'outcome': 'PASS', 'code': '', 'detail': 'stub'}} for c in checks]}}))\n"
         ),
     );
     // The stub's key header is assembled here, so no tracked file carries a
@@ -264,6 +282,11 @@ impl World {
             .env("FED_MEASURE", "here")
             .env("GOAT_PROFILE_DIR", &self.profile)
             .env("GOAT_NO_FUN", "1")
+            // On macOS a long-running verb starts `caffeinate -i -w <pid>` (src/awake.rs),
+            // one per goatbuilder process, so each segment of a run would start its own.
+            // It is no command of the plan, and it starts on macOS only; the C11 tests
+            // read every process a run starts, so every OS must start the same ones.
+            .env("GOAT_NO_CAFFEINATE", "1")
             .env("FED_WORK", &self.work)
             .env("FED_NO_DIRECTORY", "1")
             .env("FED_COUNTERPARTY_ID", "xab")
@@ -306,6 +329,103 @@ impl World {
     pub fn state(&self) -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(self.work.join("state.json")).unwrap())
             .unwrap()
+    }
+}
+
+/// Phase 3 measured over SSH in the stand-in world: an `ansible-inventory`
+/// that prints the plays' inventory (edge-1 at 192.0.2.10, core-1 at
+/// 192.0.2.11, both without become), and an `ssh` that records each call as
+/// `ssh <destination> <command line>` in `log` and answers it. An address
+/// listed in `unreachable` (one per line) fails as an unreachable host does
+/// (exit 255); any other host answers `true` and nothing else (exit 1), so
+/// each measurement reads as not found there. Nothing reaches a network.
+pub struct OverSsh {
+    pub bin: PathBuf,
+    pub log: PathBuf,
+    pub unreachable: PathBuf,
+    /// A goat context with a declaration whose transport interface is wg-fed1.
+    pub context: PathBuf,
+}
+
+impl OverSsh {
+    /// The calls `ssh` was asked to make, one line each.
+    pub fn calls(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Only these addresses answer from now on; the other one is unreachable.
+    pub fn reach_only(&self, address: &str) {
+        let other = if address == EDGE_ADDRESS {
+            CORE_ADDRESS
+        } else {
+            EDGE_ADDRESS
+        };
+        std::fs::write(&self.unreachable, format!("{other}\n")).unwrap();
+    }
+
+    pub fn clear(&self) {
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+/// The edge and core hosts' addresses in the stand-in inventory.
+pub const EDGE_ADDRESS: &str = "192.0.2.10";
+pub const CORE_ADDRESS: &str = "192.0.2.11";
+
+impl World {
+    /// The stand-ins phase 3 needs to measure over SSH ([`OverSsh`]).
+    pub fn over_ssh(&self) -> OverSsh {
+        let r = self.root.path();
+        let bin = r.join("ssh-bin");
+        let log = r.join("ssh.log");
+        let unreachable = r.join("ssh-unreachable");
+        let inventory = serde_json::json!({
+            "_meta": {"hostvars": {
+                "edge-1": {"ansible_host": EDGE_ADDRESS, "ansible_become": false},
+                "core-1": {"ansible_host": CORE_ADDRESS, "ansible_become": false}
+            }},
+            "all": {"children": ["hello-ally_edge", "hello-ally_core"]},
+            "hello-ally_edge": {"hosts": ["edge-1"]},
+            "hello-ally_core": {"hosts": ["core-1"]}
+        });
+        write(&r.join("inventory.json"), &inventory.to_string());
+        exe(
+            &bin.join("ansible-inventory"),
+            &format!("#!/bin/sh\ncat '{}'\n", r.join("inventory.json").display()),
+        );
+        exe(
+            &bin.join("ssh"),
+            &format!(
+                "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\ndest=$1\nshift\necho \"ssh $dest $*\" >> '{l}'\nif [ -f '{u}' ] && grep -qx \"$dest\" '{u}'; then echo \"ssh: connect to host $dest port 22: Connection refused\" >&2; exit 255; fi\n[ \"$*\" = 'LC_ALL=C true' ] && exit 0\necho \"stand-in host $dest: nothing answers $*\" >&2\nexit 1\n",
+                l = log.display(),
+                u = unreachable.display()
+            ),
+        );
+        let context = r.join("context");
+        write(
+            &context.join("federation.toml"),
+            "sovereign_id = \"xaa\"\nterm_days = 30\ncut_contact = \"ops@example.org\"\n\n[transport]\ninterface = \"wg-fed1\"\nendpoint = \"192.0.2.10:51821\"\nlistener = true\nproposed_link_subnet = \"100.127.200.0/30\"\nmeasured_mtu = 1420\n",
+        );
+        OverSsh {
+            bin,
+            log,
+            unreachable,
+            context,
+        }
+    }
+
+    /// A run with phase 3 measured over SSH through `s`'s stand-ins.
+    pub fn run_over_ssh(&self, s: &OverSsh, extra: &[&str]) -> (Output, serde_json::Value) {
+        let path = format!("{}:{}", s.bin.display(), std::env::var("PATH").unwrap());
+        let out = self
+            .command(extra)
+            .env("PATH", path)
+            .env("FED_MEASURE", "ssh")
+            .env("GOAT_CONTEXT_DIR", &s.context)
+            .output()
+            .unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        (out, v)
     }
 }
 

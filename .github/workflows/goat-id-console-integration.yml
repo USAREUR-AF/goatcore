@@ -1,6 +1,7 @@
 name: goat-id-console integration tests
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   push:
     paths:
       - 'ops/goat-id-console/**'
@@ -21,7 +22,7 @@ permissions:
 # ports; cancel a superseded run rather than let the newer one fail to bind.
 concurrency:
   group: goat-id-console-integration-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   integration:
@@ -50,10 +51,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Paths here are repo-root relative regardless of any later
           # working-directory, and this module's go.mod is not at the root.

@@ -11,7 +11,7 @@
 #
 # Same shape as ops/scripts/goat-standup.sh on purpose: numbered phases, a kind
 # per phase, --plan and --from/--to for controlled resumption. Someone who has run one
-# has effectively run the other. See docs/design/staged-delivery-pattern.md.
+# has effectively run the other. See https://github.com/usareur-af/goatdocs/blob/main/docs/design/staged-delivery-pattern.md.
 #
 # Usage:
 #   ops/scripts/peering-standup.sh <peering-name> [--plan] [--from N] [--to N]
@@ -46,7 +46,8 @@
 #                         `goatbuilder federate allocate` generated that file
 #     FED_WORK            working directory (default: /var/lib/goat-federation/<peering>)
 #     FED_COUNTERPARTY    path to the counterparty's package (phase 6 needs it)
-#     FED_SIGNING_KEY     our Ed25519 signing key (64 hex or 44 base64)
+#     FED_SIGNING_KEY     the path to our Ed25519 signing key file (the file holds
+#                         64 hex or 44 base64 characters); never the key itself
 #     FED_ROUTER_DOCKER_HOST  with FED_MEASURE=here: DOCKER_HOST for phase 3 when the core router is not on
 #                         this host, e.g. ssh://<user>@<core>. `init` reads the
 #                         federation interface here and the running router there; the
@@ -67,7 +68,7 @@
 #                         (https, a static file). Unset, phase 5 uploads our
 #                         package to the directory and the pointer names that, so
 #                         a party behind NAT needs no public host
-#     FED_CA_CERT         our own CA certificate (PEM), the one phase 8 signs the
+#     FED_CA_CERT         the path to our own CA certificate (PEM), the one phase 8 signs the
 #                         peering leaves with; phase 5 uploads it to the directory
 #                         (unset there, the profile's ca-roots.pem). Only the
 #                         certificate whose SHA-256 is our identity.ca_fingerprint
@@ -207,6 +208,12 @@ step() {   # step <n> <kind> <label> <command...>
       # status of the negation, which is 0 whenever the command failed — so the
       # recovery text confidently reported "exit 0" on every failure.
       eval "$*"; rc=$?
+      # After compose passes, keep the package the agreement was composed from
+      # beside it: phase 3 rewrites $OURS on every run, and a later phase 3
+      # reads the offer the applied agreement holds from this copy.
+      if [ "$rc" -eq 0 ] && [ "$n" = 6 ]; then
+        cp "$OURS" "$FED_WORK/.ours.composed.json.tmp" && mv "$FED_WORK/.ours.composed.json.tmp" "$FED_WORK/ours.composed.json" || rc=$?
+      fi
       if [ "$rc" -ne 0 ]; then
         # QUOTED delimiter: this block contains backticks, and an unquoted
         # heredoc runs them. The first draft executed `goat federate` while
@@ -353,21 +360,33 @@ step 5 MANUAL "$EXCHANGE_LABEL" \
      for any party whose key is not bound. After compose, read the agreement
      digest to each other the same way."
 
-# Each `sovereign=key` line in the keyring becomes one --key argument. A missing
-# or empty keyring is not patched over here: compose's own refusal names the
-# party whose key is absent, which is a better error than anything this script
-# could invent.
+# The agreement is between us and the peering's declared partner
+# (FED_COUNTERPARTY_ID, else the peering named), named to compose as --party:
+# a package of any other party is refused, even when a keyring shared by several
+# peerings binds its key. Of the keyring, the lines of those two parties become
+# --key arguments; with our id not known, every line does. A missing or empty
+# keyring is not patched over here: compose's own refusal names the party whose
+# key is absent, which is a better error than anything this script could invent.
+PARTNER="${FED_COUNTERPARTY_ID:-$PEERING}"
 KEYARGS=""
 if [ -f "$FED_KEYRING" ]; then
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
     clean="$(printf '%s' "$line" | tr -d '[:space:]')"
+    if [ -n "$AS" ]; then
+      id="${clean%%=*}"
+      [ "$id" = "$AS" ] || [ "$id" = "$PARTNER" ] || continue
+    fi
     # These commands run through eval and this line holds a counterparty's
     # value: an unsafe one is left out, so compose refuses for the unbound party.
     case "$clean" in *[!A-Za-z0-9._:+/=-]*) continue ;; esac
     KEYARGS="$KEYARGS --key '$clean'"
   done < "$FED_KEYRING"
 fi
+for party in ${AS:+"$AS"} "$PARTNER"; do
+  case "$party" in ''|*[!A-Za-z0-9._:+/=-]*) continue ;; esac
+  KEYARGS="$KEYARGS --party '$party'"
+done
 
 step 6 T "compose — one agreement, one digest, no perspective" \
   "$FED_VERB compose '$OURS' '$FED_COUNTERPARTY'$KEYARGS --out '$AGREEMENT'"
@@ -482,6 +501,6 @@ if [ "$PLAN" = 1 ]; then
   PLAN ONLY — nothing above executed.
   Phases 5 and 10 are MANUAL and stop the run; resume with --from 6 and --from 11.
   Acceptance criteria for every phase: docs/operations/sovereign-federation-runbook.md
-  The shape and why: docs/design/staged-delivery-pattern.md
+  The shape and why: https://github.com/usareur-af/goatdocs/blob/main/docs/design/staged-delivery-pattern.md
 PLANEND
 fi

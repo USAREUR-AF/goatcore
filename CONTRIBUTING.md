@@ -6,15 +6,17 @@ Thank you for working on goat. This page is the whole process; nothing else is r
 
 1. Fork, or branch from `main` if you have write access. Branch names: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`.
 2. Make the change. Run the gates that apply (below). Add or update the design document in the same change when behaviour or topology changes.
-3. Commit with a [Conventional Commits](https://www.conventionalcommits.org/) subject and a DCO sign-off: `git commit -s -m "fix(zenoh): …"`.
+3. Commit with a [Conventional Commits](https://www.conventionalcommits.org/) subject, a DCO sign-off (`-s`) and a verified signature (`-S`): `git commit -S -s -m "fix(zenoh): …"`. Set up commit signing once before your first commit; [Commits](#commits) says how. A pull request with an unsigned commit cannot merge.
 4. Open a pull request against `main`. Fill the template. One approving review from a code owner merges it, by squash.
 
 ## Commits
 
 - **Conventional Commits.** `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, with a scope in parentheses naming the component (`feat(goatbuilder): …`). The subject is ≤ 100 characters and says what changed, in the imperative.
 - **DCO sign-off on every commit** (`git commit -s`). By signing off you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the change or have the right to submit it under this project's licence. There is no CLA. The policy is in [Policy](#policy).
-- **Every commit is signed and verified.** Set up [SSH or GPG commit signing](https://docs.github.com/en/authentication/managing-commit-signature-verification) once and register the key on your GitHub account as a *signing* key. The required check `verified-commits` refuses a pull request while any of its commits is unsigned or signed with an unregistered key; re-sign with `git rebase --exec 'git commit --amend --no-edit -S' origin/main` and `git push --force-with-lease`. Automation commits through the GitHub API, which signs them, never by pushing unsigned commits. The decision is [ADR 1226](docs/adr/1226-every-commit-in-a-pull-request-is-signed-and-verified.md).
+- **Every commit is signed and verified.** Set up [SSH or GPG commit signing](https://docs.github.com/en/authentication/managing-commit-signature-verification) once and register the key on your GitHub account as a *signing* key. The required check `verified-commits` refuses a pull request while any of its commits is unsigned or signed with an unregistered key; re-sign with `git rebase --exec 'git commit --amend --no-edit -S' origin/main` and `git push --force-with-lease`. When the check refuses a pull request it also comments on it, naming each unverified commit and GitHub's reason, and adds the label `needs-signed-commits`; the comment updates and the label goes when a push fixes it. Automation commits through the GitHub API, which signs them, never by pushing unsigned commits. The decision is [ADR 1226](docs/adr/1226-every-commit-in-a-pull-request-is-signed-and-verified.md).
+- **Your mailbox stays out of the history unless you want it there.** Set `user.email` to your GitHub no-reply address; the sign-off line of `git commit -s` is built from it. [Your name and mailbox in public commit history](docs/process/commit-identity.md) gives the settings. Where the `commit-identity` check runs, the first pull request of yours that carries a personal mailbox is stopped once: rewrite the branch, or comment `/email-ok` to accept it for good ([ADR 1276](docs/adr/1276-a-personal-mailbox-in-a-pull-request-is-refused-once.md)).
 - One logical change per pull request. Refactors and behaviour changes are separate pull requests.
+- **A fix shows its failure on `main`.** Before opening a `fix` pull request, reproduce the fault on a plain checkout of this repository's `main`, with a test or a command that fails there and passes with the change. A tree or host built from anything more than `main` (a local overlay, unmerged patches, another branch) can behave differently from `main`; a fault that does not appear on `main` is not fixed here, and describing it here misstates what `main` does.
 
 ## Gates
 
@@ -27,10 +29,17 @@ Every CI check is a script you can run locally before you push. The ones that ap
 | Go (`ops/*/go.mod`) | `go vet ./... && go test ./...` in that module |
 | Ansible | `ops/ci/check-role-template-refs-resolve.sh` · `ansible-playbook --syntax-check` on the playbook you changed |
 | Shell | `shellcheck` · `ops/ci/check-bash-portability.sh` (scripts must run on bash 3.2) |
-| Docs | `ops/ci/check-doc-links.py` · `ops/ci/check-doc-code-citations.sh` — every `path:line` citation must point at an existing line |
+| Docs | `ops/ci/check-doc-links.py` · `ops/ci/check-doc-code-citations.sh` — every `path:line` citation must point at an existing line · `ops/ci/check-doc-signer-identity.py` — every documented cosign identity is a release signer's |
 | An ADR | add its row to `docs/adr/INDEX.md` in the same change; ADRs are never rewritten, they are superseded |
+| A workflow (`.github/workflows/`) | `ops/ci/check-workflow-discipline.py` · `ops/ci/check-reusable-workflow-permissions.py` · pin every external action by its full commit SHA with the version in a trailing comment; declare top-level `permissions` (default `contents: read`); put a write scope on the job that needs it; under `pull_request_target` take no checkout `ref` from the event. The four rules, W1 to W4, are in [ci-discipline.md](docs/design/ci-discipline.md#rules-for-writing-a-workflow) |
+| A dependency, a lock file or a `go.mod` | update a dependency that has a published advisory, or record the advisory id and a factual reason in the `osv-scanner.toml` beside that lock file, and keep the ignore list in `.github/workflows/rust-audit.yml` consistent. See [Dependency advisories](docs/design/openssf-scorecard.md#dependency-advisories) |
+| A release workflow, or cutting a release | the release carries `SHA256SUMS`, its signature, and for `wg-cp0` and the grant-crypto SDK a signature per asset and a build provenance file. See [Release signatures and provenance](docs/design/openssf-scorecard.md#release-signatures-and-provenance) |
 
 The pull-request workflow runs the same scripts. A red gate names the script, so the fix is reproducible locally.
+
+Every pull request also gets a `codeql` run, whatever files it changes. It takes about three minutes and is not a required check ([codeql-coverage.md](docs/design/codeql-coverage.md)).
+
+The workflow, dependency and release rows above are the practices that [OpenSSF Scorecard](https://github.com/ossf/scorecard) scores. [openssf-scorecard.md](docs/design/openssf-scorecard.md) has the result per check, what is built, and the command that runs Scorecard on your checkout. The decision is [ADR 1246](docs/adr/1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md).
 
 ## Design documents
 
@@ -69,9 +78,20 @@ When a review is needed, an owner reads the change against this list and, if it 
 
 A new push removes the label. The approval that merges the pull request comes from a different owner than the one who applied it. If you are registered in a community environment, link your GitHub account there and your pull requests take the faster path.
 
+### What you can expect from the maintainers
+
+- **Once you are validated, the maintainers aim to reply within one working day.** This is an aim, not a guarantee. You are validated when you are registered in a goat community environment with a linked GitHub account, or have an earlier merged pull request here: the "Known" row in the table above. Validation takes work from both sides and has no fixed time. The reply is in words: who has it, and what happens next.
+- **Your pull request is labeled `community`.** The same check that asks who wrote a pull request applies the label to every one from outside the maintainers. Maintainers work that list first: [open community pull requests](https://github.com/usareur-af/goatcore/pulls?q=is%3Apr+is%3Aopen+label%3Acommunity).
+- **Maintainers carry the rebase.** `main` moves many times a day. A pull request does not have to be up to date with `main` to merge. When yours conflicts, a maintainer rebases it; leave "Allow edits from maintainers" on so they can push to your branch.
+- **Your work is not replaced without a word.** If a maintainer's pull request carries the same change, it says so in yours before yours is closed, and credits your commits.
+
+The decision is ADR 1231 (`docs/adr/`).
+
 ## Merging
 
 Development happens in this repository. A pull request merged to `main` is the change; there is no other upstream. A deployment picks it up by moving the commit it pins, in its own overlay repository.
+
+`main` changes many times a day. To build on goat, pin a whole-tree release, the tag `goatcore/vX.Y.Z`, or follow the branch `stable`, which always points at the newest one. `stable` takes no pull requests: every contribution goes to `main` ([the design](docs/design/community-and-stable-line.md)).
 
 ## Reporting a bug or proposing a feature
 

@@ -19,6 +19,7 @@ name: cargo-deny
 # Cargo.lock / Cargo.toml change.
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   # push: on main REMOVED — this workflow is a guard, not a publisher. It
   # already gates the pull request, and a squash merge puts the reviewed diff
   # on main unchanged, so re-running it there re-verifies a commit whose answer
@@ -41,7 +42,10 @@ on:
 
 concurrency:
   group: cargo-deny-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 jobs:
   cargo-deny:
@@ -49,10 +53,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run cargo-deny (licenses + bans + sources, advisories handled by rust-audit.yml)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses bans sources
           arguments: --workspace
@@ -71,10 +75,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: '1.100.0'
           components: ''
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked

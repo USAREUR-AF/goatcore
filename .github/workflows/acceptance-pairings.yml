@@ -6,6 +6,7 @@ name: Acceptance pairings
 # UNKNOWN forever, which is a check that can never fail sitting in the suite
 # looking like coverage.
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   pull_request:
     paths:
       - 'ops/validation/acceptance-tests.yaml'
@@ -13,23 +14,30 @@ on:
       - 'ops/validation/probes.py'
       - 'ops/validation/generate-values.py'
       - 'ops/ci/check-acceptance-pairings.py'
+      - 'tests/test_rescue_acceptance_rows.py'
+      - 'tests/test_simple_boundary_acceptance_rows.py'
       - '.github/workflows/acceptance-pairings.yml'
   push:
     branches: [main]
     paths:
       - 'ops/validation/acceptance-tests.yaml'
       - 'ops/ci/check-acceptance-pairings.py'
+      - 'tests/test_rescue_acceptance_rows.py'
+      - 'tests/test_simple_boundary_acceptance_rows.py'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: pip install --quiet pyyaml
@@ -40,5 +48,9 @@ jobs:
       # probe against a stub goat (the locus answers UNKNOWN, a refusal FAIL).
       - name: The runner proves every probe red then green
         run: python3 ops/validation/run-acceptance.py --self-test
+      - name: The rescue machines' rows hold on a good machine and break on a bad one
+        run: python3 tests/test_rescue_acceptance_rows.py
+      - name: The simple boundary's rows hold on a good machine and break on a bad one
+        run: python3 tests/test_simple_boundary_acceptance_rows.py
       - name: Values derive from a site's config
         run: python3 ops/validation/generate-values.py --self-test

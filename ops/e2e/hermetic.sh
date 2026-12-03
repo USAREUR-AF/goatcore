@@ -12,27 +12,52 @@
 # row read back from the host.
 #
 # usage: ops/e2e/hermetic.sh [--work DIR] [--record DIR] [--goatbuilder BIN] [--no-hosts] [--keep]
+#                            [--host-distro ubuntu|debian] [--throwaway-machine]
 #   --no-hosts   no containers, no registry: the dry-run and refusal cases only
 #                (what a laptop without Docker can run; Linux + Docker for the rest)
 #   --keep       leave the work directory and containers for inspection
+#   --host-distro the management hosts' distribution: ubuntu (default, ops/e2e/host/Dockerfile)
+#                or debian (ops/e2e/host/Dockerfile.debian); the same cases run on either
+#   --throwaway-machine  run with hosts outside CI. With hosts the tier uses sudo to point
+#                ghcr.io at a local registry (/etc/hosts, /etc/docker/certs.d, a registry
+#                on :443), so it refuses to start unless on a GitHub-hosted runner or this is
+#                given (ops/e2e/system.sh); it undoes the two files on exit
 #
 # Exit 0 when every case passed or failed as expected (xfail); 1 otherwise.
 # The record: $RECORD/report.jsonl (ops/e2e/report.schema.json), one log per
 # case, ledgers.jsonl, and the stubs' call logs; ops/e2e/report.py renders it.
 set -euo pipefail
+# Keep the full output of the tools goatbuilder runs in this harness's records
+# (goatbuilder-output-levels.md: the default shows one line per step).
+export GOATBUILDER_LEVEL="${GOATBUILDER_LEVEL:-verbose}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
-WORK=""; RECORD=""; GB=""; HOSTS=1; KEEP=0
+WORK=""; RECORD=""; GB=""; HOSTS=1; KEEP=0; DISTRO=ubuntu; THROWAWAY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK="$2"; shift 2 ;;
     --record) RECORD="$2"; shift 2 ;;
     --goatbuilder) GB="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
     --no-hosts) HOSTS=0; shift ;;
+    --host-distro) DISTRO="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --throwaway-machine) THROWAWAY=1; shift ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "hermetic: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+case "$DISTRO" in
+  ubuntu) HOST_DOCKERFILE=Dockerfile ;;
+  debian) HOST_DOCKERFILE=Dockerfile.debian ;;
+  *) echo "hermetic: --host-distro is ubuntu or debian, not '$DISTRO'" >&2; exit 2 ;;
+esac
+# Before anything is created or invoked: a run with hosts changes this machine.
+# shellcheck source=ops/e2e/system.sh
+. "$HERE/system.sh"
+# A build handed the runner's mirror retries once without it if the mirror dies mid-install.
+# shellcheck source=ops/ci/docker-build-mirror-fallback.sh
+. "$REPO/ops/ci/docker-build-mirror-fallback.sh"
+sys_guard "$HOSTS" "$THROWAWAY" || exit 2
+if [ "$HOSTS" = 1 ]; then sys_sudo_ready || exit 2; fi
 [ -n "$WORK" ] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/goat-e2e.XXXXXX")"
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 [ -n "$RECORD" ] || RECORD="$WORK/report"
@@ -96,7 +121,8 @@ export E2E_ORIGIN="$ORIGIN"; export E2E_GH_STATE="$WORK/gh-state"; rm -rf "$E2E_
 export PATH="$HERE/stubs:$PATH"
 export GOAT_RC_ROLE_CHECK=0 GOAT_MESH_PROBE=0 GOAT_SKIP_GHCR_PARITY=1 GOAT_ANSIBLE_TRUNK_REMOTE=origin
 export GOAT_DEPLOY_LOG_DIR="$RECORD"
-unset GCP_HEIMDALL_OP_ITEM 2>/dev/null || true
+# The run starts without any GCP_*OP_ITEM variable from the caller's shell.
+for var in $(compgen -v | grep -E '^GCP_([A-Z0-9_]+_)?OP_ITEM$' || true); do unset "$var"; done
 
 # --- hosts, registry, images --------------------------------------------------------
 declare -a HOST_ARGS=()
@@ -107,7 +133,9 @@ if [ "$HOSTS" = 1 ]; then
   CERTS="$WORK/certs"; mkdir -p "$CERTS"
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$CERTS/key.pem" -out "$CERTS/cert.pem" -days 2 -subj '/CN=ghcr.io' -addext 'subjectAltName=DNS:ghcr.io' >/dev/null 2>&1
   export E2E_REGISTRY_CA="$CERTS/cert.pem"
-  sudo mkdir -p /etc/docker/certs.d/ghcr.io && sudo cp "$CERTS/cert.pem" /etc/docker/certs.d/ghcr.io/ca.crt
+  # From here the machine is changed: put it back on any exit (ops/e2e/system.sh).
+  sys_arm_undo
+  sys_trust_registry "$CERTS/cert.pem"
   # Pulled by digest before ghcr.io is re-pointed (the Dockerfiles pin the same digests).
   REGISTRY_IMAGE="registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
   for img in busybox:1.37.0-musl@sha256:5cec3fc171c87218698e85a52af7087de727372aae264a787b8112901a5b0092 "$REGISTRY_IMAGE" \
@@ -120,7 +148,7 @@ if [ "$HOSTS" = 1 ]; then
   docker network inspect e2e-net >/dev/null 2>&1 || docker network create e2e-net >/dev/null
   docker run -d --name e2e-registry -p 443:443 -v "$CERTS:/certs:ro" \
     -e REGISTRY_HTTP_ADDR=0.0.0.0:443 -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/cert.pem -e REGISTRY_HTTP_TLS_KEY=/certs/key.pem "$REGISTRY_IMAGE" >/dev/null
-  grep -q ' ghcr.io$' /etc/hosts || echo "127.0.0.1 ghcr.io" | sudo tee -a /etc/hosts >/dev/null
+  sys_point_ghcr
   for _i in $(seq 1 30); do curl -s --cacert "$CERTS/cert.pem" https://ghcr.io/v2/ >/dev/null 2>&1 && break; sleep 1; done
   curl -s --cacert "$CERTS/cert.pem" https://ghcr.io/v2/ >/dev/null || die "the hermetic registry did not come up as ghcr.io"
   # dockerd is a Go program: its resolver caches /etc/hosts for up to 5 s, so a
@@ -139,7 +167,7 @@ if [ "$HOSTS" = 1 ]; then
   HOT_DIGEST="$(build_push sha-$HOT1 hotfix)"
   HOT2_DIGEST="$(build_push sha-$HOT2 hotfix2)"
   say "hosts: three containers that look like management hosts"
-  docker build -q -t e2e-host "$HERE/host" >/dev/null
+  build_with_mirror_fallback -q -f "$HERE/host/$HOST_DOCKERFILE" -t e2e-host "$HERE/host" >/dev/null
   for h in dev preprod prod; do
     docker run -d --name "e2e-$h-01" --hostname "e2e-$h-01" --network e2e-net --add-host ghcr.io:host-gateway \
       -v /var/run/docker.sock:/var/run/docker.sock -v "$SSH_KEY.pub:/pubkey:ro" e2e-host >/dev/null
@@ -163,6 +191,9 @@ export CLONE   # the ledger probes run in child shells (bash -c) and read the cl
 cleanup() {
   if [ "$KEEP" = 0 ] && [ "$HOSTS" = 1 ]; then docker rm -f e2e-registry e2e-dev-01 e2e-preprod-01 e2e-prod-01 >/dev/null 2>&1 || true; docker ps -aq --filter name=e2e-canary- | xargs -r docker rm -f >/dev/null 2>&1 || true; fi
   [ "$KEEP" = 0 ] && rm -rf "$WORK/goat-wt-rc-"* 2>/dev/null || true
+  # The machine is put back even with --keep: --keep leaves the containers, never
+  # ghcr.io pointed at this machine.
+  sys_undo
 }
 trap cleanup EXIT
 
@@ -170,6 +201,11 @@ trap cleanup EXIT
 ledger_row() { # $1 goatnet, $2 component -> the newest ledger row on that goatnet's host
   local ip; ip="$(awk -v g="[${1}_hosts]" '$0==g{f=1;next} /^\[/{f=0} f && /ansible_host=/{sub(/.*ansible_host=/,""); sub(/[[:space:]].*/,""); print; exit}' "$CLONE/ops/ansible/inventory/mgmt-hosts.ini")"
   ssh "goat@$ip" "sudo tail -n 1 /var/lib/goat/$2/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER"
+}
+host_os() { # $1 goatnet -> the ID in its host's /etc/os-release
+  local ip; ip="$(awk -v g="[${1}_hosts]" '$0==g{f=1;next} /^\[/{f=0} f && /ansible_host=/{sub(/.*ansible_host=/,""); sub(/[[:space:]].*/,""); print; exit}' "$CLONE/ops/ansible/inventory/mgmt-hosts.ini")"
+  # shellcheck disable=SC2016 # $ID is the host's, read there
+  ssh "goat@$ip" '. /etc/os-release && echo "$ID"'
 }
 ledger_rows() { # $1 goatnet, $2 component -> row count
   local ip; ip="$(awk -v g="[${1}_hosts]" '$0==g{f=1;next} /^\[/{f=0} f && /ansible_host=/{sub(/.*ansible_host=/,""); sub(/[[:space:]].*/,""); print; exit}' "$CLONE/ops/ansible/inventory/mgmt-hosts.ini")"
@@ -223,6 +259,11 @@ fi
 # =====================================================================================
 rec fastlane-dry-run --expect-in "new fleet ref" \
   -- "$SCR/fastlane.sh" e2e-canary --ref sha-$HOT1 --reason "hermetic" --ack "e2e harness" --dry-run
+
+say "cases: the hosts are the distribution asked for ($DISTRO)"
+# Every host's /etc/os-release names $DISTRO, so a pass below is a pass on it.
+rec hosts-run-the-requested-distribution --expect-in "e2e_prod $DISTRO" -- bash -c "$(declare -f host_os); for g in e2e_dev e2e_preprod e2e_prod; do
+    id=\$(host_os \$g); echo \"\$g \$id\"; [ \"\$id\" = '$DISTRO' ] || exit 1; done"
 
 say "cases: the push converger on real hosts, proved from the ledger"
 rec deploy-canary-dev --expect-in "converged on $CANARY_DIGEST" --expect-in "every host's ledger names the declared ref" \
@@ -295,16 +336,16 @@ rec release-rerun-dev-step-opens-no-pr --expect-in "pins already current on main
 # opening a second one for the same ref (#2086).
 rec release-rerun-reuses-the-preprod-record --expect-in "open records for the rc.1 digest: 1" \
   -- bash -c "cd '$CLONE' && git fetch -q origin && git merge -q --ff-only origin/main && echo \"open records for the rc.1 digest: \$(grep -l 'state: candidate' ops/release/records/e2e-canary/*-${RC_DIGEST:7:12}.yaml 2>/dev/null | wc -l | tr -d ' ')\""
-rec soak-elapses --note "the soak gate is the real one (min_days 1); the candidate record's opened date is set to yesterday and committed, so a day has passed" \
+rec soak-elapses --note "the soak gate is the real one (min_days 1); the candidate record's opened date is moved one day earlier than the day it opened and committed, so a day has passed whatever day the case runs on" \
   -- bash -c "cd '$CLONE' && git fetch -q origin && git merge -q --ff-only origin/main && python3 - <<'PY'
 import datetime, glob, yaml
 for f in glob.glob('ops/release/records/e2e-canary/*.yaml'):
     r = yaml.safe_load(open(f))
     if r.get('state') == 'candidate' and r.get('class') != 'hotfix':
-        s = open(f).read().replace(\"opened: '%s'\" % r['opened'], \"opened: '%s'\" % (datetime.date.today() - datetime.timedelta(days=1)).isoformat())
+        s = open(f).read().replace(\"opened: '%s'\" % r['opened'], \"opened: '%s'\" % (datetime.date.fromisoformat(str(r['opened'])) - datetime.timedelta(days=1)).isoformat())
         open(f, 'w').write(s); print('dated back:', f)
 PY
-git add -A && git commit -q -m 'e2e: the soak elapses (the record opened yesterday)' && git push -q origin main"
+git add -A && git commit -q -m 'e2e: the soak elapses (the record opened a day earlier)' && git push -q origin main"
 
 rec release-prod-graduate --expect-in "graduated:" --expect-in "converged on $RC_DIGEST" --expect-in "fleet ghcr.io" \
   -- "$SCR/rc.sh" e2e-canary --tag e2e-canary/v0.1.0-rc.1 --from prod --ack "e2e harness"
@@ -358,16 +399,16 @@ if [ -n "$GB" ]; then
     -- "$GB" release e2e-canary --tag e2e-canary/v0.1.0-rc.3 --from dev --ack "e2e harness" --yes
   rec goatbuilder-one-open-record-for-rc3 --expect-in "open records for the rc.3 digest: 1" \
     -- bash -c "cd '$CLONE' && git fetch -q origin && git merge -q --ff-only origin/main && echo \"open records for the rc.3 digest: \$(grep -l 'state: candidate' ops/release/records/e2e-canary/*-${RC3_DIGEST:7:12}.yaml 2>/dev/null | wc -l | tr -d ' ')\""
-  rec goatbuilder-soak-elapses --note "the record opened yesterday" \
+  rec goatbuilder-soak-elapses --note "the record opened one day earlier than it did" \
     -- bash -c "cd '$CLONE' && git fetch -q origin && git merge -q --ff-only origin/main && python3 - <<'PY'
 import datetime, glob, yaml
 for f in glob.glob('ops/release/records/e2e-canary/*.yaml'):
     r = yaml.safe_load(open(f))
     if r.get('state') == 'candidate' and r.get('class') != 'hotfix':
-        s = open(f).read().replace(\"opened: '%s'\" % r['opened'], \"opened: '%s'\" % (datetime.date.today() - datetime.timedelta(days=1)).isoformat())
+        s = open(f).read().replace(\"opened: '%s'\" % r['opened'], \"opened: '%s'\" % (datetime.date.fromisoformat(str(r['opened'])) - datetime.timedelta(days=1)).isoformat())
         open(f, 'w').write(s); print('dated back:', f)
 PY
-git add -A && git commit -q -m 'e2e: the soak elapses (the record opened yesterday)' && git push -q origin main"
+git add -A && git commit -q -m 'e2e: the soak elapses (the record opened a day earlier)' && git push -q origin main"
   rec goatbuilder-release-prod-graduate --expect-in "converged on $RC3_DIGEST" \
     -- "$GB" release e2e-canary --tag e2e-canary/v0.1.0-rc.3 --from prod --ack "e2e harness" --yes
   rec goatbuilder-every-rung-reads-rc3 -- bash -c "$(declare -f ledger_row); for g in e2e_dev e2e_preprod e2e_prod; do ledger_row \$g e2e-canary | grep -q '$RC3_DIGEST' || exit 1; done"

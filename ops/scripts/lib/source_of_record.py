@@ -45,14 +45,24 @@ patches, embargo/<id>/core.patch (applied to goatcore) and embargo/<id>/stuff.pa
 patch's sha256 in embargo/<id>/patches.sha256 ("<sha256>  core.patch" lines) and
 its assemble step fetches the patch from where the overlay names it and writes
 it into the tree at that path. The assemble step applies them, in id order,
-after goatstuff and before the overlay, and records each in the embargo= line
-with the sha256 of its bytes. The tree is then current only if the marker lists
-exactly the patches the overlay commit declares, with those digests, and every
-file the patches change is in the tree byte for byte as the pinned commit plus
-the patches has it (a file a patch deletes is absent). Those files are judged
-against that and nothing else; any other change to a goatcore or goatstuff file
-is still refused. Without the embargo= line and with no patches in the overlay
-commit, nothing about patches is checked or recorded.
+each to its own repository's files and before the overlay, and records each in
+the embargo= line with the sha256 of its bytes. The tree is then current only if
+the marker lists exactly the patches the overlay commit declares, with those
+digests, and every file the patches change is in the tree byte for byte as the
+pinned commit plus the patches has it (a file a patch deletes is absent). Those
+files are judged against that and nothing else; any other change to a goatcore
+or goatstuff file is still refused. Without the embargo= line and with no
+patches in the overlay commit, nothing about patches is checked or recorded.
+
+Each patch is judged against its own repository. A path goatcore carries (at the
+pinned commit plus its patches) is goatcore's in the tree, so a goatstuff patch
+to that path is judged this way: where it leaves the same bytes as goatcore's
+file, the tree is checked against those bytes; where the path is one each
+repository carries for itself (repo_own: root documents, .github/, the crates
+workspace manifest and lockfile, docs/RELEASE-CONTENTS.md, the CI manifest
+allowlist and version exceptions under ops/ci/) or the goatstuff
+patch deletes it, goatcore's file stays and the goatstuff change is not looked
+for in the tree; any other difference is refused (GB-064, naming the path).
 
     source_of_record.py kind     --repo DIR   prints "assembled" or "clone"
     source_of_record.py check    --repo DIR [--offline] [--quiet]
@@ -61,6 +71,12 @@ commit, nothing about patches is checked or recorded.
         2 (usage). Prints the goatcore commit on stdout, the value the drivers
         pin in GOAT_FRESH_SOURCE_TRUNK. With GOAT_FRESH_SOURCE_TRUNK set it
         fetches nothing and re-checks the tree against the pinned commit.
+    source_of_record.py patched-paths --repo DIR
+        the goatcore paths the recorded pre-disclosure patches change, one per line,
+        each only when the tree holds it as goatcore_ref plus those patches (a
+        path a patch deletes, only when absent). Prints nothing for a clone, a
+        marker without embargo=, or a recorded patch missing from the tree or
+        differing from its digest. Exit 0; ansible-preflight reads it.
     source_of_record.py describe --repo DIR
         one JSON object for the deploy ledger row's `source_tree`:
         clone      {"commit": <HEAD>}
@@ -93,6 +109,37 @@ NOT_COPIED = {"assemble.sh", "README.md"}
 NOT_DEPLOYED = [":(exclude)docs", ":(exclude)README.md", ":(exclude)assemble.sh"]
 # Where a goatcore file edited inside the assembled tree changes a deploy.
 CORE_DEPLOYED = ["ops", "goatcore.ref"]
+# Files a stand-up phase writes into the tree it runs from. A resume after that
+# phase reads them back, so they are not hand edits: standup phase 4 generates and
+# signs a site's name-fallback snapshot (ops/dns/generate-mesh-hosts.py, then
+# name-snapshot-sign) next to its mesh-hosts file. They are named, not refused,
+# and are committed to the overlay with the site.
+STANDUP_OUTPUTS = [re.compile(r"ops/dns/[^/]+/name-snapshot\.json(\.sig)?")]
+
+
+def standup_outputs(paths, repo=None):
+    """Split paths into (written by a stand-up phase, everything else). A file is
+    the stand-up's own when it is the name snapshot, or when its bytes are the
+    bytes a stand-up step recorded writing (standup_written.py: phase 8's mesh
+    addresses, the regenerated mesh zone). A hand edit after that changes the
+    hash, so it is still refused."""
+    own = [p for p in paths if any(r.fullmatch(p) for r in STANDUP_OUTPUTS)]
+    if repo is not None:
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            sys.dont_write_bytecode = True  # a __pycache__ beside this file would itself be a changed tree
+            import standup_written
+            own += [p for p in paths if p not in own and standup_written.is_recorded(repo, p)]
+        except ImportError:
+            pass
+    return own, [p for p in paths if p not in own]
+
+
+def name_standup_outputs(own):
+    if own:
+        say("WARN — " + str(len(own)) + " file(s) in this tree were written by the stand-up itself "
+            "(the name snapshot, or a file a stand-up step recorded writing), not by hand; commit them to the overlay with the site:\n    "
+            + "\n    ".join(own))
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # A pre-disclosure patch in the overlay: embargo/<id>/core.patch or embargo/<id>/stuff.patch.
 PATCH = re.compile(r"^embargo/([A-Za-z0-9][A-Za-z0-9._-]*)/(core|stuff)\.patch$")
@@ -161,8 +208,16 @@ def read_ref(repo, name):
         return fh.read().strip()
 
 
-def blobs(od, commit, prefixes=None):
-    """{path: blob} for the regular files of commit (under prefixes, when given)."""
+def repo_own(path):
+    """True for a file each public repository carries for itself; the assemble step keeps goatcore's."""
+    if path.startswith(".github/") or path in ("crates/Cargo.toml", "crates/Cargo.lock", "docs/RELEASE-CONTENTS.md",
+                                               "ops/ci/manifest-allowlist.txt", "ops/ci/manifest-version-exceptions.txt"):
+        return True
+    return "/" not in path
+
+
+def blobs(od, commit, prefixes=None, links=False):
+    """{path: blob} for the regular files of commit (under prefixes, when given; symlinks too with links)."""
     rc, out, err = git(od, "ls-tree", "-r", "-z", "--full-tree", commit, *(prefixes or []))
     if rc != 0:
         return None, err
@@ -172,7 +227,7 @@ def blobs(od, commit, prefixes=None):
             continue
         meta, path = rec.split("\t", 1)
         mode, kind, blob = meta.split()
-        if kind != "blob" or mode == "120000":
+        if kind != "blob" or (mode == "120000" and not links):
             continue  # symlinks and submodules: not compared
         want[path] = blob
     return want, ""
@@ -218,6 +273,8 @@ def tree_matches_layer(repo, sd, commit, overlay_paths, patched_paths=()):
         want.pop(p, None)  # copied after goatstuff: the overlay's bytes win, checked against the overlay
     for p in patched_paths:
         want.pop(p, None)  # changed by a pre-disclosure patch: judged against the patched result
+    for p in [p for p in want if repo_own(p)]:
+        want.pop(p)  # one of each repository's own files: the tree keeps goatcore's, judged as goatcore's
     return differing(repo, want)
 
 
@@ -333,8 +390,9 @@ def check_embargo(repo, m, supplied, od, ocsha, ref, sref, sd):
     """The paths the recorded pre-disclosure patches change, after showing the tree holds exactly them.
 
     Refuses when the marker's patches or digests are not the ones the overlay
-    commit declares, a patch in the tree differs, a patch does not apply, or a
-    patched file is not as the patches make it.
+    commit declares, a patch in the tree differs, a patch does not apply, a
+    goatstuff patch leaves other bytes than goatcore's at a path both carry
+    (repo_own paths aside), or a patched file is not as the patches make it.
     """
     reassemble = "fix: re-assemble from the overlay checkout (its assemble.sh into a new directory) and deploy from that tree."
     entries = embargo_entries(m)
@@ -371,10 +429,23 @@ def check_embargo(repo, m, supplied, od, ocsha, ref, sref, sd):
         got, err = patched(sd, sref, stuff)
         if got is None:
             refuse("GB-065", f"could not apply the pre-disclosure patches to goatstuff {sref[:12]} ({err})", [reassemble])
-        both = sorted(set(got) & set(want))
-        if both:
-            refuse("GB-064", "a path is changed by both a goatcore and a goatstuff patch: " + ", ".join(both[:5]), [reassemble])
-        want.update(got)
+        base, err = blobs(repo, ref, links=True)
+        if base is None:
+            refuse("GB-065", f"could not read goatcore {ref[:12]} ({err})", [reassemble])
+        differ = []
+        for p, b in sorted(got.items()):
+            # goatcore's file at this path, with its patches: the tree's copy when there is one
+            core_has = want[p] if p in want else base.get(p)
+            if core_has is None or b == core_has:
+                want[p] = b
+            elif b is None or repo_own(p):
+                continue  # goatcore's file stays; the goatstuff change is not in the tree
+            else:
+                differ.append(p)
+        if differ:
+            shown = ", ".join(differ[:5]) + (f" … and {len(differ) - 5} more" if len(differ) > 5 else "")
+            refuse("GB-064", "a goatstuff patch and goatcore leave different content at a path both repositories carry: " + shown,
+                   ["A path both repositories carry holds the same bytes in each; make the goatcore patch and the goatstuff patch agree on it.", reassemble])
     gone = sorted(p for p, b in want.items() if b is None and os.path.lexists(os.path.join(repo, p)))
     diff, err = differing(repo, {p: b for p, b in want.items() if b is not None})
     if diff is None:
@@ -385,6 +456,36 @@ def check_embargo(repo, m, supplied, od, ocsha, ref, sref, sd):
         refuse("GB-064", f"{len(bad)} file(s) the pre-disclosure patches change are not in this tree as the pinned commits plus the patches make them",
                ["changed or missing:\n    " + shown, reassemble])
     return set(want)
+
+
+def patched_paths(repo):
+    """Goatcore paths the recorded core patches change and that the tree holds exactly as they make them."""
+    m = marker(repo)
+    if m is None:
+        return []
+    ref = m.get("goatcore_ref", "")
+    entries = embargo_entries(m)
+    if not re.fullmatch(r"[0-9a-f]{40}", ref) or not entries:
+        return []
+    for p, digest in entries:
+        f = os.path.join(repo, p)
+        if not os.path.isfile(f):
+            return []
+        with open(f, "rb") as fh:
+            if hashlib.sha256(fh.read()).hexdigest() != digest:
+                return []
+    core = [os.path.join(repo, p) for p in sorted(p for p, _ in entries) if p.endswith("/core.patch")]
+    if not core:
+        return []
+    want, _ = patched(repo, ref, core)
+    if want is None:
+        return []
+    kept = {p: b for p, b in want.items() if b is not None}
+    diff, _ = differing(repo, kept)
+    if diff is None:
+        return []
+    bad = set(diff) | {p for p, b in want.items() if b is None and os.path.lexists(os.path.join(repo, p))}
+    return sorted(p for p in want if p not in bad)
 
 
 def overlay_tree(od, commit):
@@ -435,6 +536,8 @@ def check(repo, offline, quiet):
     diff, err = tree_matches_overlay(repo, od, ocsha)
     if diff is None:
         refuse("GB-065", f"could not read overlay commit {oc[:12]} ({err})", [reassemble])
+    own, diff = standup_outputs(diff, repo)
+    name_standup_outputs(own)
     if diff:
         shown = "\n    ".join(diff[:10]) + (f"\n    … and {len(diff) - 10} more" if len(diff) > 10 else "")
         refuse("GB-064", f"{len(diff)} file(s) this tree deploys from differ from overlay commit {oc[:12]} (edited after assembly)",
@@ -467,11 +570,13 @@ def check(repo, offline, quiet):
                    ["changed or missing:\n    " + shown,
                     f"A change to {name} lands in {name} and reaches the tree by moving {name}.ref.", reassemble])
         lw, _ = blobs(dirs[name], lref, ["ops"])
-        layered |= set(lw or {})
+        layered |= {p for p in (lw or {}) if not repo_own(p)}  # a repo_own path holds goatcore's bytes: judged as goatcore's
     supplied = supplied | layered
     stray, err = stray_core_edits(repo, supplied | embargoed)
     if stray is None:
         refuse("GB-065", f"could not read this tree's git status ({err})", [reassemble])
+    own, stray = standup_outputs(stray, repo)
+    name_standup_outputs(own)
     if stray:
         shown = "\n    ".join(stray[:10]) + (f"\n    … and {len(stray) - 10} more" if len(stray) > 10 else "")
         refuse("GB-064", f"{len(stray)} goatcore file(s) this tree deploys from were changed in the tree and come from neither goatcore {ref[:12]}" + ("".join(f" nor {n}" for n, _, _ in public)) + " nor the overlay",
@@ -547,7 +652,7 @@ def describe(repo):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["kind", "check", "describe"])
+    ap.add_argument("cmd", choices=["kind", "check", "describe", "patched-paths"])
     ap.add_argument("--repo", required=True)
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--quiet", action="store_true")
@@ -555,6 +660,9 @@ def main():
     repo = os.path.abspath(a.repo)
     if a.cmd == "kind":
         print("assembled" if marker(repo) is not None else "clone")
+    elif a.cmd == "patched-paths":
+        for p in patched_paths(repo):
+            print(p)
     elif a.cmd == "check":
         check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet)
     else:

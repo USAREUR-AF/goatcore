@@ -415,7 +415,6 @@ gb-062-cause-1 = la condizione legge un valore noto solo quando il play è in es
 gb-063-title = il limite host di un passo dello standup non seleziona alcun host
 gb-063-what = Il piano esegue questo play con --limit <pattern>, e il pattern non corrisponde a nessun host del gruppo di destinazione nell'inventory, quindi il play non gira su nulla e segnala successo.
 gb-063-cause-1 = il limite presuppone la nomenclatura host mgmt-<site>-01 e questo sito nomina i suoi host in modo diverso
-gb-063-cause-2 = il passo è pensato solo per il founder e questo sito è un joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = le dichiarazioni pubblicate sono fuori ordine o alterate
@@ -517,7 +516,7 @@ gb-075-cause-2 = il disco è pieno
 
 # machine-translated additions (2026-10-30) — review per i18n-provenance.toml
 gb-074-title = il goatbuilder scaricato non è garantito dalla sua release
-gb-074-what = Prima di toccare qualsiasi cosa, update verifica che il file <asset>.sha256 servito dalla surface coincida con SHA256SUMS della release, che la firma di SHA256SUMS sia valida rispetto all'identità del workflow di release (se cosign è nel PATH) e che l'hash del binario scaricato corrisponda a quel digest. Una di queste verifiche è fallita, quindi l'installazione è stata rifiutata; il binario installato è invariato.
+gb-074-what = Prima di toccare qualsiasi cosa, update verifica che il file <asset>.sha256 servito dalla surface coincida con SHA256SUMS della release e che l'hash del binario scaricato corrisponda a quel digest. Una di queste verifiche è fallita, quindi l'installazione è stata rifiutata; il binario installato è invariato. La firma di SHA256SUMS è verificata dal binario stesso; una firma che non si verifica è GB-261, e un goatbuilder più vecchio la segnala come GB-074.
 gb-074-cause-1 = la surface è in pieno deploy e binario, checksum e SHA256SUMS provengono da release diverse
 gb-074-cause-2 = il download è stato alterato o troncato durante il trasferimento
 gb-074-cause-3 = la firma di SHA256SUMS non proviene dal workflow di release del repository indicato in goatbuilder.yaml

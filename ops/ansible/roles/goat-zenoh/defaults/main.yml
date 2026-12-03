@@ -45,7 +45,7 @@ goat_zenoh_extra_ca_deliver: []
 # FIPS goatnets override this to ghcr.io/{{ ghcr_org }}/zenoh-pqc-fips + set
 # goat_zenoh_fips_variant: true (see below). Prior bare-upstream base:
 # eclipse/zenoh:1.9.0@sha256:157965d7 (kept in the deploy-history ledger).
-zenoh_router_image: "ghcr.io/{{ ghcr_org }}/zenoh-pqc@sha256:372de39d2e8b64fe7157194173f1b7ac6eac2700ff04c49cce2ce3c284a6fdb2"
+zenoh_router_image: "ghcr.io/{{ ghcr_org }}/zenoh-pqc@sha256:2331b1489a8e3503184267399b6765ece02e7b4fcefcaaff722bf2edc3ba0af0"
 
 # ---- File-descriptor bulkhead --------------------------------------
 # nofile ulimit for the router container. The per-uuid slot pool spawns one
@@ -161,15 +161,15 @@ goat_zenoh_router_zid: "{{ (goat_zenoh_zid_seed | hash('sha256'))[:32] | regex_r
 # Pinned in lockstep with zenoh_router_image; see the parent zenoh role
 # defaults for the same shape. SHA256s come from the GitHub release-asset
 # API for eclipse-zenoh/zenoh-backend-rocksdb at the matching tag.
-goat_zenoh_rocksdb_backend_version: "1.9.0"
+goat_zenoh_rocksdb_backend_version: "1.10.2"
 goat_zenoh_rocksdb_backend_url_template: >-
   https://github.com/eclipse-zenoh/zenoh-backend-rocksdb/releases/download/{version}/zenoh-backend-rocksdb-{version}-{arch}-unknown-linux-musl-standalone.zip
 goat_zenoh_rocksdb_backend_arch_map:
   aarch64: "aarch64"
   x86_64:  "x86_64"
 goat_zenoh_rocksdb_backend_sha256_map:
-  aarch64: "298734a4f50dfa12c27337cbafeb7d99949f4f3fda4c330ff6891d39fdd97112"
-  x86_64:  "88b13af5ddaadff9ec55c61765db6344666ae38731257877023b07c59a0c4bd1"
+  aarch64: "b8c5a89c9b7fe0843068918440efe7893be4ba71b5d6a8fd95864fd7a1e71827"
+  x86_64:  "2c6ca071adbab7e060c2146077c33e3088108beedd812c51974157f652ed1678"
 
 # Host plugin dir — bind-mounted into the container at /opt/zenoh/plugins.
 # The rocksdb backend .so lands here; config.json5's
@@ -338,6 +338,46 @@ zenoh_identity_model: "per-vendor"
 zenoh_slot_pool_size: 256
 zenoh_slot_pool_salt: ""
 
+# GHSA-rr3p — slot subjects from the registry. In per-uuid-slot-pool mode the
+# router's slot-<anchor> subjects are the slot fragment the portal renders
+# from its registry and writes here (beside config.json5, in the directory the
+# portal already mounts r/w). The role reads it on every render; a missing file
+# fails the play rather than render every slot with no CN, which would lock out
+# every holder. zenoh_slot_fragment_bootstrap: true renders without it; standup
+# phase 9 sets it only through zenoh-deploy.yml's first-render check
+# (tasks/zenoh-slot-fragment-first-render.yml), when no holder can be cut off.
+goat_zenoh_slot_fragment_path: "{{ goat_zenoh_config_path | dirname }}/slot-fragment.json5"
+zenoh_slot_fragment_bootstrap: false
+# The portal's container name (goat-zenoh-portal's portal_container_name): the
+# first-render check refuses to bootstrap on a host where it exists, or where
+# docker cannot say whether it does.
+goat_zenoh_portal_container_name: "goat-zenoh-portal"
+# The host-side reload watcher (files/slot-fragment-reload.py, systemd .path +
+# .timer). zenohd 1.9 loads access_control only at start, so the watcher
+# recreates the router: within zenoh_slot_reload_min_gap_s of a change that
+# removes a slot CN (a revocation), and at most once per
+# zenoh_slot_reload_interval_s for a change that only adds CNs (onboarding).
+# It records what the router loaded beside the config
+# (slot-fragment.loaded.json5), which is how the portal tells a pending leaf
+# from a live one without a docker socket. Each recreate drops every session.
+#
+# Index-keyed grants follow the INDEX, not the person: zenoh_fabric_wide_read
+# entries by slot_idx, partner blocks and zenoh_partner_read_lanes, co-publish
+# writers and release lanes all bind to slot-<anchor>, so whoever holds the
+# slot next inherits them. When a slot is offboarded, review these for its
+# anchor/index before the quarantine lets the index out again.
+zenoh_slot_reload_enabled: true
+zenoh_slot_reload_interval_s: 300
+zenoh_slot_reload_min_gap_s: 15
+zenoh_slot_reload_check_s: 30
+# At most this many prompt (removal) recreates per interval; further removals
+# wait for the batch interval, so revoking cannot be used to keep the fabric
+# restarting.
+zenoh_slot_reload_prompt_burst: 4
+# A restart that takes longer than this fails the run (retried by the timer).
+zenoh_slot_reload_timeout_s: 300
+goat_zenoh_slot_reload_path: "/usr/local/sbin/{{ zenoh_stack }}-slot-fragment-reload"
+
 # Lazy slot-pool storage.
 # Default false = the historical pre-cut (one rocksdb store per POOL slot).
 # Set true to declare a store ONLY for the anchors in zenoh_active_slot_anchors
@@ -481,6 +521,15 @@ zenoh_peer_cross_tenant_read: []
 # byte-identical to the pre-1104 config. Only meaningful under
 # zenoh_identity_model: per-uuid-slot-pool.
 zenoh_copublish_enabled: false
+
+# ADR 1251 phase 4 (docs/design/pod-carriage-and-provenance.md §2, §7.3): let a
+# pod's connection write the slots its carriage rules cover, and an ingress
+# adapter's connection write the keyless sources that name it. Renders one
+# carry-<anchor> policy per pool slot, bound to that slot's own slot-w-<anchor>
+# rule; the portal fills carry-<anchor> with the carriers' leaf CNs in the slot
+# fragment. Off: the render is byte-identical to the config without it. Only
+# meaningful under zenoh_identity_model: per-uuid-slot-pool.
+zenoh_carriage_core_enabled: false
 # zenoh_multipub_topics — the registered key-BASES that persist, e.g.
 #   [ "multipub/1a2b3c4d/5e6f7a8b" ]
 # ⇒ a rocksdb store on multipub/1a2b3c4d/5e6f7a8b/**.
@@ -637,10 +686,11 @@ goat_zenoh_router_peer_deliver_key_exprs: ["**", "**/@adv/**"]
 # runbook rather than implying parity with partner onboarding.
 #
 # Empty by default. A goatnet with no declared peering renders no peer subject,
-# no peer rule and no `from/**` store — byte-identical to today.
+# no peer rule and no partner store — byte-identical to today.
 zenoh_sovereign_peerings: []
 
-# Retention for the `from/**` ingress store. Separate from the fabric default
+# Retention for each partner's ingress store, sovereign_from_<partner> on
+# `from/<partner>/**` (the same for every partner; ADR 1234). Separate from the fabric default
 # because partner data is the one class we did not generate and may be obliged
 # to delete on request or on peering termination. An unset horizon is how
 # "quarantine" becomes "keeps forever" -- ~0.5 GB/day/peering against a 30-day
@@ -650,11 +700,30 @@ zenoh_from_retention_days: 7
 # F-447 — undeclared ("orphaned") rocksdb store directories. A render that stops
 # declaring a storage leaves the directory and its samples on disk, still opened
 # by the fabric-crawler and covered by no retention rule. The role lists them on
-# every deploy and writes them to <storage_path>/.undeclared-stores; it NEVER
-# deletes, because a store the current render omits is not necessarily dead (an
-# unset zenoh_active_slot_anchors omits the entire slot pool).
+# every deploy and writes them to <storage_path>/.undeclared-stores; it never
+# deletes one of them, because a store the current render omits is not
+# necessarily dead (an unset zenoh_active_slot_anchors omits the entire slot pool).
+# The one exception is goat_zenoh_drop_partner_store (ADR 1234), set only by
+# `goatbuilder federate backout <partner>`: that partner's sovereign_from_<partner>
+# is deleted, after the router restarts without it (ops/ansible/zenoh-drop-partner-store.yml).
 #
 # Set true on a goatnet whose store base has been cleaned, to ratchet the state
 # in place: a deploy then REFUSES while any undeclared directory remains.
 zenoh_orphan_stores_fail: false
 
+# Container memory ceilings. The defaults are the values these limits had
+# when they were written into the compose template; a small host lowers them
+# in group_vars. ops/ci/check-compose-memory-is-variable.sh refuses a literal.
+goat_zenoh_memory: 4G  # the router container (was the template's inline default)
+goat_zenoh_memory_reservation: 512M  # the router container's memory reservation
+
+# Set only by `goatbuilder federate backout <partner>`, never in group_vars: the
+# partner whose store the back-out is dropping (ADR 1234). The role's play does not
+# count that store as undeclared; ops/ansible/zenoh-drop-partner-store.yml deletes
+# it once the router runs without it. Empty: nothing is being dropped.
+goat_zenoh_drop_partner_store: ""
+
+# The packages this role installs, each list in one variable (docs/design/site-bundle.md
+# section 4): the role's package task installs from it, and nothing else.
+goat_zenoh_packages:
+  - unzip

@@ -16,7 +16,7 @@ stage); the allocated per-peering values (the plan reads the group's vars and
 the roles' defaults until allocation is wired in); the host firewall input when a value resolves only inside a play (that host is BLOCKED). **Not measured:** no run against real
 hosts.
 
-Status: WIP — gate: on the federation test environment, a plan of a clean
+Status: built; not measured: no scenario runs the plan twice for the same hash or rechecks it after phase 9 renders again — gate: on the federation test environment, a plan of a clean
 two-party peering is READY with the same hash on two runs, and after phase 9
 renders again the recheck refuses with GB-200 naming `rendered`.
 
@@ -95,7 +95,31 @@ machine, the resource and each peering's value. The check is SKIP when this
 peering has no inventory host, when one of its own values does not resolve
 (unset or templated), or when another peering on a machine we share has a value
 that does not resolve or (once our agreement exists) no agreement to compare
-subnets with. Otherwise PASS. Only the conflicts this peering is part of go into
+subnets with. Otherwise PASS. A SKIP's detail says which of these it is and what
+clears it. For no host, it names the two groups and the two ways to declare their
+hosts: `goatbuilder federate allocate <partner>`, which renders
+`inventory/peering-<edge group>.ini`, or the groups in `peering-edges.ini`. For a
+value that does not resolve, it names each value, the key and where it was read,
+and says to set it in that group's vars or run `allocate` for that peering. For a
+missing agreement, it names the two paths looked at. Deploy does not run this
+check again, so a SKIP in the saved plan stops deploy (GB-188). The plan view, the
+refusal and the run record carry the detail, because making a new plan alone
+records the same SKIP (built: `hostalloc.rs` `readiness`, `plan.rs` `unready_at`,
+`deploy.rs` `summary`; tests `a_skip_says_which_case_and_the_route_to_pass`,
+`a_skip_row_carries_its_detail_into_the_refusal_and_the_view` and
+`a_host_allocation_skip_names_its_case_and_route_in_the_refusal`). A SKIP the
+operator has judged can be accepted explicitly:
+`goatbuilder federate plan <partner> --accept host-allocation` records the check
+and its exact detail in the plan's `accepted` list, which is inside the hash, so
+the approval covers it. The plan view shows it at approval. Deploy's recheck
+then lets that check through while it reads exactly as accepted. When it reads
+otherwise, deploy refuses with GB-188, naming what it reads now and what was
+accepted. Only a check deploy does not run again can be accepted, and only when
+it is SKIP. A plan with no acceptance has no `accepted` member, so its hash is
+unchanged (built: `plan.rs` `accept` and `Recheck::holds`; tests
+`an_accepted_skip_is_bound_into_the_hash_and_honoured_only_for_its_detail` and
+`an_accepted_host_allocation_skip_deploys_and_a_changed_one_does_not`). Only the
+conflicts this peering is part of go into
 its plan, so a conflict between two other peerings does not change this plan's
 hash. Ports held by something that is not a declared peering (NetBird on UDP
 51820, any other service) are phase 1's live port check.
@@ -192,7 +216,7 @@ changes anything, and goes ahead only when `Recheck::allows_change()` is true:
    with the saved plan. Each section that differs is listed in `changed`
    (GB-200): a new plan is needed, and a new approval.
 4. The live phase-1 checks (`edge-ports`, `core-ports`, `slot-anchors`,
-   `core-router`, `ingress-stores`) run again into `<work>/plan/recheck.json`,
+   `core-router`, `ingress-stores`, `clock`) run again into `<work>/plan/recheck.json`,
    removed first so an older answer never stands in. Each must answer, and be
    PASS or NOT APPLICABLE; anything else is GB-202 beside the check's own code.
    A SKIP does not pass here. The certificates are read again too: one that

@@ -11,20 +11,27 @@
 //!     from); the surface the last successful run used, remembered in
 //!     `~/.goatbuilder/update-check.json`. None of them → GB-072.
 //!   - The download is checked against the surface's `<asset>.sha256`, which
-//!     must agree with the release's `SHA256SUMS`; with cosign on PATH the
-//!     signature over `SHA256SUMS` is verified against the release workflow's
-//!     identity, as the install page does by hand. Any disagreement is GB-074,
-//!     before the installed binary is touched. The replace is atomic.
+//!     must agree with the release's `SHA256SUMS` (GB-074 when they disagree).
+//!     The keyless signature over `SHA256SUMS` (`SHA256SUMS.cosign-bundle`) is
+//!     verified in process against the release workflow's identity
+//!     (update/signature.rs), with no cosign and offline from the bundle; a
+//!     signature that does not verify, or is not served, is GB-261. Both are
+//!     checked before the installed binary is touched. The replace is atomic.
 //!   - version.json and the checksum are capped whole; the binary is bounded by
 //!     a stall (no bytes for 30 s), not a total, because the mesh path to
 //!     get.<site> can run at a few hundred KB/s (goat #2134).
 //!   - Already at the served version: one row, exit 0. `--force` reinstalls.
+//!     A served version older than this binary (or one that does not compare)
+//!     is installed only with `--allow-downgrade`; `--force` alone is GB-386.
 //!     `--check` reads and reports only: exit 0 current, 3 behind.
 //!
 //! The notice ([`notice`]) is best-effort and silent on any failure: a cached
 //! answer, refreshed by one bounded fetch at most once a day, printed to a
 //! terminal's stderr at most once a day, never in `-o json|yaml`, and off with
 //! `GOATBUILDER_NO_VERSION_CHECK` (or goat's `GOAT_NO_VERSION_CHECK`).
+
+
+pub(crate) mod signature;
 
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -55,6 +62,8 @@ pub struct Options<'a> {
     pub site: Option<&'a str>,
     pub check: bool,
     pub force: bool,
+    /// Install the served release even when it is older than this binary.
+    pub allow_downgrade: bool,
     pub output: OutputFormat,
     /// `--timeout <secs>` (GOATBUILDER_TIMEOUT): bound the connect/reach phase —
     /// the TCP connect and the small version/checksum fetches — so an
@@ -221,16 +230,26 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         });
         return Ok(Report::new("update", rows, EXIT_NOT_CONVERGED));
     }
-    if !behind && !o.force {
-        let detail = if running == latest {
-            format!("running {running}, served {latest}: already up to date")
-        } else {
-            format!("running {running}, served {latest}: this binary is not older than the served one; nothing to do (--force installs the served one)")
-        };
-        rows.push(ok("version", detail));
+    let same = running == latest;
+    if !behind && same && !o.force {
+        rows.push(ok("version", format!("running {running}, served {latest}: already up to date")));
         return Ok(Report::new("update", rows, EXIT_OK));
     }
-    rows.push(ok("version", format!("running {running}, served {latest}{}", if behind { "" } else { " (--force)" })));
+    // Served is not newer and not this version: older, or not comparable.
+    // `--force` reinstalls the same version only; going back is its own flag.
+    if !behind && !same && !o.allow_downgrade {
+        if o.force {
+            return Err(goat_errors::coded(
+                "GB-386",
+                format!("running {running}, served {latest}: the served release is not newer than this binary, and --force reinstalls only the same version; pass --allow-downgrade to install {latest}. Nothing was installed"),
+            )
+            .into());
+        }
+        rows.push(ok("version", format!("running {running}, served {latest}: this binary is not older than the served one; nothing to do (--allow-downgrade installs the served one)")));
+        return Ok(Report::new("update", rows, EXIT_OK));
+    }
+    let how = if behind { "" } else if same { " (--force)" } else { " (--allow-downgrade)" };
+    rows.push(ok("version", format!("running {running}, served {latest}{how}")));
 
     let asset = match goat_selfupdate::platform() {
         Some(p) if !p.starts_with("windows") => format!("goatbuilder-{p}"),
@@ -248,9 +267,9 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     // binary is refused before the long download.
     let sha_txt = fetch_text(&probe, &sha_url, fetch_total).map_err(|e| unread(format!("cannot read the checksum: {e}")))?;
     let want = goat_selfupdate::parse_checksum(&sha_txt).ok_or_else(|| unread(format!("{sha_url} holds no sha256 digest")))?;
-    let signature = signed(repo, &probe, &s.base, &asset, &want, fetch_total)?;
+    let signature = signed(repo, &probe, &s.base, &asset, &want, &latest, fetch_total)?;
     if matches!(o.output, OutputFormat::Table) {
-        eprintln!("downloading {bin_url} …");
+        crate::progress::human(&format!("downloading {bin_url} …"));
     }
     let bin = download(&bin_url, connect)?;
     if let Err(m) = goat_selfupdate::verify(&bin, &want) {
@@ -275,78 +294,217 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
 }
 
 /// SHA256SUMS, the release's one signed file, must list `asset` at the digest
-/// its `.sha256` gives; with cosign on PATH its signature is verified against
-/// the release workflow's identity, as the install page does by hand
-/// (docs/design/goatbuilder-distribution.md). Returns the signature row's text.
-fn signed(repo: &Path, agent: &ureq::Agent, base: &str, asset: &str, want: &str, total: Duration) -> Result<String> {
+/// its `.sha256` gives, and its signature must verify for the release workflow
+/// at the served version's tag (update/signature.rs,
+/// docs/design/goatbuilder-distribution.md). Returns the signature row's text.
+fn signed(repo: &Path, agent: &ureq::Agent, base: &str, asset: &str, want: &str, version: &str, total: Duration) -> Result<String> {
     let sums_url = format!("{base}/SHA256SUMS");
     let sums = fetch_text(agent, &sums_url, total).map_err(|e| unread(format!("cannot read the signed checksums: {e}")))?;
-    let listed = sums.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        let (d, n) = (f.next()?, f.next()?);
-        (n.trim_start_matches('*') == asset).then(|| d.to_lowercase())
-    });
-    match listed {
+    match listed(&sums, asset) {
         Some(d) if d == want => {}
         Some(d) => return Err(goat_errors::coded("GB-074", format!("checksum mismatch, refusing to install: {asset}.sha256 says {want}, SHA256SUMS says {d}; the installed binary is untouched")).into()),
         None => return Err(goat_errors::coded("GB-074", format!("checksum mismatch, refusing to install: SHA256SUMS at {base}/ does not list {asset}; the installed binary is untouched")).into()),
     }
-    let Some(cosign) = on_path("cosign") else {
-        return Ok("SHA256SUMS signature not checked: cosign is not on PATH (brew install cosign); the sha256 is checked".into());
-    };
     let bundle_url = format!("{base}/SHA256SUMS.cosign-bundle");
-    let bundle = fetch_text(agent, &bundle_url, total).map_err(|e| unread(format!("cannot read the signature: {e}")))?;
-    // The signer is the checkout's repo.release_source, else its repo.source;
-    // run outside a checkout, the repository whose workflow built this binary.
-    // No repository is named in the code. The signature is always checked: an
-    // unreadable config never skips it, and an unknown signer refuses.
-    let configured = crate::config::load(&repo.join("ops/goatbuilder/goatbuilder.yaml")).ok().and_then(|c| c.repo).map(|r| r.release_source.unwrap_or(r.source));
-    let source = release_signer(configured, BUILT_BY).ok_or_else(|| {
-        goat_errors::coded(
-            "GB-078",
-            "signature not checked, refusing to install: no release signer is known. Run from a checkout whose ops/goatbuilder/goatbuilder.yaml names repo.release_source (or repo.source); this binary was not built by a release workflow, so it names none itself. The installed binary is untouched",
-        )
-    })?;
-    let dir = std::env::temp_dir().join(format!("goatbuilder-update-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let (sums_path, bundle_path) = (dir.join("SHA256SUMS"), dir.join("SHA256SUMS.cosign-bundle"));
-    let wrote = std::fs::write(&sums_path, &sums).and_then(|_| std::fs::write(&bundle_path, &bundle));
-    let identity = format!("^https://github.com/{source}/");
-    let out = wrote.and_then(|_| {
-        std::process::Command::new(&cosign)
-            .arg("verify-blob")
-            .arg("--bundle")
-            .arg(&bundle_path)
-            .args(["--certificate-identity-regexp", &identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"])
-            .arg(&sums_path)
-            .output()
+    let bundle = fetch_text(agent, &bundle_url, total)
+        .map_err(|e| sig_refused(format!("the surface serves no signature for SHA256SUMS ({bundle_url}: {e})")))?;
+    // The signers are the declared ones (RELEASE_SIGNERS), always, then the
+    // checkout's repo.release_source, else its repo.source, as an addition.
+    // The binary's own build provenance is never one (ADR 1252). The
+    // signature is always checked: an unreadable config never skips it.
+    let signers = release_signers(configured_signer(repo));
+    // Checked in process (update/signature.rs): no cosign, and nothing fetched
+    // beyond the bundle; the trusted root is embedded, plus the operator's.
+    let root = signature::TrustRoot::resolve().map_err(|e| sig_refused(format!("cannot read the trusted root: {e}")))?;
+    let verified = first_verified(&signers, |s| {
+        let expect = signature::Expect { signer: &s.repo, version, workflow: &s.workflow, signing_workflow: &s.signing_workflow, workflow_name: &s.workflow_name };
+        signature::verify(sums.as_bytes(), &bundle, &expect, &root).map_err(|r| r.to_string())
     });
-    let _ = std::fs::remove_dir_all(&dir);
-    match out {
-        Ok(o) if o.status.success() => Ok(format!("SHA256SUMS signed by the {source} release workflow (cosign verify-blob)")),
-        Ok(o) => Err(goat_errors::coded(
-            "GB-074",
-            format!("signature refused, refusing to install: cosign verify-blob of {base}/SHA256SUMS against {identity}: {}; the installed binary is untouched", String::from_utf8_lossy(&o.stderr).trim()),
-        )
-        .into()),
-        Err(e) => Err(goat_errors::coded("GB-074", format!("signature not checked, refusing to install: cannot run {}: {e}; the installed binary is untouched", cosign.display())).into()),
+    match verified {
+        Ok(v) => Ok(format!("SHA256SUMS signed by {} (Rekor entry {}, {})", v.identity, v.log_index, chrono::DateTime::from_timestamp(v.integrated_time, 0).map(|d| d.to_rfc3339()).unwrap_or_default())),
+        Err(refused) => {
+            let names = signers.iter().map(|s| s.repo.as_str()).collect::<Vec<_>>().join(", ");
+            let reasons = if refused.windows(2).all(|w| w[0].1 == w[1].1) {
+                refused[0].1.clone()
+            } else {
+                refused.iter().map(|(repo, why)| format!("{repo}: {why}")).collect::<Vec<_>>().join("; ")
+            };
+            Err(sig_refused(format!("the signature over {base}/SHA256SUMS does not verify for the release workflow of any trusted signer ({names}) at {}{version}: {reasons}", signature::TAG_PREFIX)))
+        }
     }
 }
 
-/// The repository whose GitHub workflow built this binary (`GITHUB_REPOSITORY`
-/// at build time): the binary's own release provenance. None for a local build.
-const BUILT_BY: Option<&str> = option_env!("GITHUB_REPOSITORY");
-
-/// Who must have signed SHA256SUMS: the deployment's configuration, else the
-/// binary's own provenance. Neither: None, and the update refuses.
-fn release_signer(configured: Option<String>, built_by: Option<&str>) -> Option<String> {
-    configured
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| built_by.filter(|s| !s.trim().is_empty()).map(str::to_string))
+/// The digest SHA256SUMS lists for `name` (`<sha256>  <name>`, a leading `*`
+/// on the name ignored), lowercased; None when it does not list `name`.
+fn listed(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (d, n) = (f.next()?, f.next()?);
+        (n.trim_start_matches('*') == name).then(|| d.to_lowercase())
+    })
 }
 
-fn on_path(tool: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(tool)).find(|p| p.is_file())
+/// `update verify-release <dir>`: verify a downloaded goatbuilder release
+/// without installing it. The same two checks `update` makes before it
+/// installs: the keyless signature over `<dir>/SHA256SUMS`
+/// ([`signature::verify`], against the release workflow of `repo` at
+/// `goatbuilder/v<version>`), and every other file in `<dir>` against that
+/// SHA256SUMS: a file at the digest SHA256SUMS lists for it, and a
+/// `<asset>.sha256` naming the digest SHA256SUMS lists for `<asset>`.
+pub struct VerifyRelease<'a> {
+    pub dir: &'a Path,
+    /// `<owner>/<repo>` the release was built in.
+    pub repo: &'a str,
+    /// The release's version (`0.6.1`), its tag `goatbuilder/v<version>`.
+    pub version: &'a str,
+    /// A trusted_root.json trusted beside the embedded public one.
+    pub trusted_root: Option<&'a Path>,
+}
+
+pub fn verify_release(o: &VerifyRelease) -> Result<Report> {
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-+/".contains(c));
+    if !plain(o.repo) || o.repo.matches('/').count() != 1 {
+        return Err(goat_errors::coded("GB-242", format!("--signer '{}' is not <owner>/<repo>", o.repo)).into());
+    }
+    if !plain(o.version) || o.version.contains('/') {
+        return Err(goat_errors::coded("GB-242", format!("--version '{}' is not a version (the release tag is goatbuilder/v<version>)", o.version)).into());
+    }
+    let read = |name: &str| std::fs::read(o.dir.join(name));
+    let sums = read("SHA256SUMS").map_err(|e| goat_errors::coded(SIGNATURE_REFUSED, format!("refused: {}/SHA256SUMS cannot be read ({e}) (check: sums)", o.dir.display())))?;
+    let bundle = read("SHA256SUMS.cosign-bundle").map_err(|e| goat_errors::coded(SIGNATURE_REFUSED, format!("refused: the release has no signature over SHA256SUMS, {}/SHA256SUMS.cosign-bundle ({e}) (check: bundle)", o.dir.display())))?;
+    let root = signature::TrustRoot::resolve_with(o.trusted_root).map_err(|e| goat_errors::coded(SIGNATURE_REFUSED, format!("refused: cannot read the trusted root: {e} (check: trusted-root)")))?;
+    let expect = signature::Expect { signer: o.repo, version: o.version, workflow: signature::RELEASE_WORKFLOW, signing_workflow: signature::SIGNING_WORKFLOW, workflow_name: signature::RELEASE_WORKFLOW_NAME };
+    let v = signature::verify(&sums, &String::from_utf8_lossy(&bundle), &expect, &root).map_err(|r| {
+        goat_errors::coded(
+            SIGNATURE_REFUSED,
+            format!("refused: SHA256SUMS does not verify for the {} release workflow at {}{}: {r} (check: {})", o.repo, signature::TAG_PREFIX, o.version, r.check),
+        )
+    })?;
+    let sums = String::from_utf8_lossy(&sums).to_string();
+    let mut names: Vec<String> = std::fs::read_dir(o.dir)
+        .map_err(|e| goat_errors::coded("GB-074", format!("refused: {} cannot be listed: {e} (check: listed)", o.dir.display())))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != "SHA256SUMS" && n != "SHA256SUMS.cosign-bundle")
+        .collect();
+    names.sort();
+    let mut rows = vec![ok("signature", format!("SHA256SUMS signed by {} (Rekor entry {})", v.identity, v.log_index))];
+    for name in &names {
+        let path = o.dir.join(name);
+        if !std::fs::symlink_metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
+            return Err(goat_errors::coded("GB-074", format!("refused: {name} in the release is not a plain file (check: listed)")).into());
+        }
+        let bytes = std::fs::read(&path).map_err(|e| goat_errors::coded("GB-074", format!("refused: {name} cannot be read ({e}) (check: listed)")))?;
+        let detail = match (listed(&sums, name), name.strip_suffix(".sha256").and_then(|a| listed(&sums, a))) {
+            (Some(want), _) => {
+                let got = goat_selfupdate::sha256_hex(&bytes);
+                if got != want {
+                    return Err(goat_errors::coded("GB-074", format!("refused: {name} is sha256 {got}, and SHA256SUMS lists {want} (check: listed)")).into());
+                }
+                format!("sha256 {want}, as SHA256SUMS lists it")
+            }
+            (None, Some(want)) => {
+                let says = goat_selfupdate::parse_checksum(&String::from_utf8_lossy(&bytes));
+                if says.as_deref() != Some(want.as_str()) {
+                    return Err(goat_errors::coded("GB-074", format!("refused: {name} names {}, and SHA256SUMS lists {want} for {} (check: listed)", says.unwrap_or_else(|| "no digest".into()), name.trim_end_matches(".sha256"))).into());
+                }
+                format!("names {want}, as SHA256SUMS lists it")
+            }
+            (None, None) => return Err(goat_errors::coded("GB-074", format!("refused: SHA256SUMS does not list {name} (check: listed)")).into()),
+        };
+        rows.push(ok(name, detail));
+    }
+    Ok(Report::new("update-verify-release", rows, EXIT_REFUSED))
+}
+
+/// The signature over SHA256SUMS did not verify, or could not be checked.
+fn sig_refused(why: String) -> anyhow::Error {
+    goat_errors::coded(SIGNATURE_REFUSED, format!("{why}; refusing to install, and the installed binary is untouched")).into()
+}
+
+/// The catalog code for a signature that does not verify.
+const SIGNATURE_REFUSED: &str = "GB-261";
+
+/// A release signer goatbuilder declares (ADR 1252, "The certificate fields
+/// matched"): the `<owner>/<repo>` whose release workflow signs a release's
+/// SHA256SUMS, and its workflows. At the release's tag, the certificate must
+/// carry: `repo` as the source repository (1.3.6.1.4.1.57264.1.12) and, when
+/// present, the workflow repository (.1.5); the tag as the source ref (.1.14)
+/// and, when present, the workflow ref (.1.6); `release_workflow` as the
+/// Build Config URI (.1.18); `workflow_name` as the workflow name (.1.4),
+/// when present; and `signing_workflow` as the SAN. The SAN, workflow
+/// repository, ref and name are what a cosign reinstall line pins.
+struct Declared {
+    repo: &'static str,
+    /// The workflow a release is triggered by (the Build Config URI).
+    release_workflow: &'static str,
+    /// That workflow's `name:` (the legacy workflow name extension).
+    workflow_name: &'static str,
+    /// The reusable workflow it calls, which signs (the SAN).
+    signing_workflow: &'static str,
+}
+
+/// The release signers every build trusts, compiled in (ADR 1252). The
+/// operator decided the trust is a list in the code, not the binary's own
+/// build provenance. The first entry signs the releases built from this
+/// tree; any after it is a successor already decided, trusted before it
+/// signs anything. A signer change ships first in a release that trusts the
+/// old signer and the new one, signed by the old; only a later release is
+/// signed by the new one alone. Remove an entry only once every release
+/// still served trusts its successor. These name goatbuilder's own
+/// publisher, the same for every deployment; no deployment's value is here.
+const RELEASE_SIGNERS: &[Declared] = &[Declared {
+    repo: "USAREUR-AF/goatcore",
+    release_workflow: signature::RELEASE_WORKFLOW,
+    workflow_name: signature::RELEASE_WORKFLOW_NAME,
+    signing_workflow: signature::SIGNING_WORKFLOW,
+}];
+
+/// A release signer: the repository, and its two workflow file names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signer {
+    repo: String,
+    /// The Build Config URI's workflow.
+    workflow: String,
+    /// The SAN's workflow.
+    signing_workflow: String,
+    /// The workflow name extension's value.
+    workflow_name: String,
+}
+
+/// The checkout's configured addition: repo.release_source, else
+/// repo.source, as an omitted release_source has always meant.
+fn configured_signer(repo: &Path) -> Option<String> {
+    crate::config::load(&repo.join("ops/goatbuilder/goatbuilder.yaml")).ok().and_then(|c| c.repo).map(|r| r.release_source.unwrap_or(r.source))
+}
+
+/// Who may have signed SHA256SUMS: the declared signers, then the
+/// configured one when it is not blank and not already declared (GitHub names
+/// match without case). Never empty.
+fn release_signers(configured: Option<String>) -> Vec<Signer> {
+    let mut signers: Vec<Signer> = RELEASE_SIGNERS
+        .iter()
+        .map(|d| Signer { repo: d.repo.into(), workflow: d.release_workflow.into(), signing_workflow: d.signing_workflow.into(), workflow_name: d.workflow_name.into() })
+        .collect();
+    if let Some(c) = configured.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+        if !signers.iter().any(|s| s.repo.eq_ignore_ascii_case(&c)) {
+            signers.push(Signer { repo: c, workflow: signature::RELEASE_WORKFLOW.into(), signing_workflow: signature::SIGNING_WORKFLOW.into(), workflow_name: signature::RELEASE_WORKFLOW_NAME.into() });
+        }
+    }
+    signers
+}
+
+/// The first signer `verify` accepts; when none does, each signer's repository
+/// with its refusal, in order.
+fn first_verified<V>(signers: &[Signer], mut verify: impl FnMut(&Signer) -> std::result::Result<V, String>) -> std::result::Result<V, Vec<(String, String)>> {
+    let mut refused = Vec::new();
+    for s in signers {
+        match verify(s) {
+            Ok(v) => return Ok(v),
+            Err(why) => refused.push((s.repo.clone(), why)),
+        }
+    }
+    Err(refused)
 }
 
 /// The binary, bounded by a stall rather than a total. `connect` bounds only
@@ -441,7 +599,7 @@ pub fn notice(output: OutputFormat) {
         return;
     }
     if let Some(line) = notice_line(now(), |base| latest(&agent(NOTICE_TIMEOUT), base, NOTICE_TIMEOUT).ok()) {
-        eprintln!("{line}");
+        crate::progress::human(&line);
     }
 }
 
@@ -512,15 +670,88 @@ pub fn doctor_row(repo: &Path, site: Option<&str>) -> Option<Check> {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn the_signer_comes_from_config_then_provenance_never_a_name_in_the_code() {
-        assert_eq!(super::release_signer(Some("org/a".into()), Some("org/b")).as_deref(), Some("org/a"));
-        assert_eq!(super::release_signer(None, Some("org/b")).as_deref(), Some("org/b"));
-        assert_eq!(super::release_signer(Some(" ".into()), None), None);
-        assert_eq!(super::release_signer(None, None), None);
+    use super::*;
+
+    fn repos(s: &[Signer]) -> Vec<&str> {
+        s.iter().map(|s| s.repo.as_str()).collect()
     }
 
-    use super::*;
+    /// The declared signers are always trusted; a configured one is added
+    /// after them, once, and a blank one adds nothing. The binary's own build
+    /// provenance is never consulted.
+    #[test]
+    fn the_declared_signers_are_always_trusted_and_a_configured_one_is_an_addition() {
+        let declared: Vec<&str> = RELEASE_SIGNERS.iter().map(|s| s.repo).collect();
+        assert_eq!(repos(&release_signers(None)), declared);
+        assert_eq!(repos(&release_signers(Some(" ".into()))), declared);
+        let mut with = declared.clone();
+        with.push("example-org/releases");
+        assert_eq!(repos(&release_signers(Some("example-org/releases".into()))), with);
+        let same = declared[0].to_ascii_lowercase();
+        assert_eq!(repos(&release_signers(Some(same))), declared, "GitHub names match without case: no second copy");
+        let added = release_signers(Some("example-org/releases".into()));
+        assert_eq!(added.last().unwrap().workflow, signature::RELEASE_WORKFLOW);
+        assert_eq!(added.last().unwrap().signing_workflow, signature::SIGNING_WORKFLOW);
+        assert_eq!(added.last().unwrap().workflow_name, signature::RELEASE_WORKFLOW_NAME);
+    }
+
+    /// The configured addition is repo.release_source, else repo.source, as
+    /// an omitted release_source has always meant.
+    #[test]
+    fn the_configured_signer_is_release_source_else_source() {
+        let at = |yaml: &str| {
+            let t = tempfile::tempdir().unwrap();
+            write(t.path(), "ops/goatbuilder/goatbuilder.yaml", yaml);
+            configured_signer(t.path())
+        };
+        let yaml = |extra: &str| format!("schema: goatbuilder/v1\npreset: lite\nrepo:\n  source: example-org/declarations\n  image_namespace: ghcr.io/example-org\n{extra}components:\n  portal:\n    declared_in: declared/pins.yaml\nenvironments:\n  - name: dev\n    converger: push-ansible\npromotion:\n  path:\n    - name: dev\n      kind: rung\n      environment: dev\n");
+        assert_eq!(at(&yaml("")).as_deref(), Some("example-org/declarations"));
+        assert_eq!(at(&yaml("  release_source: example-org/releases\n")).as_deref(), Some("example-org/releases"));
+        assert_eq!(configured_signer(Path::new("/nonexistent")), None);
+    }
+
+    /// Each declared signer is `<owner>/<repo>` and a workflow file name; the
+    /// first signs the releases built from this tree, so its workflow is here.
+    #[test]
+    fn the_first_declared_signer_signs_this_tree_and_its_workflow_is_in_it() {
+        assert!(!RELEASE_SIGNERS.is_empty());
+        for s in RELEASE_SIGNERS {
+            let parts: Vec<&str> = s.repo.split('/').collect();
+            assert!(parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && !p.contains(char::is_whitespace)), "{}", s.repo);
+            for w in [s.release_workflow, s.signing_workflow] {
+                assert!(w.ends_with(".yml") && !w.contains('/'), "{w}");
+            }
+        }
+        let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+        let first = &RELEASE_SIGNERS[0];
+        for w in [first.release_workflow, first.signing_workflow] {
+            assert!(workflows.join(w).is_file(), "{w} is not in this tree");
+        }
+        let caller = std::fs::read_to_string(workflows.join(first.release_workflow)).unwrap();
+        assert!(caller.lines().any(|l| l == format!("name: {}", first.workflow_name)), "{} is named {}", first.release_workflow, first.workflow_name);
+        assert!(caller.contains(&format!("./.github/workflows/{}", first.signing_workflow)), "{} calls {}", first.release_workflow, first.signing_workflow);
+    }
+
+    /// The overlap rule (ADR 1252): a binary accepts a release signed by any
+    /// signer it trusts. So a binary that trusts only the old signer refuses
+    /// a release by the new one, and a signer change must first ship, signed
+    /// by the old signer, in a release that trusts both.
+    #[test]
+    fn a_signer_change_reaches_installs_only_through_a_release_that_trusts_both() {
+        let s = |r: &str| Signer { repo: r.into(), workflow: signature::RELEASE_WORKFLOW.into(), signing_workflow: signature::SIGNING_WORKFLOW.into(), workflow_name: signature::RELEASE_WORKFLOW_NAME.into() };
+        let check = |trusts: &[Signer], signed_by: &str| first_verified(trusts, |t| if t.repo == signed_by { Ok(t.repo.clone()) } else { Err(format!("not {}", t.repo)) });
+        let old_only = [s("example-org/old")];
+        let both = [s("example-org/old"), s("example-org/new")];
+        assert_eq!(check(&old_only, "example-org/old"), Ok("example-org/old".into()));
+        assert_eq!(check(&old_only, "example-org/new"), Err(vec![("example-org/old".into(), "not example-org/old".into())]), "skipping the overlap strands old_only");
+        assert_eq!(check(&both, "example-org/old"), Ok("example-org/old".into()), "the overlap release, signed by the old signer");
+        assert_eq!(check(&both, "example-org/new"), Ok("example-org/new".into()), "the next, signed by the new signer alone");
+        assert_eq!(
+            check(&both, "example-org/forks"),
+            Err(vec![("example-org/old".into(), "not example-org/old".into()), ("example-org/new".into(), "not example-org/new".into())]),
+            "a refusal keeps every signer's reason"
+        );
+    }
 
     fn write(root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);

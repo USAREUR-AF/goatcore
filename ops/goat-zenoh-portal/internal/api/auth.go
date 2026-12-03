@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 )
 
@@ -46,7 +47,7 @@ func preHashForBcrypt(token string) []byte {
 // defaultOperatorHandle is the actor a legacy single OperatorAPIKey match
 // resolves to, so deployments that haven't moved to per-person keys keep
 // logging a stable (if shared) actor instead of an empty one.
-const defaultOperatorHandle = "operator"
+const defaultOperatorHandle = config.ServiceHandleOperator
 
 // Principal identifies the authenticated caller. Vendor is non-empty for
 // vendor-scoped principals; Operator is true for the super-user.
@@ -85,7 +86,12 @@ func actorOf(r *http.Request) string {
 	// X-Goat-Operator-Actor, so the sponsor/decider recorded is the real person and
 	// not the generic "operator". Honored only for an operator principal — holding a
 	// valid operator key IS the trust boundary.
-	if p != nil && p.Operator {
+	//
+	// Honored only for a SERVICE key (isServiceOperatorHandle): a per-person
+	// operator key already names its holder, and letting its holder name
+	// someone else would let any operator record actions as another
+	// (GHSA-q7qx). Same rule as goat-id-console's isServiceSponsorLabel.
+	if p != nil && p.Operator && isServiceOperatorHandle(p.Actor) {
 		if a := strings.TrimSpace(r.Header.Get("X-Goat-Operator-Actor")); a != "" {
 			return a
 		}
@@ -94,6 +100,15 @@ func actorOf(r *http.Request) string {
 		return p.Actor
 	}
 	return defaultOperatorHandle
+}
+
+// isServiceOperatorHandle reports whether an operator key's handle is a
+// service label (the legacy shared key, or a service that authenticates the
+// human itself) rather than a person. The list lives in config, whose key
+// loaders refuse these labels from every source but the service's own, so a
+// person's key can never be filed under one.
+func isServiceOperatorHandle(handle string) bool {
+	return strings.TrimSpace(handle) == "" || config.IsServiceOperatorHandle(handle)
 }
 
 // extractToken pulls the Bearer token from the Authorization header. Empty
@@ -126,6 +141,10 @@ func (s *Server) AuthMiddleware(required bool, next http.HandlerFunc) http.Handl
 			return
 		}
 		p, err := s.resolvePrincipal(r.Context(), token)
+		if errors.Is(err, errLegacyBcryptBusy) {
+			writeAuthBusy(w)
+			return
+		}
 		if err != nil || p == nil {
 			writeError(w, http.StatusUnauthorized, "auth", "invalid token")
 			return
@@ -155,14 +174,16 @@ func (s *Server) AuthMiddleware(required bool, next http.HandlerFunc) http.Handl
 //     first commit). A token that doesn't parse cannot match any row, so it
 //     is rejected before touching the database, let alone a hash function.
 //     This is what closes the unauthenticated amplifier.
-//  2. INDEXED LOOKUP. hex(sha256(token)) against vendors.api_key_sha256 —
-//     one index probe, no key derivation, cost independent of vendor count.
-//  3. ONE bcrypt, AT MOST. A row minted before the digest column carries an
+//  2. INDEXED LOOKUP. hex(sha256(token)) against the live vendor_api_keys
+//     rows — one index probe, no key derivation, cost independent of vendor
+//     count.
+//  3. ONE bcrypt, AT MOST. A key minted before the digest column carries an
 //     empty api_key_sha256. The token names its own vendor, and `prefix` is
-//     the immutable primary key with no rename path anywhere in the
-//     registry, so the hint is authoritative: fetch THAT row and bcrypt
-//     exactly it. On a match the digest is backfilled and the row never
-//     costs a bcrypt again. There is no walk left, at any vendor count.
+//     unique with no rename path anywhere in the registry, so the hint is
+//     authoritative: fetch THAT org's newest such key and bcrypt exactly it.
+//     On a match this site learns the digest (a local row, never replicated)
+//     and the key never costs a bcrypt here again. There is no walk left, at
+//     any vendor count.
 //
 // Worst case is now one bcrypt (~70 ms) for a token naming a real, not-yet-
 // backfilled vendor; steady state is a single indexed SELECT. Convergence is
@@ -179,8 +200,10 @@ func (s *Server) resolvePrincipal(ctx context.Context, token string) (*Principal
 	} else {
 		// Tests and callers that build a Config literal without going through
 		// Load still get the env map honoured rather than silently no-auth.
+		// A value in the verifier form is never an env key (config refuses
+		// one), so here it authenticates nothing, not even its own text.
 		for handle, key := range s.cfg.OperatorAPIKeys {
-			if subtle.ConstantTimeCompare(tokenB, []byte(key)) == 1 {
+			if subtle.ConstantTimeCompare(tokenB, []byte(key)) == 1 && !config.IsOperatorKeyVerifier(key) {
 				matchedActor = handle
 			}
 		}
@@ -210,8 +233,32 @@ func (s *Server) resolvePrincipal(ctx context.Context, token string) (*Principal
 		return nil, err
 	}
 
-	// (3) Legacy row, not yet backfilled: at most one bcrypt, on the row the
-	// token names. A miss here is a 401, not a reason to go looking elsewhere.
+	// (3) Legacy key, digest not learnt here yet: at most one bcrypt, on the
+	// newest such key of the org the token names. A miss here is a 401, not a
+	// reason to go looking elsewhere.
+	legacy, err := s.reg.LegacyAPIKeyFor(ctx, hintPrefix)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotFound) {
+			// No legacy key on the org: step (2) was authoritative.
+			return nil, nil
+		}
+		return nil, err
+	}
+	// GHSA-fgm6: the compare runs through the gate, which bounds bcrypt CPU
+	// process-wide and caches outcomes per (key, hash, token).
+	out := legacyBcrypt.do(ctx, legacyBcryptKey(hintPrefix, legacy.APIKeyHash, token), func() bool {
+		apiKeyBcryptCompares.Add(1)
+		return bcrypt.CompareHashAndPassword([]byte(legacy.APIKeyHash), preHashForBcrypt(token)) == nil
+	})
+	if out == legacyRefused {
+		// Not a verdict on the token: no compare ran. Say so, so the client
+		// retries instead of treating its key as wrong.
+		apiKeyBcryptRefused.Add(1)
+		return nil, errLegacyBcryptBusy
+	}
+	if out != legacyMatch {
+		return nil, nil
+	}
 	v, err = s.reg.GetVendor(ctx, hintPrefix)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
@@ -219,19 +266,11 @@ func (s *Server) resolvePrincipal(ctx context.Context, token string) (*Principal
 		}
 		return nil, err
 	}
-	if v.APIKeyHash == "" || v.APIKeySHA256 != "" {
-		// No credential on the row, or it already has a digest and step (2)
-		// authoritatively said this token is not it.
-		return nil, nil
-	}
-	apiKeyBcryptCompares.Add(1)
-	if bcrypt.CompareHashAndPassword([]byte(v.APIKeyHash), preHashForBcrypt(token)) != nil {
-		return nil, nil
-	}
-	// Backfill so this key never pays for bcrypt again. A failure here is not
-	// an auth failure — the caller proved the credential; we just stay slow for
-	// them until the next successful attempt.
-	if err := s.reg.SetVendorAPIKeySHA256(ctx, v.Prefix, digest); err != nil {
+	// Learn the digest so this key never pays for bcrypt here again. A failure
+	// here is not an auth failure — the caller proved the credential; we just
+	// stay slow for them until the next successful attempt. The log names the
+	// vendor by its stored prefix, never by text taken from the token.
+	if err := s.reg.LearnAPIKeyDigest(ctx, legacy.ID, digest); err != nil {
 		slog.Warn("api-key digest backfill failed; this key keeps paying bcrypt per request",
 			"vendor", v.Prefix, "err", err)
 	}
@@ -251,6 +290,43 @@ var apiKeyBcryptCompares atomic.Int64
 
 // APIKeyBcryptCompares reports that counter for the health surface.
 func APIKeyBcryptCompares() int64 { return apiKeyBcryptCompares.Load() }
+
+// apiKeyBcryptRefused counts legacy-key requests answered 503 auth_busy
+// without a compare because the gate's queue was full or its wait ran out
+// (GHSA-fgm6). Surfaced on /api/health: a climbing value means the fallback
+// is being flooded; a legacy vendor's client should retry, not rotate.
+var apiKeyBcryptRefused atomic.Int64
+
+// APIKeyBcryptRefused reports that counter for the health surface.
+func APIKeyBcryptRefused() int64 { return apiKeyBcryptRefused.Load() }
+
+// errLegacyBcryptBusy is resolvePrincipal's answer when the legacy gate
+// refused to run a compare (queue full or wait expired). The token was not
+// checked, so it must not be reported as invalid.
+var errLegacyBcryptBusy = errors.New("legacy api-key check busy")
+
+// writeAuthBusy answers a request whose key the legacy gate did not check:
+// 503 with Retry-After, never 401, so a client holding a correct key that is
+// not yet backfilled retries rather than giving up (GHSA-fgm6). It is not
+// logged per request, unlike other 5xx: it is what a flood produces, and a
+// log line each would be an amplifier of its own. The count is
+// api_key_bcrypt_refused on /api/health.
+func writeAuthBusy(w http.ResponseWriter) {
+	const detail = "the API key could not be checked now; retry after the Retry-After interval"
+	w.Header().Set("Retry-After", "1")
+	writeProblem(w, http.StatusServiceUnavailable, Problem{
+		Type:     problemTypePrefix + "auth_busy",
+		Title:    http.StatusText(http.StatusServiceUnavailable),
+		Status:   http.StatusServiceUnavailable,
+		Detail:   detail,
+		Instance: w.Header().Get("X-Request-Id"),
+		Code:     "auth_busy",
+		Error:    apiError{Code: "auth_busy", Message: detail},
+	})
+}
+
+// legacyBcrypt bounds the cost of the legacy fallback (GHSA-fgm6).
+var legacyBcrypt = newLegacyBcryptGate()
 
 // vendorTokenRe matches the ONLY token shape this portal mints:
 // "vp_" + <vendor prefix> + "_" + 64 lowercase hex chars (32 random bytes).

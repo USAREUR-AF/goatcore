@@ -129,10 +129,10 @@ here touches a host; it is all repo, cloud and hardware.
 |---|---|---|---|
 | 1 | Hardware re-baseline | Boxes coming off another GOAT-Net: de-enroll from the old mesh, drop Spock/pgBackRest membership before wiping, revoke wg-cp0 bundles + leaf certs, `cryptsetup luksErase`, re-flash. Re-flashing an Orin needs an **x86 Ubuntu host cabled over USB-C** — a Mac cannot do it | `zagros-prod-standup-runbook.md` §"Orin decommission and re-baseline" |
 | 2 | Credentials | Per-zone Cloudflare token (`Zone:Read` + `DNS:Edit`), GHCR `read:packages` PAT, AWS via `aws-vault add`, and the age-encrypted dev-CA blob (out-of-band from the trunk owner — the one thing that cannot be self-served) | [`.envrc.example`](../../.envrc.example) |
-| 3 | Terraform tree (internet only) | `terraform-<env>/` with the cross-account fuse in the same commit; the zone, relays and DNS records live here. **The driver has no terraform phase** | runbook §"Terraform tree with the cross-account fuse" |
+| 3 | Terraform tree (internet only) | `terraform-<env>/` with the cross-account fuse in the same commit; the zone, relays and DNS records live here. **The driver has no terraform phase.** Generating this tree for a full goatnet is not built: copy an existing `terraform-<goatnet>/` tree and rename it. A goatlite with `lite.internet` gets `terraform-<name>/main.tf` from `goatlite-render.py` | [goatbuilder-hardware-measurement.md](../design/goatbuilder-hardware-measurement.md#the-cloud-tree); `ops/ci/check-env-coverage.sh` checks the fuse |
 | 4 | Zone reputation (internet only) | The moment the public zone exists, verify it in Google Search Console (add the verification `TXT` record alongside the zone's other records in `terraform-<env>/`) and submit a review request for the enrollment apex + `dashboard`/`auth`. A fresh public login domain is flagged as social engineering by default; establishing the zone with Google ahead of first enrollment is what keeps the red interstitial from ever appearing. The finish gate's `public-auth-fqdns-not-flagged` row is the backstop, not the fix | Search Console; finish-gate row in [Verification](#verification--done-means-green-proven) |
 | 5 | Inventory + config surface | An inventory group `[<site>_hosts]` **and** the group_vars *file inventory* — ~30 files, not one `vars.yml` | `standup-config-preflight.py <group> --scaffold-plan` |
-| 6 | Obs host (optional) | If the site has an observability host: `has_obs_host: true` in `group_vars/<site>_hosts/vars.yml`, its own config surface `group_vars/<site>_obs_hosts/` (`luks_volumes_mgmt_host` + `docker_engine_data_root` at minimum; `obs_scrape_targets` once the core host's address exists; `forgejo.yml`), an inventory group `[<site>_obs_hosts]` with the host (LAN address in `mgmt-hosts.ini`, mesh address in `mgmt-hosts-mesh.ini` once enrolled; `ansible_user` in `[<site>_obs_hosts:vars]`), and a `doors.yaml` row with `gv_group: <site>_obs_hosts`. All four present = the driver builds it in parallel; any absent = skipped with the reason, never an error | `standup-config-preflight.py <site>_hosts --obs <site>_obs_hosts` |
+| 6 | Obs host (optional) | If the site has an observability host: `has_obs_host: true` in `group_vars/<site>_hosts/vars.yml`, its own config surface `group_vars/<site>_obs_hosts/` (`luks_volumes_mgmt_host` + `docker_engine_data_root` at minimum; `obs_scrape_targets` once the core host's address exists; `forgejo.yml`; at a site that joins a goatnet, where `join-node --class obs` enrols and builds it, also the site's facts its plays read, since the obs group is deliberately not a child of the site's group and inherits none of them: `netbird_version`, `mesh_enrollment_url`, `site_enrollment_dns`, `join_founder_site`, `site_id`, `site_dns_zone`, and `luks_passphrase_envvar`, which the LUKS play otherwise builds from a management host's `router_role`; each refused before any phase when missing, GB-454), an inventory group `[<site>_obs_hosts]` with the host (LAN address in `mgmt-hosts.ini`, mesh address in `mgmt-hosts-mesh.ini` once enrolled; `ansible_user` in `[<site>_obs_hosts:vars]`), and a `doors.yaml` row with `gv_group: <site>_obs_hosts`. All four present = the driver builds it in parallel; any absent = skipped with the reason, never an error | `standup-config-preflight.py <site>_hosts --obs <site>_obs_hosts` |
 | 7 | Cert manifest | `ops/enrollment/manifests/<site>-certs.yaml`, from [`TEMPLATE-certs.yaml`](../../ops/enrollment/manifests/TEMPLATE-certs.yaml). Copy the template, never another GOAT-Net's manifest — its URI SANs name that GOAT-Net | template header |
 | 8 | Fleet-pins row + parity | The env must appear in `ops/pins/fleet-pins.yaml` and the parity surfaces from the first commit, or it deploys unobserved | runbook §"Fleet-pins row" and §"Parity observability" |
 | 9 | Env-door registry entry | One entry in [`ops/ansible/inventory/doors.yaml`](../../ops/ansible/inventory/doors.yaml) declaring the goatnet's door transport (`ssm` peer + port, or `tailscale` IP) so it is deployable off-profile. Phase 1 then renders its `doors.ini` / `doors-groupvars.ini` rows from it (`generate-door-inventory.py <site>`); without the entry the standup stops and names the fields. [env-doors](../design/env-doors.md) | `doors.yaml` + [`env-doors`](../design/env-doors.md) |
@@ -192,6 +192,8 @@ Every one is load-bearing:
 Versions are NOT pinned anywhere, including `ansible-core` — that gap is tracked
 as C1/row 49 in the remediation plan and is the one prerequisite this list cannot
 yet make reproducible.
+
+**On site, for every machine:** a label printer with durable (laminated) tape. Every network technician or administrator and every platform engineer or administrator carries one for site work. Each machine is named in the site inventory before power-on and labelled at unboxing ([`bare-metal-install.md` section 5](bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
 
 **Credentials (once per operator):** copy [`.envrc.example`](../../.envrc.example)
 into `.envrc.local.d/*.envrc`, fill the placeholders (each carries a source
@@ -284,38 +286,40 @@ ops/scripts/goat-standup.sh <site> --from <n>        # resume after a manual ste
 `goatbuilder standup --dry-run` (and the script's `--plan`) prints the exact
 command per phase for your profile — that printout is the always-current command
 reference; there is no separate crib sheet to drift.
-`GATE` = fail-closed check · `T` = operator-machine tool · `A` = ansible · `O` =
-genuinely manual. Phases are numbered 1 to 14 with no gaps; a LAN site skips the
+`GATE` = fail-closed check · `T` = operator-machine tool · `A` = ansible ·
+`MANUAL` = a person's step · `A ∥` = a play that runs in the background beside
+the phases. Phases are numbered 1 to 14 with no gaps; a LAN site skips the
 internet-only phases 7 and 8, and phases 10 and 11 differ by profile.
 
-| # | Kind | Phase | Profile | Worked when |
+The table is rendered from the phase catalog, `ops/phases/catalog.yaml`, which
+is where its text is edited (`python3 ops/ci/check-phase-catalog.py --write`).
+`goatbuilder explain standup <phase>` prints one phase's whole entry: why it
+exists, what it changes, what it runs, the command by hand, and what to do when
+it fails.
+
+<!-- BEGIN generated: phase-catalog standup run -->
+
+| # | Kind | Phase | What it does | Worked when |
 |---|---|---|---|---|
-| 1 | GATE | Config preflight (TBD sentinels, file inventory, coupled-fact + secret-format checks) | both | prints `preflight OK`; any failure names the file + reason |
-| 1 | GATE | **Declared ACL** — `netbird-policy-posture.py <site> --declared` (a joiner checks its founder's) | both | prints `OK: '<site>' declares its ACL (N rules) and default_policy_action: delete`; a goatnet with no declared ACL is refused here, because without one its peers reach nothing ([ADR 1185](../adr/1185-no-default-all-to-all-standup-applies-declared-acl.md)) |
-| 1 | GATE | **Host preflight** — measures the target hosts and changes nothing (`standup-host-preflight.py`). The driver tells it what the run already knows: with `--from` 1 or 2 it passes `--baseline-pending`, so the sysctls, presync unit and container engine that phase 2 sets read as `set by phase 2 of this run` on a fresh box, not as failures (on a resume from 3 or later they are invariants again); a site whose `vars.yml` declares `luks_volumes_mgmt_host: []` gets `--disk-encryption declared-off`, so its plain root is the declared exclusion (a VM), not a refusal | both | prints `READY`; a failure names the invariant, the host, and what it read. Skips with a note when the group has no hosts in inventory yet, which is normal before phase 1 |
-| 2 | A | Host baseline + LUKS (all nodes; `seed-ssh-key.sh` first, once) | both | `DockerRootDir` is your encrypted mount; on hardware, `findmnt /opt/docker-data` shows the LUKS mapper |
-| 2–5 | A ∥ | **Image pull** (`standup-image-pull.yml`), in the background from the end of phase 2 to the start of phase 5: every image the site's pins name (`fleet-pins.yaml` and the lite sidecar, less every component declared absent), pulled on the site's hosts at most 4 at a time; skipped when phase 5 is outside `--from`/`--to` | both | the join line before phase 5 prints `N of N image(s) present`; an image that cannot be pulled stops the run there with `could not pull <image>: <reason>` for each, all named in one run |
-| 3 | T | Generate the ~30 per-instance secrets | both | `env \| grep <SITE>_` lists the site's vars after `direnv allow` |
-| 4 | T | Mint every leaf cert from the manifest (+ name snapshot) | both | `mint-site-certs.sh` reports every leaf present; no manifest-not-found |
-| 5 | A | mgmt-stack (`site-bootstrap.yml --skip-tags after-ory`): the host gates, NTP baseline, mgmt stack and Traefik, everything that does not need Ory | both | play ends `failed=0`; `docker ps` shows postgres-a, signal-a and traefik `Up` (management-a restart-loops on `hydra:4444` until phase 6, which is expected). Any refusal fails the phase with the play's output above it |
-| 5 | A | Relay-connect (`site-rathole-client.yml`, or the site's own `<site>-rathole-client.yml` when it keeps one) | internet | `ss -tnp \| grep 2333` shows one ESTABLISHED tunnel per relay; a `curl` of `netbird.<zone>` returns any HTTP code (`000` = the tunnel is not carrying traffic) |
-| 6 | A | Identity stack — Ory (kratos/hydra), **before** account-seed | both | `docker ps` shows kratos + hydra `Up`; `hydra:4444/health/ready` returns `{"status":"ok"}` |
-| 6 | A | The rest of `site-bootstrap.yml` (`--skip-tags stack`): the account seed waits for the netbird schema, bounded by `netbird_schema_wait_seconds` (300 s), then the plays after it; a joiner re-runs the whole file with Spock on | both | play ends `failed=0` and prints the single-use bootstrap setup key — **save it** |
-| 7 | A | Public TLS via ACME (`traefik-acme.yml`, DNS-01): Ory sites must declare non-empty, equal `site_dns_zone` and `public_mgmt_fqdn` in the target group; preflight checks this before applying the overlay | internet | the issuer stops reading `TRAEFIK DEFAULT CERT`; if it does not, it is a DNS-01 failure — see [Cloudflare failure modes](#troubleshooting--when-you-hit-a-gap) |
-| 8 | A + T | Mesh-enroll the hosts (`mesh-enroll-host.yml`: a single-use key each, the declared `mesh_enrollment_url`), then record the mesh IPs and re-mint the router cert (`standup-mesh-record.py`) | internet | each host's `netbird status` shows `Management: Connected` and a `100.x` mesh IP; `standup-<site>-mesh-ips.json` names it; the router pair is re-minted — see [Phase 8 in full](#phase-8--mesh-enroll-in-full) |
-| 9 | A | Per-uuid Zenoh router (binds the mesh IP; cert from phase 4/8) | both | container `Up (healthy)`, a `7447` listener on the intended IP, `0` "Cannot find volume" log lines — see [Phase 9](#phase-9--the-router-is-bound-not-just-up) |
-| 9 | A | SPIRE server on the founder (`spire-deploy.yml -l 'mgmt-<site>-01*' -e spire_enabled=true`): workload identity for the portal bridge, id-console, onboard-runner and grant-keyd | both | `spire-server` container healthy; `docker exec spire-server /opt/spire/bin/spire-server entry show` lists the `grant-keyd` entry |
-| 10 | A | LAN: combined LAN services play · internet: dashboard + OIDC clients (`site-oidc-clients.yml`, or the site's own `<site>-oidc-clients.yml`) | split | LAN: dashboard reachable on the LAN; internet: `dashboard-deploy` ends `failed=0`, OIDC client registered in Hydra |
-| 11 | O | Browser step: first login, admin-promote, the bootstrap NetBird token. Internet: at the public dashboard. LAN: at the LAN dashboard, with the laptop resolving the zone (the box as its DNS server, or a hosts-file pin); the driver prints the steps and skips the phase when `<SITE>_NB_API_TOKEN` is already available under the declared secrets posture | both | you can log in, the UI stops `403`-ing after the promote re-run, `<SITE>_NB_API_TOKEN` is exported — see [Phase 11 in full](#phase-11--first-login-the-browser-step) |
-| 12 | A + GATE | **The declared ACL, first**: one `ansible-playbook` run of `netbird-acl-bootstrap.yml` then `netbird-acl-cutover.yml` with `mode=enforce`, which creates every declared policy before it applies the declared Default-policy action (founder only), then `netbird-policy-posture.py <site> --url https://<public_mgmt_fqdn>` (both) | both | the gate prints `OK: no All-group rule; every enabled policy is declared.` No goatnet carries a Default All→All, so until this runs enrolled peers reach nothing — see [ADR 1185](../adr/1185-no-default-all-to-all-standup-applies-declared-acl.md) |
-| 12 | T + GATE | NetBird service identities: `netbird-service-identities.py <site> --mint`, then `--live` | both | the gate prints `OK: every required identity is present and verified.` — see [Phase 12](#phase-12--netbird-service-identities) |
-| ∥ host | A ∥ | **Observability leg `host`** — baseline + LUKS on the obs host, then `utility-host-bootstrap.yml` (docker data-root on the NVMe, then Forgejo). Starts with phase 2, runs alongside 2–6, **joins before the phase-12 mirror**. A tree without `utility-host-bootstrap.yml` refuses before phase 1; `--skip-obs` stands the site up without its obs host | both, when an obs host is declared + inventoried | log `~/.goat/state/standup-<site>-obs-host.log` ends with `Forgejo GREEN`; at the join the driver prints its tail |
-| 12 | T | Mint the pubsub-state mirror bot on the obs host's Forgejo (once; skipped when `FORGEJO_PUBSUB_TOKEN` is already set, and printed as SKIPPED with the reason when `group_vars/<site>_hosts/pubsub-state.yml` is absent — goatcore ships no Forgejo role, see `ops/ansible/roles/pubsub-state-repo/README.md`) | obs host only | the token is written to the operator envrc; the run stops so you can `direnv allow`, then `--from 12` |
-| 12 | A | netbird account baseline (mesh-DNS nameserver group, no policy; **founder only** — a joiner's account is the founder's), mesh CoreDNS (internet), **portal** (`portal-deploy.yml`, before everything below that reads it), pub/sub Repl, onboarding intake, onboard-runner, **grant-keyd** (`grant-keyd-deploy.yml`, encryption key distribution) | both | account-init `failed=0`; CoreDNS resolves `*.<site>.<zone>` (then drop the laptop's `/etc/hosts` pin); the grant-keyd play ends by proving the portal answers `200` on `/api/access/release-sets` with keyd's token; the add-ons skip cleanly when their group_var is absent |
-| ∥ stack | A ∥ | **Observability leg `stack`** — `obs-host-bootstrap.yml` (Prometheus + Alertmanager + Grafana). Starts after 9 (needs `obs_scrape_targets` = the core host's addresses, which an internet site only has after 8), runs alongside 10–12, **joins before 13** | both, when an obs host is declared + inventoried | the play's opening gate passes (targets declared); Prometheus on the obs host shows every target `up` — the gate's `prometheus-targets-up` row |
-| 13 | GATE | Acceptance (`goatbuilder assay`) — every provisioned aspect proven live + functional. Off by default on a goatlite (`preset: lite`): the phase prints `SKIPPED` and the command to run it, `--check` runs it in the standup, `goatbuilder assay <site>` on its own | both | `run-acceptance.py` reports every eligible row PASS; read the report, not `$?` |
-| 14 | A | **Rescue nodes** — the site's break-glass node (ADR 1114) and network-jump host ([ADR 1131](../adr/1131-network-jump-class-and-herd-gear-scope.md)), each converged when the site declares it | both, when declared | the declared node's play ends `failed=0`; a class the site declares it does not have prints the recorded reason and skips. A class declared `true` with no host in inventory skips as not-yet-built |
-| 14 | A | Relay-health box + cross-goatnet surfaces — `ops/goatnets/cross-env-apply.sh --require <site>` deploys the goatnet's own relay-health box and redeploys every other box from `ops/goatnets/cross-env.yaml` | both | `https://relay-health.<env>.goat.example/` serves the goatnet's relays, host-net and zenoh bands; every box's `/goatnets.html` lists the goatnet, green, footer naming this run's commit |
+| 1 | GATE | gates: config, inputs, declared ACL, env-door, hosts | Checks everything the run needs before any host changes: the site's group_vars (TBD sentinels, the file inventory, coupled facts, secret formats), every input the phases before the manual step will read, that the goatnet declares its NetBird ACL with no Default All->All, the env-door inventory for an off-profile transport, and the target hosts themselves (data roots, sysctls, the clock presync unit). A goatlite first renders its config surface from goatlite.yaml and creates its local secrets store. A joiner skips the ACL and env-door gates. | the config preflight prints `preflight OK`, the ACL gate prints `OK: '<site>' declares its ACL`, the host preflight prints `READY`; a failure names the file, host or invariant and what it read |
+| 2 | A | host baseline + LUKS | Points apt at the site cache, installs the tang server, and sets up LUKS for the declared volumes, then brings the site's own nodes to the host baseline (docker and containerd data roots, sysctls, the clock presync unit): each host is encrypted before the baseline installs Docker, and LUKS runs again after the baseline to reopen what its reboot locked. On an obs-only run it does the same for the obs host, then its utility half (Forgejo). | `DockerRootDir` is the encrypted mount; on hardware `findmnt /opt/docker-data` shows the LUKS mapper |
+| 3 | T | generate per-instance secrets | Generates the site's per-instance secrets (about thirty values: database passwords, the NetBird encryption key, cipher passphrases) into the declared secrets store. | the site's `<SITE>_` values are listed after `direnv allow` (or read from the declared store) |
+| 4 | T | mint leaf certs + name snapshot | Mints every leaf certificate the site's manifest names (a goatlite also mints its CA when it is missing), then, when the site sets name_snapshot_enabled, generates and signs the name-fallback snapshot. | `mint-site-certs.sh` reports every leaf present; no manifest-not-found |
+| 5 | A + T | mgmt-stack (+ relay-connect on an internet site) | Runs site-bootstrap up to the account seed: the host gates, the NTP baseline, Postgres, NetBird management, signal and Traefik, everything that does not need Ory (a joiner runs site-bootstrap-for). An internet site then connects to its relays (rathole client). | the play ends `failed=0`; `docker ps` shows postgres-a, signal-a and traefik `Up` (management-a restarts until phase 6); internet: one ESTABLISHED tunnel per relay |
+| 6 | A | identity stack (Ory), then the rest of site-bootstrap | Deploys Ory (Kratos and Hydra), then runs the rest of site-bootstrap: it waits for the NetBird schema, seeds the account and prints the single-use setup key. A joiner seeds its data from the founder, re-runs site-bootstrap with Spock on, and wires Spock replication in both directions with the founder. | `docker ps` shows kratos and hydra `Up`, `hydra:4444/health/ready` returns ok; the play ends `failed=0` and prints the setup key |
+| 7 | A + T | [internet] public TLS + relay tier | On an internet site: the public TLS certificate through ACME (DNS-01), the relay inventory generated from terraform, and the relay tier (coturn, rathole, TLS renewal). A joiner is wired into its founder's relay ingress. A LAN site skips this phase. | the issuer stops reading `TRAEFIK DEFAULT CERT`; the relay plays end `failed=0` |
+| 8 | A + T | [internet] mesh-enroll the hosts | On an internet site: enrols each host into the mesh with a single-use key and the declared enrolment URL, then records the mesh IPs (group_vars, the mesh inventory, the cert manifest) and re-mints the router certificate. A founder whose goatnet declares a relay-health box enrols that box too and records its mesh address. A LAN site skips this phase. | each host's `netbird status` shows `Management: Connected` and a mesh IP; `standup-<site>-mesh-ips.json` names it |
+| 9 | A + GATE | zenoh router + SPIRE server | Deploys the per-site zenoh router, bound to the host's mesh IP with the certificate from phase 4 or 8, and the SPIRE server on the founder's first host for workload identity. A joiner first turns on signal federation with its founder, with join-node phase 13's own steps: a gate on both sites' declarations, the token and proxy on the joiner then the founder, the federation routers, the joiner's relay tunnel and pin, and the delivery proof; a joiner that declares it off gets the gate and a SKIP line. On an obs-only run it deploys the obs host's stack (Prometheus, Alertmanager, Grafana). | the router container `Up (healthy)` with a 7447 listener on the intended IP; `spire-server entry show` lists the grant-keyd entry; for a joiner, `signal-federation-verify.yml` passes, naming the directions a forward proved |
+| 10 | A | dashboard and the site's service surface | On a LAN site: the LAN service surface (DNS, Traefik, STUN), the TLS routes for the mgmt stack with file certificates, and the dashboard. On an internet site: the dashboard and the OIDC clients. Then, on both, where the site's group_vars/<site>_hosts/vars.yml turns a fence on, the dashboard's fences (dashboard-fence-deploy.yml): the everyday fence where it sets dashboard_oauth2_proxy_enabled, through which Traefik already routes the dashboard, and the admin fence where it sets netbird_dashboard_split_enabled; each ends at once where its switch is off. | LAN: the dashboard is reachable on the LAN; internet: `dashboard-deploy` ends `failed=0` and the OIDC clients are registered |
+| 11 | T + GATE + MANUAL | the bootstrap NetBird identity (made by the run on a founder, else the person's first login) | On a founder site that declares goatnet_founder: true, under a posture that keeps a store copy (env-file, sops, git-crypt, 1password), the run makes the bootstrap NetBird service user with the management image's own service-user commands, stores its token under the posture, reads it back, and only then switches it on; then a gate checks the token through the API (ADR 1274). Anywhere else (a joining site, a posture with no store copy) it is the person's step: log in at the dashboard, promote the admin, create the bootstrap token; the run prints the steps and stops, and a LAN site whose token is already available under the posture skips it. | automated: the step prints `minted <user>: ... stored ... read back, switched on, and checked`, or `nothing to do` on a re-run, and the gate prints the identity as verified; by hand: you can log in, the UI stops answering 403 after the promote re-run, and `<SITE>_NB_API_TOKEN` is exported |
+| 12 | A + T + GATE | declared ACL, service identities, and the services | Applies the declared NetBird ACL (policies, then the Default-policy action; founder only) and checks the live account holds only it; on a founder, enrols a LAN site's own hosts on its mesh and puts the site's own hosts' peers in its INFRA group, once the site declares mesh_enrollment_url; mints the NetBird service identities the goatnet needs and checks each one live; then deploys the account baseline (founder only), mesh CoreDNS (internet; a founder serves its own zone, and a joining site, behind a gate on the founder's API token, serves a replica of the goatnet's zone as its own nameserver group, written through the founder's management, per ADR 1235), the portal, the pub/sub-state mirror (minting its bot on the obs host's Forgejo first, once), the onboarding intake, onboard-runner, grant-keyd and the opt-in synthetic vendors. A gate checks every input those plays read before they run. Last, where the goatnet declares assay_probe_enabled, installs the acceptance probe identity (a leaf from the goatnet's CA, the goat context assay-probe) on the first management machine, so phase 13 has a probe that can answer. On an internet founder whose goatnet declares a relay-health box, deploys the dead-man watcher on that box, the off-site receiver of the obs hosts Watchdog alert. | the ACL gate prints `OK: no All-group rule; every enabled policy is declared.`; the identity gate prints `OK: every required identity is present and verified.`; each play ends `failed=0`, and an add-on whose group_var is absent skips with its reason |
+| 13 | GATE | acceptance suite | Derives the site's end state and acceptance values from its config and runs the acceptance suite: every provisioned aspect proven live and functional. On a goatlite it is off by default and prints the command to run it; --check runs it in the standup. | `run-acceptance.py` reports every eligible row PASS |
+| 14 | A | rescue nodes + cross-goatnet surfaces | Converges the rescue nodes the site declares (the break-glass node, ADR 1114, and the network-jump host, ADR 1131), then deploys the relay-health role on this goatnet's own box and on no other. The other goatnets' overviews gain the new goatnet when each is next deployed through its own release ladder. | each declared node's play ends `failed=0`; a class the site does not have prints its reason and skips; every box's `/goatnets.html` lists the goatnet |
+| image-pull | A ∥ | image pull, in the background from phase 2 to phase 5 | Pulls every pinned image for the site's hosts in the background, at most four at a time, from the end of phase 2; it is joined before phase 5. It is skipped when phase 5 is outside --from/--to. | the join before phase 5 prints `N of N image(s) present` |
+| observability-leg-host | A ∥ | observability leg `host`: the obs host's baseline, LUKS and Forgejo | On a site with an obs host, starts with phase 2 in the background: the obs host's site cache, Tang and LUKS, then its baseline, then LUKS again, then its utility half (the docker data root on the NVMe, then Forgejo). | its log `<state>/standup-<site>-obs-host.log` ends with `Forgejo GREEN` |
+| observability-leg-stack | A ∥ | observability leg `stack`: Prometheus, Alertmanager, Grafana | On a site with an obs host, starts after phase 9 in the background: the obs host's stack (Prometheus, Alertmanager, Grafana), scraping the core host. On an internet site it first enrols the observability hosts on the mesh (a single-use key each), where their group declares mesh_enrollment_url: the stack publishes on the mesh address. | the play's opening gate passes and Prometheus shows every target `up` |
+
+<!-- END generated: phase-catalog standup run -->
 
 **Every goatnet with a relay tier gets its own relay-health box, and phase 14
 refuses to run without one.** The box is the cloud EC2 that probes the goatnet's
@@ -326,10 +330,16 @@ publish. Before phase 14:
 1. **Terraform:** `module "relay_health_host"` (source
    `../terraform-zagros/modules/relay-health-host`) and the `relay-health.<env>`
    record on the goat.example zone in `terraform-<site>/`, copied from
-   `terraform-zagros-dev/relay-health-host.tf`. Mint a one-off NetBird setup key on
-   the new goatnet with auto-group `<SITE>-INFRA` for
-   `TF_VAR_<site>_netbird_setup_key`, then apply. `check-cloud-parity.sh` fails
-   the tree while `relay-health-cloud-host` is neither present nor declared absent.
+   `terraform-zagros-dev/relay-health-host.tf`. Apply it before the stand-up with
+   the setup key empty: a new goatnet has no NetBird account yet, so the box
+   cannot enrol at first boot. An internet founder's phase 8 enrols it
+   (`mesh-enroll-host.yml`, a single-use key minted on the first host) and
+   records its mesh address in its inventory line and as `relay_health_mesh_ip`
+   in the site's group_vars; phase 12 puts its peer in the INFRA group and
+   deploys the dead-man watcher on it where its group declares
+   `deadman_watch_enabled` (with `deadman_watch_off_site: true`: the obs hosts'
+   heartbeat must leave the site). `check-cloud-parity.sh` fails the tree while
+   `relay-health-cloud-host` is neither present nor declared absent.
 2. **Dex:** add `https://relay-health.<env>.${var.domain_name}/oauth2/callback` to
    `oauth2_proxy_redirect_uris` in the cloud identity tree; apply `-target=module.dex[0]`.
 3. **Inventory + group_vars:** `ops/ansible/inventory/<site>-relay-health.ini`
@@ -348,6 +358,13 @@ publish. Before phase 14:
 
 A goatnet with no relay tier declares `relay_health: {absent: <reason>}` instead,
 and gets no box, no card and no publisher URLs.
+
+**Phase 14 deploys this goatnet's own box and no other**
+(`cross-env-apply.sh --require <site> --only <site>`). Standing one goatnet up
+changes no host of another. The other goatnets' overviews are rendered from the
+same roster and gain the new goatnet's card when each of them is next deployed:
+`cross-env-apply.sh` without `--only` is that deploy for every box, it is a
+change to every goatnet, and it goes through each goatnet's release ladder.
 
 **Retiring a goatnet runs phase 14 in reverse.** Delete its entry from
 `ops/pins/fleet-pins.yaml`, `ops/validation/goatnet-runners.yaml` and
@@ -431,7 +448,14 @@ What the driver does differently, inside the same phases:
 - **Pass 2** (phase 6, joiner-only) runs `site-seed-from-peer.yml`, the
   guarded data-only copy of identity + mesh state from the founder (the first
   host of the founder's `<join_founder_site>_hosts` group). A site that keeps
-  its own `<site>-seed-from-peer.yml` gets that one instead.
+  its own `<site>-seed-from-peer.yml` gets that one instead. Such a copy says
+  which version of the generic play it was made from, in a first line
+  `# derived-from: site-seed-from-peer.yml sha256:<digest of that file>`.
+  Right before running it, phase 6 checks that digest against the current
+  generic play (`ops/scripts/check-site-play-current.py`). It refuses a copy
+  with no such line, or one made from an older generic play, with GB-362: the
+  copy would miss every fix the generic play gained since. A wrapper that
+  imports `site-seed-from-peer.yml` instead of copying it needs no line.
 - **Pass 3** (phase 6) re-runs `site-bootstrap` with Spock enabled, creating the
   `netbird_mgmt` subscriptions, and the joiner's `ory_narrow` node and repset
   without subscribing yet (`-e ory_spock_wire_subscriptions=false`).
@@ -526,9 +550,27 @@ not here.
 
 ## Phase 11 — first login, the browser step
 
-The one NetBird credential a person has to create by hand is the goatnet's
-bootstrap service identity, because it can only be made after someone signs in
-to the dashboard. Phase 12 mints every other identity from it.
+The goatnet's bootstrap service identity is the NetBird credential phase 12
+mints every other identity from.
+
+**On a founder site the run makes it** ([ADR 1274](../adr/1274-standup-mints-the-bootstrap-netbird-token-through-the-management-image.md)), when the site's group_vars
+declare `goatnet_founder: true` and the secrets posture keeps a store copy
+(env-file, sops, git-crypt or 1password): `ops/scripts/standup-bootstrap-token.py`
+makes the service user with the management image's own `service-user` commands,
+stores the token under the posture, reads it back, switches it on, and checks
+it; a gate then checks it again. Nothing pauses. Its refusals are GB-435 to
+GB-439 (`goatbuilder explain GB-437`); each comes before anything is written.
+On a management image built before these commands, GB-438 prints the steps
+below with the site's names filled in, and the resume command,
+and a re-run of a finished phase 11 does nothing. A person in the Ory admin group
+(PLATFORM-ADMIN; on a goatlite, its admin) who signs in to the dashboard
+afterwards is made a NetBird admin by the `netbird-admin-reconcile` timer phase
+12 installs; a founder with no such person declared in `site_admins` promotes
+nobody, and the manual route's step 3 does it.
+
+**Anywhere else** (a joining site, a posture with no store copy: openbao,
+vaultwarden, custom, env), the person makes it, because it can only be made
+after someone signs in to the dashboard:
 
 1. Enroll **your laptop** onto the mesh (`netbird up …`), pin the three dashboard
    hosts in `/etc/hosts`, and read the one-time password from
@@ -558,10 +600,11 @@ ops/scripts/netbird-service-identities.py <site> --mint   # creates only what is
 ops/scripts/netbird-service-identities.py <site> --live   # the gate
 ```
 
-`--mint` creates each missing service user (role admin), mints a 365-day token,
-appends the export to `.envrc.local.d/30-site-services.envrc` and stores it in
-the secret-store item the registry names. It never prints a token and never
-replaces one already set. The gate reports, per identity, whether it is
+`--mint` creates each missing service user (role admin), mints a 365-day token
+and stores it in the secret-store item the registry names. Under the 1Password
+posture only a reference to that item (`op://...`, never the value) is appended
+to `.envrc.local.d/30-site-services.refs`, and a token that cannot be stored is
+deleted again. It never prints a token and never replaces one already set. The gate reports, per identity, whether it is
 required and why, the service user, the variable, and whether the token
 authenticated as that user:
 

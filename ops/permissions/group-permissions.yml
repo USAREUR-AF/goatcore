@@ -277,6 +277,19 @@ services:
 # any-authenticated access." That ambient default is itself a finding
 #; rows below describe the deliberate enforcement, not the
 # ambient surface.
+  - name: goat-feeds
+    door: authenticated
+    description: >-
+      Fabric feeds (ADR 1259): request, approve and watch the delivery of a
+      fabric topic to a system on the mesh. First build in goatstuff
+      (ops/serve/goat-feeds/), on trial.
+    surface: http://<core-node mesh IP>:8099/
+    fence: >-
+      oauth2-proxy sidecar (oauth2-proxy-goat-feeds) admitting any
+      authenticated identity (goat_feeds_oauth2_allowed_groups empty); the
+      service decides per request from X-Forwarded-Groups: TACTICAL-ADMIN and
+      PLATFORM-ADMIN approve and switch feeds on, everyone else requests.
+    audit_point: goat-feeds audit log (Postgres feed_events, /api/audit) + oauth2-proxy structured log.
 groups:
   # Target name of the ADMINS rename (reads clearly beside IAM-ADMIN). Exact grant
   # mirror of ADMINS for the dual-accept window; the ADMINS rows retire at
@@ -412,6 +425,16 @@ groups:
     grants:
       - { service: compliance-dashboard, access: read }
 
+  - name: TACTICAL-ADMIN
+    description: Approves and switches on fabric feeds on this goatnet.
+    # goat-feeds' approver, ADR 1259.
+    details: >-
+      Approves fabric feeds: switches feeds on directly, approves or declines
+      other people's requests, and pauses, resumes, renews and removes any feed.
+      Grants nothing on any other surface.
+    grants:
+      - { service: goat-feeds, access: admin }
+
 # Access-level vocabulary.
 #   admin  — full mutation rights, including identity/permission management on the resource.
 #   write  — mutation rights on the user's own scope (e.g. vendor on their own topics) but not on others'.
@@ -439,7 +462,11 @@ step_up_required:
   - grant_PLATFORM-ADMIN        # promoting any identity to PLATFORM-ADMIN group
   - revoke_PLATFORM-ADMIN       # demoting a PLATFORM-ADMIN-bearing identity
   - delete_identity             # any delete-identity action
+  - mint_recovery_link          # minting a recovery link that signs its holder in as the identity
+  - rotate_credential           # re-keying a person's fabric credential (the admin is shown the new key)
   - revoke_sessions_of_admin    # revoking sessions of an identity holding PLATFORM-ADMIN
   - reset_2fa                   # clearing a user's second factor (admin 2FA reset, PR #168)
   - offboard_identity           # queueing the real offboard cut from the console (goat#372)
   - release_hold                # restoring a dormancy hold's recorded mesh membership
+  - reactivate_identity         # setting an inactive identity back to active
+  - mint_escalated_invite       # minting an onboarding invite at an escalated (admin) tier

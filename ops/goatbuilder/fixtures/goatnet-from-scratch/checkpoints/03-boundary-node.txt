@@ -20,6 +20,44 @@ PHASE  TYPE     STEP
 13     ansible  Trust the other party's identity service
 14     gate     Test that allowed traffic passes and the rest is refused
 
+What each phase runs:
+
+1  Check this site is ready to peer
+    python3 './ops/federation/standup/preflight.py' 'hello-ally' --work '/tmp/goat-peering-rehearsal' --edge-group 'hello-ally_edge'
+
+2  Make the link interface and export our trust bundle
+    cd './ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini --limit 'hello-ally_edge' -e fed_edge_group='hello-ally_edge' -e fed_work='/tmp/goat-peering-rehearsal' -e fed_counterparty='/tmp/goat-peering-rehearsal/theirs.canonical.json' peering-prepare.yml
+
+3  Build our half of the agreement from the running system
+    goatbuilder federate init --with-transport --with-data --out '/tmp/goat-peering-rehearsal/ours.canonical.json' --over-ssh 'hello-ally' --ssh-edge-group 'hello-ally_edge' --repo '.'
+
+4  Check our half is valid
+    goatbuilder federate lint '/tmp/goat-peering-rehearsal/ours.canonical.json'
+
+6  Combine both halves into one agreement
+    goatbuilder federate compose '/tmp/goat-peering-rehearsal/ours.canonical.json' '/tmp/goat-peering-rehearsal/theirs.canonical.json' --party 'zagros' --party 'hello-ally' --out '/tmp/goat-peering-rehearsal/agreement.json'
+
+7  Check the agreement from our side
+    goatbuilder federate verify '/tmp/goat-peering-rehearsal/agreement.json' --as 'zagros'
+
+8  Create the certificates for this peering
+    './ops/federation/standup/mint-peering-leaves.sh' '/tmp/goat-peering-rehearsal/agreement.json' '/tmp/goat-peering-rehearsal/pki' --as 'zagros'
+
+9  Write the access rules and settings
+    goatbuilder federate apply '/tmp/goat-peering-rehearsal/agreement.json' --as 'zagros' --edge-group 'hello-ally_edge' --out '/tmp/goat-peering-rehearsal/applied' --confirm
+
+11  Open the connection the agreement chooses
+    cd './ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini --limit 'hello-ally_edge' -e fed_edge_group='hello-ally_edge' -e fed_work='/tmp/goat-peering-rehearsal' -e fed_counterparty='/tmp/goat-peering-rehearsal/theirs.canonical.json' peering-edge.yml
+
+12  Deploy the edge router, and the republisher on our core
+    cd './ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini --limit 'hello-ally_edge' -e fed_edge_group='hello-ally_edge' -e fed_work='/tmp/goat-peering-rehearsal' -e fed_counterparty='/tmp/goat-peering-rehearsal/theirs.canonical.json' peering-zenoh-edge.yml && cd './ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini --limit 'hello-ally_core' -e fed_edge_group='hello-ally_edge' -e fed_work='/tmp/goat-peering-rehearsal' -e fed_counterparty='/tmp/goat-peering-rehearsal/theirs.canonical.json' peering-republisher.yml
+
+13  Trust the other party's identity service
+    cd './ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini --limit 'hello-ally_edge' -e fed_edge_group='hello-ally_edge' -e fed_work='/tmp/goat-peering-rehearsal' -e fed_counterparty='/tmp/goat-peering-rehearsal/theirs.canonical.json' peering-spire.yml
+
+14  Test that allowed traffic passes and the rest is refused
+    './ops/federation/standup/acceptance.sh' '/tmp/goat-peering-rehearsal/agreement.json' --as 'zagros'
+
 What a real run would leave to you, at phase 5:
 
   1. Phase 5 exchanges your half and CA certificate with theirs through the
@@ -38,17 +76,112 @@ What a real run would leave to you, at phase 5:
 
      /tmp/goat-peering-rehearsal/keys.txt
 
+At phase 10, goatbuilder runs this for you:
+  goatbuilder federate plan hello-ally
+  goatbuilder federate deploy hello-ally
+  goatbuilder federate test hello-ally
+
+  deploy asks you to approve the plan, then what our core admits, and runs
+  phases 10 to 13. Without a terminal, pass what you approved: --approve-plan
+  <plan hash> --approve-admission <digest>.
+  By hand instead, the fallback: review what apply rendered, admit the edge on
+  our core yourself (goatbuilder explain federate 10 lists the steps), then
+  carry on with --from 11.
+
 Phase 1 checks these before anything changes:
   inputs          every required input is present
   edge-ports      the tunnel and edge router ports are free on the edge
   core-ports      the republisher metrics port is free on the core
+  clock           edge and core clocks are synchronized, within the budget
   slot-anchors    the committed slot list equals the registry
   core-router     the core router container is found
   ingress-stores  the core's receive stores match what the edge grants
   signing-ca      our CA certificate and its signing key resolve
 
-To see more: add -o json to see every phase's command, or read
-docs/operations/sovereign-federation-runbook.md.
+To see more: -o json lists every row of the plan, and
+docs/operations/sovereign-federation-runbook.md says what each phase proves.
+
+What it reads, and where each value comes from:
+  peering=hello-ally argument <peering>
+  repo=. argument -C, else the current directory
+  work=/tmp/goat-peering-rehearsal argument --work
+  edge_group=hello-ally_edge derived from the peering hello-ally by
+      <peering>_edge
+  core_group=hello-ally_core derived from the peering hello-ally by
+      <peering>_core (the core the republisher play is limited to)
+  as=zagros argument --as
+  counterparty=/tmp/goat-peering-rehearsal/theirs.canonical.json derived from
+      the working directory /tmp/goat-peering-rehearsal by
+      <work>/theirs.canonical.json
+  keyring=/tmp/goat-peering-rehearsal/keys.txt derived from the working
+      directory /tmp/goat-peering-rehearsal by <work>/keys.txt
+  ours=/tmp/goat-peering-rehearsal/ours.canonical.json derived from the working
+      directory /tmp/goat-peering-rehearsal by <work>/ours.canonical.json
+  agreement=/tmp/goat-peering-rehearsal/agreement.json derived from the working
+      directory /tmp/goat-peering-rehearsal by <work>/agreement.json
+  applied=/tmp/goat-peering-rehearsal/applied derived from the working directory
+      /tmp/goat-peering-rehearsal by <work>/applied
+  pki=/tmp/goat-peering-rehearsal/pki derived from the working directory
+      /tmp/goat-peering-rehearsal by <work>/pki
+  OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES default: set on every play, so
+      Ansible's forked workers run on macOS; it changes nothing elsewhere
+  inventory=inventory/peering-edges.ini default: the hand-written peering
+      inventory, ops/ansible/inventory/peering-edges.ini
+  aws_profile=default default: default, the profile the AWS tools themselves
+      fall back to
+  GOAT_AWS_PROFILE=default default: default, the profile the AWS tools
+      themselves fall back to
+  goat=goat environment $GOAT_BIN
+  transport=ipsec-fips /tmp/goat-peering-rehearsal/agreement.json transport.kind
+  FED_WORK=/tmp/goat-peering-rehearsal derived from work (above) by the run's
+      working directory
+  FED_COUNTERPARTY_ID=hello-ally
+      ops/goatbuilder/fixtures/goatnet-from-scratch/03-boundary-node/goatbuilder.yaml:51
+      peerings[0].with
+  FED_PACKAGE_VERSION=v1
+      ops/goatbuilder/fixtures/goatnet-from-scratch/03-boundary-node/goatbuilder.yaml
+      peerings[0].package (absent: v1)
+  FED_CORE_GROUP=hello-ally_core derived from peerings[0].with by <with>_core
+      (no allocation passed to phase 1)
+  FED_SLOT_ENV=zagros
+      ops/goatbuilder/fixtures/goatnet-from-scratch/03-boundary-node/goatbuilder.yaml:52
+      peerings[0].environment
+  FED_WG_INTERFACE not set: allocated wg_interface
+  FED_WG_LISTEN_PORT not set: allocated wg_listen_port
+  FED_EDGE_LISTEN_PORT not set: allocated edge_listen_port
+  FED_REPUBLISHER_METRICS_PORT not set: allocated republisher_metrics_port
+  FED_SIGNING_KEY not set: group_vars/hello-ally_edge:
+      goat_federation_signing_key
+  FED_NO_DIRECTORY not set: group_vars/hello-ally_edge:
+      goat_federation_no_directory
+  FED_DIRECTORY_URL not set: group_vars/hello-ally_edge:
+      goat_federation_directory_url
+  FED_PACKAGE_URL not set: group_vars/hello-ally_edge:
+      goat_federation_package_url
+  FED_CA_CERT not set: ops/ansible/enrollment/ca/alpha/root-cert.pem
+  FED_CA_KEY not set: group_vars/hello-ally_edge: goat_federation_ca_key
+  FED_CA_KEY_AGE not set: <deploy.state_dir>/alpha-ca/ca.key.age
+  FED_AGE_IDENTITY not set: ~/.config/age/keys.txt (the portal role's identity)
+  FED_CA_KEY_FROM_AGE not set: group_vars/hello-ally_edge:
+      goat_federation_ca_key_from_age (true opts phase 8 in to opening the
+      age-encrypted CA key)
+  FED_CORE_SAN not set: goat_zenoh_edge_core_endpoints in
+      group_vars/hello-ally_edge/, goat_fed_republisher_core_endpoint in
+      group_vars/hello-ally_core/ or group_vars/all/, peerings[].hosts.core in
+      goatbuilder.yaml, or the ansible_host of the one host of [hello-ally_core]
+      in ops/ansible/inventory/peering-edges.ini or peering-hello-ally_edge.ini
+  FED_CORE_CN not set: goat_zenoh_edge_core_cn in group_vars/hello-ally_edge;
+      peerings[].hosts.core of peering hello-ally in goatbuilder.yaml; the one
+      host of [hello-ally_core] in ops/ansible/inventory/peering-edges.ini and
+      the per-peering peering-*.ini
+  FED_DECLARATION not set:
+      ops/federation/zagros/peerings/hello-ally/federation.toml (generated by
+      goatbuilder federate allocate for federation_toml: rendered; else phase 3
+      reads the goat context's federation.toml)
+  FED_ROUTER_DOCKER_HOST not set: peerings[].hosts.core (with hosts.user, else
+      deploy.ssh_user) in goatbuilder.yaml; else the one host of inventory group
+      [hello-ally_core] (ansible_host, ansible_user, else deploy.ssh_user) in
+      ops/ansible/inventory/peering-edges.ini or peering-hello-ally_edge.ini
 
 To run it for real: remove --dry-run. The run stops at phase 5 for you. When you
 finish those steps, carry on with:

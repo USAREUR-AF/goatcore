@@ -1,6 +1,6 @@
 # id console: SQLite to Postgres cutover, and rollback
 
-**Status (2026-10-29):** code ready (ADR 1165 step A deploy slice). No goatnet is cut over.
+**Status:** built (ADR 1165 step A deploy slice).
 **Each goatnet's cutover and any rollback is run with the operator present.**
 
 The id console (`goat-id-console`) keeps its onboarding store and org registry in two SQLite
@@ -147,6 +147,18 @@ Postgres; the export brings every one of them into the fresh SQLite files, so th
 restores the stale archive over them. And `store-migrate export` copies schema version 1 only, so a
 release that migrates the console schema while a goatnet is inside its window ships the matching export in
 the same release, or the rollback refuses at phase 2.
+
+**Schema versions above 1 and this rollback.** The onboarding store has schema versions 2 and 3 and
+the org registry a version 2 (`owner_site`, design
+[`island-mode-multi-writer.md`](../design/island-mode-multi-writer.md) §3.1). A console applies them
+only when the host declares `goatnet_site`, so that a goatnet with no site set stays at version 1 and
+this rollback stays valid for it. The console logs at start, for each store, whether it applied them or
+left the store at version 1. Do not set `goatnet_site` on a goatnet that is inside its 28 days and may still
+need this rollback: once a store is above version 1, `store-migrate export` refuses it, and the way
+back is to restore the pgBackRest backup taken before the site was set, then run the previous image.
+An older image does not run on such a database. An image that has the schema guard refuses to
+start on a database whose schema version is above the highest it reads, names both versions and
+writes nothing; an image released before the guard fails when it first reads a row of a changed table.
 
 **Then, in one PR:** set `id_admin_console_store: sqlite` (or delete the line) for the goatnet and
 put its pin back to `previous_image`. Until that merges every routine console deploy to the

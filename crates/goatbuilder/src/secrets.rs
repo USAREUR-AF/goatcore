@@ -7,11 +7,12 @@
 //! (ADR 1186). A team adopting goat may declare `secrets: {store: env-file}`
 //! (or sops, git-crypt, openbao, env) and owns that trade.
 
+use crate::runner::Cmd;
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::{Check, Report, EXIT_REFUSED};
 
@@ -23,22 +24,123 @@ fn ask(repo: &Path, args: &[&str]) -> Option<(i32, String)> {
     ask_with(repo, args, true)
 }
 
-fn ask_with(repo: &Path, args: &[&str], probe: bool) -> Option<(i32, String)> {
-    let mut cmd = Command::new("python3");
+// A test reads goat's own declared store by pointing the posture at a goatlite.yaml
+// that does not exist (GOAT_LITE_CONFIG). It is set for the test's own thread and
+// passed to the posture it spawns, never written to the process environment, which
+// other tests read in parallel.
+#[cfg(test)]
+thread_local! {
+    static LITE_CONFIG: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `GOAT_LITE_CONFIG` for every posture this test thread spawns.
+#[cfg(test)]
+pub(crate) fn set_test_lite_config(path: &str) {
+    LITE_CONFIG.with(|c| *c.borrow_mut() = Some(path.to_string()));
+}
+
+/// The `GOAT_LITE_CONFIG` this test thread set, if any, for each caller to put in
+/// the environment of the command it starts (whatever its command type).
+pub(crate) fn test_lite_config() -> Option<String> {
+    #[cfg(test)]
+    if let Some(p) = LITE_CONFIG.with(|c| c.borrow().clone()) {
+        return Some(p);
+    }
+    None
+}
+
+/// The posture command `args` runs: what a dry run prints for a probe, and what
+/// the probe starts (one builder, so the two cannot differ).
+pub fn posture_cmd(repo: &Path, args: &[&str]) -> Cmd {
+    let mut cmd = Cmd::new("python3");
     cmd.arg(posture(repo)).args(args).current_dir(repo);
+    if let Some(p) = test_lite_config() {
+        cmd.env("GOAT_LITE_CONFIG", p);
+    }
+    cmd
+}
+
+// The posture probes started while [`probes_of`] runs its closure, on this
+// thread: each command line, in the order it started.
+thread_local! {
+    static PROBES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` and return, with its result, the command line of every posture probe
+/// it started, in order. A dry run prints them as the probes it ran, where the
+/// real run starts them, so its plan names every process the run starts (C11).
+pub fn probes_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let outer = PROBES.with(|p| p.borrow_mut().replace(Vec::new()));
+    let out = f();
+    let ran = PROBES
+        .with(|p| std::mem::replace(&mut *p.borrow_mut(), outer))
+        .unwrap_or_default();
+    PROBES.with(|p| {
+        if let Some(o) = p.borrow_mut().as_mut() {
+            o.extend(ran.iter().cloned());
+        }
+    });
+    (out, ran)
+}
+
+fn ask_with(repo: &Path, args: &[&str], probe: bool) -> Option<(i32, String)> {
+    let mut cmd = posture_cmd(repo, args);
     if !probe {
         cmd.env("GOAT_STORE_PROBE", "0");
     }
+    PROBES.with(|p| {
+        if let Some(v) = p.borrow_mut().as_mut() {
+            v.push(posture_cmd(repo, args).line());
+        }
+    });
     let out = cmd.output().ok()?;
     Some((out.status.code().unwrap_or(2), String::from_utf8_lossy(&out.stdout).to_string()))
 }
 
-/// Every variable name with a value or a reference under the declared posture.
-/// Falls back to the plain environment when the posture module cannot run.
-pub fn available(repo: &Path) -> HashSet<String> {
-    match ask(repo, &["available"]) {
+/// Which of `names` have a value or a reference under the declared posture. An
+/// alternative `A|B` is answered for each of its names. Falls back to the plain
+/// environment when the posture module cannot run.
+///
+/// Only the caller's names are asked for: a run keeps each probe's output in its
+/// record (logs/NNN-probe.log), and a probe that listed every variable put the
+/// name of each one on the machine there. No names asks nothing.
+pub fn available(repo: &Path, names: &[String]) -> HashSet<String> {
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    let mut args = vec!["available"];
+    args.extend(names.iter().map(String::as_str));
+    match ask(repo, &args) {
         Some((0, text)) => text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
-        _ => std::env::vars().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k).collect(),
+        _ => available_in(names, std::env::vars()),
+    }
+}
+
+/// The presence probe [`available`] starts for `names`: what a dry run prints.
+pub fn available_cmd(repo: &Path, names: &[String]) -> Cmd {
+    let mut args = vec!["available"];
+    args.extend(names.iter().map(String::as_str));
+    posture_cmd(repo, &args)
+}
+
+/// Of `names` (alternatives `A|B` split), those `vars` holds with a value.
+fn available_in(names: &[String], vars: impl Iterator<Item = (String, String)>) -> HashSet<String> {
+    let asked: HashSet<&str> = names.iter().flat_map(|n| n.split('|')).filter(|n| !n.is_empty()).collect();
+    vars.filter(|(k, v)| !v.is_empty() && asked.contains(k.as_str())).map(|(k, _)| k).collect()
+}
+
+/// The probe [`store`] starts: what a dry run prints.
+pub fn store_cmd(repo: &Path) -> Cmd {
+    posture_cmd(repo, &["store"])
+}
+
+/// The store the posture declares, or `None` when it could not answer: the
+/// mint decision of phase 11 fails closed (ADR 1274), where [`store`] names a
+/// default for display.
+pub fn store_declared(repo: &Path) -> Option<String> {
+    match ask(repo, &["store"]) {
+        Some((0, text)) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        _ => None,
     }
 }
 
@@ -111,11 +213,11 @@ pub fn run(repo: &Path, args: &[String]) -> Result<Report> {
     // the one run verb both avenues share (ADR 1204).
     let mut cmd = if args.first().map(String::as_str) == Some("exec") {
         let rest: Vec<&String> = args[1..].iter().skip_while(|a| a.as_str() == "--").collect();
-        let mut c = Command::new(repo.join("ops/scripts/with-secrets"));
+        let mut c = Cmd::new(repo.join("ops/scripts/with-secrets"));
         c.args(rest);
         c
     } else {
-        let mut c = Command::new("python3");
+        let mut c = Cmd::new("python3");
         c.arg(posture(repo)).args(args);
         c
     };
@@ -125,7 +227,7 @@ pub fn run(repo: &Path, args: &[String]) -> Result<Report> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .with_context(|| "ops/secrets/posture.py or ops/scripts/with-secrets")?;
+        .map_err(|e| goat_errors::coded("GB-320", format!("could not start ops/secrets/posture.py or ops/scripts/with-secrets: {e}")))?;
     let code = status.code().unwrap_or(2);
     let mut r = Report::new("secrets", Vec::new(), EXIT_REFUSED);
     r.exit = code;
@@ -136,6 +238,7 @@ pub fn run(repo: &Path, args: &[String]) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn repo() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -154,11 +257,39 @@ mod tests {
         assert!(text.contains("EXAMPLE_SECRET") && text.contains("secrets init"), "{text}");
     }
 
+    /// The posture command a dry run prints and a probe starts carries the
+    /// test thread's GOAT_LITE_CONFIG, as ask_with's did before it was built
+    /// by posture_cmd; it never reaches the process environment.
+    #[test]
+    fn posture_cmd_carries_the_test_lite_config() {
+        set_test_lite_config("/nonexistent/goatlite.yaml");
+        let c = posture_cmd(&repo(), &["kind"]);
+        let lite: Vec<_> = c.get_envs().filter(|(k, _)| *k == "GOAT_LITE_CONFIG").map(|(_, v)| v.map(|v| v.to_string_lossy().to_string())).collect();
+        assert_eq!(lite, vec![Some("/nonexistent/goatlite.yaml".to_string())]);
+        assert_ne!(std::env::var("GOAT_LITE_CONFIG").ok().as_deref(), Some("/nonexistent/goatlite.yaml"));
+    }
+
+    /// A run keeps each probe's output in its record (logs/NNN-probe.log), so the
+    /// presence probe asks for the names its caller reads and nothing else: the
+    /// command names them, and the answer holds only those of them that are set.
+    #[test]
+    fn the_presence_probe_asks_only_for_the_names_its_caller_reads() {
+        let names = vec!["ALPHA_PG_PASS".to_string(), "GH_TOKEN|GHCR_READ_TOKEN".to_string()];
+        let line = available_cmd(&repo(), &names).line();
+        assert!(line.ends_with("available ALPHA_PG_PASS 'GH_TOKEN|GHCR_READ_TOKEN'"), "{line}");
+        let vars = [("ALPHA_PG_PASS", "x"), ("GHCR_READ_TOKEN", "y"), ("ZZ_UNASKED", "z"), ("GH_TOKEN", "")];
+        let got = available_in(&names, vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let mut got: Vec<_> = got.into_iter().collect();
+        got.sort();
+        assert_eq!(got, vec!["ALPHA_PG_PASS", "GHCR_READ_TOKEN"], "the fallback answers for the asked names only, and an empty value is not one");
+        assert!(available_cmd(&repo(), &[]).line().ends_with("available"), "no names: the operator's own listing");
+    }
+
     /// goat's declared store, not a learner's: a goatlite.yaml at the checkout root
     /// outranks goatbuilder.yaml for the posture (ADR 1213 D4), so the tests that ask
     /// for goat's own answer point the posture at a file that does not exist.
     fn own_checkout() {
-        std::env::set_var("GOAT_LITE_CONFIG", "/nonexistent/goatlite.yaml");
+        set_test_lite_config("/nonexistent/goatlite.yaml");
     }
 
     #[test]

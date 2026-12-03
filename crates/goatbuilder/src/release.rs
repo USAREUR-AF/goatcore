@@ -35,12 +35,13 @@
 //! after a landing the scratch tree is assembled again and the deploy runs
 //! from it.
 
+use crate::runner::Cmd;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::Rc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::Result;
 
 use crate::pins::read_yaml;
 use crate::{pins, promote, push};
@@ -139,21 +140,30 @@ fn render(r: &str) -> String {
     }
 }
 
+/// How both avenues abbreviate a commit they print (rc.sh does the same): a
+/// fixed length, so the line does not change when git's automatic length
+/// grows with the repository's object count, and the parity gate compares
+/// equal lines.
+const SHORT: &str = "--short=12";
+
+/// `rev` in `repo`, abbreviated as both avenues print it.
+fn short_rev(repo: &str, rev: &str) -> Result<String> {
+    sh("git", &["-C", repo, "rev-parse", SHORT, rev])
+}
+
 fn sh(cmd: &str, args: &[&str]) -> Result<String> {
-    let mut c = Command::new(cmd);
+    let mut c = Cmd::new(cmd);
     c.args(args);
-    crate::trace::cmd(&c);
-    let out = c.output().with_context(|| format!("{cmd} {}", args.join(" ")))?;
+    let out = c.output().map_err(|e| goat_errors::coded("GB-320", format!("could not start {cmd} {}: {e}", args.join(" "))))?;
     if !out.status.success() {
-        return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(anyhow::Error::from(goat_errors::coded("GB-258", String::from_utf8_lossy(&out.stderr).trim().to_string())));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn sh_ok(cmd: &str, args: &[&str]) -> bool {
-    let mut c = Command::new(cmd);
+    let mut c = Cmd::new(cmd);
     c.args(args).stdout(Stdio::null()).stderr(Stdio::null());
-    crate::trace::cmd(&c);
     c.status().map(|s| s.success()).unwrap_or(false)
 }
 
@@ -180,6 +190,12 @@ fn facts(repo: &Path, component: &str) -> Result<serde_json::Value> {
         "fleet": comp.get("fleet").cloned().unwrap_or(serde_json::Value::Null),
         "dev": dev, "preprod": pre, "prod": prod,
     }))
+}
+
+/// The dev rung's deviation reason (rc.sh's dev pin step): it carries the day
+/// the candidate was declared.
+fn dev_reason(tag: &str, date: &str, ack: &str) -> String {
+    format!("RC {tag} ({date}, ADR 1173), nominated by {ack}: the dev-rung candidate. Validated by the live acceptance rows the change affects; their PASS is the dev->preprod validation evidence.")
 }
 
 /// `datetime.date.today()` — the local date, as the script stamps evidence.
@@ -227,10 +243,9 @@ impl<'a> Run<'a> {
             self.note(format!("DRY: {cmd} {}", args.join(" ")));
             return Ok(());
         }
-        let mut c = Command::new(cmd);
+        let mut c = Cmd::new(cmd);
         c.args(args);
-        crate::trace::cmd(&c);
-        let st = c.status().with_context(|| cmd.to_string())?;
+        let st = c.status().map_err(|e| goat_errors::coded("GB-320", format!("could not start {cmd}: {e}")))?;
         if !st.success() {
             return Err(goat_errors::coded("GB-028", format!("{cmd} {} failed", args.join(" "))).into());
         }
@@ -252,7 +267,7 @@ impl<'a> Run<'a> {
         }
         let (lines, code) = promote::call(&self.wt, cmd);
         if code != 0 {
-            return Err(anyhow!("{}", lines.join("\n")));
+            return Err(anyhow::Error::from(goat_errors::coded("GB-033", lines.join("\n"))));
         }
         Ok(lines)
     }
@@ -284,16 +299,16 @@ impl<'a> Run<'a> {
         let Some(ov) = self.overlay.as_mut() else { return Ok(()) };
         let wt = self.wt.clone();
         let _ = std::fs::remove_dir_all(&wt);
-        let out = Command::new(ov.owt.join("assemble.sh")).arg(&wt).output().with_context(|| format!("{}/assemble.sh", ov.owt.display()))?;
+        let out = Cmd::new(ov.owt.join("assemble.sh")).arg(&wt).output().map_err(|e| goat_errors::coded("GB-320", format!("could not start {}/assemble.sh: {e}", ov.owt.display())))?;
         if !out.status.success() {
-            eprint!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            crate::progress::human(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim_end());
             return Err(goat_errors::coded("GB-028", format!("{}/assemble.sh could not build the scratch tree {}", ov.owt.display(), wt.display())).into());
         }
         let wt_s = wt.display().to_string();
         sh("git", &["-C", &wt_s, "add", "-A", "--force"])?;
         ov.snap = sh("git", &["-C", &wt_s, "write-tree"])?;
         sh("git", &["-C", &wt_s, "reset", "-q"])?;
-        let short = sh("git", &["-C", &ov.owt.display().to_string(), "rev-parse", "--short", "HEAD"]).unwrap_or_default();
+        let short = short_rev(&ov.owt.display().to_string(), "HEAD").unwrap_or_default();
         self.root = wt.clone();
         self.note(format!("scratch tree {wt_s} assembled from overlay {short}"));
         Ok(())
@@ -324,14 +339,14 @@ impl<'a> Run<'a> {
             } else {
                 let dst = owt.join(p);
                 if let Some(d) = dst.parent() {
-                    std::fs::create_dir_all(d)?;
+                    std::fs::create_dir_all(d).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(d)).display())))?;
                 }
-                std::fs::copy(self.wt.join(p), &dst).with_context(|| format!("copy {p} to the overlay worktree"))?;
+                std::fs::copy(self.wt.join(p), &dst).map_err(|e| goat_errors::coded("GB-254", format!("copy {p} to the overlay worktree, {}: {e}", dst.display())))?;
             }
             self.note(format!("lands {st} {p}"));
         }
         let b = std::env::temp_dir().join(format!("goatbuilder-pr-body-{}", std::process::id()));
-        std::fs::write(&b, format!("{body}\n"))?;
+        std::fs::write(&b, format!("{body}\n")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&b)).display())))?;
         let branch = sh("git", &["-C", &owt_s, "rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "rc".into());
         let land = self.repo.join("ops/scripts/pr-land.sh").display().to_string();
         self.run(&land, &["--worktree".into(), owt_s.clone(), "--branch".into(), branch, "--title".into(), title.into(), "--body-file".into(), b.display().to_string()])?;
@@ -412,7 +427,7 @@ impl<'a> Run<'a> {
         } else {
             let r = pins::run(&self.wt, true)?;
             if !r.ok {
-                return Err(anyhow!("{}", r.checks.iter().filter(|c| !c.ok).map(|c| c.detail.clone()).collect::<Vec<_>>().join("\n")));
+                return Err(anyhow::Error::from(goat_errors::coded("GB-034", r.checks.iter().filter(|c| !c.ok).map(|c| c.detail.clone()).collect::<Vec<_>>().join("\n").to_string())));
             }
         }
         Ok(())
@@ -440,7 +455,7 @@ impl<'a> Run<'a> {
             }
         }
         let b = std::env::temp_dir().join(format!("goatbuilder-pr-body-{}", std::process::id()));
-        std::fs::write(&b, format!("{body}\n"))?;
+        std::fs::write(&b, format!("{body}\n")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&b)).display())))?;
         let branch = sh("git", &["-C", self.wt.to_str().unwrap_or("."), "rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "rc".into());
         let mut args: Vec<String> = vec![
             "--worktree".into(), self.wt.display().to_string(), "--branch".into(), branch, "--title".into(), title.into(), "--body-file".into(), b.display().to_string(),
@@ -455,7 +470,7 @@ impl<'a> Run<'a> {
             // from THIS checkout, which ansible-preflight requires to be current.
             let rbr = sh("git", &["-C", self.repo.to_str().unwrap_or("."), "symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_else(|_| "main".into());
             let _ = sh("git", &["-C", self.repo.to_str().unwrap_or("."), "fetch", "-q", "origin", &rbr]);
-            let ok = Command::new("git")
+            let ok = Cmd::new("git")
                 .env("GOAT_ALLOW_MASTER_GIT_MUTATE", "1")
                 .args(["-C", self.repo.to_str().unwrap_or("."), "merge", "--ff-only", &format!("origin/{rbr}")])
                 .stdout(Stdio::null())
@@ -487,7 +502,7 @@ impl<'a> Run<'a> {
         if name.is_empty() {
             return Err(goat_errors::coded("GB-016", format!("no runner settings for {goatnet} in ops/validation/goatnet-runners.yaml")).into());
         }
-        let rows = Command::new("python3")
+        let rows = Cmd::new("python3")
             .args([self.repo.join("ops/validation/affected-flows.py").to_str().unwrap_or(""), "--component", self.o.component, "--head", &self.tag, "--json"])
             .output()
             .ok()
@@ -511,7 +526,7 @@ impl<'a> Run<'a> {
         reqs.dedup();
         let req = reqs.join(",");
         let evid = self.repo.join("ops/validation/evidence").join(format!("{}-{}-{name}.jsonl", self.image, self.tag.split('/').nth(1).unwrap_or(&self.tag)));
-        std::fs::create_dir_all(evid.parent().unwrap())?;
+        std::fs::create_dir_all(evid.parent().unwrap()).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(evid.parent().unwrap())).display())))?;
         self.evid = evid.display().to_string();
         self.note(format!("rows on {name}: {rows} (requires {req})"));
         // A browser row needs the console's Playwright toolchain on this machine;
@@ -575,7 +590,7 @@ impl<'a> Run<'a> {
             self.note(format!("DRY: env {}", args.join(" ")));
             return Ok(true);
         }
-        let st = Command::new("env").args(&args).status()?;
+        let st = Cmd::new("env").args(&args).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start env {}: {e}", args.join(" "))))?;
         // exit 2 from the runner is an environment problem (a tool missing, a
         // context not configured): the rows did not run. UNTESTED, never FAIL.
         if st.code() == Some(2) {
@@ -585,7 +600,11 @@ impl<'a> Run<'a> {
     }
 
     fn deploy(&mut self, goatnet: &str, verify_only: bool) -> Result<()> {
-        let r = push::deploy(&self.root, &push::Options { component: self.o.component, goatnet, only_group: None, dry_run: self.o.dry_run, verify_only, ack: self.o.ack })?;
+        // rc.sh's dry run prints its deploy-component.sh line and runs nothing,
+        // so no ladder gate decides there; a real run is judged as the script's is.
+        let ladder = if self.o.dry_run { crate::ladder::Mode::NotJudged } else { crate::ladder::Mode::Gate };
+        let req = crate::converger::Converge { env: goatnet, component: Some(self.o.component), group: None, node: None, actor: self.o.ack, dry_run: self.o.dry_run, verify_only, frozen: false, ladder };
+        let r = crate::converger::select(&self.root, None)?.deploy(&req)?;
         let ok = r.ok;
         self.checks.borrow_mut().extend(r.checks);
         if !ok && !self.o.dry_run {
@@ -624,7 +643,13 @@ pub fn release(repo: &Path, o: &Options) -> Result<Report> {
         Ok(r) => Ok(r),
         Err(e) => {
             let mut v = checks.take();
-            v.push(Check { name: "refused".into(), ok: false, detail: e.to_string(), fix: None });
+            // The refusal's catalog code stays with it in the row, as main prints
+            // one for an error that ends the program (gate row C5).
+            let detail = match e.downcast_ref::<goat_errors::Coded>() {
+                Some(c) => format!("{e} ({})", c.code),
+                None => e.to_string(),
+            };
+            v.push(Check { name: "refused".into(), ok: false, detail, fix: None });
             let mut r = Report::new("release", v, EXIT_REFUSED);
             r.ok = false;
             r.exit = EXIT_REFUSED;
@@ -709,7 +734,7 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
     let fleet_shown = if run.fleet.is_empty() { "<none>".to_string() } else { render(&run.fleet) };
     run.note(format!("image {}; rungs dev={} preprod={} prod={}; fleet ref {fleet_shown}", run.image, run.dev, run.pre, run.prod));
     let _ = sh("git", &["-C", &repo_s, "fetch", "-q", "origin", "main"]);
-    let main = sh("git", &["-C", &repo_s, "rev-parse", "--short", "origin/main"])?;
+    let main = short_rev(&repo_s, "origin/main")?;
 
     // --- 1 preflight
     run.step("preflight");
@@ -766,7 +791,7 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
         };
         let mut missing_any = false;
         for g in rungs {
-            let p = push::plan(repo, &push::Options { component: o.component, goatnet: &g, only_group: None, dry_run: true, verify_only: false, ack: "" });
+            let p = push::plan(repo, &push::Options { component: o.component, goatnet: &g, only_group: None, node: None, dry_run: true, verify_only: false, ack: "", ladder: Default::default() });
             match p {
                 Ok(p) if !p.secrets_missing.is_empty() => {
                     missing_any = true;
@@ -855,7 +880,7 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
         run.step(&format!("dev rung: {} runs {}", run.dev, run.tag));
         run.mkwt()?;
         let dev = run.dev.clone();
-        let reason = format!("RC {} ({}, ADR 1173), nominated by {}: the dev-rung candidate. Validated by the live acceptance rows the change affects; their PASS is the dev->preprod validation evidence.", run.tag, utc_date(), o.ack);
+        let reason = dev_reason(&run.tag, &utc_date(), o.ack);
         run.set_deviation(&dev, &reason)?;
         // after the pin: a record dev ran until now goes stale exactly here
         run.reconcile_superseded(&dev)?;
@@ -1009,7 +1034,7 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
         } else {
             run.rec = out.iter().find_map(|l| l.strip_prefix("record graduated: ")).unwrap_or("").trim().to_string();
             if run.rec.is_empty() {
-                return Err(anyhow!("{}", out.join("\n")));
+                return Err(goat_errors::coded("GB-020", format!("graduate printed no `record graduated:` line:\n{}", out.join("\n"))).into());
             }
             run.note(format!("graduated: {}", run.rec));
             let text = std::fs::read_to_string(run.wt.join(&run.rec)).unwrap_or_default();
@@ -1079,6 +1104,152 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
 mod tests {
     use super::*;
 
+    /// Every step line release prints, by the format string it prints with,
+    /// and the numbered step of the module doc (and of the phase catalog) it
+    /// belongs to. A rung's deploy and live rows are told apart by the
+    /// variable each line names ({dev}, {pre}, {prod}).
+    const STEP_LINES: &[(&str, u32)] = &[
+        ("component {}", 1),
+        ("preflight", 1),
+        ("tag {}", 2),
+        ("dev rung: {} runs {}", 3),
+        ("deploy {} to {dev}", 4),
+        ("live rows on {dev}", 5),
+        ("preprod rung: {pre} already runs {}; resuming at its deploy check and live rows", 6),
+        ("preprod rung: open the candidate and put {} on {pre}", 6),
+        ("deploy {} to {pre}", 6),
+        ("live rows on {pre}", 6),
+        ("soak", 7),
+        ("prod rung: graduate {} and fold it into fleet:", 8),
+        ("deploy {} to {prod}", 8),
+        ("every rung reads {}", 8),
+    ];
+
+    /// The phase catalog describes release's steps (gate row F4): the step
+    /// lines this file prints are exactly the ones above, so a new step fails
+    /// here until it has a number, and the catalog's release entries are
+    /// exactly the numbers they make. Each entry's `runs` names only tools
+    /// release starts.
+    #[test]
+    fn the_phase_catalog_describes_releases_steps() {
+        let source = include_str!("release.rs");
+        let printed = regex::Regex::new(r#"run\.step\(\s*&?(?:format!\()?"([^"]+)""#).unwrap();
+        let found: std::collections::BTreeSet<String> = printed.captures_iter(source).map(|c| c[1].to_string()).collect();
+        let listed: std::collections::BTreeSet<String> = STEP_LINES.iter().map(|(l, _)| l.to_string()).collect();
+        assert_eq!(found, listed, "the step lines release.rs prints are the ones STEP_LINES numbers");
+        let numbers: std::collections::BTreeSet<String> = STEP_LINES.iter().map(|(_, n)| n.to_string()).collect();
+        let entries = goat_errors::phases::phases().of("release");
+        let keys: std::collections::BTreeSet<String> = entries.iter().map(|e| e.phase.to_string()).collect();
+        assert_eq!(keys, numbers, "the catalog's release entries are release's numbered steps");
+        let code = [source, include_str!("push.rs"), include_str!("pins.rs"), include_str!("promote.rs")].concat();
+        for e in &entries {
+            for w in e.runs.split([',', ';', ' ']).filter(|w| w.contains('/')) {
+                let name = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_' && c != '/');
+                let name = name.rsplit('/').next().unwrap_or(name);
+                assert!(code.contains(name), "release step {}: `runs` names {w}, which release does not start", e.phase);
+            }
+        }
+    }
+
+    /// The dev step re-run on a later day (a run that crosses midnight UTC)
+    /// declares the same candidate with the next day's reason. The rung already
+    /// declares it, so the pins table must not change, or the step lands a
+    /// dev-pin PR for nothing.
+    #[test]
+    fn a_dev_step_rerun_on_a_later_day_leaves_fleet_pins_byte_identical() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("fleet-pins.yaml");
+        let old = "ghcr.io/example-org/portal:v1.0.0@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let rc = "ghcr.io/example-org/portal:v1.1.0-rc.1@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        std::fs::write(&p, format!("goatnets:\n  dev:\n    members: [dev_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{old}\"\n")).unwrap();
+        let tag = "portal/v1.1.0-rc.1";
+        pins::edit_set_deviation(&p, "portal", "dev", rc, &dev_reason(tag, "2026-11-13", "A Person")).unwrap();
+        let before = std::fs::read_to_string(&p).unwrap();
+        assert!(before.contains("(2026-11-13, ADR 1173)"), "{before}");
+        pins::edit_set_deviation(&p, "portal", "dev", rc, &dev_reason(tag, "2026-11-14", "A Person")).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), before, "the re-run rewrote the dev deviation");
+        // A new candidate still replaces the deviation, with its own day.
+        let rc2 = rc.replace("rc.1@sha256:2222", "rc.2@sha256:3333");
+        pins::edit_set_deviation(&p, "portal", "dev", &rc2, &dev_reason("portal/v1.1.0-rc.2", "2026-11-14", "A Person")).unwrap();
+        let after = std::fs::read_to_string(&p).unwrap();
+        assert!(after.contains(&rc2) && after.contains("(2026-11-14, ADR 1173)") && !after.contains("2026-11-13"), "{after}");
+        assert_eq!(after.matches("      dev:\n").count(), 1, "{after}");
+    }
+
+    /// git's automatic abbreviation grows with the object count (7, then 8 ...),
+    /// so `--short` alone printed `d7e1f2a` on one side and `d7e1f2a1` on the
+    /// other. With core.abbrev forced short, the release still prints 12.
+    #[test]
+    fn a_commit_is_printed_at_twelve_characters_whatever_git_would_choose() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path().to_str().unwrap();
+        let git = |a: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args(["-C", r])
+                .args(a)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {a:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "c",
+        ]);
+        git(&["config", "core.abbrev", "7"]);
+        let s = short_rev(r, "HEAD").unwrap();
+        assert_eq!(s.len(), 12, "{s}");
+        git(&["config", "core.abbrev", "9"]);
+        assert_eq!(
+            short_rev(r, "HEAD").unwrap(),
+            s,
+            "the same 12 characters whatever core.abbrev says"
+        );
+    }
+
+    /// Both avenues print every commit they name at the same fixed length: no
+    /// `rev-parse --short` without `=12` in rc.sh, pr-land.sh or this module.
+    #[test]
+    fn both_avenues_name_commits_at_a_fixed_length() {
+        let bare = format!("\"rev-parse\", \"{}\"", "--short");
+        let here = include_str!("release.rs");
+        assert!(
+            !here.contains(&bare),
+            "release.rs calls rev-parse --short without a length"
+        );
+        assert_eq!(SHORT, "--short=12");
+        for (name, text) in [
+            (
+                "ops/scripts/rc.sh",
+                include_str!("../../../ops/scripts/rc.sh"),
+            ),
+            (
+                "ops/scripts/pr-land.sh",
+                include_str!("../../../ops/scripts/pr-land.sh"),
+            ),
+        ] {
+            for (n, line) in text.lines().enumerate() {
+                if let Some(i) = line.find("rev-parse --short") {
+                    assert!(
+                        line[i..].starts_with("rev-parse --short=12"),
+                        "{name}:{}: {line}",
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn a_run_finds_the_open_record_only_when_preprod_already_pins_the_ref() {
         let d = crate::testdir::path("goatbuilder-release-reuse-");

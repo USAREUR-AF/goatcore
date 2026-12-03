@@ -21,6 +21,11 @@
 //! Flows that need hosts, GitHub or a registry are not here: the deployment
 //! e2e harness (ops/e2e) runs those against container hosts.
 
+#[path = "common/test_home.rs"]
+mod test_home;
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -33,7 +38,7 @@ fn repo() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(bin())
+    test_home::isolate(&mut Command::new(bin()))
         .args(args)
         .env("GOAT_MESH_PROBE", "0")
         .output()
@@ -486,7 +491,9 @@ fn deploy_dry_run_prints_every_decision_and_touches_nothing() {
     let rs = r.to_str().unwrap();
     let before = repo_porcelain();
     let o = run(&["deploy", "-C", rs, "--env", "zagros_dev", "--component", "netvis", "--dry-run"]);
-    assert_eq!(code(&o), 0, "{}", text(&o));
+    // 1 when this checkout is behind its trunk or a secret is unset here: a dry
+    // run reports what a real run refuses, after the whole plan.
+    assert!([0, 1].contains(&code(&o)), "{}", text(&o));
     let t = text(&o);
     for want in ["/transport", "/playbook", "DRY: deploying", "DRY: would read /var/lib/goat/netvis/deploy-history.jsonl"] {
         assert!(t.contains(want), "dry run hid `{want}`:\n{t}");
@@ -503,7 +510,7 @@ fn deploy_dry_run_names_secret_variables_never_their_values() {
     let rs = r.to_str().unwrap();
     let before = repo_porcelain();
     let secret = "s3cr3t-value-that-must-not-print";
-    let o = Command::new(bin())
+    let o = test_home::isolate(&mut Command::new(bin()))
         .args(["deploy", "-C", rs, "--env", "zagros_dev", "--component", "netvis", "--dry-run"])
         .env("GOAT_MESH_PROBE", "0")
         .env("ZAGROS_DEV_NETVIS_OAUTH2_PROXY_CLIENT_SECRET", secret)
@@ -712,7 +719,7 @@ fn preflight_mock_grades_the_four_rollout_cases() {
     let (_tmp, fx) = fixture_copy("preflight");
     let r = repo();
     let preflight = |component: &str| -> Output {
-        Command::new(bin())
+        test_home::isolate(&mut Command::new(bin()))
             .args(["-o", "json", "preflight", "-C", r.to_str().unwrap(), "--mock", fx.to_str().unwrap(), component, "--env", "zagros-dev"])
             .env("GOAT_MESH_PROBE", "0")
             .env("GOAT_PREFLIGHT_PULL", "0")
@@ -867,6 +874,72 @@ fn assay_plan_writes_nothing_in_the_checkout() {
     }
 }
 
+/// `assay --plan` is a dry run: its derivations start through the runner, but it
+/// begins no run, so it prints no `run record:` line and writes no record (its
+/// output still goes to a run's log, output.log, which is no record). This is
+/// the goatlite tutorial's rehearsal, whose checkpoint has no such line
+/// (ops/tutorials/check.sh).
+#[test]
+fn assay_plan_leaves_no_run_record() {
+    if !python_deps() {
+        return;
+    }
+    let r = repo();
+    let values = r.join("ops/goatbuilder/fixtures/goatnet-from-scratch/00-goatlite/assay-values.yaml");
+    let o = run(&["-C", r.to_str().unwrap(), "assay", "pasture", "--values", values.to_str().unwrap(), "--plan"]);
+    assert_eq!(code(&o), 0, "{}", text(&o));
+    assert!(!text(&o).contains("run record:"), "assay --plan printed a run record:\n{}", text(&o));
+    let runs = test_home::path().join(".goat/state/runs");
+    assert!(records(&runs).is_empty(), "assay --plan wrote a record: {:?}", records(&runs));
+}
+
+/// `rollback --list` and `--status` only report, so they write no run record: they
+/// print no `run record:` line and no runner frame, and read as rollback.sh reads
+/// (ops/goatbuilder/parity-rollback.sh compares the two byte for byte). The
+/// component has a host, so both modes start their ssh reads; this ssh refuses
+/// at once, as an unreachable host does.
+#[test]
+fn rollback_list_and_status_leave_no_run_record() {
+    let dir = scratch("rollback-no-record");
+    let repo = dir.path().join("repo");
+    let role = repo.join("ops/ansible/roles/demo");
+    std::fs::create_dir_all(&role).unwrap();
+    std::fs::write(
+        role.join("deploy-history.yml"),
+        "hosts:\n  - host: 192.0.2.10\n    ssh_user: goat\n    site: zagros-dev\nhistory:\n  - image: ghcr.io/example/demo\n    sha: sha-aaaaaaa\n    merged_at: \"2026-01-01\"\n    pr: 1\n    summary: first\n",
+    )
+    .unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let ssh = bin_dir.join("ssh");
+    test_support::executable(&ssh, "#!/bin/sh\nexit 255\n");
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    for mode in ["--list", "--status"] {
+        let o = test_home::isolate(&mut Command::new(bin()))
+            .args(["-C", repo.to_str().unwrap(), "rollback", "demo", mode])
+            .env("PATH", &path)
+            .env("GOAT_MESH_PROBE", "0")
+            .output()
+            .expect("run goatbuilder");
+        let t = text(&o);
+        assert_eq!(code(&o), 0, "rollback {mode}: {t}");
+        assert!(t.contains("192.0.2.10") || t.contains("sha-aaaaaaa"), "rollback {mode} read nothing: {t}");
+        assert!(!t.contains("run record:"), "rollback {mode} printed a run record:\n{t}");
+        assert!(!t.contains("· FAILED: ssh"), "rollback {mode} printed a runner frame:\n{t}");
+    }
+    let runs = test_home::path().join(".goat/state/runs");
+    assert!(records(&runs).is_empty(), "rollback --list/--status wrote a record: {:?}", records(&runs));
+}
+
+/// The run records (`run.json`) under `runs`. A run's log alone (output.log,
+/// goatbuilder-output-levels.md) is not a record.
+fn records(runs: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(runs)
+        .map(|rd| rd.flatten().map(|e| e.path().join("run.json")).filter(|p| p.exists()).collect())
+        .unwrap_or_default()
+}
+
 /// A throwaway repo and a `gh` that logs its arguments and knows one tag.
 struct FastlaneRepo {
     dir: PathBuf,
@@ -886,9 +959,7 @@ fn fastlane_repo(name: &str, component: &str) -> FastlaneRepo {
     std::fs::write(dir.join("ops/ansible/odd-name.yml"), "- hosts: all\n").unwrap();
     let gh_log = dir.join("gh.log");
     let gh = dir.join("bin/gh");
-    std::fs::write(&gh, format!("#!/bin/sh\necho \"$*\" >> '{}'\necho sha256:{}\n", gh_log.display(), "a".repeat(64))).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_support::executable(&gh, &format!("#!/bin/sh\necho \"$*\" >> '{}'\necho sha256:{}\n", gh_log.display(), "a".repeat(64)));
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     FastlaneRepo { dir, gh_log, path, _held: held }
 }
@@ -900,7 +971,7 @@ fn fastlane_dry(r: &FastlaneRepo, reference: &str) -> serde_json::Value {
 /// The same dry run with a PATH of the caller's choosing, so a test can take a
 /// tool away (a PATH of the fixture's bin alone has no `gh` once it is removed).
 fn fastlane_dry_on(r: &FastlaneRepo, reference: &str, path: &str) -> serde_json::Value {
-    let o = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
+    let o = test_home::isolate(&mut Command::new(env!("CARGO_BIN_EXE_goatbuilder")))
         .args(["-o", "json", "-C", r.dir.to_str().unwrap(), "fastlane", "app", "--ref", reference, "--reason", "test", "--ack", "Flow Test", "--dry-run"])
         .env("PATH", path)
         .env("GOAT_MESH_PROBE", "0")
@@ -995,7 +1066,7 @@ fn fastlane_refuses_a_component_in_an_open_set() {
 #[test]
 fn completion_survives_a_closed_pipe() {
     use std::process::Stdio;
-    let mut child = Command::new(bin())
+    let mut child = test_home::isolate(&mut Command::new(bin()))
         .args(["completion", "zsh"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

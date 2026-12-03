@@ -16,10 +16,11 @@
 //! Reads only. Exit 0 in the declared end state; 3 when any grade fails or cannot
 //! be read, or anything is orphaned (GB-068); 1 when it cannot run (GB-066).
 
+use crate::runner::Cmd;
 use crate::{Check, Report, EXIT_NOT_CONVERGED};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub struct Options<'a> {
     pub site: &'a str,
@@ -39,22 +40,36 @@ pub struct Options<'a> {
 /// The Python that runs the script: `$GOATBUILDER_PYTHON`, else `python3` when it
 /// has PyYAML, else Ansible's own interpreter (which always does, #2120).
 pub(crate) fn python() -> String {
+    python_probed().0
+}
+
+/// [`python`], with the command line of every probe it started, in order: a
+/// dry run that chose a Python prints how it chose (C11).
+pub(crate) fn python_probed() -> (String, Vec<String>) {
     if let Ok(p) = std::env::var("GOATBUILDER_PYTHON") {
-        return p;
+        return (p, Vec::new());
     }
-    let has_yaml = |p: &str| Command::new(p).args(["-c", "import yaml"]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    if has_yaml("python3") {
-        return "python3".into();
+    let mut ran = Vec::new();
+    let has_yaml = |p: &str, ran: &mut Vec<String>| {
+        let mut c = Cmd::new(p);
+        c.args(["-c", "import yaml"]).stderr(Stdio::null());
+        ran.push(c.line());
+        c.status().map(|s| s.success()).unwrap_or(false)
+    };
+    if has_yaml("python3", &mut ran) {
+        return ("python3".into(), ran);
     }
-    let ansible = Command::new("sh").args(["-c", "head -1 \"$(command -v ansible-playbook)\" 2>/dev/null"]).output();
-    if let Ok(o) = ansible {
+    let mut head = Cmd::new("sh");
+    head.args(["-c", "head -1 \"$(command -v ansible-playbook)\" 2>/dev/null"]);
+    ran.push(head.line());
+    if let Ok(o) = head.output() {
         let line = String::from_utf8_lossy(&o.stdout).trim().trim_start_matches("#!").trim().to_string();
         let interp = line.split_whitespace().last().unwrap_or("").to_string();
-        if !interp.is_empty() && has_yaml(&interp) {
-            return interp;
+        if !interp.is_empty() && has_yaml(&interp, &mut ran) {
+            return (interp, ran);
         }
     }
-    "python3".into()
+    ("python3".into(), ran)
 }
 
 /// The command both avenues run.
@@ -87,7 +102,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         ) {
             // The assay's own words can be a python traceback's worth of path:
             // wrapped, like everything else a person reads.
-            eprintln!("{}", crate::tutor::fill(&format!("goatbuilder: the assay did not run, so the functional grade reads unknown: {e}"), "", "  ").trim_end());
+            crate::progress::human(crate::tutor::fill(&format!("goatbuilder: the assay did not run, so the functional grade reads unknown: {e}"), "", "  ").trim_end());
         }
         if rows.is_file() {
             assay_rows = Some(rows);
@@ -105,13 +120,15 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     if o.strict {
         argv.push("--strict".into());
     }
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = Cmd::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(repo);
     // On a terminal this verb prints its own table from the grades.
     let page = o.stream && std::io::IsTerminal::is_terminal(&std::io::stdout());
     let status = if page {
         cmd.stdout(Stdio::null()).status()
-    } else if o.stream {
+    } else if o.stream || crate::progress::json() {
+        // Under --progress json stderr is the events: the runner keeps the
+        // output in the run's log instead.
         cmd.status()
     } else {
         cmd.stdout(Stdio::from(std::io::stderr())).status()
@@ -129,7 +146,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         };
         return Err(goat_errors::coded("GB-066", format!("the end state could not be graded ({how})")).into());
     }
-    let g: serde_json::Value = serde_json::from_str(&text)?;
+    let g: serde_json::Value = serde_json::from_str(&text).map_err(|e| goat_errors::coded("GB-066", format!("the end state could not be graded: its output is not JSON ({e})")))?;
     let mut r = report(o.site, &g, !o.stream);
     if page {
         println!("{}", grades_page(&g, o.strict));
@@ -148,7 +165,9 @@ fn absolute(p: &Path) -> PathBuf {
     std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
 }
 
-const GOOD: &[&str] = &["PASS", "N/A", "UNOBSERVED"];
+/// Grades that do not make a site red: a GAP is declared and not yet built at
+/// this site, with the gate row that closes it (endstate.py, `gap_text`).
+const GOOD: &[&str] = &["PASS", "N/A", "UNOBSERVED", "GAP"];
 
 /// The grades as a person reads them: one row per service, then each distinct
 /// reason once. The script's own text stays what a pipe and the gate see.
@@ -370,6 +389,22 @@ mod tests {
         }
         let core = r.checks.iter().find(|c| c.name == "service:core").unwrap();
         assert!(core.detail.contains("not registered in Hydra"), "{}", core.detail);
+    }
+
+    #[test]
+    fn a_phone_site_that_declares_no_audit_spool_is_in_its_end_state() {
+        let r = grade("audit-spool-declared-absent", "delta");
+        assert!(r.ok, "{:?}", r.checks);
+        assert!(!r.checks.iter().any(|c| c.name == "service:audit-spool"));
+    }
+
+    #[test]
+    fn an_audit_spool_declared_on_with_no_container_fails_active() {
+        let r = grade("audit-spool-on-not-running", "epsilon");
+        assert_eq!(r.exit, EXIT_NOT_CONVERGED);
+        let spool = r.checks.iter().find(|c| c.name == "service:audit-spool").expect("graded");
+        assert!(!spool.ok, "{}", spool.detail);
+        assert!(spool.detail.contains("no container audit-subscriber"), "{}", spool.detail);
     }
 
     #[test]

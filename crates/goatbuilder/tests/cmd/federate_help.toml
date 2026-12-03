@@ -16,27 +16,42 @@ environment overrides one.
 
 Each stage also runs alone: `plan <partner>`, `deploy <partner>`, `test <partner>`, `status
 [<partner>]`. `allocate [<peering>]` writes a peering's values and files for review; `backout
-<partner>` backs one peering out and leaves the others as they were. `goatbuilder federate
-init|lint|compose|diff|verify|apply` runs one of the six federation verbs in process, with the flags
-and exit codes of `goat federate <verb>`.
+<partner>` backs one peering out and leaves the others as they were; `rotate <partner> <key>`
+replaces one key of a running peering. `goatbuilder federate init|lint|compose|diff|verify|apply`
+runs one of the six federation verbs in process, with the flags and exit codes of `goat federate
+<verb>`.
 
 Usage: goatbuilder federate [OPTIONS] <WITH> [PARTNER]
        goatbuilder federate <COMMAND>
 
 Commands:
-  init     Generate our half of a federation, read from the running system
-  lint     Check one package: is it well-formed, and does it agree with itself?
-  compose  Combine two packages into one agreement and print its digest
-  diff     Two digests disagree? Run this. It names the field
-  verify   Could we actually deliver this agreement? Dry-run it here
-  apply    Render the access rules and configuration this agreement implies
-  plan     The bounded plan of one peering before anything changes: versions, agreement digest,
-           rendered-configuration hashes, owned resources, restarts, acceptance policy and phase 1's
-           readiness, written to <work>/plan.json with a stable hash. Reads only; changes no host
-  backout  Back out ONE peering: survey its hosts, confirm, remove its tunnel, SPIRE federation,
-           edge router, republisher, forwarder mapping and core admission, and leave every other
-           peering and the core as they were
-  help     Print this message or the help of the given subcommand(s)
+  init       Generate our half of a federation, read from the running system
+  lint       Check one package: is it well-formed, and does it agree with itself?
+  compose    Combine two packages into one agreement and print its digest
+  diff       Two digests disagree? Run this. It names the field
+  verify     Could we actually deliver this agreement? Dry-run it here
+  apply      Render the access rules and configuration this agreement implies
+  plan       The bounded plan of one peering before anything changes: versions, agreement digest,
+             rendered-configuration hashes, owned resources, restarts, acceptance policy and phase
+             1's readiness, written to <work>/plan.json with a stable hash. Reads only; changes no
+             host
+  backout    Back out ONE peering: survey its hosts, confirm, remove its tunnel, SPIRE federation,
+             edge router, republisher, forwarder mapping and core admission, and leave every other
+             peering and the core as they were
+  directory  Read the peering directory (saltlick): `ls`, `show <party>`, `check <party> [--for
+             <counterparty>]`. Reads only. `check` says, for each file a peering reads, whether it
+             is there, not uploaded by the party, or a route the directory's release does not serve.
+             URL from --url or $FED_DIRECTORY_URL
+  rotate     Replace one key of a running peering and run the command again from the first phase it
+             changes: `rotate <partner> leaves` (phases 8 to 14), `rotate <partner> carrier` (phases
+             2 to 14), or on an ipsec-fips peering `rotate <partner> ipsec-leaf|ipsec-ca` (phases 11
+             to 14). The other keys are refused, each saying why
+             (docs/design/federation-key-rotation.md)
+  import     A two-driver peering's import of an edge result, as a hand-off object names it: checked
+             against the edge driver's confirm code, placed under the working directory and
+             journaled. Built for phases 1 and 3; another phase's import refuses with GB-267
+             (docs/design/federation-two-drivers.md)
+  help       Print this message or the help of the given subcommand(s)
 
 Arguments:
   <WITH>
@@ -84,17 +99,30 @@ Options:
           [default: auto]
           [possible values: auto, always, never]
 
+  -v, --verbose...
+          Show more while a command runs, on stderr: -v adds the full output of the tools underneath
+          (ansible, the scripts), -vv also every command run and the name and source of each setting
+          and input it reads, never a value. The default shows one line per step. The whole output
+          always goes to the run's log, output.log, whose path prints at the start of a run with
+          steps and on any failure. -o json|yaml stays a clean document at every level. RUST_LOG
+          still sets the trace filter
+
+  -q, --quiet
+          Show only failures on stderr, and only the verdict and the problems in the table. Each
+          failure prints in full, as at every level
+
+      --progress <PROGRESS>
+          How progress reaches stderr: text for a person, or json, one event per line
+          (goatbuilder.progress/v1: run-start, step-start, step-running, step-finish, run-finish)
+          for a program, with the tools' output in the run's log only. Results stay on stdout either
+          way
+          
+          [default: text]
+          [possible values: text, json]
+
       --context-dir <DIR>
           The six verbs: the directory holding federation.toml, mtls.cert.pem and ca-roots.pem
           (default: $GOAT_CONTEXT_DIR, else the goat context directory, found the way goat finds it)
-
-  -v, --verbose
-          Log what a run does — the external commands it shells out to, and the network phase of
-          `update` — to stderr, so `-o json|yaml` stays a clean document. Or set
-          RUST_LOG=goatbuilder=debug
-
-      --cert <FILE>
-          The six verbs: our mTLS certificate (default: mtls.cert.pem in the context directory)
 
       --timeout <SECS>
           Seconds to bound the connect/reach phase before failing fast — the one phase that can
@@ -102,6 +130,9 @@ Options:
           play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT
           
           [env: GOATBUILDER_TIMEOUT=]
+
+      --cert <FILE>
+          The six verbs: our mTLS certificate (default: mtls.cert.pem in the context directory)
 
       --ca-roots <FILE>
           The six verbs: the CA roots (default: ca-roots.pem in the context directory)
@@ -136,6 +167,37 @@ Options:
           init --over-ssh: the core router container, by hand (default: the name the core host's
           variables give, else the one discovery finds there)
 
+      --side <SIDE>
+          init --over-ssh: measure one half of phase 3 on this machine, for a peering no one machine
+          reaches both hosts of (docs/design/federation-router-discovery.md): `edge` measures only
+          the edge and writes the result to --half-out; `core` measures only the core, joins the
+          edge half read from --edge-half, and builds the package. Without it, both hosts are
+          measured here, as always. On a peering run, `--side edge` is the edge driver's run of a
+          two-driver peering (`drivers: two`): built for phases 1 and 3, refused with GB-267 for
+          another phase (docs/design/federation-two-drivers.md)
+          
+          [possible values: edge, core]
+
+      --half-out <FILE>
+          init --over-ssh --side edge: the file the edge half is written to
+
+      --edge-half <FILE>
+          init --over-ssh --side core: the edge half the edge driver wrote
+
+      --edge-half-sha256 <SHA256>
+          init --over-ssh --side core: the edge half's sha256 as the edge driver printed it, read
+          from there and confirmed here (the full digest, or its first 32 hex digits; spaces and
+          dashes are ignored)
+
+      --expect-commit <COMMIT>
+          With --side edge: the commit the edge driver's checkout must be at, as a hand-off object
+          names it. The run refuses a checkout at another commit or with changes (GB-278)
+
+      --expect <FILE=SHA256>
+          With --side edge: a file the controller produced, under the edge driver's <work> or its
+          checkout, and the sha256 the hand-off names. The run refuses a file that is not there or
+          has another digest (GB-278)
+
       --plan <FILE>
           deploy: the plan to execute (default <work>/plan.json)
 
@@ -165,6 +227,11 @@ Options:
           Phase 5: place the package the partner's single pointer named and the directory held back,
           after confirming on the call that it is the package for this peering (its digest, as the
           stop shows it)
+
+      --accept-partner-package <SHA256>
+          Phase 5: use the partner's new package, signed by the key already bound (after it rotated
+          its WireGuard key, for example), after comparing its digest on the call (as the stop shows
+          it). --yes never confirms it
 
       --approve-admission <SHA256>
           Phase 10: approve exactly this admission digest, after reading what our core will admit.
@@ -206,6 +273,13 @@ Options:
       --no-resume
           Run every phase in range, even ones the run journal shows passed with unchanged inputs
           (the behavior before resuming was the default)
+
+      --bilateral [<ATTEMPT>]
+          `federate test` only: run phase 14 on a session both sides derive from the agreement, each
+          side's result signed and the partner's verified under the key bound at phase 5 (default
+          attempt 1). Both sides start phase 14 within FED_SESSION_WAIT of each other, normally on
+          the same call, and phase 1's clock check (GB-268) runs first, alone. Without it, phase 14
+          is unchanged
 
   -h, --help
           Print help (see a summary with '-h')

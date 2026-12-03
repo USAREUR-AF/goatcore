@@ -10,7 +10,11 @@ sha256 of that package, until a date, signed by the party itself. This step:
      FED_PACKAGE_URL set, the pointer names our own public host, which must
      serve our package byte for byte. Unset, the directory hosts it: we upload
      our package to <directory>/v1/parties/<us>/package and the pointer names
-     that, so a party behind NAT needs no public host;
+     that, so a party behind NAT needs no public host. When the directory binds
+     another key to us, our signing key was rotated: the pointer's write is then
+     authorised by the seed it replaces (--previous-key, or
+     FED_PREVIOUS_SIGNING_KEY), and without that seed nothing is published
+     (GB-285);
   2. uploads our CA certificate to <directory>/v1/parties/<us>/ca: the
      certificate in FED_CA_CERT, else in the profile's ca-roots.pem, whose
      SHA-256 is our package's identity.ca_fingerprint;
@@ -56,12 +60,13 @@ peering: a directory that is down, refusing or wrong produces a WARN and exit 0.
 usage:
   directory.py --url URL --ours FILE [--package-url URL] [--key FILE] [--ca FILE]
                [--theirs FILE] [--their-id SOVEREIGN_ID] [--keyring FILE] [--work DIR]
-               [--per-counterparty] [--place-pointer-package]
+               [--per-counterparty] [--place-pointer-package] [--previous-key FILE]
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -191,7 +196,16 @@ def public_key(seed: bytes) -> bytes:
         return der[-32:]
 
 
+# The same key signs acceptance results, under their own first line
+# (crates/goat-federation/src/acceptance_sig.rs). Everything this module signs is
+# a saltlick request statement or a canonical JSON entry, so neither begins with
+# it; refusing it here means no caller can make this signer sign one.
+RESULT_DOMAIN = b"goat-acceptance-result/v1\n"
+
+
 def sign(seed: bytes, msg: bytes) -> bytes:
+    if msg.startswith(RESULT_DOMAIN):
+        raise ValueError("refusing to sign an acceptance-result statement as a directory request or entry")
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         return Ed25519PrivateKey.from_private_bytes(seed).sign(msg)
@@ -478,14 +492,60 @@ def _https(url: str) -> bool:
     return urllib.parse.urlparse(url).scheme == "https"
 
 
-def signed_put(url: str, sid: str, resource: str, body: bytes, seed: bytes, content_type: str, timeout: float):
-    """PUT body to <url>/v1/parties/<resource>, signed as the saltlick write rule requires."""
+def signed_put(url: str, sid: str, resource: str, body: bytes, seed: bytes, content_type: str, timeout: float,
+               authorised_by: bytes | None = None):
+    """PUT body to <url>/v1/parties/<resource>, signed as the saltlick write rule requires.
+
+    The request presents seed's key. With authorised_by, the request statement is signed by
+    that seed instead: saltlick's rotation, where the key the directory binds authorises the
+    key that replaces it."""
     key_b64 = b64(public_key(seed))
     path = resource if resource == sid else sid + "/" + resource
+    signer = seed if authorised_by is None else authorised_by
     headers = {"Content-Type": content_type, "X-Saltlick-Key": key_b64,
-               "X-Saltlick-Signature": b64(sign(seed, request_statement("PUT", path, body, key_b64)))}
+               "X-Saltlick-Signature": b64(sign(signer, request_statement("PUT", path, body, key_b64)))}
     target = entry_url(url, sid) + ("" if resource == sid else "/" + resource)
     return _http("PUT", target, body, headers, timeout)
+
+
+def bound_key(url, sid: str, timeout: float):
+    """The key the directory binds to sid (its entry's X-Saltlick-Bound-Key), or None when it
+    has no entry or could not be read: the write that follows then meets the directory's own
+    rule, as before."""
+    try:
+        status, headers, _ = _get(entry_url(url, sid), timeout)
+    except (OSError, urllib.error.URLError, http.client.HTTPException):
+        return None
+    return headers.get("x-saltlick-bound-key") if status == 200 else None
+
+
+def hand_over(url, sid: str, key_b64: str, previous_key: str | None, timeout: float):
+    """The seed that authorises our first write under a new signing key, or None when the
+    directory binds no other key. Raises ValueError, with GB-285's words, when it binds another
+    key and the seed it would take is not given or is not that key's.
+
+    A party's new key reaches the directory only through its entry, and saltlick accepts it
+    only when the request is signed by the key it replaces (its README, "Write control"). The
+    package and the pointer are signed by the new key alone."""
+    bound = bound_key(url, sid, timeout)
+    if not bound or bound == key_b64:
+        return None
+    named = (f"the directory binds `{sid}` to {key_groups(bound)}, and our package is signed by "
+             f"{key_groups(key_b64)}")
+    if not previous_key:
+        raise ValueError(f"GB-285: {named}. Publishing under the new key needs the seed it replaces: "
+                         "set FED_PREVIOUS_SIGNING_KEY (or --previous-key) to the file of the seed that "
+                         "signed our last package; nothing published")
+    try:
+        previous = load_seed(previous_key)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"GB-285: {named}, and FED_PREVIOUS_SIGNING_KEY is not readable ({e}); "
+                         "nothing published") from e
+    if b64(public_key(previous)) != bound:
+        raise ValueError(f"GB-285: {named}, and FED_PREVIOUS_SIGNING_KEY holds the seed of "
+                         f"{key_groups(b64(public_key(previous)))}, not of the key the directory binds; "
+                         "nothing published")
+    return previous
 
 
 def counterparty_slot(sid: str, their_id: str) -> str:
@@ -592,10 +652,12 @@ def mark_single_slot(work: str | None, raw: bytes):
 
 def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None, work: str | None,
             timeout: float, ca_path: str | None = None, their_id: str | None = None,
-            per_counterparty: bool = False) -> list:
+            per_counterparty: bool = False, previous_key: str | None = None) -> list:
     """Publish our pointer, and with no package_url our package; then our CA.
     With per_counterparty and their_id, also our package for that counterparty, and the
     pointer and single package only when they are free or already this peering's.
+    When the directory binds another key to us, the pointer is the hand-over: its write is
+    authorised by previous_key, the seed of the key it replaces (hand_over).
     Returns warnings; an empty list means everything was published."""
     try:
         pkg = json.loads(ours_raw)
@@ -641,6 +703,10 @@ def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None,
         except OSError:
             pass  # a convenience copy for the operator; the pointer is already built
     key_b64 = b64(pub)
+    try:
+        authorised_by = hand_over(url, sid, key_b64, previous_key, timeout)
+    except (OSError, ValueError, RuntimeError) as e:
+        return [str(e)]
     slot = per_counterparty and bool(their_id)
     write_single = True
     warnings = []
@@ -653,6 +719,12 @@ def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None,
         if not their_id:
             warnings.append("the counterparty's sovereign_id is not known, so no per-counterparty slot was published; "
                             "set FED_COUNTERPARTY_ID (--their-id)")
+    if not write_single and authorised_by is not None:
+        # The key is handed over through the entry alone, and the entry is another
+        # peering's: rewriting it would take that peering's pointer away.
+        return [f"GB-285: the directory binds `{sid}` to {key_groups(bound_key(url, sid, timeout) or '')}, "
+                "and the pointer names another peering's package, so this peering cannot hand the key over "
+                "through it; run phase 5 of the peering whose package the pointer names first; nothing published"]
     if not write_single:
         # Another peering's package holds the single slot, or the pointer names it.
         # Leave both: a counterparty on an older release reads them for that peering.
@@ -664,7 +736,8 @@ def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None,
         # The entry first: its first publish binds the key, and the directory refuses
         # a hosted file for a name no entry has claimed.
         try:
-            status, _, resp = signed_put(url, sid, sid, body, seed, "application/json", timeout)
+            status, _, resp = signed_put(url, sid, sid, body, seed, "application/json", timeout,
+                                         authorised_by=authorised_by)
         except (OSError, urllib.error.URLError, RuntimeError) as e:
             return [f"directory unreachable at {url}: {e}"]
         text = resp.decode(errors="replace").strip()
@@ -702,6 +775,9 @@ def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None,
                     record_pointer(work, body)
     if how:
         print(f"    published `{sid}` → {package_url} ({how})")
+    if how and authorised_by is not None:
+        print(f"    the directory binds {key_groups(key_b64)} to `{sid}` in place of "
+              f"{key_groups(b64(public_key(authorised_by)))}, authorised by the key it replaces")
     print(f"    our verifying key, to read aloud: {key_groups(key_b64)}")
     warnings += publish_ca(url, sid, pkg, seed, ca_path, timeout)
     warnings += publish_bundle(url, sid, seed, work, timeout)
@@ -1033,6 +1109,121 @@ def refuse_unverified_files(theirs_path, work, key_b64: str, sid: str, warnings:
     return None if moved else theirs_on_disk
 
 
+INCOMING = "theirs.incoming.json"
+# Beside INCOMING when the package came through their single pointer (no slot for us): it
+# may be the package of another of their peerings, and phase 5 says so.
+INCOMING_POINTER = INCOMING + ".pointer"
+
+
+def changed_members(a, b, at=""):
+    """The members that differ between two packages, as dotted paths, the signature left out."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for k in sorted(set(a) | set(b)):
+            if not at and k == "signature":
+                continue
+            p = f"{at}.{k}" if at else k
+            out += changed_members(a[k], b[k], p) if k in a and k in b else [p]
+        return out
+    return [] if a == b else [at or "(the whole package)"]
+
+
+# The same bound as phase 5's (crates/goatbuilder/src/federate/confirm.rs ISSUED_AHEAD_DAYS):
+# a package issued further ahead of today's UTC date than this is not well formed.
+ISSUED_AHEAD_DAYS = 7
+
+
+def _issued(package) -> str:
+    """A package's `issued` date when it is a real YYYY-MM-DD date, else ""."""
+    v = package.get("issued") if isinstance(package, dict) else None
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", v):
+        return ""
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        return ""
+    return v
+
+
+def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on_disk: dict, warnings: list,
+                      via_their_pointer: bool = False):
+    """ADR 1229: a package from the partner that verifies under the key bound for them and
+    differs from the one on disk is a new package (after they rotated their WireGuard key, for
+    example). A signature says who signed a package, not which of two is current, so it is
+    saved at <work>/theirs.incoming.json and never placed here: phase 5 places it once a person
+    confirms its digest on the call (--accept-partner-package). One issued before the package on
+    disk is a replay or a rollback and is not offered at all. Only with --per-counterparty
+    (goatbuilder federate's default): without it, before their key is recorded, or without a
+    working folder, the file on disk is what composes and the run says so, as before."""
+    incoming = os.path.join(a.work, INCOMING) if a.work else None
+    marker = os.path.join(a.work, INCOMING_POINTER) if a.work else None
+    try:
+        same = read_bytes(a.theirs) == body
+    except OSError:
+        return
+    if same:
+        for f in (incoming, marker):
+            if f and os.path.isfile(f):
+                with contextlib.suppress(OSError):
+                    os.remove(f)
+        return
+    # The partner is the one the peering declares (--their-id, FED_COUNTERPARTY_ID), never
+    # the one a file names: a package that names another party is not offered, and this is
+    # checked before any signature.
+    declared = getattr(a, "their_id", None)
+    named = theirs.get("sovereign_id")
+    if not declared or their_id != declared or named != declared or on_disk.get("sovereign_id") != declared:
+        warnings.append(f"GB-191: `{their_id}` serves a package naming `{named}`, and this peering's partner is "
+                        f"`{declared or '(not set: FED_COUNTERPARTY_ID)'}`; it is not offered, and {a.theirs} is what composes")
+        return
+    verified = False
+    if bound_key and theirs.get("sovereign_id") == on_disk.get("sovereign_id") == their_id:
+        try:
+            pub = base64.b64decode(bound_key, validate=True)
+            verified = len(pub) == 32 and verify(
+                pub, canonical({k: v for k, v in theirs.items() if k != "signature"}),
+                base64.b64decode(theirs.get("signature", "")))
+        except (ValueError, RuntimeError, OSError):
+            verified = False
+    if not (verified and incoming and a.per_counterparty):
+        warnings.append(f"{a.theirs} differs from the package `{their_id}` serves; the file on disk is what composes")
+        return
+    was, now = _issued(on_disk), _issued(theirs)
+    today = datetime.now(timezone.utc).date()
+    if now and (date.fromisoformat(now) - today).days > ISSUED_AHEAD_DAYS:
+        # Phase 5 refuses it as not well formed; saving it would offer it on every run.
+        warnings.append(f"`{their_id}` serves a package issued {now}, more than {ISSUED_AHEAD_DAYS} days after today's "
+                        f"UTC date ({today}); it is not offered, and {a.theirs} is what composes. Ask `{their_id}` "
+                        "to publish their current package again")
+        return
+    if was and now and now < was:
+        # A replay or a rollback: never offered for confirmation (phase 5 refuses it too).
+        warnings.append(f"`{their_id}` serves a package issued {now}, before the one on disk ({was}); it is not "
+                        f"offered, and {a.theirs} is what composes. Ask `{their_id}` which package is current")
+        return
+    if was and not now:
+        # Not orderable against the date held: never offered (phase 5 refuses it too). With
+        # the held date unknown it is offered, and phase 5 says the order is unknown.
+        warnings.append(f"`{their_id}` serves a package with no readable issued date, and the one on disk was "
+                        f"issued {was}; it is not offered, and {a.theirs} is what composes. Ask `{their_id}` "
+                        "to publish their current package again")
+        return
+    try:
+        _write(incoming, body, exclusive=False)
+        if via_their_pointer:
+            _write(marker, b"", exclusive=False)
+        elif os.path.isfile(marker):
+            os.remove(marker)
+    except OSError as e:
+        warnings.append(f"`{their_id}` serves a new package, and it could not be saved at {incoming}: {e}")
+        return
+    changed = ", ".join(changed_members(on_disk, theirs)) or "(nothing but the signature)"
+    warnings.append(
+        f"`{their_id}` serves a new package signed by the key you recorded for them; it differs from {a.theirs} in "
+        f"{changed}. It is saved at {incoming} and NOT placed: compare its digest {sha256_of(body)} with "
+        f"`{their_id}` on the call, then run phase 5 with --accept-partner-package {sha256_of(body)}")
+
+
 def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", timeout: float = 10.0,
              mode: str = LEGACY, warnings: list | None = None):
     """Their CA certificate from the directory, checked against their package's
@@ -1185,6 +1376,9 @@ def main(argv=None) -> int:
     ap.add_argument("--ours", required=True)
     ap.add_argument("--package-url")
     ap.add_argument("--key")
+    ap.add_argument("--previous-key", default=os.environ.get("FED_PREVIOUS_SIGNING_KEY") or None,
+                    help="the seed of the signing key the directory binds, when --key is a new one: it "
+                         "authorises the hand-over (default from FED_PREVIOUS_SIGNING_KEY)")
     ap.add_argument("--ca")
     ap.add_argument("--theirs")
     ap.add_argument("--their-id")
@@ -1241,7 +1435,7 @@ def main(argv=None) -> int:
         if slot_for and not SOVEREIGN_ID_RE.match(slot_for):
             slot_for = None
     warnings += publish(a.url, ours_raw, a.package_url, a.key, a.work, a.timeout, a.ca,
-                        their_id=slot_for, per_counterparty=a.per_counterparty)
+                        their_id=slot_for, per_counterparty=a.per_counterparty, previous_key=a.previous_key)
 
     theirs_on_disk = None
     if a.theirs and os.path.isfile(a.theirs):
@@ -1327,8 +1521,9 @@ def main(argv=None) -> int:
                     print(f"\n    placed `{their_id}`'s package at {a.theirs} — phase 6 composes it against the key you bound")
                 except OSError as e:
                     warnings.append(f"could not place their package at {a.theirs}: {e}")
-            elif via_pointer and not hold and theirs_on_disk is not None and read_bytes(a.theirs) != body:
-                warnings.append(f"{a.theirs} differs from the package `{their_id}` serves; the file on disk is what composes")
+            elif via_pointer and theirs_on_disk is not None:
+                offer_new_package(a, their_id, keyring.get(their_id), body, theirs, theirs_on_disk, warnings,
+                                  via_their_pointer=fallback)
             report = compatibility(ours, theirs, False)
             transport_rows(ours, theirs, report)
             report.print("COMPATIBILITY REPORT — computed from the two packages (advisory)")

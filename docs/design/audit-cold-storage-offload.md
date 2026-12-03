@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Design of record** as of 2026-05-31. Canonical for new deployments + the rollout pattern for existing ones. |
+| Status | **Built in part.** Design of record as of 2026-05-31. Canonical for new deployments + the rollout pattern for existing ones. Built: the source-side lifecycle (`ops/ansible/roles/audit-subscriber/tasks/lifecycle.yml`), FIFO eviction (`ops/ansible/roles/audit-fifo-evict`), the bucket role (`ops/ansible/roles/cold-storage-bucket/`) and the offload op (`ops/scripts/offload-to-cold.sh`). Not built: cold storage on TSI v3 (§"Storage location"). |
 | ADR | [ADR 0811](../adr/0811-audit-log-integrity.md) — this doc names the concrete substrate for 0811's "1 year online + 6 years archive" tier split. |
 | Block | 95 (new — supersedes the implicit ADR 0811 single-tier model where it landed at all) |
 
@@ -375,7 +375,16 @@ policy you did not apply is worse than printing nothing, because it ends the
 investigation.
 
 **Stalled multipart uploads are therefore not cleaned up by this policy.**
-Not fatal, not F-171, but do not assume it is running.
+MinIO cleans them up itself, server-wide: it aborts an upload older than its
+`api` setting `stale_uploads_expiry` (`MINIO_API_STALE_UPLOADS_EXPIRY`,
+default 24h), checked every `stale_uploads_cleanup_interval`. The role reads
+that setting back (`mc admin config get <alias> api`) after the re-export, and
+the deploy **fails** when the clause was dropped and the server's expiry is
+longer than `audit_subscriber_minio_multipart_abort_days`, or cannot be read.
+A deploy that passes therefore has one of the two in place. This check is
+**built** and tested against the task's own templates
+(`tests/test_audit_lifecycle_multipart.py`); it is **not measured** on a
+running MinIO.
 
 ### Alerting
 

@@ -38,6 +38,7 @@ oc_env() { # $1 us, $2 them
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
     -e GOAT_AWS_MODE=none -e GOAT_BIN=/usr/local/bin/goat -e HOME=/root -e GOAT_ANSIBLE_TRUNK_REMOTE=origin
+    -e "GOATBUILDER_LEVEL=${GOATBUILDER_LEVEL:-verbose}"
     -e "FED_COUNTERPARTY_ID=$them" -e SSL_CERT_FILE=/etc/fed-e2e/directory-ca.pem
     -e "FED_DIRECTORY_URL=https://$DIRECTORY_IP:8443"
     -e FED_SLOT_CHECK=skip
@@ -301,7 +302,7 @@ oc_accept() { # $1 us, $2 them
   docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/peering-outward-key.pem" "$pl/agreed-key.pem"
   cp "$WORK/$them/keys/forged.pem" "$pl/forged-cert.pem"; cp "$WORK/$them/keys/forged-key.pem" "$pl/forged-key.pem"
   cp "$WORK/$them/keys/impersonate-$s.pem" "$pl/impersonate-cert.pem"; cp "$WORK/$them/keys/impersonate-$s-key.pem" "$pl/impersonate-key.pem"
-  cp "$WORK/$s/keys/ca.pem" "$pl/far-ca.pem"; chmod 0644 "$pl"/*
+  cp "$WORK/$s/keys/ca.pem" "$pl/far-ca.pem"; chmod 0644 "$pl"/*-cert.pem "$pl/far-ca.pem"; chmod 0600 "$pl"/*-key.pem
   docker cp -q "$(drv_host "$s"):/var/lib/goat-federation/$them/agreement.json" "$pl/agreement.json"
   far="$(python3 -c 'import json,sys,ipaddress as i; ag=json.load(open(sys.argv[1])); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[2])])' "$pl/agreement.json" "$s")"
   host_exec "$h" install -d -m 0700 /root/fe2e-launcher
@@ -309,8 +310,9 @@ oc_accept() { # $1 us, $2 them
   docker cp -q "$HERE/lib/probe-launcher.sh" "$h:/usr/local/sbin/fe2e-probe-launcher"
   docker cp -q "$HERE/probe.json5" "$h:/root/fe2e-launcher/probe.json5"
   host_exec "$h" chmod 0755 /usr/local/sbin/fe2e-probe-launcher
-  # The drill's reach into the partner's side, for this run only.
-  docker network connect "$NP-$them" "$h" >/dev/null 2>&1 || true
+  # The drill's reach into the partner's side, for this run only, at the address the
+  # partner's edge firewall admits (drill_reach_ip, lib/hostfw.sh).
+  docker network connect --ip "$(drill_reach_ip "$them" "$s")" "$NP-$them" "$h" >/dev/null 2>&1 || true
   local pub; pub="$(cat "$WORK/$s/keys/id_ed25519.pub")"
   for t in "$HP-$them-core" "$HP-$them-edge"; do
     docker exec "$t" sh -c "printf '%s\n' '$pub' >> /home/goat/.ssh/authorized_keys"
@@ -323,7 +325,7 @@ oc_accept() { # $1 us, $2 them
     -e "FED_SPIRE_THEIRS=ssh goat@$(core_ip "$them") docker exec spire-server /opt/spire/bin/spire-server" \
     -e FED_PROBE_LAUNCHER=/usr/local/sbin/fe2e-probe-launcher \
     -e "FE2E_PL_SSH=goat@$(edge_ip "$them")" -e "FE2E_PL_REST_IP=$(edge_ip "$them")" -e "FE2E_PL_FAR_IP=$far" \
-    -e FE2E_PL_DIR=/root/fe2e-launcher -e FE2E_PL_PORT=8201 -e FE2E_PL_TEMPLATE=/root/fe2e-launcher/probe.json5 -e "FE2E_PL_IMAGE=$ZENOH_IMAGE" \
+    -e FE2E_PL_DIR=/root/fe2e-launcher -e "FE2E_PL_PORT=$PL_PORT" -e FE2E_PL_TEMPLATE=/root/fe2e-launcher/probe.json5 -e "FE2E_PL_IMAGE=$ZENOH_IMAGE" \
     -w /opt/goat "$h" goatbuilder -C /opt/goat --yes federate "${stage[@]}" $(oc_as "$s") || rc=$?
   for t in "$HP-$them-core" "$HP-$them-edge"; do
     docker exec "$t" sh -c "grep -vxF '$pub' /home/goat/.ssh/authorized_keys > /home/goat/.ssh/ak.tmp; cat /home/goat/.ssh/ak.tmp > /home/goat/.ssh/authorized_keys; rm -f /home/goat/.ssh/ak.tmp" || true
@@ -418,7 +420,7 @@ oc_acceptance_checks() { # $1 first, $2 second
       oc_accept "$s" "$them" > "$out" 2>&1 || arc=$?
       { echo "--- acceptance before the retry (full output in $(basename "$out").first):"; grep -E 'acceptance-counts|ACCEPTANCE|trace verdict' "$out.first" | head -5; } > "$out.retry-note"
     fi
-    rec "$OC_PREFIX-acceptance-as-$s-with-$them" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" --expect-not-in "ACCEPTANCE FAILED" \
+    rec "$OC_PREFIX-acceptance-as-$s-with-$them" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" \
       -- bash -c "cat '$out'; exit $arc"
   done
 }

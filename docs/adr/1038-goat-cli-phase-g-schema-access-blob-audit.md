@@ -1,6 +1,6 @@
 # ADR 1038 — goat-cli Phase G: close the declare / diagnose / bulk-transfer gaps (schema, access-trace, blob, audit-tail read)
 
-**Status:** Proposed (2026-06-09)
+**Status:** Accepted (2026-06-09) — built: `goat topic export|import` (`crates/goat-cli/src/cmd/topic.rs`), `goat schema upload|ls|show|diff` (`schema.rs`), `goat access who|topic|why` (`access.rs`), `goat blob send|get` and `goat pub --volatile-stream` (`blob.rs`, `pubsub.rs`), and the audit-tail read over `GET /api/audit/presign` (`ops/goat-zenoh-portal/internal/api/`, `goat sub --since`, `goat replay`).
 **Repo scope:** goat core (`goat-cli` crate: new `schema` / `access` / `blob` command groups, `pub --volatile-stream`, `topic export|import`, the audit-tail read path that unblocks `narrate` / `sub --since` / `replay`)
 **Related:** [ADR 1019](1019-goat-cli-unified-operator-binary.md) (the unified operator binary this extends — Phase G follows F) · [ADR 1026](1026-data-access-common-operating-picture.md) (the Data-Access COP whose `goat access` CLI half this builds) · [ADR 1025](1025-zenoh-dynamic-tenant-authz-slot-pool.md) / F-181 (the write-slot model `goat access why` traces) · [ADR 1022](1022-zenoh-denial-observability.md) / F-177 (the silent-denial problem `goat access` + the write-precheck answer operator-side) · [ADR 1032](1032-zenoh-volatile-non-persisted-namespace-class.md) (the `volatile/` class `goat blob` + `pub --volatile-stream` make ergonomic) · [ADR 0811](0811-audit-log-integrity.md) (the Object-Lock audit bucket the read path reaches) · `goat-cli.md` §"Phase G" (the design) · [`pubsub-best-practices.md`](../design/pubsub-best-practices.md) (the schema + chunking doctrine being lifted into the CLI).
 
@@ -133,6 +133,30 @@ The audit-tail read shape is the one architectural choice here; the rest follow 
   short TTL. No standing object-store credential leaves the server, revocation stays mesh-first (revoke the
   token → no new presigns), and the bytes flow laptop→MinIO directly so the portal is not in the data path.
   It is the same "server authorizes, client fetches" shape as the rest of goat-cli.
+
+## Metadata-only audit read clarification (2026-11-06)
+
+Ordinary audit reads use the metadata projection defined by ADR 0811's fabric
+record scope and the [subscriber contract](../design/zenoh-audit-external-subscriber.md#metadata-and-replay-separation-2026-10-26).
+This supersedes the direct raw-audit-object download described in G.6 above.
+The operator-authenticated portal lists relative `/api/audit/object` references,
+reads its fixed storage bucket over verified HTTPS, and returns allowlisted
+metadata without message bodies. The laptop uses the portal's HTTPS endpoint;
+direct access to the storage service on port 9000 is not required. This applies
+the proxy fallback already allowed by this ADR to ordinary metadata reads.
+
+The existing `replay` and historical `sub` commands select this path with
+`--metadata`; standalone `narrate` and the audit tier of `flow` use metadata
+directly. Payload replay remains gated pending its separate governance design.
+Key filtering remains a client-side selection within operator-authorized audit
+history, not a pod-owner authorization boundary. A record establishes that the
+audit subscriber observed the sample; it does not establish processing by an
+application or authenticated publisher identity. The `volatile/**` exclusion and
+its lack of historical confirmation remain unchanged.
+
+This is branch implementation and local validation, not live release evidence.
+Compatible releases and the non-admin mesh acceptance check are documented in
+the [cutover procedure](../operations/audit-replay-cutover.md).
 
 ## Consequences
 

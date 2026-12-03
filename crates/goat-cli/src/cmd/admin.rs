@@ -424,6 +424,23 @@ pub enum AdminCmd {
         #[command(subcommand)]
         op: super::platform_admin::PlatformAdminCmd,
     },
+    /// Offboard a person on every plane of every goatnet, with the departure
+    /// record, or change their role instead (ADR 1187, ADR 1272). Runs the
+    /// checkout's `ops/scripts/offboard.sh` with these arguments unchanged, so
+    /// the CLI and the script are one driver (ADR 1201). Examples:
+    /// `goat admin offboard alice --all-goatnets` (plan),
+    /// `goat admin offboard alice --finish` (complete a console departure),
+    /// `goat admin offboard alice --transition developer --goatnet g --confirmed-by bob --apply`.
+    /// `goat admin offboard alice --help` lists the driver's flags.
+    Offboard {
+        /// The checkout to run from (default: the nearest `.git` ancestor of
+        /// the current directory).
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        /// The person (email or handle), then the driver's arguments.
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Membership transfer engine (ADR 1088): move entities between canonical
     /// and satellite groups (probation, quarantine, exercise sets) — audited,
     /// coverage-gated, mirror-first, idempotent; dry-run by default.
@@ -721,8 +738,9 @@ pub enum SshKeyAction {
 pub enum AdminRoleCmd {
     /// Set a person's Ory login groups to EXACTLY `--groups` (the full desired
     /// set; a person keeping IAM-ADMIN and gaining nothing else still passes the
-    /// whole list). Escalated admin groups (PLATFORM-ADMIN / IAM-ADMIN) are
-    /// allowed on this operator-key path and fully attributed in the audit.
+    /// whole list). Admin groups (PLATFORM-ADMIN / IAM-ADMIN / ADMINS), and any
+    /// change to a person who holds one, are refused for a per-person operator
+    /// key: use the console with step-up, or a service key.
     Set {
         /// The person's email (the dedup key; the console resolves it to their
         /// Kratos identity).
@@ -1369,6 +1387,10 @@ pub async fn run(ctx: &super::Ctx, op: AdminCmd) -> anyhow::Result<()> {
     if let AdminCmd::PlatformAdmin { op } = op {
         return super::platform_admin::run(ctx, op).await;
     }
+    // offboard runs the checkout's driver; it needs no client of its own.
+    if let AdminCmd::Offboard { repo_root, args } = op {
+        return run_offboard(repo_root.as_deref(), &args);
+    }
     // Pqc actuates the local (or `--peer` over SSH) netbird client and reads
     // back `netbird status`; no portal client needed. `--fleet` uses the
     // NetBird mgmt API only to enumerate peers for the plan.
@@ -1451,6 +1473,7 @@ pub async fn run(ctx: &super::Ctx, op: AdminCmd) -> anyhow::Result<()> {
         AdminCmd::Peer { .. } => unreachable!(),
         AdminCmd::Members { .. } => unreachable!(),
         AdminCmd::PlatformAdmin { .. } => unreachable!(),
+        AdminCmd::Offboard { .. } => unreachable!(),
         AdminCmd::Pqc { .. } => unreachable!(),
         AdminCmd::Rotate { .. } => unreachable!(),
         AdminCmd::Lan { .. } => unreachable!(),
@@ -4205,6 +4228,44 @@ pub(crate) fn is_valid_env(env: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The command `goat admin offboard` runs: the checkout's offboarding driver
+/// with the arguments unchanged, from the checkout's root.
+fn offboard_command(repo_root: &Path, args: &[String]) -> anyhow::Result<std::process::Command> {
+    let script = repo_root.join("ops/scripts/offboard.sh");
+    if !script.is_file() {
+        anyhow::bail!(
+            "offboard.sh not found at {} — run from a deployment's checkout, or pass --repo-root <path>",
+            script.display()
+        );
+    }
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(script).args(args).current_dir(repo_root);
+    Ok(cmd)
+}
+
+/// `goat admin offboard`: locate the checkout, run its driver, and exit with
+/// the driver's exit code, so a script calling the CLI sees what a script
+/// calling offboard.sh sees.
+fn run_offboard(repo_root: Option<&Path>, args: &[String]) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir()?;
+    let root = match repo_root {
+        Some(p) => p.to_path_buf(),
+        None => discover_repo_root(&cwd).ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not locate the checkout from {} (no .git ancestor); pass --repo-root <path>",
+                cwd.display()
+            )
+        })?,
+    };
+    let status = offboard_command(&root, args)?
+        .status()
+        .map_err(|e| anyhow::anyhow!("could not run the offboarding driver: {e}"))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
 pub(crate) fn discover_repo_root(start: &Path) -> Option<PathBuf> {
     let mut cur = start.to_path_buf();
     loop {
@@ -5242,7 +5303,7 @@ fn check_ttl_override(nb: &MfNetbird) -> anyhow::Result<()> {
         return Ok(());
     }
     let reason = nb.ttl_reason.as_deref().unwrap_or("").trim().to_string();
-    if reason.len() >= 12 {
+    if reason.len() >= MIN_TTL_REASON_LEN {
         eprintln!(
             "note: credential window widened to {requested}d (role default {default}d) — {reason}"
         );
@@ -5260,6 +5321,47 @@ fn check_ttl_override(nb: &MfNetbird) -> anyhow::Result<()> {
          docs/operations/setup-key-rotation.md.",
         role = nb.role
     );
+}
+
+/// The shortest `netbird.ttl_reason` that justifies a window longer than the
+/// role default. The console's restore applies the same length
+/// (`minTTLReasonLen` in `ops/goat-id-console/internal/onboardstore/proposals.go`).
+const MIN_TTL_REASON_LEN: usize = 12;
+
+/// The lifetime, in days, of a key minted by `--reissue-device-key` or
+/// `--reissue-handset-key`.
+///
+/// A reissue replaces a key that expired or ran out of uses for a person who is
+/// already onboarded. Their manifest is the one written when they were approved,
+/// and a manifest approved before the peer default fell from 90 days to 7 still
+/// asks for 90 with no reason. `check_ttl_override` refuses that combination, so
+/// every reissue for such a person failed, and those are the people whose keys
+/// expire first.
+///
+/// This applies the rule the console's restore applies (`dropUnjustifiedTTL`,
+/// ADR 1136): an unjustified window longer than the role default falls back to
+/// the default. That only ever shortens the key. A justified longer window, a
+/// shorter one, or none at all is minted as before.
+fn reissue_ttl_days(nb: &MfNetbird) -> u64 {
+    let default = role_ttl_days(&nb.role);
+    let Some(requested) = nb.ttl_days else {
+        return default;
+    };
+    if requested > default {
+        let reason = nb.ttl_reason.as_deref().unwrap_or("").trim();
+        if reason.len() < MIN_TTL_REASON_LEN {
+            eprintln!(
+                "note: netbird.ttl_days is {requested} with no ttl_reason; the reissued key takes \
+                 the {default}-day default for role `{}`",
+                nb.role
+            );
+            return default;
+        }
+        eprintln!(
+            "note: credential window widened to {requested}d (role default {default}d): {reason}"
+        );
+    }
+    requested
 }
 
 /// The result of the native NetBird mesh-enrollment leg (P2.2): the minted
@@ -5582,7 +5684,9 @@ async fn provision_netbird_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+        .map_err(|e| anyhow::anyhow!("NetBird client: {e}"))?;
 
     let group_ids = if nb.auto_groups.is_empty() {
         Vec::new()
@@ -5731,7 +5835,13 @@ async fn revoke_minted_setup_keys(
         );
         return;
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(nb.mgmt_url.clone(), token);
+    let nbc = match profile.netbird_client_for(env, nb.mgmt_url.clone(), token) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("warning: the setup keys this run minted are not revoked: NetBird client: {e}");
+            return;
+        }
+    };
     revoke_keys(&nbc, &nb.minted).await;
 }
 
@@ -5994,8 +6104,7 @@ async fn reissue_handset_key_native(
     let tag = manifest.org.short_tag.trim().to_string();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let key_name = peername::mint(handle, &tag, envname, &date);
-    check_ttl_override(nb)?;
-    let ttl_days = nb.ttl_days.unwrap_or_else(|| role_ttl_days(&nb.role));
+    let ttl_days = reissue_ttl_days(nb);
 
     let token = std::env::var(cfg.token_env_var).unwrap_or_default();
     if token.trim().is_empty() && !dry_run {
@@ -6004,7 +6113,9 @@ async fn reissue_handset_key_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token.clone());
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token.clone())
+        .map_err(|e| anyhow::anyhow!("NetBird client for the handset key: {e}"))?;
     let existing = if dry_run && token.trim().is_empty() {
         Vec::new()
     } else {
@@ -6178,7 +6289,6 @@ async fn reissue_device_key_native(
         if !m.netbird.enabled {
             anyhow::bail!("`{handle}` has netbird.enabled: false — no mesh key to reissue");
         }
-        check_ttl_override(&m.netbird)?;
     }
     let token = std::env::var(cfg.token_env_var).unwrap_or_default();
     if token.trim().is_empty() {
@@ -6187,7 +6297,9 @@ async fn reissue_device_key_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+        .map_err(|e| anyhow::anyhow!("NetBird client for the device key: {e}"))?;
     let keys = nbc
         .list_setup_keys()
         .await
@@ -6212,7 +6324,7 @@ async fn reissue_device_key_native(
                 tag.clone(),
                 peername::mint(handle, &tag, envname, &date),
                 ids,
-                nb.ttl_days.unwrap_or_else(|| role_ttl_days(&nb.role)),
+                reissue_ttl_days(nb),
                 nb.usage_limit.unwrap_or(DEFAULT_SETUP_KEY_USAGE_LIMIT).max(1),
                 format!("manifest {}", path.display()),
             )
@@ -7741,8 +7853,10 @@ async fn build_revoke_shared(
                 );
                 (None, Vec::new(), Ok(Vec::new()))
             } else {
-                let client =
-                    panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+                let client = ctx
+                    .profile
+                    .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+                    .map_err(|e| anyhow::anyhow!("NetBird client for the peer cut: {e}"))?;
                 let peers = client.list_peers().await.unwrap_or_else(|e| {
                     eprintln!("warning: NetBird list_peers failed ({e}) — peer-cut leg degraded");
                     Vec::new()
@@ -11595,6 +11709,52 @@ mod tests {
     }
 
     #[test]
+    fn offboard_passes_the_subject_and_every_driver_flag_unchanged() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(subcommand)]
+            op: AdminCmd,
+        }
+        let cli = TestCli::try_parse_from([
+            "goat", "offboard", "alice", "--goatnet", "g1", "--apply", "--reason", "left-service",
+            "--confirmed-by", "bob", "--finish",
+        ])
+        .unwrap();
+        let AdminCmd::Offboard { repo_root, args } = cli.op else {
+            panic!("wrong command")
+        };
+        assert!(repo_root.is_none());
+        assert_eq!(
+            args,
+            ["alice", "--goatnet", "g1", "--apply", "--reason", "left-service", "--confirmed-by", "bob", "--finish"]
+        );
+        assert!(TestCli::try_parse_from(["goat", "offboard"]).is_err(), "the subject is required");
+    }
+
+    #[test]
+    fn offboard_runs_the_checkouts_driver_from_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ops/scripts")).unwrap();
+        std::fs::write(dir.path().join("ops/scripts/offboard.sh"), "#!/usr/bin/env bash\n").unwrap();
+        let args = vec!["alice".to_string(), "--transition".to_string(), "developer".to_string()];
+        let cmd = offboard_command(dir.path(), &args).unwrap();
+        assert_eq!(cmd.get_program(), "bash");
+        let argv: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(argv[0], dir.path().join("ops/scripts/offboard.sh").to_string_lossy());
+        assert_eq!(&argv[1..], ["alice", "--transition", "developer"]);
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn offboard_outside_a_checkout_says_how_to_fix_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = offboard_command(dir.path(), &["alice".to_string()]).unwrap_err().to_string();
+        assert!(err.contains("offboard.sh not found"), "{err}");
+        assert!(err.contains("--repo-root"), "{err}");
+    }
+
+    #[test]
     fn discover_repo_root_finds_dot_git_ancestor() {
         let td = TempDir::new().unwrap();
         let root = td.path();
@@ -13040,6 +13200,8 @@ ory_ssh_user = "operator"
 
     #[test]
     fn native_ory_config_known_and_unknown() {
+        // Reads GOAT_ONBOARD_KRATOS_ADMIN_URL, which a fixture test may set.
+        let _env = super::revocation_retry_tests::KRATOS_ENV_LOCK.blocking_lock();
         let zagros = native_ory_config(Some("zagros")).unwrap();
         assert_eq!(zagros.ssh_host, "192.0.2.10");
         assert_eq!(zagros.kratos_admin_url, "http://127.0.0.1:4434");
@@ -13477,6 +13639,64 @@ ory_ssh_user = "operator"
         // An omitted ttl_days takes the default and is never questioned.
         let silent = MfNetbird { role: "peer".into(), ..Default::default() };
         assert!(check_ttl_override(&silent).is_ok());
+    }
+
+    // A reissue replaces an expired or used-up key for someone already
+    // onboarded. A manifest approved before the peer default fell to 7 days
+    // still asks for 90 with no reason, and the mint check refuses that, so
+    // the reissue must fall back to the default instead of failing. It may
+    // only ever shorten the window, never widen it.
+    #[test]
+    fn reissue_drops_an_unjustified_window_to_the_role_default() {
+        let legacy = MfNetbird {
+            role: "peer".into(),
+            ttl_days: Some(90),
+            ..Default::default()
+        };
+        assert!(check_ttl_override(&legacy).is_err(), "the mint still refuses it");
+        assert_eq!(reissue_ttl_days(&legacy), 7);
+
+        let hollow = MfNetbird {
+            role: "peer".into(),
+            ttl_days: Some(90),
+            ttl_reason: Some("n/a".into()),
+            ..Default::default()
+        };
+        assert_eq!(reissue_ttl_days(&hollow), 7, "a non-answer is no reason");
+
+        let operator = MfNetbird {
+            role: "operator".into(),
+            ttl_days: Some(90),
+            ..Default::default()
+        };
+        assert_eq!(
+            reissue_ttl_days(&operator),
+            30,
+            "each role falls back to its own default"
+        );
+    }
+
+    #[test]
+    fn reissue_keeps_a_justified_shorter_or_omitted_window() {
+        let justified = MfNetbird {
+            role: "peer".into(),
+            ttl_days: Some(90),
+            ttl_reason: Some("issued ahead of the Rota movement; enrolled on arrival".into()),
+            ..Default::default()
+        };
+        assert_eq!(reissue_ttl_days(&justified), 90);
+
+        for days in [1_u64, 7] {
+            let tight = MfNetbird {
+                role: "peer".into(),
+                ttl_days: Some(days),
+                ..Default::default()
+            };
+            assert_eq!(reissue_ttl_days(&tight), days, "{days}d is kept as asked");
+        }
+
+        let silent = MfNetbird { role: "peer".into(), ..Default::default() };
+        assert_eq!(reissue_ttl_days(&silent), 7);
     }
 
     // #1587: a failed run revokes exactly the keys it minted — never one it did
@@ -13945,6 +14165,7 @@ async fn run_operator_key(
                         "revoked_but_still_granted": out.revoked_but_still_granted,
                         "granted_but_not_ours": out.granted_but_not_ours,
                         "recorded_but_not_granted": out.recorded_but_not_granted,
+                        "revoked_without_tombstone": out.revoked_without_tombstone,
                     }))?
                 );
                 return Ok(());
@@ -13952,6 +14173,7 @@ async fn run_operator_key(
             if out.revoked_but_still_granted.is_empty()
                 && out.recorded_but_not_granted.is_empty()
                 && out.granted_but_not_ours.is_empty()
+                && out.revoked_without_tombstone.is_empty()
             {
                 println!("the record and {} agree", out.dir);
                 return Ok(());
@@ -13965,6 +14187,18 @@ async fn run_operator_key(
                         " (removed)"
                     } else {
                         " (run with --apply to remove)"
+                    }
+                );
+            }
+            if !out.revoked_without_tombstone.is_empty() {
+                println!(
+                    "REVOKED HERE, NO TOMBSTONE: {} — a key for these handles pinned in the \
+                     portal's PORTAL_OPERATOR_API_KEYS is still accepted{}",
+                    out.revoked_without_tombstone.join(", "),
+                    if out.applied {
+                        " (tombstone written)"
+                    } else {
+                        " (run with --apply to write the tombstone)"
                     }
                 );
             }
@@ -14601,7 +14835,7 @@ mod queue_ls_completer {
 }
 
 #[cfg(test)]
-mod revocation_retry_tests {
+pub(crate) mod revocation_retry_tests {
     use super::*;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -14613,14 +14847,31 @@ mod revocation_retry_tests {
     const ID: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
 
-    struct LocalCurl {
+    /// A loopback Kratos fixture's config, for tests outside this module.
+    pub(crate) fn ory_fixture(kratos_admin_url: String) -> OryEnvConfig {
+        OryEnvConfig {
+            ssh_host: "fixture.invalid",
+            ssh_user: "fixture",
+            kratos_admin_url,
+            auth_url: "https://auth.example.test",
+            ssh_proxy: None,
+        }
+    }
+
+    /// One lock for every test in the crate that sets or reads the
+    /// process-wide Kratos variables (GOAT_ONBOARD_KRATOS_LOCAL,
+    /// GOAT_ONBOARD_KRATOS_ADMIN_URL). A plain #[test] takes it with
+    /// `blocking_lock()`.
+    pub(crate) static KRATOS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Local curl mode for a test whose Kratos is a loopback fixture.
+    pub(crate) struct LocalCurl {
         old: Option<std::ffi::OsString>,
         _guard: tokio::sync::MutexGuard<'static, ()>,
     }
     impl LocalCurl {
-        async fn enable() -> Self {
-            static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-            let guard = LOCK.lock().await;
+        pub(crate) async fn enable() -> Self {
+            let guard = KRATOS_ENV_LOCK.lock().await;
             let old = std::env::var_os("GOAT_ONBOARD_KRATOS_LOCAL");
             std::env::set_var("GOAT_ONBOARD_KRATOS_LOCAL", "1");
             Self { old, _guard: guard }
@@ -14631,6 +14882,28 @@ mod revocation_retry_tests {
             match &self.old {
                 Some(value) => std::env::set_var("GOAT_ONBOARD_KRATOS_LOCAL", value),
                 None => std::env::remove_var("GOAT_ONBOARD_KRATOS_LOCAL"),
+            }
+        }
+    }
+
+    /// Points GOAT_ONBOARD_KRATOS_ADMIN_URL at a fixture while it lives, and
+    /// restores it on drop, a panic included. Take it while holding a
+    /// LocalCurl, and drop it first.
+    pub(crate) struct KratosAdminUrl {
+        old: Option<std::ffi::OsString>,
+    }
+    impl KratosAdminUrl {
+        pub(crate) fn set(_held: &LocalCurl, url: &str) -> Self {
+            let old = std::env::var_os("GOAT_ONBOARD_KRATOS_ADMIN_URL");
+            std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", url);
+            Self { old }
+        }
+    }
+    impl Drop for KratosAdminUrl {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", value),
+                None => std::env::remove_var("GOAT_ONBOARD_KRATOS_ADMIN_URL"),
             }
         }
     }

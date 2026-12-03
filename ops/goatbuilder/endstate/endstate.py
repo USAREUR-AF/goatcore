@@ -3,9 +3,11 @@
 
 The end state is DERIVED, never hand-kept per goatnet: `catalog.yaml` says what each
 service is (its containers, class, edges); the site's own declarations say whether it
-runs it (group_vars flags, the fleet pin table's `absent:` deviations, the founder
-flag) and where (has_obs_host and the inventory: a site with no obs host runs the obs
-class on its one management machine). Five grades per present service — deployed,
+runs it (group_vars flags, the fleet pin table's `absent:` deviations) and where
+(has_obs_host and the inventory: a site with no obs host runs the obs class on its one
+management machine). Every site that replicates is declared to run every service a
+site cut off from the others needs (ADR 1165, gate group I); what a joining site does
+not run yet is a named gap with the gate row that closes it, never an absence. Five grades per present service — deployed,
 active, healthy, functional, plus its zero-trust edges — and the negative side:
 anything running that the end state does not declare is an orphan.
 
@@ -52,6 +54,9 @@ PASS, FAIL, UNKNOWN, NA = "PASS", "FAIL", "UNKNOWN", "N/A"
 # Nothing declared can observe it (no health signal, no acceptance row): a coverage
 # gap, counted and listed apart from sync and health (ADR 1125), never a PASS.
 UNOBSERVED = "UNOBSERVED"
+# Declared in the end state, not yet built at this site, with the gate row that
+# closes it. Counted and printed; it does not by itself make the site red.
+GAP = "GAP"
 
 
 # ---------------------------------------------------------------------------
@@ -219,9 +224,6 @@ def catalog(root):
 def presence(root, svc, spec, v, group, pins):
     """(present: True/False/None, contradiction: bool, declarations: [...])."""
     decls = []
-    founder = truthy(v.get("goatnet_founder", True))
-    if spec.get("founder") and founder is False:
-        return False, False, [{"kind": "founder", "says": False, "why": "founder-only service; this site joins a goatnet (goatnet_founder: false)"}]
     if "pin" in spec:
         says, why = pin_says(pins, group, spec["pin"])
         if says is not None:
@@ -253,8 +255,12 @@ def presence(root, svc, spec, v, group, pins):
             if d["kind"] == "pin" and d["says"] is True:
                 d["says"] = None
                 d["why"] += " (a version, not a presence vote: the flag decides)"
-    if spec.get("founder") and not decls:
-        return True, False, [{"kind": "founder", "says": True, "why": "every founder runs it"}]
+    # Every site that replicates runs it, a founder and a joiner alike: every site is
+    # fully island-mode capable (ADR 1165, gate group I; ADR 1233). A pin or flag
+    # that answers still decides.
+    if spec.get("every_site") and not any(d["says"] is not None for d in decls):
+        return True, False, decls + [{"kind": "every_site", "says": True,
+                                      "why": "every site that replicates runs it (ADR 1165, gate group I)"}]
     answers = {d["says"] for d in decls if d["says"] is not None}
     if not answers:
         return None, False, decls
@@ -310,6 +316,82 @@ def deploy_play(root, name, spec, pins):
     return None
 
 
+# A service the end state declares at every site that a joining site does not run
+# yet carries `gap: {row, why}` in the catalog. At a joining site it is graded as
+# that gap, "declared, not yet built at this site", with the gate rows that close
+# it (goatbuilder-v1-gate.md, group I), never as an absence: every site is fully
+# island-mode capable (ADR 1165). The site's own flag turning the service on closes
+# the gap; a pin only names a version and does not.
+GAP_PREFIX = "declared, not yet built at this site: "
+
+
+def gap_closes(gap):
+    """What closes a gap, as printed: its gate rows, or the decision it waits on."""
+    return f"gate row {gap['row']}" if gap.get("row") else str(gap.get("decision") or "")
+
+
+def gap_text(gap):
+    """A gap as the grade, acceptance and the join-node plan print it."""
+    return f"{GAP_PREFIX}{gap['why']} ({gap_closes(gap)})"
+
+
+def island_classes_open(v):
+    """The write classes the goatnet opens at every site (`island_write_classes`,
+    design island-mode-multi-writer.md §9.2), as the site's merged vars carry the
+    list; empty when none is open or the value is not a list."""
+    c = v.get("island_write_classes")
+    return [x for x in c if str(x).strip()] if isinstance(c, list) else []
+
+
+def gap_at(spec, decls, joiner, v=None):
+    """The catalog's gap for this row at this site, or None: a joining site whose
+    own flag does not turn the service on. A gap that names `opens:
+    island_write_classes` (an admin surface) also closes when the goatnet opens a
+    write class: the admin-write guard then installs the surface at every site
+    that declares its name, and join-node builds it. A gap that names
+    `closes_with: <key>` closes at a site whose group_vars set that key true
+    (`closed_by`)."""
+    g = spec.get("gap")
+    if not g or not joiner:
+        return None
+    if any(d["kind"] == "var" and d["says"] is True for d in decls):
+        return None
+    if g.get("opens") == "island_write_classes" and island_classes_open(v or {}):
+        return None
+    if closed_by(g, v):
+        return None
+    if g.get("decision") and not g.get("row"):
+        return {"row": "", "why": str(g["why"]), "decision": str(g["decision"])}
+    return {"row": str(g["row"]), "why": str(g["why"])}
+
+
+def closed_by(g, v):
+    """Whether a gap's site switch (`closes_with`) is true in the site's
+    group_vars. The switch is not a presence vote: it only closes the gap."""
+    key = (g or {}).get("closes_with")
+    return bool(key) and truthy((v or {}).get(key)) is True
+
+
+def declaration_reason(d):
+    """One declaration that says absent, in the words a plan prints."""
+    if d["kind"] == "var":
+        why = d["why"]
+        if why.startswith("group_vars/"):
+            return f"`{d['name']}` is false in group_vars"
+        if why.startswith("role default "):
+            return f"`{d['name']}` is unset in group_vars and false by its role default"
+        return why
+    return d["why"]
+
+
+def absent_reason(svc, decls):
+    """Why the model marks `svc` absent at this site: the declarations that say so
+    (a site that turns an add-on off). The plan of `goatbuilder join-node` prints
+    this, and the grade's N/A row reads it, so the two cannot disagree. A gap is
+    not an absence and has no reason here: see `gap_at`."""
+    return "; ".join(declaration_reason(d) for d in decls if d.get("says") is False) or "no declaration says present"
+
+
 def model(site, root=REPO):
     root = Path(root)
     group = group_of(site)
@@ -348,11 +430,23 @@ def model(site, root=REPO):
     claimed_surfaces = set()
     for name, spec in (cat.get("services") or {}).items():
         present, contradiction, decls = presence(root, name, spec.get("present") or {}, v, group, pins)
+        joiner = truthy(v.get("goatnet_founder", True)) is False
+        gap = None if contradiction else gap_at(spec, decls, joiner, v)
+        if gap:
+            present = True
+        # A joiner whose site switch closed the gap runs what the gap names.
+        g = spec.get("gap") or {}
+        if joiner and not gap and closed_by(g, v):
+            spec = dict(spec, **{k: g[k] for k in ("containers", "surfaces", "oidc_clients") if k in g})
         cls = spec.get("class", "mgmt")
         row = {
             "present": present,
             "contradiction": contradiction,
             "declarations": decls,
+            # why it is absent here, in the words the join-node plan prints; None unless absent
+            "reason": absent_reason(name, decls) if present is False else None,
+            # declared here, not yet built at this site: the catalog's gap and its gate rows
+            "gap": gap,
             "class": cls,
             "hosts": hosts["obs" if cls == "obs" else "mgmt"],
             "containers": [render(c, v) for c in (spec.get("containers") or [])],
@@ -360,7 +454,7 @@ def model(site, root=REPO):
             "ledger": spec.get("ledger"),
             "want": None,
             "surfaces": [],
-            "oidc_clients": list(spec.get("oidc_clients") or []),
+            "oidc_clients": [render(c, v) for c in (spec.get("oidc_clients") or [])],
             "spiffe": list(spec.get("spiffe") or []),
             "assay": list(spec.get("assay") or []),
             "assay_exclude": list(spec.get("assay_exclude") or []),
@@ -774,6 +868,21 @@ def _ledger_grade(row, want):
     return _grade(PASS, f"ledger: deploy {ref.split('@')[-1][:19] or ref[:40]}")
 
 
+def _assay_active(s, by_token, assay_rows):
+    """`active` for a service with no container: its acceptance rows decide."""
+    if not s["assay"]:
+        return _grade(UNKNOWN, "no container of its own and no acceptance row to say it runs")
+    if assay_rows is None:
+        return _grade(UNKNOWN, f"no container of its own; assay not run, rows requiring {', '.join(s['assay'])} decide it (--assay)")
+    rows = list({r["id"]: r for t in s["assay"] for r in by_token.get(t, []) if r["id"] not in s.get("assay_exclude", [])}.values())
+    st = [r.get("status") for r in rows]
+    if FAIL in st:
+        return _grade(FAIL, "no container of its own; failing acceptance row(s): " + ", ".join(r["id"] for r in rows if r.get("status") == FAIL))
+    if PASS in st and all(x in (PASS, NA, "SKIPPED") for x in st):
+        return _grade(PASS, f"no container of its own; {st.count(PASS)} acceptance row(s) pass")
+    return _grade(UNKNOWN, f"no container of its own; no acceptance row for {', '.join(s['assay'])} passed or failed")
+
+
 def grade(m, facts, assay_rows=None, strict=False):
     hosts = facts.get("hosts") or {}
     unreachable = {h for h, f in hosts.items() if "unreachable" in f}
@@ -799,20 +908,32 @@ def grade(m, facts, assay_rows=None, strict=False):
             present_pats += s["containers"] + s["oneshot"]  # undecided, so not an orphan either
             rows.append(res)
             continue
+        if s.get("gap"):
+            # Declared here, not yet built at this site: a named gap, never N/A.
+            res["presence"] = _grade(GAP, gap_text(s["gap"]))
+            present_pats += s["containers"] + s["oneshot"]  # what runs early is not an orphan
+            rows.append(res)
+            continue
         if s["present"] is None:
             res["presence"] = _grade(UNKNOWN, "presence undeclared: " + ("; ".join(d["why"] for d in s["declarations"]) or "no declaration"))
             present_pats += s["containers"] + s["oneshot"]  # whatever runs is not an orphan of an undeclared service
             rows.append(res)
             continue
         if s["present"] is False:
-            res["presence"] = _grade(NA, "declared absent: " + "; ".join(d["why"] for d in s["declarations"]))
+            # The model's reason, the one the join-node plan prints for this service.
+            res["presence"] = _grade(NA, "declared absent: " + (s.get("reason") or "; ".join(d["why"] for d in s["declarations"])))
             rows.append(res)
             continue
         res["presence"] = _grade(PASS, "declared present: " + "; ".join(d["why"] for d in s["declarations"]))
         present_pats += s["containers"] + s["oneshot"]
         on = [h for h in s["hosts"] if h in hosts and h not in unreachable]
         # active
-        if not on:
+        if not s["containers"] and not s["oneshot"]:
+            # No container of its own (pgBackRest runs inside the database
+            # container): only its acceptance rows can say it is up. An empty
+            # pattern list is never read as "everything it needs is running".
+            res["active"] = _assay_active(s, by_token, assay_rows)
+        elif not on:
             res["active"] = _grade(UNKNOWN, "no host of its class could be read")
         else:
             missing, down = [], []
@@ -870,7 +991,7 @@ def grade(m, facts, assay_rows=None, strict=False):
             res["healthy"] = _grade(FAIL, "; ".join(bad))
         elif hs or probes:
             res["healthy"] = _grade(PASS, ", ".join([f"{n} healthy" for n, _ in hs] + [f"{k} {c}" for k, c, _ in probes]))
-        elif res.get("active", {}).get("status") == FAIL:
+        elif res.get("active", {}).get("status") == FAIL and s["containers"]:
             res["healthy"] = _grade(FAIL, "not running")
         else:
             res["healthy"] = _grade(UNOBSERVED, "no health signal: no docker healthcheck and no isitup row with a health path")
@@ -972,7 +1093,7 @@ def grade(m, facts, assay_rows=None, strict=False):
         if not (p.startswith("/agent/") or p.startswith("/spire/")) and p not in claimed_paths:
             orphans.append({"kind": "spiffe-entry", "name": p, "why": "a SPIRE entry no present service declares: it can still mint an SVID"})
 
-    counts = {PASS: 0, FAIL: 0, UNKNOWN: 0, NA: 0, UNOBSERVED: 0}
+    counts = {PASS: 0, FAIL: 0, UNKNOWN: 0, NA: 0, UNOBSERVED: 0, GAP: 0}
     for r in rows:
         for k in ("presence", "active", "deployed", "healthy", "functional"):
             if k in r:
@@ -1015,13 +1136,18 @@ def print_grade(g, out=sys.stdout):
     absent = [r["service"] for r in g["services"] if r["presence"]["status"] == NA]
     if absent:
         print(f"  declared absent ({len(absent)}): {', '.join(absent)}", file=out)
+    gaps = [r for r in g["services"] if r["presence"]["status"] == GAP]
+    if gaps:
+        print(f"  gaps, declared and not yet built at this site ({len(gaps)}):", file=out)
+        for r in gaps:
+            print(f"      {r['service']}: {r['presence']['why']}", file=out)
     if g["orphans"]:
         print(f"  orphans ({len(g['orphans'])}):", file=out)
         for o in g["orphans"]:
             print(f"      {o['kind']} {o['name']}: {o['why']}", file=out)
     if g["unreachable"]:
         print(f"  unreachable: {', '.join(g['unreachable'])}", file=out)
-    print(f"  PASS {c[PASS]} · FAIL {c[FAIL]} · UNKNOWN {c[UNKNOWN]} · UNOBSERVED {c[UNOBSERVED]} · N/A {c[NA]} · orphans {len(g['orphans'])}", file=out)
+    print(f"  PASS {c[PASS]} · FAIL {c[FAIL]} · UNKNOWN {c[UNKNOWN]} · UNOBSERVED {c[UNOBSERVED]} · GAP {c[GAP]} · N/A {c[NA]} · orphans {len(g['orphans'])}", file=out)
     verdict = "in its declared end state" if g["exit"] == 0 else "NOT in its declared end state"
     print(f"  {g['site']} is {verdict}" + (f"; {c[UNOBSERVED]} grade(s) have no signal to read (coverage)" if c[UNOBSERVED] else ""), file=out)
 
@@ -1061,8 +1187,19 @@ def check(root=REPO):
             tokens |= set(t.get("requires") or [])
     for name, spec in (cat.get("services") or {}).items():
         p = spec.get("present") or {}
-        if not ({"founder", "pin", "var"} & set(p)):
-            errs.append(f"catalog: {name} has no presence declaration (founder/pin/var)")
+        if not ({"every_site", "pin", "var"} & set(p)):
+            errs.append(f"catalog: {name} has no presence declaration (every_site/pin/var)")
+        if "founder" in p or "replication_core" in p or "admin_surface" in spec:
+            errs.append(f"catalog: {name} declares a founder-only or admin-surface rule; every site runs every service (ADR 1165, gate group I), and a joining site's absence is a `gap`")
+        g = spec.get("gap")
+        if g is not None and not (isinstance(g, dict) and (g.get("row") or g.get("decision")) and g.get("why")):
+            errs.append(f"catalog: {name}'s gap needs a row (the gate row that closes it) or a decision (the ADR it waits on), and a why")
+        if isinstance(g, dict) and g.get("opens") not in (None, "island_write_classes"):
+            errs.append(f"catalog: {name}'s gap opens with `{g.get('opens')}`; the one switch a gap can open with is `island_write_classes`")
+        if isinstance(g, dict) and "closes_with" in g and not (isinstance(g["closes_with"], str) and re.fullmatch(r"[a-z][a-z0-9_]*", g["closes_with"])):
+            errs.append(f"catalog: {name}'s gap closes_with `{g['closes_with']}`, which is not a group_vars key")
+        if isinstance(g, dict) and ({"containers", "surfaces", "oidc_clients"} & set(g)) and "closes_with" not in g:
+            errs.append(f"catalog: {name}'s gap names what a site runs once it closes, and no closes_with switch closes it")
         if p.get("pin") and p["pin"] not in comps:
             errs.append(f"catalog: {name} names pin `{p['pin']}`, which is not a component in ops/pins/fleet-pins.yaml")
         if spec.get("class", "mgmt") not in ("mgmt", "obs"):
@@ -1169,6 +1306,17 @@ def self_test():
         failed += bad
         if not bad:
             print(f"ok   {case.name}")
+    # A phone site states that its fabric has no audit (island-mode-audit-spool.md §8): the
+    # reason names the site's own flag, not a role default every site shares.
+    m = model("delta", fx / "audit-spool-declared-absent")
+    facts = json.loads((fx / "audit-spool-declared-absent" / "facts.json").read_text())
+    row = next(r for r in grade(m, facts, None)["services"] if r["service"] == "audit-spool")
+    why = row["presence"]["why"]
+    if row["presence"]["status"] != NA or "audit_subscriber_spool_enabled" not in why or "group_vars" not in why:
+        print(f"FAIL audit-spool declared absent: presence = {row['presence']}")
+        failed += 1
+    else:
+        print("ok   a phone site's own flag declares its audit spool absent, and the reason names it")
     # A serving surface's ledger row carries what it serves (#2138): a payload that differs
     # from main fails `deployed` even when the image is the declared one.
     m = model("alpha", fx / "single-host")

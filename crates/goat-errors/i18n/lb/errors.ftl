@@ -391,7 +391,6 @@ gb-062-cause-1 = d'Konditioun liest e Wäert, dee just bekannt ass, wann de Play
 gb-063-title = d'Host-Limit vun engem Standup-Schrëtt wielt keen Host aus
 gb-063-what = De Plang féiert dëse Play mat --limit <pattern> aus, an d'Pattern passt op keen Host vun der Zilgrupp am Inventaire, sou datt de Play op näischt leeft a Succès mellt.
 gb-063-cause-1 = d'Limit geet vun der Host-Benennung mgmt-<site>-01 aus an dëse Site nennt seng Hosten anescht
-gb-063-cause-2 = de Schrëtt ass nëmmen fir de Founder geduecht an dëse Site ass e Joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-042-title = d'Live-Rei kënnen net vun dëser Maschinn lafen — de Kandidat ass NET GETEST, net kaputt
@@ -519,7 +518,7 @@ gb-075-cause-2 = d'Disk ass voll
 
 # machine-translated additions (2026-10-30) — review per i18n-provenance.toml
 gb-074-title = den erofgeluedene goatbuilder ass vu sengem Release net gedeckt
-gb-074-what = Éier eppes beréiert gëtt, kontrolléiert update, ob den <asset>.sha256, deen d'Surface ausliwwert, mat de SHA256SUMS vum Release iwwereneestëmmt, ob d'Signatur vu SHA256SUMS géint d'Identitéit vum Release-Workflow verifizéiert (wann cosign am PATH ass) an ob de erofgeluedene Binary op dësen Digest hasht. Eng vun dëse Kontrolle ass feelgeschloen, dofir huet update d'Installatioun refuséiert; de installéierte Binary ass onverännert.
+gb-074-what = Éier eppes beréiert gëtt, kontrolléiert update, ob den <asset>.sha256, deen d'Surface ausliwwert, mat de SHA256SUMS vum Release iwwereneestëmmt an ob de erofgeluedene Binary op dësen Digest hasht. Eng vun dëse Kontrolle ass feelgeschloen, dofir huet update d'Installatioun refuséiert; de installéierte Binary ass onverännert. D'Signatur vu SHA256SUMS kontrolléiert de Binary selwer; eng Signatur, déi net verifizéiert, ass GB-261, an en eelere goatbuilder mellt se als GB-074.
 gb-074-cause-1 = d'Surface ass mat engem Deploy amgaang an de Binary, seng Checksum a SHA256SUMS sinn aus verschiddene Releasen
 gb-074-cause-2 = den Download ass ennerwee verännert oder ofgeschnidde ginn
 gb-074-cause-3 = d'Signatur iwwer SHA256SUMS kënnt net vum Release-Workflow vum Repository, deen goatbuilder.yaml nennt

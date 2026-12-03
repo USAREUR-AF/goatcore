@@ -16,8 +16,10 @@
 #                                        # mgmt host when the site declares
 #                                        # has_obs_host: false (a single machine)
 #       present:                         # the declarations to consult; each one
-#         founder: true                  #   the founder site only (goatnet_founder,
-#                                        #   default true); a joiner reads absent
+#         every_site: true               #   every site that replicates, founder or
+#                                        #   joiner: every site is fully island-mode
+#                                        #   capable (ADR 1165, gate group I; ADR 1233).
+#                                        #   A pin or flag that answers still decides
 #         pin: <fleet-pins component>    #   rendered for the member, not `absent: true`
 #         var: <group_vars key>          #   truthy in the site's group_vars, else
 #         default: true|false            #   the role default, else this default;
@@ -25,8 +27,25 @@
 #                                        #   UNDECLARED (a coverage gap, never a guess)
 #                                        # Every consulted declaration must agree; two
 #                                        # that disagree are reported as a contradiction.
+#       gap:                             # a service the end state declares at every site
+#         row: <gate rows>               # that a joining site does not run yet: there it is
+#         decision: <ADR n>              # (or, when no gate row closes it, the decision that
+#         why: <text>                    # does) graded "declared, not yet built at this site",
+#                                        # with these gate rows (goatbuilder-v1-gate.md,
+#                                        # group I) or that decision, never as absent. The site's own flag
+#                                        # turning it on closes the gap; a pin, which only
+#                                        # names a version, does not
+#         closes_with: <group_vars key>  # a site switch that closes the gap when true,
+#                                        # without voting on presence (a founder's
+#                                        # value is never read); the site then runs
+#         containers: [...]              # these containers, surfaces and OIDC
+#         surfaces: [...]                # clients in place of the row's own
+#         oidc_clients: [...]
 #       containers: [<name or glob>]     # every one must be running; {site} and
-#                                        # {zenoh_stack} expand from group_vars
+#                                        # {zenoh_stack} expand from group_vars.
+#                                        # Empty (and no oneshot): the service has no
+#                                        # container of its own, and its assay rows
+#                                        # grade it active; with no row it is UNKNOWN
 #       oneshot: [<glob>]                # run-to-completion containers; exited 0 is right
 #       ledger: <component> | null       # /var/lib/goat/<ledger>/deploy-history.jsonl
 #       surfaces: [<isitup_services id>] # the served names it owns: each must resolve
@@ -52,40 +71,70 @@
 #       role: <role>                     # the role that deploys it, when not named for it
 #       guard: [<file>]                  # files that must each read the presence flag
 #                                        # (ops/ci/check-role-honours-presence-flag.py)
+#       home: goatstuff | goatrodeo      # the repository its deploying code lives in, when
+#                                        # not goatcore: that check skips the row in a tree
+#                                        # without the code and judges it in an assembled one;
+#                                        # each is listed, with a reason, in
+#                                        # ops/ci/presence-flag-allowlist.txt (shrink-only)
 schema: goatnet-endstate-catalog/v1
 
 services:
-  # --- the goatnet's own control plane: every founder runs these ------------
+  # --- the replication core: every site that replicates runs these (ADR 1233) ---
+  # Measured 2026-11-13: the management hosts of two joined sites of a standing
+  # goatnet run traefik, NetBird management, signal, Kratos, Hydra and the
+  # self-service UI, as the founder does.
   traefik:
     class: mgmt
     play: traefik-acme.yml
-    present: {founder: true}
+    present: {every_site: true}
     containers: [traefik]
     ledger: traefik
     assay: [traefik]
   netbird-mgmt:
     class: mgmt
-    present: {founder: true, pin: netbird-mgmt}
+    present: {every_site: true, pin: netbird-mgmt}
     containers: ["management-*"]
     ledger: null
     surfaces: [mgmt, mgmt-read, mgmt-admin]
     assay: [netbird-mgmt]
   signal-server:
     class: mgmt
-    present: {founder: true, pin: signal-server}
+    present: {every_site: true, pin: signal-server}
     containers: ["signal-*"]
     ledger: null
     assay: [signal-server]
+  # Signal federation's node-local dual-path proxy: signal dials its partner
+  # through it. signal-federation-transport.yml starts it on a site that turns
+  # federation on, and mgmt-host.yml keeps its compose profile on for the same
+  # flag, so both read the flag.
+  federation-proxy:
+    class: mgmt
+    play: signal-federation-transport.yml
+    present: {var: signal_federation_proxy_enabled, default: false}
+    containers: [federation-proxy]
+    ledger: signal-federation-transport
+    guard: [ops/ansible/signal-federation-transport.yml, ops/ansible/mgmt-host.yml]
+  # The NetBird dashboard is an admin surface: declared at every site; a joining
+  # site does not run it yet (gate rows I1, I4), unless it runs the read-only
+  # dashboard (netbird_dashboard_read_only; docs/design/mesh-change-control.md
+  # §2): the dashboard container alone, with its own client, written at the hub.
   netbird-dashboard:
     class: mgmt
-    present: {founder: true}
+    present: {every_site: true}
+    gap:
+      row: "I1, I4"
+      why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      closes_with: netbird_dashboard_read_only
+      containers: [dashboard]
+      surfaces: [dashboard]
+      oidc_clients: ["netbird-dashboard-{site}"]
     containers: [dashboard, dashboard-admin, oauth2-proxy-dashboard, oauth2-proxy-dashboard-admin]
     ledger: netbird-dashboard
     surfaces: [dashboard, admin-dashboard]
     oidc_clients: [netbird-dashboard, oauth2-proxy-dashboard, oauth2-proxy-dashboard-admin]
   ory:
     class: mgmt
-    present: {founder: true}
+    present: {every_site: true}
     containers: ["*-kratos-1", "*-hydra-1"]
     oneshot: ["*-kratos-migrate-1", "*-hydra-migrate-1"]
     ledger: ory
@@ -93,7 +142,7 @@ services:
     assay: [kratos, hydra]
   kratos-selfservice-ui:
     class: mgmt
-    present: {founder: true, pin: kratos-selfservice-ui}
+    present: {every_site: true, pin: kratos-selfservice-ui}
     containers: [selfservice-ui]
     ledger: ory
     surfaces: [auth]
@@ -108,26 +157,34 @@ services:
   # when has_durable_independent_state (default true); a site that sets it false
   # carries durability another way (Spock, or an intra-site A->B standby), and
   # its phase-13 backup row (requires: [pgbackrest]) is then N/A, not a FAIL.
+  # pgBackRest has no container of its own: the binary runs inside postgres-*,
+  # so its acceptance rows (stanza info and check), not a container, grade it
+  # active. A running database is no evidence that backups work.
   pgbackrest:
     class: mgmt
     play: site-bootstrap.yml
     present: {var: has_durable_independent_state, default: true}
-    containers: [pgbackrest-runner]
+    containers: []
     ledger: null
     assay: [pgbackrest]
     guard: [ops/ansible/site-bootstrap.yml]
+  # join-node builds the data router at every joining site's core node (phase
+  # 13, zenoh-deploy.yml; gate row I3). A pin's `absent: true` still decides.
   zenoh-router:
     class: mgmt
-    present: {pin: zenoh-router}
+    present: {every_site: true, pin: zenoh-router}
     containers: ["{zenoh_stack}-router"]
     ledger: null
     mesh: {reach: [tcp/7447, udp/7448], from: [PLATFORM-ADMIN, OBSERVER]}
     surfaces: [zenoh-router]
     assay: [zenoh-router, goat-zenoh]
+  # Declared at every site: a site cut off from the others needs its own resolver.
+  # join-node runs it at a joining site's core node, as a replica of the
+  # goatnet's zone (phase 13, ADR 1235), so it carries no gap (gate row I3).
   mesh-coredns:
     class: mgmt
     play: goat-coredns.yml
-    present: {founder: true}
+    present: {every_site: true}
     containers: [mesh-dns]
     ledger: mesh-coredns
     mesh: {reach: [udp/53, tcp/53, udp/5353], from: [PLATFORM-ADMIN, OBSERVER]}
@@ -140,19 +197,28 @@ services:
     present: {var: lan_coredns_enabled}
     containers: [lan-dns]
     ledger: lan-coredns
+  # Every site runs its own SPIRE server and agent under its own trust domain
+  # (ADR 1164): join-node builds them at a joining site's core node
+  # (spire-deploy.yml, the site-spire step), standup at the founder's.
   spire:
     class: mgmt
-    present: {pin: spire}
+    present: {every_site: true, pin: spire}
     containers: [spire-server]
     ledger: spire
   spire-agent:
     class: mgmt
-    present: {pin: spire-agent}
+    present: {every_site: true, pin: spire-agent}
     containers: [spire-agent]
     ledger: null
   portal:
     class: mgmt
-    present: {pin: portal}
+    present: {every_site: true, pin: portal}
+    gap:
+      row: "I1, I4"
+      why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [goat-zenoh-portal]
     ledger: goat-zenoh-portal
     surfaces: [zenoh-portal]
@@ -168,7 +234,13 @@ services:
   # --- identity and onboarding ---------------------------------------------
   id-admin-console:
     class: mgmt
-    present: {pin: id-admin-console, var: id_admin_console_enabled}
+    present: {every_site: true, pin: id-admin-console, var: id_admin_console_enabled}
+    gap:
+      row: "I1, I4"
+      why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [goat-id-console, goat-id-console-spiffe-helper, oauth2-proxy-id-console]
     ledger: id-admin-console
     surfaces: [id-admin-console, onboarding-guide, onboard-api]
@@ -189,7 +261,13 @@ services:
     ledger: intake-mesh-advisory
   onboard-runner:
     class: mgmt
-    present: {pin: onboard-runner, var: onboard_runner_enabled}
+    present: {every_site: true, pin: onboard-runner, var: onboard_runner_enabled}
+    gap:
+      row: "I1, I4"
+      why: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there
+      # Closes when the goatnet opens a write class (island_write_classes,
+      # design island-mode-multi-writer.md §9.2): join-node then builds it.
+      opens: island_write_classes
     containers: [onboard-runner, onboard-runner-spiffe-helper]
     ledger: onboard-runner
     spiffe: [/onboard-runner]
@@ -256,6 +334,12 @@ services:
     ledger: time-health
     zenoh: {put: ["ops/time/health/{site}"]}
     assay: [time-health]
+  peer-health:
+    class: mgmt
+    present: {pin: peer-health}
+    containers: [peer-health]
+    ledger: peer-health
+    zenoh: {put: ["ops/peer/health/{site}"]}
   consistency-health:
     class: mgmt
     present: {pin: consistency-health, var: consistency_health_enabled}
@@ -331,9 +415,19 @@ services:
     ledger: audit-subscriber
     zenoh: {sub: ["ops/**"]}
     assay: [audit-subscriber]
+  # The fabric audit of a phone site, spooled and delivered to the hub
+  # (docs/design/island-mode-audit-spool.md §8). Declared absent until built.
+  audit-spool:
+    class: mgmt
+    present: {var: audit_subscriber_spool_enabled}
+    containers: [audit-subscriber]
+    ledger: audit-subscriber
+    zenoh: {sub: ["**"]}
+  # Built at every joining site with its bootstrap play (site-bootstrap.yml,
+  # role admit-audit). The site's own flag still decides.
   admit-audit:
     class: mgmt
-    present: {var: admit_audit_enabled}
+    present: {every_site: true, var: admit_audit_enabled}
     containers: [admit-audit]
     ledger: admit-audit
   minio:
@@ -352,6 +446,7 @@ services:
     ledger: compliance-proxy
     surfaces: [compliance]
   herd:
+    home: goatstuff
     class: mgmt
     present: {pin: herd, var: herd_enabled}
     containers: [herd, herd-guacd, herd-postgres, oauth2-proxy-herd]
@@ -359,6 +454,7 @@ services:
     surfaces: [herd]
     oidc_clients: [herd]
   herd-connector:
+    home: goatstuff
     class: mgmt
     present: {pin: herd-connector, var: herd_connector_enabled}
     containers: [herd-connector]
@@ -386,6 +482,7 @@ services:
     ledger: goat-docs
     surfaces: [goat-docs]
   gym:
+    home: goatstuff
     class: mgmt
     present: {var: gym_enabled}
     containers: [gym]
@@ -399,6 +496,7 @@ services:
     surfaces: [brief]
     oidc_clients: [brief]
   dataflows:
+    home: goatstuff
     class: mgmt
     present: {var: dataflows_enabled}
     containers: [dataflows, oauth2-proxy-dataflows]
@@ -406,6 +504,7 @@ services:
     surfaces: [dataflows]
     oidc_clients: [dataflows]
   airdefenders:
+    home: goatrodeo
     class: mgmt
     present: {var: airdefenders_enabled}
     containers: [airdefenders, airdefenders-zenoh-sidecar, oauth2-proxy-airdefenders]
@@ -413,12 +512,14 @@ services:
     surfaces: [airdefenders]
     oidc_clients: [airdefenders]
   zenoh-sandbox:
+    home: goatstuff
     class: mgmt
     present: {var: zenoh_sandbox_enabled}
     containers: [zenoh-sandbox-router, zenoh-sandbox-web]
     ledger: zenoh-sandbox
     surfaces: [zenoh-sandbox]
   synth-vendors:
+    home: goatstuff
     class: mgmt
     play: zenoh-synth-vendors-deploy.yml
     present: {var: synth_vendors_enabled}
@@ -426,6 +527,7 @@ services:
     containers: ["synth-*"]
     ledger: null
   goat-trashgoat:
+    home: goatstuff
     class: mgmt
     present: {var: goat_trashgoat_enabled}
     containers: [goat-trashgoat]

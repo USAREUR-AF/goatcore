@@ -37,11 +37,17 @@
     cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('') }}"
     admin_write_surface: "goat-zenoh-portal (registry.db — slot pool + custody registry)"
   pre_tasks:
-    # The portal is single-homed BY INTENT (ADR 1084 §D3). An A/B group holds two
+    # The portal is single-homed until ADR 1165 lifts its write class (ADR 1084
+    # §D3; the intended placement is every site). An A/B group holds two
     # hosts, so a group-targeted run over a transport reaching both would install a
     # second portal with its OWN registry.db — a second slot pool and custody
     # registry beside the authoritative one.
     - name: "Guard — admin surfaces are single-homed (ADR 1084 §D3)"
       ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+      # One of the three surfaces that refuse a write whose class is not
+      # open: with island_write_classes set, the guard installs it at every
+      # site that declares its name (island-mode-multi-writer.md §9.2).
+      vars:
+        admin_write_island_surface: true
   roles:
     - goat-zenoh-portal

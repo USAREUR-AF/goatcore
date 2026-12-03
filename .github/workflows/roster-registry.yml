@@ -39,8 +39,8 @@ permissions:
   contents: read
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   pull_request:
-    branches: [main]
     paths:
       - 'docs/operators/roster.json'
       - 'docs/operators/*/roster.json'
@@ -53,7 +53,7 @@ on:
       - 'ops/operators/test_gen_roster_derive_kind.py'
       - 'ops/operators/test_gen_roster_per_goatnet.py'
       - 'ops/ansible/filter_plugins/affiliation_kind.py'
-      - 'ops/ansible/filter_plugins/test_affiliation_kind.py'
+      - 'tests/ansible_filter_plugins/test_affiliation_kind.py'
       - 'ops/identity/orgs/**'
       - 'ops/identity/backfill-aff-trait.py'
       - 'ops/identity/test_backfill_aff_trait.py'
@@ -85,8 +85,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Validate roster.json (well-formed + consistent + no identity leak)
@@ -128,7 +128,7 @@ jobs:
       # operator-onboard.yml reads the same table through this filter, not a copy
       # of its own, so a sector added to derive_kind reaches the play.
       - name: derive_kind filter for operator-onboard.yml (ADR 1151 — one table, no play copy)
-        run: python3 ops/ansible/filter_plugins/test_affiliation_kind.py
+        run: python3 tests/ansible_filter_plugins/test_affiliation_kind.py
 
       - name: ADR 1172 — a goatnet's roster reads only that goatnet's manifests
         run: python3 ops/operators/test_gen_roster_per_goatnet.py

@@ -17,6 +17,7 @@ Usage:  ops/validation/generate-values.py <env>            # writes ops/validati
         ops/validation/generate-values.py <env> --stdout   # print, write nothing
         ops/validation/generate-values.py --self-test
 """
+import ipaddress
 import re
 import sys
 from pathlib import Path
@@ -30,6 +31,7 @@ INV = REPO / "ops/ansible/inventory/mgmt-hosts.ini"
 # a laptop cannot reach, and the acceptance rows the daily review prescribes
 # must be able to SSH the host without a hand --var. Addresses here win when present.
 MESH_INV = REPO / "ops/ansible/inventory/mgmt-hosts-mesh.ini"
+PINS = REPO / "ops/pins/fleet-pins.yaml"
 
 # group_vars leaf keys the gate's value set needs, and their default when absent.
 SCALAR_KEYS = {
@@ -45,6 +47,10 @@ SCALAR_KEYS = {
     # one and never converged it reads FAIL, which is the point.
     "has_breakglass_node": "false",
     "has_network_jump_node": "false",
+    # A simple boundary (ADR 1253) has no site key: a machine in its group is one.
+    "has_simple_boundary": "false",
+    # Nor does a goat-processors machine (ADR 1275 2d): its group's machine is one.
+    "has_goat_processors": "false",
     "intra_site_pair": "false",
     "rosenpass_enabled": "false",  # gates the PQ-negotiated acceptance row
     # Federation axis (ADR 1084). participates_in_spock = this node runs
@@ -71,11 +77,22 @@ BOOL_KEYS = ("name_snapshot_enabled", "has_obs_host", "intra_site_pair", "rosenp
 def _extract(text, key):
     """Value of `key: <value>` from an ansible vars file, robust to jinja/comments.
     Returns the stripped string, or None if absent/empty."""
-    m = re.search(rf'^{re.escape(key)}:[ \t]*(.*?)[ \t]*(?:#.*)?$', text, re.M)
-    if not m:
+    # The last one wins, as Ansible reads a repeated key and a later file of the
+    # group's directory (see _group_text).
+    found = re.findall(rf'^{re.escape(key)}:[ \t]*(.*?)[ \t]*(?:#.*)?$', text, re.M)
+    if not found:
         return None
-    v = m.group(1).strip().strip('"').strip("'").strip()
+    v = found[-1].strip().strip('"').strip("'").strip()
     return v or None
+
+
+def _group_text(gv_dir):
+    """Every vars file of a group's directory, in the order Ansible loads them
+    (lexical, a later file's value winning), as one text. A value a site sets in
+    a sibling file (zz-*.yml, spire.yml, ...) is one the plays honour, so the
+    checks read it too."""
+    files = sorted(f for f in Path(gv_dir).iterdir() if f.is_file() and f.suffix in (".yml", ".yaml"))
+    return "\n".join(f.read_text() for f in files)
 
 
 def _bool(v):
@@ -131,27 +148,76 @@ def _spock_node_name(site_id, intra_pair):
     return site_id.replace("-", "_") + ("_a" if intra_pair else "")
 
 
-def generate(env, gv_dir=None, inv_path=None):
+def _goatnet_of(group, pins_path=None):
+    """The goatnet key in ops/pins/fleet-pins.yaml, merged with the lite sidecar
+    beside it (ops/pins/lite-pins.yaml, ADR 1213), whose members list `group`,
+    or None. goatbuilder names an environment by that key, and a goatnet's
+    second site is a member of it, not a goatnet of its own. A goatlite's
+    goatnet is in the sidecar only; its key there wins, as in the end-state
+    model's pin table (ops/goatbuilder/endstate/endstate.py, pins_table)."""
+    f = Path(pins_path) if pins_path else PINS
+    for table in (f.parent / "lite-pins.yaml", f):
+        found = _goatnet_in(table, group)
+        if found:
+            return found
+    return None
+
+
+def _goatnet_in(f, group):
+    """The goatnet key in one pin table's `goatnets:` whose members list `group`."""
+    if not f.is_file():
+        return None
+    goatnet, in_goatnets, in_members = None, False, False
+    for line in f.read_text().splitlines():
+        if re.match(r"^goatnets:", line):
+            in_goatnets = True
+            continue
+        if in_goatnets and re.match(r"^\S", line):
+            break
+        if not in_goatnets:
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            goatnet, in_members = m.group(1), False
+            continue
+        if re.match(r"^    members:", line):
+            in_members = True
+            inline = re.search(r"\[(.*)\]", line)
+            if inline and group in [x.strip() for x in inline.group(1).split(",")]:
+                return goatnet
+            continue
+        if in_members:
+            m = re.match(r"^      - ([A-Za-z0-9_-]+)\s*(#.*)?$", line)
+            if m:
+                if m.group(1) == group:
+                    return goatnet
+            elif line.strip() and not line.strip().startswith("#"):
+                in_members = False
+    return None
+
+
+def generate(env, gv_dir=None, inv_path=None, pins_path=None):
     group = env.replace("-", "_") + "_hosts"
     gv_dir = Path(gv_dir) if gv_dir else GV / group
     inv_path = Path(inv_path) if inv_path else INV
     vars_file = gv_dir / "vars.yml"
     if not vars_file.is_file():
         raise SystemExit(f"generate-values: no group_vars for '{env}' at {vars_file}")
-    text = vars_file.read_text()
+    text = _group_text(gv_dir)
 
     values = {"site_id": env}
     # The goat CLI legs of the assay. The context that holds a fabric identity
     # for this goatnet is named after it by convention; the probe runs it on
     # this machine unless `--var goat_via=user@host` names one that holds it.
-    # goatbuilder reads the deploy ledgers by the inventory group's stem.
+    # goatbuilder reads the deploy ledgers by environment: the goatnet that
+    # lists this site's group in the pin table, else the group's stem.
     values["goat_context"] = env
     values["goat_via"] = "localhost"
     # The candidate-intake rows mint, vouch and withdraw as a dedicated
     # non-person sponsor identity capped at browse, never as an operator
     # (ADR 1207). Its context carries this name wherever the rows run goat.
     values["goat_sponsor_context"] = "acceptance"
-    values["goatbuilder_env"] = group[: -len("_hosts")]
+    values["goatbuilder_env"] = _goatnet_of(group, pins_path) or group[: -len("_hosts")]
     for key, default in SCALAR_KEYS.items():
         v = _extract(text, key)
         if v is None:
@@ -246,6 +312,20 @@ def generate(env, gv_dir=None, inv_path=None):
         if ip and role in role_users:
             values[f"orin_{role.lower()}"] = f"{role_users[role]}@{ip}"
 
+    # The deploy transport, for a gate run from a machine that is not on the
+    # mesh (a founder's first run, before the person's own machine is enrolled):
+    # each core machine's address in the base inventory, and the ssh words its
+    # line carries (a jump host). run-acceptance.py uses them only when the mesh
+    # address does not answer from where it runs, and never through a door.
+    base = _inventory_hosts(inv_path, group)
+    for role in ("A", "B"):
+        t = base.get(role)
+        if t and t != values.get(f"orin_{role.lower()}") and not re.match(r"^[^@]+@m?i-[0-9a-f]+$", t):
+            values[f"orin_{role.lower()}_deploy"] = t
+    ssh_args = _inventory_ssh_args(inv_path, group)
+    if ssh_args and any(k.endswith("_deploy") for k in values):
+        values["deploy_ssh_args"] = ssh_args
+
     # The F-093 separate-mount rule, as the site declares it: a host whose NVMe
     # IS the rootfs declares `require_docker_data_separate_mount: false` (the
     # baseline's own Phase 0.5 gate reads the same key), and the data-root row
@@ -274,10 +354,69 @@ def generate(env, gv_dir=None, inv_path=None):
         bg_group = group[: -len("_hosts")] + "_breakglass_hosts"
         bg_inv = INV.parent / f"{values.get('site_id', '')}-breakglass-nodes.ini"
         bg = _inventory_hosts(bg_inv, bg_group)
+        bg_from = bg_inv
         if not bg:
             bg = _inventory_hosts(inv_path, bg_group)
+            bg_from = inv_path
+        bg_node = None
         if bg:
             values["breakglass_host"] = sorted(bg.values())[0]
+            bg_node = _inventory_name_of(bg_from, bg_group, values["breakglass_host"])
+        # The out-of-band interface the node declares (roles/breakglass-node,
+        # ADR 1114 section 5), read as Ansible layers it for that node: its
+        # group's group_vars file, then that group's directory, then the node's
+        # host_vars file, then its directory, the later one winning. An
+        # interface is naturally declared per node. A node that declares none
+        # reads N/A on its rows.
+        ansible_dir = INV.parent.parent
+        layers = [ansible_dir / "group_vars" / f"{bg_group}.yml"]
+        layers += sorted((ansible_dir / "group_vars" / bg_group).glob("*.yml"))
+        if bg_node:
+            layers += [ansible_dir / "host_vars" / f"{bg_node}.yml"]
+            layers += sorted((ansible_dir / "host_vars" / bg_node).glob("*.yml"))
+        oob = ""
+        # The role arms its boot-time clock step only with its HTTP time source
+        # on and the step itself not turned off (defaults false and true).
+        http_time, clock_step = "false", "true"
+        for f in layers:
+            if f.is_file():
+                # Its own name: `text` is the site's, and every value below is read from it.
+                layer = f.read_text()
+                oob = _extract(layer, "breakglass_oob_interface") or oob
+                http_time = _extract(layer, "breakglass_http_time_enabled") or http_time
+                clock_step = _extract(layer, "breakglass_clock_step_enabled") or clock_step
+        values["breakglass_clock_step_armed"] = bool(bg) and _bool(http_time) and _bool(clock_step)
+        oob = oob.strip("\"'")
+        values["breakglass_has_oob"] = bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))
+        if values["breakglass_has_oob"]:
+            values["breakglass_oob_interface"] = oob
+        # network_jump_host: the network-gear jump box's own SSH target (ADR 1131).
+        nj_group = group[: -len("_hosts")] + "_network_jump_hosts"
+        nj = _inventory_hosts(INV.parent / f"{values.get('site_id', '')}-network-jump.ini", nj_group) \
+            or _inventory_hosts(inv_path, nj_group)
+        if nj:
+            values["network_jump_host"] = sorted(nj.values())[0]
+        # simple_boundary_host: the simple boundary's own SSH target (ADR 1253, gate
+        # J10). The type has no site key, so the group's machine is the declaration.
+        sb = _inventory_hosts(inv_path, group[: -len("_hosts")] + "_simple_boundary_hosts")
+        if sb:
+            values["simple_boundary_host"] = sorted(sb.values())[0]
+            values["has_simple_boundary"] = "true"
+        # goat_processors_mesh_ip: the goat-processors machine's mesh address (ADR
+        # 1275 2d, gate J11), from the mesh inventory phase 10 writes, for the row
+        # that asks whether INFRA reaches it on tcp 22. Only an IPv4 address is
+        # taken (it goes into the row's command); none leaves the row UNKNOWN.
+        gp_group = group[: -len("_hosts")] + "_goat_processors_hosts"
+        gp_mesh = _inventory_hosts(Path(inv_path).with_name(MESH_INV.name), gp_group)
+        if gp_mesh or _inventory_hosts(inv_path, gp_group):
+            values["has_goat_processors"] = "true"
+        for target in sorted(gp_mesh.values()):
+            addr = target.rsplit("@", 1)[-1]
+            try:
+                values["goat_processors_mesh_ip"] = str(ipaddress.IPv4Address(addr))
+                break
+            except ValueError:
+                continue
 
     # luks_tang_unlock — does any host at this site unlock its data volume via
     # Tang? Tang bindings are declared per host (host_vars
@@ -351,6 +490,17 @@ def generate(env, gv_dir=None, inv_path=None):
             "/opt/obs-host/alertmanager.yml" if ded
             else f"/opt/{values.get('site_id')}-obs/alertmanager/alertmanager.yml")
 
+    # WHERE THE DEAD-MAN RECEIVER IS. The Watchdog heartbeat has to leave the
+    # site, not only the obs host: a watcher on another machine of the same
+    # site goes dark with the site and tells nobody. The row that checks the
+    # route (`deadman-switch-has-external-receiver`) reads the Alertmanager
+    # config and cannot see where the receiver runs; this says it, from the
+    # declaration: the group that enables the watcher at the address the obs
+    # hosts post to, and whether that group declares itself off the site.
+    if prom_host:
+        obs_gv = (gv_dir.parent / (group[: -len("_hosts")] + "_obs_hosts")) if ded and group.endswith("_hosts") else gv_dir
+        values["deadman_receiver_placement"] = _deadman_placement(obs_gv, gv_dir.parent, Path(inv_path).parent)
+
     # Declared probe targets, so the gate can ask whether they are actually
     # SCRAPED. A goatnet can declare these in its obs group_vars, not the site's,
     # so read both: reading only the site file leaves that declaration invisible
@@ -416,6 +566,52 @@ def generate(env, gv_dir=None, inv_path=None):
         # the seed-completed signal; PASS 1 of bootstrap touches it on the
         # empty DB, so a present marker means the seed never ran.
         values["spock_seed_marker"] = "/opt/mgmt-host/management-a/marker/migrations.allow"
+
+    # The founder's half (tutorial 2, checkpoint 3): the subscriptions the
+    # founder holds FROM each peer, which live on the founder, so the joiner's
+    # rows cannot see them. The peers are the ones the roles wire
+    # (spock-mesh-peering tasks/main.yml, ory-narrow-repset tasks/main.yml):
+    # a site in [mgmt_hosts:children] whose group_vars participate in Spock and
+    # that has a primary host (router_role A, or none) in the inventory,
+    # filtered by the founder's inter_site_spock_topology (none, the default:
+    # the roles wire nothing; explicit: inter_site_spock_peers; full_mesh:
+    # every such site; any other value is read as explicit, the roles' else
+    # branch). A peer is named by the site_id its group_vars declare, else its
+    # group stem, and the explicit list is compared raw, as the roles compare
+    # it. Only the peer's vars.yml is read. Each subscription is named as the
+    # role names it, so a missing one is a missing row, not a pass. A founder with no such peer
+    # (tutorial 1) emits nothing and the rows are N/A. Subscriptions live on the
+    # founder's node A; an A/B pair's B is a streaming standby.
+    if _bool(values.get("participates_in_spock")) and not joiner:
+        topo = _extract(text, "inter_site_spock_topology") or "none"
+        explicit = set(_yaml_list(text, "inter_site_spock_peers"))
+        local = _spock_node_name(env, _bool(_extract(text, "intra_site_pair")))
+        subs, kratos, hydra = [], [], []
+        if topo != "none":
+            for g in _inventory_children(inv_path, "mgmt_hosts"):
+                if g == group or not g.endswith("_hosts"):
+                    continue
+                stem = g[: -len("_hosts")]
+                ptext = _read_or_empty(gv_dir.parent / g / "vars.yml")
+                if not _bool(_extract(ptext, "participates_in_spock")):
+                    continue
+                if "A" not in _inventory_hosts(inv_path, g):
+                    continue
+                peer = _extract(ptext, "site_id") or stem
+                if "{{" in peer:
+                    peer = stem
+                if topo != "full_mesh" and peer not in explicit:
+                    continue
+                node = _spock_node_name(peer, _bool(_extract(ptext, "intra_site_pair")))
+                subs.append(f"sub_{node}_to_{local}")
+                if _bool(_extract(text, "ory_spock_enabled")) and _bool(_extract(ptext, "ory_spock_enabled")):
+                    kratos.append(f"ory_sub_{node}_kratos_to_{local}_kratos")
+                    hydra.append(f"ory_sub_{node}_hydra_to_{local}_hydra")
+        if subs:
+            values["spock_founder_subs"] = sorted(subs)
+        if kratos:
+            values["spock_founder_kratos_subs"] = sorted(kratos)
+            values["spock_founder_hydra_subs"] = sorted(hydra)
 
     # The identity row reads the NetBird management config the mgmt-host play
     # writes ({{ compose_dir }}/management-a/management.json).
@@ -510,6 +706,45 @@ def _obs_relay_tls_targets(text, gv_dir, group):
     return out
 
 
+def _inventory_children(inv_path, group):
+    """The group names listed under `[group:children]`."""
+    if not Path(inv_path).is_file():
+        return []
+    out, inside = [], False
+    for line in Path(inv_path).read_text().splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            inside = (s == f"[{group}:children]")
+            continue
+        if inside and s and not s.startswith("#"):
+            out.append(s.split()[0])
+    return out
+
+
+def _read_or_empty(path):
+    p = Path(path)
+    return p.read_text() if p.is_file() else ""
+
+
+def _inventory_name_of(inv_path, group, target):
+    """The inventory name of the host in `group` whose SSH target
+    (`user@addr`, as _inventory_hosts gives it) is `target`; None if none."""
+    addr = target.split("@", 1)[-1]
+    if not Path(inv_path).is_file():
+        return None
+    in_group = False
+    for line in Path(inv_path).read_text().splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            in_group = (s == f"[{group}]")
+            continue
+        if in_group and s and not s.startswith("#"):
+            kv = dict(re.findall(r'(\w+)=(\S+)', s))
+            if kv.get("ansible_host") == addr:
+                return s.split()[0]
+    return None
+
+
 def _inventory_host_names(inv_path, group):
     """Inventory host names (first token of each line) in `group`."""
     if not group or not Path(inv_path).is_file():
@@ -523,6 +758,88 @@ def _inventory_host_names(inv_path, group):
         if in_group and s and not s.startswith("#"):
             names.append(s.split()[0])
     return names
+
+
+def _deadman_placement(obs_gv, gv_root, inv_dir):
+    """off-site | same-site | none | unknown, for the receiver a site's obs hosts
+    send their Watchdog to.
+
+    none: no deadman_webhook_url is declared. off-site: the address belongs to a
+    host of a group that sets deadman_watch_enabled AND deadman_watch_off_site.
+    same-site: such a group exists at the address and does not declare itself
+    off the site, or the URL is built from one of the site's own variables.
+    unknown: the address belongs to no declared watcher."""
+    try:
+        import yaml
+    except ImportError:
+        return "unknown"
+
+    def merged(d):
+        out = {}
+        for f in sorted(Path(d).glob("*.yml")) if Path(d).is_dir() else []:
+            try:
+                doc = yaml.safe_load(f.read_text())
+            except yaml.YAMLError:
+                continue
+            if isinstance(doc, dict):
+                out.update(doc)
+        return out
+    url = str(merged(obs_gv).get("deadman_webhook_url") or "").strip()
+    if not url:
+        return "none"
+    # The first literal address in the value: a plain URL, or the default a
+    # lookup falls back to. A value with no literal address is built from the
+    # site's own variables (its mesh_ip_a), which is that site.
+    def host_groups(host):
+        found = []
+        for ini in sorted(Path(inv_dir).glob("*.ini")):
+            section = None
+            for raw in ini.read_text().splitlines():
+                line = raw.strip()
+                if line.startswith("["):
+                    sec = re.match(r"^\[([^\]:]+)\]$", line)
+                    section = sec.group(1) if sec else None
+                elif section and line and not line.startswith(("#", ";")) and line.split()[0] == host:
+                    found.append(section)
+        return found
+
+    # A URL that names another host's variable ({{ hostvars['<host>']['<var>'] }})
+    # is that variable's value, when it is a literal: the address a stand-up
+    # recorded for the goatnet's relay-health box, read from the core group.
+    ref = re.search(r"hostvars\[['\"]([^'\"]+)['\"]\]\[['\"]([A-Za-z0-9_]+)['\"]\]", url)
+    if ref:
+        for g in host_groups(ref.group(1)):
+            val = str(merged(Path(gv_root) / g).get(ref.group(2)) or "")
+            if re.match(r"^[0-9A-Za-z][0-9A-Za-z.\-]*$", val):
+                url = re.sub(r"\{\{[^}]*\}\}", val, url, count=1)
+                break
+    # A URL that names one variable of the obs group itself ({{ relay_health_mesh_ip }})
+    # is that variable's value, when the group holds it as a literal: the address
+    # a stand-up's phase 8 records there for the goatnet's relay-health box.
+    own = re.search(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", url)
+    if own:
+        val = str(merged(obs_gv).get(own.group(1)) or "")
+        if re.match(r"^[0-9A-Za-z][0-9A-Za-z.\-]*$", val):
+            url = url.replace(own.group(0), val, 1)
+    m = re.search(r"https?://([0-9A-Za-z][0-9A-Za-z.\-]*):\d+", url)
+    if not m:
+        return "same-site" if "{" in url else "unknown"
+    addr = m.group(1)
+    for d in sorted(Path(gv_root).iterdir()) if Path(gv_root).is_dir() else []:
+        gv = merged(d)
+        if not _bool(gv.get("deadman_watch_enabled")):
+            continue
+        for ini in sorted(Path(inv_dir).glob("*.ini")):
+            section = None
+            for raw in ini.read_text().splitlines():
+                line = raw.strip()
+                sec = re.match(r"^\[([^\]:]+)\]$", line)
+                if line.startswith("["):
+                    section = sec.group(1) if sec else None
+                    continue
+                if section == d.name and re.search(r"\b(ansible_host|mesh_ip_a)=%s(\s|$)" % re.escape(addr), line):
+                    return "off-site" if _bool(gv.get("deadman_watch_off_site")) else "same-site"
+    return "unknown"
 
 
 def _inventory_hosts(inv_path, group, default_role="A"):
@@ -554,6 +871,40 @@ def _inventory_hosts(inv_path, group, default_role="A"):
         if addr and not addr.startswith("TBD_"):
             out[role] = f"{user}@{addr}"
     return out
+
+
+def _inventory_ssh_args(inv_path, group):
+    """The `-o Key=Value` words of ansible_ssh_common_args on the group's first
+    host line (or its [group:vars]), as one string; "" when there are none.
+    Only -o options are kept: they go onto an ssh command line."""
+    import shlex
+    if not Path(inv_path).is_file():
+        return ""
+    in_group = in_vars = False
+    for line in Path(inv_path).read_text().splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            in_group, in_vars = s == f"[{group}]", s == f"[{group}:vars]"
+            continue
+        if not s or s.startswith("#") or not (in_group or in_vars):
+            continue
+        m = re.search(r"""ansible_ssh_common_args=(["'])(.*?)\1""", s)
+        if not m:
+            continue
+        try:
+            words = shlex.split(m.group(2).replace('\\"', '"'))
+        except ValueError:
+            return ""
+        kept, i = [], 0
+        while i < len(words):
+            if words[i] == "-o" and i + 1 < len(words) and re.match(r"^[A-Za-z]+=[^\s;|&$`]+$", words[i + 1]) \
+                    and not words[i + 1].startswith("ProxyCommand="):
+                kept += ["-o", words[i + 1]]
+                i += 2
+            else:
+                i += 1
+        return " ".join(shlex.quote(w) for w in kept)
+    return ""
 
 
 def _role_users(base_inv, mesh_inv, group):
@@ -777,6 +1128,26 @@ def self_test():
     inv.write_text("[demo_hosts]\nmgmt-demo-01 ansible_host=100.127.0.7 router_role=A\n")
     v = generate("demo", gv_dir=d / "gv", inv_path=inv)
     problems = []
+    # The dead-man receiver's placement, from the declaration alone.
+    pl = Path(tempfile.mkdtemp())
+    for g, body in (("x_obs_hosts", 'deadman_webhook_url: "http://100.127.0.9:9099/{{ inventory_hostname }}"\n'),
+                    ("x_relay_health", "deadman_watch_enabled: true\ndeadman_watch_off_site: true\n"),
+                    ("x_hosts", "deadman_watch_enabled: true\n"),
+                    ("y_obs_hosts", 'deadman_webhook_url: "http://100.127.0.7:9099/{{ inventory_hostname }}"\n'),
+                    ("z_obs_hosts", 'deadman_webhook_url: "http://{{ mesh_ip_a }}:9099/{{ inventory_hostname }}"\n'),
+                    ("w_obs_hosts", 'deadman_webhook_url: "http://100.127.9.9:9099/x"\n'),
+                    ("v_obs_hosts", 'deadman_webhook_url: ""\n'),
+                    ("u_obs_hosts", 'deadman_webhook_url: "http://{{ hostvars[\'core\'][\'relay_health_mesh_ip\'] }}:9099/{{ inventory_hostname }}"\n'),
+                    ("t_obs_hosts", 'deadman_webhook_url: "http://{{ hostvars[\'core\'][\'mesh_ip_a\'] }}:9099/{{ inventory_hostname }}"\n')):
+        (pl / "gv" / g).mkdir(parents=True); (pl / "gv" / g / "vars.yml").write_text(body)
+    (pl / "gv" / "x_hosts" / "vars.yml").write_text('deadman_watch_enabled: true\nrelay_health_mesh_ip: "100.127.0.9"\nmesh_ip_a: "100.127.0.7"\n')
+    (pl / "inv").mkdir()
+    (pl / "inv" / "a.ini").write_text("[x_relay_health]\nbox ansible_host=i-0abc mesh_ip_a=100.127.0.9\n[x_hosts]\ncore ansible_host=100.127.0.7\n")
+    for g, want in (("x_obs_hosts", "off-site"), ("y_obs_hosts", "same-site"), ("z_obs_hosts", "same-site"),
+                    ("w_obs_hosts", "unknown"), ("v_obs_hosts", "none"),
+                    ("u_obs_hosts", "off-site"), ("t_obs_hosts", "same-site")):
+        got = _deadman_placement(pl / "gv" / g, pl / "gv", pl / "inv")
+        if got != want: problems.append(f"deadman placement {g}: {got}, wanted {want}")
     if v.get("site_dns_zone") != "netbird.demo.net": problems.append("site_dns_zone not derived")
     if v.get("mesh_ip_a") != "100.127.0.7": problems.append("mesh_ip_a not derived")
     if v.get("name_snapshot_enabled") is not True: problems.append("name_snapshot_enabled not bool-true")
@@ -913,6 +1284,26 @@ def self_test():
     if vj.get("goatnet_founder") is not False:
         problems.append("joiner: goatnet_founder should read false (founder-only rows N/A)")
 
+    # goatbuilder's environment is the goatnet that lists the site's group as
+    # a member; a site no goatnet lists keeps its group's stem.
+    pins3 = d3 / "fleet-pins.yaml"
+    pins3.write_text("goatnets:\n  orig:\n    description: x\n    members:\n"
+                     "      - orig_hosts\n      - join_hosts   # second site\n"
+                     "    ca_id_var: goat_ca_id\n  other:\n    members: [other_hosts]\n"
+                     "components: {}\n")
+    vp = generate("join", gv_dir=d3 / "join_hosts", inv_path=inv3, pins_path=pins3)
+    if vp.get("goatbuilder_env") != "orig":
+        problems.append(f"joiner: goatbuilder_env should be its goatnet (got {vp.get('goatbuilder_env')})")
+    if _goatnet_of("other_hosts", pins3) != "other" or _goatnet_of("absent_hosts", pins3) is not None:
+        problems.append("goatnet lookup: inline members list or an unlisted group")
+    if vj.get("goatbuilder_env") != "join":
+        problems.append(f"unlisted site: goatbuilder_env should be the group stem (got {vj.get('goatbuilder_env')})")
+    # A goatlite's goatnet is in the lite sidecar beside the pin table: a site
+    # it grew is found there.
+    (d3 / "lite-pins.yaml").write_text("goatnets:\n  orig:\n    members: [orig_hosts, grown_hosts]\n")
+    if _goatnet_of("grown_hosts", pins3) != "orig" or _goatnet_of("join_hosts", pins3) != "orig":
+        problems.append("goatnet lookup: the lite sidecar's members, then the pin table's")
+
     # A single-site founder emits NONE of the joiner values (rows stay N/A).
     vf = generate("orig", gv_dir=d3 / "orig_hosts", inv_path=inv3)
     if vf.get("spock_joiner") is not False:
@@ -921,6 +1312,98 @@ def self_test():
         problems.append("founder: must not emit joiner-only values")
     if vf.get("acl_scope") != "orig":
         problems.append(f"founder: acl_scope should be its own site id (got {vf.get('acl_scope')})")
+
+    # The founder's half (tutorial 2, checkpoint 3): the subscriptions the
+    # founder holds FROM each peer, named as the roles name them, for the peers
+    # spock-mesh-peering wires: participating sites with a primary (router_role
+    # A) host in [mgmt_hosts:children], filtered by the founder's topology
+    # (none: no peer; explicit: inter_site_spock_peers; full_mesh: all). The
+    # Ory subscriptions only for peers that enable ory_narrow too.
+    import shutil
+    d6 = Path(tempfile.mkdtemp())
+    def site6(name, text):
+        (d6 / f"{name}_hosts").mkdir(parents=True, exist_ok=True)
+        (d6 / f"{name}_hosts" / "vars.yml").write_text(text)
+    def inv6(*groups):
+        body = "".join(f"[{g}_hosts]\n" + (f"mgmt-{g}-01 ansible_host=192.0.2.{10 + i} router_role={r}\n" if r else "")
+                       for i, (g, r) in enumerate(groups))
+        (d6 / "inv.ini").write_text(body + "[mgmt_hosts:children]\n" + "".join(f"{g}_hosts\n" for g, _ in groups))
+        return d6 / "inv.ini"
+    def f6(inv):
+        return generate("orig", gv_dir=d6 / "orig_hosts", inv_path=inv)
+    FOUNDER = "participates_in_spock: true\ngoatnet_founder: true\nory_spock_enabled: true\n"
+    JOINER = "participates_in_spock: true\ngoatnet_founder: false\njoin_founder_site: orig\n"
+    site6("orig", FOUNDER + "inter_site_spock_topology: full_mesh\n")
+    site6("join", JOINER)
+    site6("far", "participates_in_spock: true\ngoatnet_founder: true\n")
+    keys6 = ("spock_founder_subs", "spock_founder_kratos_subs", "spock_founder_hydra_subs")
+    v = f6(inv6(("orig", "A")))
+    if any(k in v for k in keys6):
+        problems.append(f"founder alone: no founder subscription values (got {[k for k in keys6 if k in v]})")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_to_orig"]:
+        problems.append(f"founder + joiner (full_mesh): spock_founder_subs (got {v.get('spock_founder_subs')})")
+    if "spock_founder_kratos_subs" in v:
+        problems.append("founder + a netbird-only joiner: no Ory subscription is expected")
+    v = f6(inv6(("orig", "A"), ("join", "")))
+    if "spock_founder_subs" in v:
+        problems.append("a peer group with no host yet is not a peer")
+    v = f6(inv6(("orig", "A"), ("join", "B")))
+    if "spock_founder_subs" in v:
+        problems.append("a peer group with only a B (standby) host is not a peer")
+    site6("join", JOINER + "intra_site_pair: true\nory_spock_enabled: true\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_a_to_orig"]:
+        problems.append(f"an A/B peer's node is <site>_a (got {v.get('spock_founder_subs')})")
+    if (v.get("spock_founder_kratos_subs"), v.get("spock_founder_hydra_subs")) != (
+            ["ory_sub_join_a_kratos_to_orig_kratos"], ["ory_sub_join_a_hydra_to_orig_hydra"]):
+        problems.append(f"Ory subscriptions for an Ory peer (got {v.get('spock_founder_kratos_subs')}, {v.get('spock_founder_hydra_subs')})")
+    site6("join", JOINER)
+    site6("orig", FOUNDER + "inter_site_spock_topology: none\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if any(k in v for k in keys6):
+        problems.append("founder with topology none: the role wires nothing, so nothing is expected")
+    site6("orig", FOUNDER)
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if any(k in v for k in keys6):
+        problems.append("founder with no topology declared (none by default): nothing is expected")
+    # Two goatnets in one inventory, and explicit topology: only the named peer.
+    site6("orig", FOUNDER + "inter_site_spock_topology: explicit\ninter_site_spock_peers:\n  - join\n")
+    v = f6(inv6(("orig", "A"), ("join", "A"), ("far", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_to_orig"]:
+        problems.append(f"explicit topology: only the listed peer, not another goatnet's founder (got {v.get('spock_founder_subs')})")
+    site6("orig", FOUNDER + "inter_site_spock_topology: explicit\ninter_site_spock_peers:\n  - far\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if any(k in v for k in keys6):
+        problems.append("explicit topology naming a site not in the inventory: nothing is expected")
+    # full_mesh wires every participating site the walk finds, so the role
+    # subscribes to another goatnet's site in the same inventory too.
+    site6("orig", FOUNDER + "inter_site_spock_topology: full_mesh\n")
+    v = f6(inv6(("orig", "A"), ("join", "A"), ("far", "A")))
+    if v.get("spock_founder_subs") != ["sub_far_to_orig", "sub_join_to_orig"]:
+        problems.append(f"full_mesh: every participating site with a primary host (got {v.get('spock_founder_subs')})")
+    # A peer is named by the site_id its group_vars declare, as the roles name
+    # it (spock-mesh-peering's registry, ory-narrow-repset's peer sites),
+    # falling back to the group stem; the explicit list is compared raw.
+    site6("join", JOINER + "site_id: join-b\n")
+    site6("orig", FOUNDER + "inter_site_spock_topology: full_mesh\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_b_to_orig"]:
+        problems.append(f"a peer's node comes from its site_id (got {v.get('spock_founder_subs')})")
+    site6("orig", FOUNDER + "inter_site_spock_topology: explicit\ninter_site_spock_peers:\n  - join-b\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_b_to_orig"]:
+        problems.append(f"explicit: the list names the peer's site_id (got {v.get('spock_founder_subs')})")
+    site6("orig", FOUNDER + "inter_site_spock_topology: explicit\ninter_site_spock_peers:\n  - join_b\n")
+    v = f6(inv6(("orig", "A"), ("join", "A")))
+    if "spock_founder_subs" in v:
+        problems.append("explicit: the list is compared raw, as the role compares it (join_b is not join-b)")
+    site6("join", JOINER)
+    site6("orig", FOUNDER + "inter_site_spock_topology: mesh\ninter_site_spock_peers:\n  - join\n")
+    v = f6(inv6(("orig", "A"), ("join", "A"), ("far", "A")))
+    if v.get("spock_founder_subs") != ["sub_join_to_orig"]:
+        problems.append(f"an unknown topology is read as explicit, the roles' else branch (got {v.get('spock_founder_subs')})")
+    shutil.rmtree(d6)
 
     # The Postgres encoding rows expect the goatnet's encoding: UTF8 when
     # nothing is declared; the founder's declaration on the founder AND on
@@ -964,6 +1447,17 @@ def main():
     else:
         dest = HERE / f"values-{env}.yaml"
         dest.write_text(out)
+        # A stand-up's phase 13 writes this file into the tree it runs from. It is
+        # recorded as the stand-up's own write, so the source-of-record check does
+        # not refuse the next run of the same tree for it (a later hand edit
+        # changes the bytes and is refused as before).
+        try:
+            sys.path.insert(0, str(REPO / "ops/scripts/lib"))
+            sys.dont_write_bytecode = True
+            import standup_written
+            standup_written.record(str(REPO), [str(dest)])
+        except Exception:  # noqa: BLE001 - the record is a convenience, never a failure of the generator
+            pass
         print(f"wrote {dest.relative_to(REPO)}  ({len(values)} values)")
 
 

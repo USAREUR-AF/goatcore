@@ -4,14 +4,14 @@
 |---|---|
 | Status | **Built** (2026-10-28): the catalog, the shared crate, `goat explain` and `goatbuilder explain`, both binaries' top-level error paths, the CI gate and the generated reference. The semantic layer is **designed, not built** (§"The fourth layer") |
 | Decision | [ADR 1199](../adr/1199-one-error-catalog-interpreted-by-both-clis.md) |
-| Sources | `ops/errors/catalog.yaml` (the catalog) · `crates/goat-errors/` (the crate) · `crates/goat-cli/src/cmd/explain.rs`, `crates/goatbuilder/src/main.rs` (the verbs and the error paths) · `ops/ci/check-error-catalog.py` + `.github/workflows/error-catalog.yml` (the gate) · [`docs/reference/errors.md`](../reference/errors.md) (generated) |
+| Sources | `ops/errors/catalog.yaml` (the catalog) · `crates/goat-errors/` (the crate) · `crates/goat-cli/src/cmd/explain.rs`, `crates/goatbuilder/src/main.rs` (the verbs and the error paths) · `ops/ci/check-error-catalog.py` + `.github/workflows/error-catalog.yml` (the gate) · [`docs/reference/errors.md`](../reference/errors.md) (hand-written index) and one page per code under `docs/reference/errors/` (generated) |
 | Audience | platform admins and operators who read the errors; anyone adding an error to either binary |
 
 ## What this is
 
 An operator who sees an error from `goat` or `goatbuilder` must be able to act on it without asking anyone. Every error either binary prints therefore carries four things: what happened, the likely cause, what to do (a command where one exists), and where to read more. Errors that come from a tool the binary called — ansible, ssh, op, aws-vault, git, gh, cosign, docker, netbird — are carried through and interpreted the same way, because the words an operator is left with are often that tool's, not ours.
 
-One catalog holds all of it: `ops/errors/catalog.yaml`, 88 entries at the time of writing, compiled into both binaries at build time so `goat explain` and `goatbuilder explain` work offline and on a machine with no checkout. Adding an error is a YAML block in that file and nothing else.
+One catalog holds all of it: `ops/errors/catalog.yaml` and one file per code under `ops/errors/catalog.d/` (ADR 1281), compiled into both binaries at build time so `goat explain` and `goatbuilder explain` work offline and on a machine with no checkout. Adding an error is one new file, `ops/errors/catalog.d/<CODE>.yaml`, and nothing else.
 
 ## What the operator sees
 
@@ -66,11 +66,14 @@ One entry per error. The fields:
 | `what` | what happened |
 | `causes` | likely reasons, most likely first |
 | `fixes` | what to do; commands where a command exists |
-| `read` | a repo path to read more; the gate checks it exists |
+| `read` | a path in this repository to read more; the gate checks it exists. It never names a document that only a deployment's overlay or a sibling repository holds, because the catalog ships in one build for every deployment |
 | `exit` | the exit code the binary returns (goat and goatbuilder codes only) |
 | `matches` | regular expressions over the whole text of an error, for errors that arrive as text; any one matching is a hit |
+| `retired` | `"<release tag>: <why>"` for a code no binary raises any more: the tag of the release that stopped raising it, `goatbuilder/vX.Y.Z` or `goat-cli-vX.Y.Z` (ADR 1228's form), such as `retired: "goatbuilder/v0.6.0: standup reads the site from the plan"`. A code a release printed is never deleted and never given another meaning, because logs, run records and pasted output keep it and `explain` must still answer for it with the meaning it had. A retired entry stays in the catalog, and only a retired entry may change its title |
 
-The catalog is the lexical data store the operator asked for: expandable by a YAML block, read by both binaries, no code to change for a new pattern. `ops/ci/check-error-catalog.py` holds it to the contract (§"The gate").
+The catalog is the lexical data store the operator asked for: expandable by a YAML block, read by both binaries, no code to change for a new pattern.
+
+**Where entries live (built).** `ops/errors/catalog.yaml` holds the schema and every entry written before ADR 1281; those entries stay there and are edited there. Every code added since is one file, `ops/errors/catalog.d/<CODE>.yaml`, named for its code and holding that one entry as a mapping with the fields above. Codes are handed out in sequence, so when every new entry was appended to the one file, any two pull requests that each added a code appended at the same place and conflicted; two new files never do. The two are one catalog: `crates/goat-errors/build.rs` embeds every per-code file beside `catalog.yaml`, and the Python gates read both through `ops/errors/catalog_files.py`. Moving an old entry into its own file is allowed and changes nothing a binary prints. `ops/ci/check-error-catalog.py` holds it to the contract (§"The gate").
 
 ## How a text is interpreted
 
@@ -104,22 +107,34 @@ The goat `E_*` namespace, its exit codes and `docs/design/goat-cli-error-codes.m
 
 ## The gate
 
+**Built:** the bare-HTTP-arm ratchet recognizes both `Http { status }` and
+the current `Http { status, .. }` shape. It excludes constructors, quoted text,
+line comments and explicit pairs handling `HttpWithBody` as well. Missing or
+empty Rust source is refused. The check remains line-oriented; its self-test
+exercises both refusal shapes and the allowed paired fallback. Existing
+command migrations remain subject to the per-file baselines.
+
 `ops/ci/check-error-catalog.py` (workflow `error-catalog.yml`, on any change to the catalog, the crate, the citing code, the codes doc or the reference):
 
+- every file under `ops/errors/catalog.d/` holds one entry and is named for its code; a code appears once across `catalog.yaml` and those files
 - every entry has `code`, `tool`, `title`, `what`, at least one cause and one fix, and a `read` path that exists; codes are unique and shaped; goat and goatbuilder codes carry `exit`
 - every `matches:` pattern compiles (Python `re`; the crate's own tests compile them with the Rust engine, which is authoritative)
 - every code a binary cites in Rust exists in the catalog; every `#[error("E_…")]` variant in `errors.rs` exists in the catalog
 - every row of `docs/design/goat-cli-error-codes.md` is in the catalog with the same exit code, and every `E_*` entry has a row there
-- `docs/reference/errors.md` equals what `--write` renders from the catalog
+- `docs/reference/errors.md` is a hand-written index and lists no codes; `--write` leaves it alone. A generated table of every code there gained a row from every pull request that added a code, at the same place, so any two such pull requests conflicted. `--table` prints that table to stdout instead (built)
+- `docs/reference/errors/<CODE>.md` exists for every code and equals what `--write` renders for it, and the directory holds no page for a code the catalog does not have
+- a `retired` mark, where there is one, names a release tag and a reason: `^(goatbuilder/v|goat-cli-v)\d+\.\d+\.\d+: .+`
+
+`ops/ci/check-error-codes-kept.py` (same workflow; gate row A5) holds the catalog to the last release: it reads the catalog (`ops/errors/catalog.yaml` and, where the release has them, its `catalog.d/` files) at the last release of each binary that prints these codes, the newest `goatbuilder/v<x.y.z>` and `goat-cli-v<x.y.z>` tags reachable from HEAD (highest version, pre-releases excluded), with `git show`, never the network, and fails when a code of such a release is absent from the tree's catalog, or its title has changed and its entry carries no `retired` mark. A new code passes, a retired one passes whatever its title, and rewording `what`, `causes` or `fixes` passes: the title is the code's meaning. A pre-release tag (`-rc.N`) is not a release.
 
 The crate's tests prove the three layers on real messages: a passthrough deploy failure (goatbuilder → ansible → ssh) reports all three codes with the ssh entry first; the `op run` malformed-reference stderr resolves to `X-OP-002`; a paraphrase with no pattern resolves lexically to `X-SSH-001`; nonsense is unrecognised with no hit.
 
 ## Adding an error
 
-1. Add the entry to `ops/errors/catalog.yaml`. For a tool's error, put the exact words it prints in `matches:` (quote the stderr; keep the pattern literal).
+1. Add the entry as its own file, `ops/errors/catalog.d/<CODE>.yaml` (see that directory's README). For a tool's error, put the exact words it prints in `matches:` (quote the stderr; keep the pattern literal).
 2. If a binary should emit the code itself, cite it: `Err(goat_errors::coded("GB-032", …))` in goatbuilder; a `GoatError` variant plus a row in `goat-cli-error-codes.md` in goat.
-3. `python3 ops/ci/check-error-catalog.py --write` regenerates the reference; `cargo test -p goat-errors` compiles the patterns.
+3. `python3 ops/ci/check-error-catalog.py --write` regenerates the code's page; `cargo test -p goat-errors` compiles the patterns.
 
 ## Hosting the reference
 
-`docs/reference/errors.md` is generated in this repository. The operator-facing book (`docs/goat-cli-book/`, served at `docs.<site>`) is translated into 29 languages under a currency gate, so a chapter there is a translation campaign, not a file copy; the reference goes into the book's Troubleshooting chapter as a link in the next book release, and the book's generated `reference.md` carries `goat explain`'s own help already.
+`docs/reference/errors.md` is a hand-written index that points at the pages and lists no codes; one page per code is generated in this repository, `docs/reference/errors/<CODE>.md` (for example [`GB-064`](../reference/errors/GB-064.md)). A code's page is titled with the code and the entry's title and carries what it means, why it happens, what to do and where to read more, so a search for a code finds a page about that code alone (built). The operator-facing book (`docs/goat-cli-book/`, served at `docs.<site>`) is translated into 29 languages under a currency gate, so a chapter there is a translation campaign, not a file copy; the reference goes into the book's Troubleshooting chapter as a link in the next book release, and the book's generated `reference.md` carries `goat explain`'s own help already.

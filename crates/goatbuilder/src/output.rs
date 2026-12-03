@@ -58,6 +58,9 @@ pub fn render(report: &Report, format: OutputFormat, color: ColorChoice) -> Stri
     match format {
         OutputFormat::Json => serde_json::to_string_pretty(report).unwrap_or_default(),
         OutputFormat::Yaml => serde_yaml::to_string(report).unwrap_or_default(),
+        // Quiet (-q): the verdict and the rows that did not pass, nothing else
+        // (goatbuilder-output-levels.md). JSON and YAML keep every row.
+        OutputFormat::Table if crate::progress::level() == crate::progress::Level::Quiet => quiet_page(report, want_color(color)),
         OutputFormat::Table => {
             let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
             let on = want_color(color);
@@ -76,6 +79,60 @@ pub fn render(report: &Report, format: OutputFormat, color: ColorChoice) -> Stri
             page.unwrap_or_else(|| table(report, on, terminal))
         }
     }
+}
+
+/// The table at quiet: each row that did not pass, with its fix, then the
+/// verdict line with the count of checks and of problems.
+fn quiet_page(report: &Report, color: bool) -> String {
+    let mut out = String::new();
+    let failed: Vec<&Check> = report.checks.iter().filter(|c| !c.ok).collect();
+    for c in &failed {
+        out.push_str(&format!("{}  {}  {}\n", paint(color, RED, "FAIL"), c.name, plain(&c.detail)));
+        if let Some(fix) = &c.fix {
+            out.push_str(&format!("      fix: {}\n", plain(fix)));
+        }
+    }
+    let n = report.checks.iter().filter(|c| heading(c).is_none() && c.name != report.verb).count();
+    // Problems are counted as checks are: no heading, and not the verb's own
+    // summary row, which is the verdict.
+    let k = failed.iter().filter(|c| heading(c).is_none() && c.name != report.verb).count();
+    let checks = if n == 1 { "1 check".to_string() } else { format!("{n} checks") };
+    let problems = match k {
+        0 => String::new(),
+        1 => ", 1 problem".to_string(),
+        _ => format!(", {k} problems"),
+    };
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!("{}: {} ({checks}{problems})", report.verb, verdict_words(report, color)));
+    out
+}
+
+/// What table mode prints after a view the verb printed itself: the rows
+/// after the ones the view stands for (`Report::view_rows`) that did not pass.
+/// `None` when the verb printed no view, or nothing is left to print.
+pub fn after_view(report: &Report, color: ColorChoice) -> Option<String> {
+    if !report.printed {
+        return None;
+    }
+    let from = report.view_rows?;
+    let rest: Vec<crate::Check> = report
+        .checks
+        .iter()
+        .skip(from)
+        .filter(|c| !c.ok)
+        .cloned()
+        .collect();
+    if rest.is_empty() {
+        return None;
+    }
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    Some(table(
+        &Report::new(report.verb, rest, report.exit),
+        want_color(color),
+        terminal,
+    ))
 }
 
 /// A `phase` row whose detail is a `=== … ===` banner prints as a section
@@ -679,7 +736,20 @@ fn plan_page(report: &Report, color: bool) -> Option<String> {
     let mut manual: Vec<(String, String)> = Vec::new();
     let mut needs: Vec<(String, String)> = Vec::new();
     let mut how: Vec<String> = Vec::new();
+    // Each phase's command, as the run executes it (step 3 of the legibility work).
+    let mut runs: Vec<(String, String, String)> = Vec::new();
+    // What the site does not run yet: the heading, then one line per service.
+    let mut not_run: Vec<String> = Vec::new();
+    // Every value the run uses, with its source (gate row F2). An input nothing
+    // gave a value to is a row that is not ok, and the page still shows it.
+    let mut inputs: Vec<String> = Vec::new();
+    // The probes the plan itself ran to read those values, in the order they ran.
+    let mut probes: Vec<String> = Vec::new();
     for c in &report.checks {
+        if c.name == "input" {
+            inputs.push(c.detail.trim().to_string());
+            continue;
+        }
         if !c.ok {
             return None;
         }
@@ -715,6 +785,8 @@ fn plan_page(report: &Report, color: bool) -> Option<String> {
                 }
             }
             "footer" => footer = plain(&flat),
+            "probe-ran" => probes.push(c.detail.trim().to_string()),
+            "not-run-heading" | "not-run" => not_run.push(c.detail.trim().to_string()),
             "note" if flat == "needs: nothing" => {}
             "note" if flat.starts_with("needs: ") => needs.push((rows.last()?[0].clone(), flat.trim_start_matches("needs: ").to_string())),
             // A teardown's note opens with how the step comes down.
@@ -724,6 +796,8 @@ fn plan_page(report: &Report, color: bool) -> Option<String> {
                 let row = rows.last()?;
                 if row[1] == "manual" {
                     manual.push((row[0].clone(), flat.clone()));
+                } else {
+                    runs.push((row[0].clone(), row[2].clone(), c.detail.trim().to_string()));
                 }
             }
             _ => return None,
@@ -746,6 +820,20 @@ fn plan_page(report: &Report, color: bool) -> Option<String> {
         let first = if wh > 0 { format!("{:<wp$}  {:<wk$}  {:<wh$}  ", r[0], r[1], h) } else { format!("{:<wp$}  {:<wk$}  ", r[0], r[1]) };
         out.push_str(fill(&r[2], &first, &hang).trim_end());
         out.push('\n');
+    }
+    if !probes.is_empty() {
+        // They ran before any phase would, so they come first; verbatim, as run.
+        out.push_str(&format!("\n{}\n", bold("What the plan ran to read its values:")));
+        for p in &probes {
+            out.push_str(&format!("    {p}\n"));
+        }
+    }
+    if !runs.is_empty() {
+        // Verbatim and unwrapped, so a line can be pasted to run one phase by hand.
+        out.push_str(&format!("\n{}\n", bold("What each phase runs:")));
+        for (n, step, cmd) in &runs {
+            out.push_str(&format!("\n{n}  {step}\n    {cmd}\n"));
+        }
     }
     if !needs.is_empty() {
         out.push_str(&format!("\n{}\n", bold("What each phase needs:")));
@@ -771,7 +859,15 @@ fn plan_page(report: &Report, color: bool) -> Option<String> {
             out.push_str(&hand_step(num, title, command.as_deref(), &note, color));
         }
     }
-    out.push_str(&format!("\n{} add -o json to see every phase's command.\n", bold("To see more:")));
+    if let Some((head, lines)) = not_run.split_first() {
+        out.push_str(&format!("\n{}\n", bold(head)));
+        for l in lines {
+            out.push_str(fill(l, "  ", "    ").trim_end());
+            out.push('\n');
+        }
+    }
+    out.push_str(&crate::inputs::section(&inputs, &bold));
+    out.push_str(&format!("\n{} -o json lists every row of the plan.\n", bold("To see more:")));
     if !footer.is_empty() {
         let footer = footer.replace("PLAN complete. ", "").replace("Remove --dry-run to execute (needs --address).", "Remove --dry-run and add --address.").replace("Manual steps (", "The run pauses at the steps you do yourself (").replace(") pause the run; resume with --from <next>.", "). After each one, continue with --from and the next phase number.");
         out.push_str(fill(&format!("{} {footer}", "To run it for real:"), "", "").trim_end().replacen("To run it for real:", &bold("To run it for real:"), 1).as_str());
@@ -1038,23 +1134,50 @@ fn narrative_body(report: &Report, color: bool) -> String {
     let bold = |t: &str| if color { format!("\x1b[1m{t}\x1b[0m") } else { t.to_string() };
     let mut out = String::new();
     let image = regex::Regex::new(r"\S*/[\w.-]+:([\w.-]+)@sha256:[0-9a-f\u{2026}]+").unwrap();
-    // A dry run's internal commands are a count here; -o json lists every one.
-    let mut dry = 0;
+    // A dry run's commands, listed under the step that runs them, as they run.
+    let mut dry: Vec<String> = Vec::new();
     // A release repeats each deploy's checks for every rung: say each thing once.
     let mut said = std::collections::HashSet::new();
-    let flush = |dry: &mut usize, out: &mut String| {
-        if *dry > 0 {
+    let flush = |dry: &mut Vec<String>, out: &mut String| {
+        if !dry.is_empty() {
             // Right under a heading it is the first thing the step does.
             let under_heading = out.lines().last().is_some_and(|l| !l.starts_with(' ') && !l.starts_with('\u{2713}') && !l.starts_with('!'));
             let then = if under_heading { "A real run runs" } else { "Then a real run runs" };
-            out.push_str(&format!("  {then} {dry} command{}. -o json lists them.\n", if *dry == 1 { "" } else { "s" }));
-            *dry = 0;
+            // These lines are the plan's own words for each command, not the
+            // argv that runs: they are labelled so, until each verb builds them
+            // from the command it runs (docs/design/goatbuilder-legibility.md, step 3).
+            out.push_str(&format!("  {then}, as the plan describes it:\n"));
+            for d in dry.drain(..) {
+                out.push_str(&format!("    {d}\n"));
+            }
         }
     };
+    // The previous row's name, so a run of probes of one kind has one header.
+    let mut prev = "";
     for c in &report.checks {
+        let after = std::mem::replace(&mut prev, c.name.as_str());
+        // A probe: the command verbatim, built by the code that starts it, under
+        // one header per kind. `probe-ran` is one this dry run started itself,
+        // whose answer the plan used; `probe` is one only a real run starts.
+        if c.name == "probe" || c.name == "probe-ran" {
+            flush(&mut dry, &mut out);
+            if after != c.name {
+                out.push_str(if c.name == "probe-ran" {
+                    "  This dry run ran (its answers shaped the plan above):\n"
+                } else {
+                    "  A real run also runs (each verdict is known only then):\n"
+                });
+            }
+            out.push_str(&format!("    {}\n", c.detail.trim()));
+            continue;
+        }
         let flat = c.detail.split_whitespace().collect::<Vec<_>>().join(" ");
-        if c.ok && ((flat.starts_with("DRY:") && !flat.starts_with("DRY: would")) || flat.contains(": DRY: nothing was read")) {
-            dry += 1;
+        // A ledger left unread by a dry run is no command of its own to show.
+        if c.ok && flat.contains(": DRY: nothing was read") {
+            continue;
+        }
+        if c.ok && flat.starts_with("DRY:") && !flat.starts_with("DRY: would") {
+            dry.push(c.detail.trim().trim_start_matches("DRY:").trim().to_string());
             continue;
         }
         // `Prep` already says these three, and `goatbuilder doctor` names this fix.
@@ -1228,7 +1351,7 @@ fn plain_lines(report: &Report, color: bool) -> String {
 /// Rows under phase headings: each marked, named by its machine or step, with a
 /// version in place of a full image reference. -o json keeps the full rows.
 fn phased(report: &Report, color: bool) -> String {
-    use crate::tutor::{fill, shell_wrap};
+    use crate::tutor::fill;
     let image = regex::Regex::new(r"\S*/[\w.-]+:([\w.-]+)@sha256:[0-9a-f\u{2026}]+").unwrap();
     let bold = |t: &str| if color { format!("\x1b[1m{t}\x1b[0m") } else { t.to_string() };
     // A tick is a thing that happened; a dry run's row says what a real run
@@ -1241,7 +1364,10 @@ fn phased(report: &Report, color: bool) -> String {
         (false, _, false) => "\u{2717}",
     };
     let mut out = String::new();
+    // The previous row's name, so a run of probes of one kind has one header.
+    let mut prev = "";
     for c in &report.checks {
+        let after = std::mem::replace(&mut prev, c.name.as_str());
         if let Some(h) = heading(c) {
             if !out.is_empty() {
                 out.push('\n');
@@ -1251,14 +1377,31 @@ fn phased(report: &Report, color: bool) -> String {
             continue;
         }
         let detail = plain(&image.replace_all(c.detail.trim(), "$1"));
+        // A command prints as it runs: no word of it rewritten and no image
+        // shortened, only wrapped (docs/design/goatbuilder-legibility.md, step 3).
+        let cmd = c.detail.trim();
         match c.name.as_str() {
-            "cmd" if detail.contains(" --") && !detail.contains('<') && !detail.contains('\u{2014}') => {
-                out.push_str(shell_wrap(&detail, "  ").trim_end());
-                out.push('\n');
+            // Verbatim and on one line: a wrap that splits inside quotes, or
+            // collapses spaces, changes what a pasted line runs.
+            "cmd" => {
+                out.push_str(&format!("  {cmd}\n"));
             }
-            "cmd" | "note" => {
+            "note" => {
                 out.push_str(fill(&detail, "  ", "  ").trim_end());
                 out.push('\n');
+            }
+            // A probe, printed verbatim so the line is the command that starts:
+            // `probe-ran` this dry run started itself, and the plan below used
+            // its answer; `probe` a real run starts before its phases.
+            "probe" | "probe-ran" => {
+                if after != c.name {
+                    out.push_str(if c.name == "probe-ran" {
+                        "This dry run ran (its answers shaped the plan below):\n"
+                    } else {
+                        "Before phase 1, a real run runs (each verdict is known only then):\n"
+                    });
+                }
+                out.push_str(&format!("  {}\n", c.detail.trim()));
             }
             "banner" => {
                 out.push_str(fill(&detail, "", "").trim_end());
@@ -1266,6 +1409,14 @@ fn phased(report: &Report, color: bool) -> String {
             }
             "measured" => {
                 out.push_str(&format!("\n{}\n", fill(&format!("Measured: {detail}"), "", "  ").trim_end()));
+            }
+            // What the site does not run yet: its own heading, then a line per service.
+            "not-run-heading" => {
+                out.push_str(&format!("\n{}\n", bold(c.detail.trim())));
+            }
+            "not-run" => {
+                out.push_str(fill(c.detail.trim(), "  ", "    ").trim_end());
+                out.push('\n');
             }
             name => {
                 let mut parts = name.rsplit('/');
@@ -1417,6 +1568,66 @@ mod tests {
 
     fn c(name: &str, ok: bool, fix: Option<&str>) -> Check {
         Check { name: name.into(), ok, detail: format!("{name} detail"), fix: fix.map(String::from) }
+    }
+
+    /// After a view the verb printed itself, table mode prints the rows the
+    /// view does not stand for that did not pass, and nothing else: no row
+    /// the view stands for, and no row that passed.
+    #[test]
+    fn after_a_printed_view_only_the_stop_rows_are_printed() {
+        let mut stop = c("survey", false, Some("fix what each line names"));
+        stop.detail = "refused (GB-221): edge-x tunnel (other:xab)".into();
+        let mut r = Report::new(
+            "federate-backout",
+            vec![c("before", false, None), c("plan", true, None), stop],
+            EXIT_REFUSED,
+        );
+        assert_eq!(
+            after_view(&r, ColorChoice::Never),
+            None,
+            "no view printed: the whole table prints as before"
+        );
+        r.printed = true;
+        assert_eq!(
+            after_view(&r, ColorChoice::Never),
+            None,
+            "the view stands for every row"
+        );
+        r.view_rows = Some(1);
+        let shown = after_view(&r, ColorChoice::Never).expect("the stop's row is printed");
+        assert!(
+            shown.contains("refused (GB-221): edge-x tunnel (other:xab)"),
+            "{shown}"
+        );
+        assert!(shown.contains("fix what each line names"), "{shown}");
+        assert!(
+            !shown.contains("before detail") && !shown.contains("plan detail"),
+            "{shown}"
+        );
+        r.view_rows = Some(3);
+        assert_eq!(
+            after_view(&r, ColorChoice::Never),
+            None,
+            "nothing after the view"
+        );
+    }
+
+    /// A probe the dry run ran and one only a real run starts each get their
+    /// own heading, on the deploy page and the standup page.
+    #[test]
+    fn a_probe_the_dry_run_ran_and_one_a_real_run_starts_have_their_own_headings() {
+        let probe = |name: &str, line: &str| Check { name: name.into(), ok: true, detail: line.into(), fix: None };
+        let checks = vec![probe("probe-ran", "posture available"), probe("probe-ran", "netbird status"), probe("probe", "fresh-source.sh --repo .")];
+        let deploy = narrative_body(&Report::new("deploy", checks.clone(), EXIT_OK), false);
+        assert_eq!(
+            deploy.trim(),
+            "This dry run ran (its answers shaped the plan above):\n    posture available\n    netbird status\n  A real run also runs (each verdict is known only then):\n    fresh-source.sh --repo ."
+        );
+        let standup = phased(&Report::new("standup", checks, EXIT_OK), false);
+        assert!(
+            standup.contains("This dry run ran (its answers shaped the plan below):\n  posture available\n  netbird status\nBefore phase 1, a real run runs (each verdict is known only then):\n  fresh-source.sh --repo .\n"),
+            "{standup}"
+        );
     }
 
     #[test]
@@ -1707,7 +1918,14 @@ mod tests {
         assert!(page.contains("Nothing has run. This only shows the steps"), "{page}");
         assert!(page.contains("What a real run would leave to you:\n\n  1. reach the box on the SITE LAN:\n\n     ssh goat@<address>\n"), "{page}");
         assert!(!page.contains('\u{2717}'), "a plan owes nothing, so it marks nothing: {page}");
-        assert!(!page.contains("seed-ssh-key") && !page.contains("ansible-playbook"), "{page}");
+        // Each phase's command, verbatim, under the table; the manual one is spelled out above.
+        assert!(page.contains("What each phase runs:\n\n2  seed the SSH key\n    '/long/path/seed-ssh-key.sh' goat@<address>\n\n5  host baseline\n    cd x && ansible-playbook y\n"), "{page}");
+        // What the site does not run yet: its own heading after the commands, a line per service.
+        let mut with = rows.clone();
+        with.insert(with.len() - 1, row("not-run-heading", "What s does not run yet: each gap the end-state model names, with the gate row that closes it, and each service the site turns off"));
+        with.insert(with.len() - 1, row("not-run", "isitup \u{2014} `isitup_enabled` is false in group_vars"));
+        let page = plan_page(&Report::new("join-node", with, EXIT_OK), false).unwrap();
+        assert!(page.contains("\nWhat s does not run yet: each gap the end-state model names, with the gate row that closes it, and each service the site turns off\n  isitup \u{2014} `isitup_enabled` is false in group_vars\n"), "{page}");
         rows[0] = row("banner", "join-node: real run");
         assert!(plan_page(&Report::new("join-node", rows, EXIT_OK), false).is_none());
     }
@@ -1758,7 +1976,7 @@ mod tests {
         let page = table(&dep, false, true);
         assert!(page.contains("\u{2713} Change type: stateful"), "{page}");
         assert!(page.contains("\u{2713} Reach: h over the mesh"), "{page}");
-        assert!(page.contains("a real run runs 1 command"), "{page}");
+        assert!(page.contains("real run runs, as the plan describes it:\n    deploying x\n"), "{page}");
         // Not a tick: nothing was published. A statement about a run that has
         // not happened reads as a statement.
         assert!(page.contains("\u{b7} Plan: A real run will publish v1"), "{page}");
@@ -1852,12 +2070,24 @@ mod tests {
         assert!(page.contains("\u{2717} edge-a/portal: unknown: record unreadable"), "a failure must name its machine:\n{page}");
     }
 
+    /// A long command with quotes, a dash and runs of spaces, as standup's
+    /// phase 4 prints one, comes out byte for byte on one line, so the line
+    /// pastes as the command the phase runs.
     #[test]
-    fn a_dry_runs_commands_are_a_count() {
+    fn a_phase_command_prints_verbatim_on_one_line() {
+        let row = |n: &str, d: &str| Check { name: n.into(), ok: true, detail: d.into(), fix: None };
+        let cmd = "if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '/srv/repo/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then      python3 '/srv/repo/ops/dns/generate-mesh-hosts.py';      else echo 'name_snapshot_enabled not true for alpha_hosts \u{2014} skipping (ADR 1082)'; fi";
+        let r = Report::new("standup", vec![row("phase", "=== Phase 4 [T] name-fallback snapshot (generate + sign) ==="), row("cmd", cmd)], EXIT_OK);
+        let page = phased(&r, false);
+        assert!(page.contains(&format!("\n  {cmd}\n")), "{page}");
+    }
+
+    #[test]
+    fn a_dry_runs_commands_are_listed_as_they_run() {
         let row = |n: &str, d: &str| Check { name: n.into(), ok: true, detail: d.into(), fix: None };
         let r = Report::new("release", vec![row("step", "==> dev rung"), row("note", "DRY: git worktree add"), row("note", "DRY: go run")], EXIT_OK);
         let page = table(&r, false, true);
-        assert!(page.contains("A real run runs 2 commands.") && !page.contains("git worktree"), "{page}");
+        assert!(page.contains("A real run runs, as the plan describes it:\n    git worktree add\n    go run\n"), "{page}");
     }
 
     #[test]
@@ -1909,6 +2139,24 @@ mod tests {
         let v: serde_yaml::Value = serde_yaml::from_str(&render(&r, OutputFormat::Yaml, ColorChoice::Never)).unwrap();
         assert_eq!(v["schema"].as_str(), Some("goatbuilder.output/v1"));
         assert_eq!(v["exit"].as_i64(), Some(0));
+    }
+
+    /// Quiet (-q, goatbuilder-output-levels.md): the table is the problems and the
+    /// verdict; JSON keeps every row.
+    #[test]
+    fn at_quiet_the_table_is_the_problems_and_the_verdict() {
+        crate::progress::set_level_in_test(Some(crate::progress::Level::Quiet));
+        let r = Report::new("doctor", vec![c("alpha", true, None), c("b", false, Some("run y")), c("gamma", true, None)], EXIT_REFUSED);
+        let t = render(&r, OutputFormat::Table, ColorChoice::Never);
+        let j = render(&r, OutputFormat::Json, ColorChoice::Never);
+        crate::progress::set_level_in_test(None);
+        assert_eq!(t, "FAIL  b  b detail\n      fix: run y\n\ndoctor: refused (3 checks, 1 problem)", "{t}");
+        assert!(j.contains("\"alpha\"") && j.contains("\"gamma\""), "{j}");
+        let ok = Report::new("validate", vec![c("alpha", true, None)], EXIT_OK);
+        crate::progress::set_level_in_test(Some(crate::progress::Level::Quiet));
+        let t = render(&ok, OutputFormat::Table, ColorChoice::Never);
+        crate::progress::set_level_in_test(None);
+        assert_eq!(t, "validate: ok (1 check)");
     }
 
     #[test]

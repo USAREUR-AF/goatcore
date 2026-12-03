@@ -119,7 +119,7 @@ func (s *Server) mayGovernOrg(r *http.Request, org string) bool {
 	if p.Vendor == "" || s.cfg.RosterPath == "" {
 		return false
 	}
-	dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+	dr, err := s.rosters.Load(s.cfg.RosterPath)
 	if err != nil {
 		return false
 	}
@@ -235,7 +235,7 @@ func (s *Server) handleNominateGovernAdmin(w http.ResponseWriter, r *http.Reques
 			"declared registry (roster path) not configured — membership cannot be verified")
 		return
 	}
-	dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+	dr, err := s.rosters.Load(s.cfg.RosterPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "registry", "could not load the declared registry")
 		return
@@ -294,6 +294,10 @@ func (s *Server) handleRemoveGovernAdmin(w http.ResponseWriter, r *http.Request)
 	if err := s.reg.RemoveGovernAdmin(r.Context(), id, actorOf(r)); err != nil {
 		if errors.Is(err, registry.ErrLastGovernAdmin) {
 			writeError(w, http.StatusConflict, "last_admin", err.Error())
+			return
+		}
+		if errors.Is(err, registry.ErrNotOwnerSite) {
+			writeError(w, http.StatusConflict, "not_owner_site", err.Error())
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "remove", "could not remove the nomination")

@@ -415,7 +415,6 @@ gb-062-cause-1 = nosacījums nolasa vērtību, kas kļūst zināma tikai play iz
 gb-063-title = standup soļa hostu ierobežojums neatlasa nevienu hostu
 gb-063-what = Plāns palaiž šo play ar --limit <pattern>, un šablons neatbilst nevienam mērķa grupas hostam inventārā, tāpēc play neizpildās nevienā hostā un ziņo par sekmīgu izpildi.
 gb-063-cause-1 = ierobežojums pieņem mgmt-<site>-01 hostu nosaukumus, bet šī vietne savus hostus nosauc citādi
-gb-063-cause-2 = solis paredzēts tikai dibinātājam, bet šī vietne ir joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = publicētās deklarācijas ir nepareizā secībā vai mainītas
@@ -511,7 +510,7 @@ gb-073-cause-1 = šis dators nav goatnet mesh tīklā (get.<site> ir tikai mesh)
 gb-073-cause-2 = punkts tiek izvērsts vai nepublicē šīs platformas bināro failu
 gb-073-cause-3 = saite iesprūda; lēna saite ir pieņemama, 30 sekundes klusuma — nē
 gb-074-title = lejupielādēto goatbuilder tā izlaidums neapliecina
-gb-074-what = Pirms ko maina, update pārbauda: vai punkta pasniegtais <asset>.sha256 sakrīt ar izlaiduma SHA256SUMS, vai SHA256SUMS paraksts sakrīt ar izlaiduma darbplūsmas identitāti (ja cosign ir PATH) un vai lejupielādētā binārā faila jaucējkods atbilst šim kopsavilkumam. Viena pārbaude neizdevās, tāpēc instalēšana atteikta; instalētais binārais fails nav mainīts.
+gb-074-what = Pirms ko maina, update pārbauda: vai punkta pasniegtais <asset>.sha256 sakrīt ar izlaiduma SHA256SUMS un vai lejupielādētā binārā faila jaucējkods atbilst šim kopsavilkumam. Viena pārbaude neizdevās, tāpēc instalēšana atteikta; instalētais binārais fails nav mainīts. SHA256SUMS parakstu pārbauda pats binārais fails; paraksts, kas neiztur pārbaudi, ir GB-261, un vecāks goatbuilder to ziņo kā GB-074.
 gb-074-cause-1 = punkts tiek izvērsts, un binārais fails, tā kontrolsumma un SHA256SUMS ir no dažādiem izlaidumiem
 gb-074-cause-2 = lejupielāde ceļā tika mainīta vai saīsināta
 gb-074-cause-3 = SHA256SUMS paraksts nav no tās repozitorija izlaiduma darbplūsmas, ko norāda goatbuilder.yaml

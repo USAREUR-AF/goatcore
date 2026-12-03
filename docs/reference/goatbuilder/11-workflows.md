@@ -86,10 +86,17 @@ The hotfix record stays open until the same ref passes the ladder's gates and
 goatbuilder secrets init --env <goatnet>         # zero-SaaS posture, or use your store
 goatbuilder doctor --site <site>                 # every missing input, at once
 goatbuilder standup <goatnet> --site <site> --dry-run
-goatbuilder standup <goatnet> --site <site> --ack "<your name>" --parallel --yes
+goatbuilder standup <goatnet> --site <site> --ack "<your name>" --mode max-speed --yes
+# one line per phase at start and end; -v shows Ansible's output, -q failures only
 # stops at phase 8 (enrol the host) and 11 (first browser login): do the step, then
-goatbuilder standup <goatnet> --site <site> --ack "<your name>" --from 9 --parallel --yes
+goatbuilder standup <goatnet> --site <site> --ack "<your name>" --from 9 --mode max-speed --yes
 ```
+
+A run starts by drawing its graph: the phases, the steps that run side by side and
+where they join. `--mode max-speed`, the default, runs side by side everything the
+graph allows. `--mode sequential` runs one step at a time, the observability host and
+the image pull included: pick it to follow a run or to find what went wrong. `--graph detailed` draws every step;
+`--dry-run` draws it that way.
 
 Done when phase 13's `assay` reports every applicable row PASS and phase 14 has converged
 the rescue nodes the site declares. The guided version, with every step
@@ -105,6 +112,10 @@ goatbuilder standup <goatnet> --site <joiner site> --ack "<your name>" --yes
 goatbuilder join-node <goatnet> --site <site> --node <name> --class obs --dry-run
 goatbuilder join-node <goatnet> --site <site> --node <name> --class obs --address <LAN address> --yes
 ```
+
+`join-node` takes `--mode` and `--graph` as `standup` does. To join several machines of one site and class in one run, add `--and <node>=<address>` for each machine beyond the first: `--mode sequential` joins them one after another, `--mode max-speed` side by side, with phase 10 (the mesh account) and a core machine's phase 13 one machine at a time. Its graph is a chain of its phases until each edge is proved removable, so both modes run the same order today, and its drawing says so.
+
+An obs node needs `obs_scrape_targets` first, in `ops/ansible/group_vars/<site>_obs_hosts/vars.yml`: one entry per core host and exporter. Without it the dry run is refused before any phase (GB-414).
 
 The guided version is tutor lesson 12 and
 [Tutorial 2](../../tutorials/02-first-federated-node.md).

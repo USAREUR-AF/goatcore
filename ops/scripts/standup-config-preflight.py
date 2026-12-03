@@ -9,6 +9,7 @@ Run it after editing group_vars, before the first ansible-playbook:
 table). Run it after editing group_vars, before the first ansible-playbook:
 
     ops/scripts/standup-config-preflight.py site_a_hosts [--obs site_a_obs_hosts]
+    ops/scripts/standup-config-preflight.py site_c_hosts --class phone
 
 Exit 0 = all checks pass. Non-zero = numbered FAIL lines, each naming the
 group_vars key to fix and the failure it prevents. Offline — reads only
@@ -231,6 +232,49 @@ def _mgmt_hosts_children(inv):
     return out if seen else None
 
 
+def _group_hosts(inv, group):
+    """The host names listed under [<group>] in `inv` ([] when absent)."""
+    if not inv.is_file():
+        return []
+    out, inside = [], False
+    for line in inv.read_text().splitlines():
+        st = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if st.startswith("["):
+            inside = st == f"[{group}]"
+            continue
+        if inside and st:
+            out.append(st.split()[0])
+    return out
+
+
+def check_first_host_name(group, v):
+    """[first host] The stand-up limits the plays that run on a site's first
+    management host alone (SPIRE, the LAN services, the dashboard, the portal,
+    grant-keyd) to `mgmt-<site_id>-01*`. A site whose hosts are named otherwise
+    passed every gate, ran eight phases and stopped at the first such play
+    (GB-063). Checked only once the group has hosts in the inventory: before
+    that there is nothing to name. A joining site (goatnet_founder: false) is
+    not judged: standup never runs it, and join-node limits every play to the
+    node it names, so its first core may be named as the site names it."""
+    if not (str(v.get("mgmt_stack_profile", "")).strip() == "full" or v.get("has_mgmt_api") is True):
+        return
+    if not bool(v.get("goatnet_founder", True)):
+        return
+    site = str(v.get("site_id") or "").strip()
+    if not site or "{{" in site:
+        return
+    hosts = _group_hosts(REPO / "ops" / "ansible" / "inventory" / "mgmt-hosts.ini", group)
+    if not hosts:
+        return
+    import fnmatch
+    want = f"mgmt-{site}-01*"
+    if not any(fnmatch.fnmatch(h, want) for h in hosts):
+        fail(f"[first host] no host of [{group}] in inventory/mgmt-hosts.ini is named {want} "
+             f"(found: {', '.join(hosts)}). The stand-up limits its first-host plays to that "
+             f"name and refuses when nothing matches (GB-063). Name the site's first "
+             f"management host {want[:-1]}<suffix>.")
+
+
 def check_mgmt_hosts_membership(group, v):
     """[Spock discovery] Every inter-site Spock role finds its peers by walking
     groups['mgmt_hosts'] (roles/spock-mesh-peering). A management-stack group
@@ -271,6 +315,142 @@ def check_mgmt_hosts_membership(group, v):
                  f"[mgmt_hosts:children] in inventory/mgmt-hosts.ini — Spock peer discovery "
                  f"walks groups['mgmt_hosts'], so every site federating with it sees zero "
                  f"peers. Add the line `{g}` under [mgmt_hosts:children].")
+
+
+# A mesh address is known only once the node has enrolled (join-node phase 10),
+# so its placeholder is the one TBD_ sentinel a run before enrolment expects.
+MESH_PLACEHOLDER = re.compile(r"TBD_[A-Z0-9_]*MESH_IP[A-Z0-9_]*")
+
+
+def check_tbd_sentinels(raw, before_enrolment=False):
+    """[P1] TBD_ sentinels — the runbook's own first-boot gate, surfaced early.
+
+    With before_enrolment, a mesh-address placeholder (TBD_<...>MESH_IP<...>)
+    is a WARN, not a FAIL: join-node's phases 3 and 7 run before the node has
+    a mesh address, and phase 12 runs this check again without the flag, after
+    the address is filled. Every other sentinel fails either way."""
+    for m in sorted(set(re.findall(r"TBD_[A-Z0-9_]+", raw))):
+        if before_enrolment and MESH_PLACEHOLDER.fullmatch(m):
+            warn(f"mesh-address placeholder {m}: allowed before enrolment; "
+                 "it fails once the hosts have enrolled (a founder's standup phase 8 "
+                 "records them, a joining node's join-node phase 12 checks)")
+        else:
+            fail(f"TBD sentinel still present: {m}")
+
+
+def state_dir():
+    """The project's local state directory, as goatbuilder and standup-mesh-record.py
+    read it: `deploy.state_dir` in ops/goatbuilder/goatbuilder.yaml, else ~/.goat/state."""
+    try:
+        cfg = yaml.safe_load((REPO / "ops/goatbuilder/goatbuilder.yaml").read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        cfg = {}
+    return Path(str((cfg.get("deploy") or {}).get("state_dir") or "~/.goat/state")).expanduser()
+
+
+def founder_before_enrolment(v):
+    """A founder site's hosts get their mesh addresses at standup phase 8, which
+    records them (standup-mesh-record.py) from <state_dir>/standup-<site>-mesh-ips.json.
+    Until that record exists, a founder's mesh-address placeholders are expected at
+    phase 1, exactly as a joining node's are before join-node phase 10. Once it
+    exists, a placeholder left over fails as before. A joining site
+    (goatnet_founder: false) passes --before-enrolment itself and is not judged here."""
+    if not bool(v.get("goatnet_founder", True)):
+        return False
+    site = str(v.get("site_id") or "").strip()
+    if not site:
+        return False
+    return not (state_dir() / f"standup-{site}-mesh-ips.json").exists()
+
+
+# --- machine class -----------------------------------------------------------
+# A machine class declares, once, what every node of the class differs in
+# (docs/design/phone-node.md; gate row H5). Its declarations are the variables
+# of the Ansible group class_<name>, in group_vars/class_<name>.yml; a node is
+# in the class when inventory/mgmt-hosts.ini lists it under [class_<name>].
+# The one key `machine_class` describes the class to this check and is not a
+# value a site could repeat.
+CLASS_FAILS = []
+CLASS_META_KEY = "machine_class"
+
+
+def class_fail(msg):
+    CLASS_FAILS.append(msg)
+    fail(msg)
+
+
+def _inventory_section(inv, section):
+    """{host: its line} for one bare section of an inventory, in order; None
+    when the file or the section is absent."""
+    if not inv.is_file():
+        return None
+    out, inside, seen = {}, False, False
+    for line in inv.read_text().splitlines():
+        st = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if st.startswith("["):
+            inside = st == f"[{section}]"
+            seen = seen or inside
+            continue
+        if inside and st:
+            out[st.split()[0]] = st
+    return out if seen else None
+
+
+def apply_machine_class(name, group, v):
+    """--class <name>: the site's values with the class's declarations under
+    them, after checking the site holds what the class declares.
+
+      * the class has its file, group_vars/class_<name>.yml;
+      * every host of the site's group is in [class_<name>] in
+        inventory/mgmt-hosts.ini, or no play would give it the class's values;
+      * the site's own group_vars set none of the class's keys to another
+        value (the same value is a WARN: it is written twice);
+      * the site sets no key the class rules out (`site_must_not_set`);
+      * a class with `lan_address: none` has no ansible_host on its hosts'
+        lines in inventory/mgmt-hosts.ini.
+
+    Each failure is a FAIL line, and one GB-301 line follows them."""
+    tag = f"[class {name}]"
+    path = GV / f"class_{name}.yml"
+    if not path.is_file():
+        class_fail(f"{tag} no declarations for the machine class: {path.relative_to(REPO)} "
+                   "is not in this checkout")
+        return v
+    try:
+        declared = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as e:
+        sys.exit(f"unparseable {path}: {e}")
+    meta = declared.pop(CLASS_META_KEY, None) or {}
+    where = f"group_vars/{group}/"
+    for key, want in declared.items():
+        if key not in v:
+            continue
+        if v[key] != want:
+            class_fail(f"{tag} {where} sets {key}: {v[key]!r}, and the class declares "
+                       f"{want!r} ({path.relative_to(REPO)}). Remove {key} from {where}; "
+                       "a node that needs another value is not of this class")
+        else:
+            warn(f"{tag} {where} repeats {key}, which the class declares "
+                 f"({path.relative_to(REPO)}); remove it from {where}")
+    for prefix in meta.get("site_must_not_set") or []:
+        for key in sorted(k for k in v if k.startswith(str(prefix))):
+            class_fail(f"{tag} {where} sets {key}, and a {name} node takes none of "
+                       f"{prefix}* ({path.relative_to(REPO)}, machine_class.site_must_not_set)")
+    inv = REPO / "ops" / "ansible" / "inventory" / "mgmt-hosts.ini"
+    hosts = _inventory_section(inv, group)
+    members = _inventory_section(inv, f"class_{name}")
+    if not hosts:
+        class_fail(f"{tag} inventory/mgmt-hosts.ini lists no host under [{group}]")
+    for host, line in (hosts or {}).items():
+        if host not in (members or {}):
+            class_fail(f"{tag} {host} is not under [class_{name}] in inventory/mgmt-hosts.ini, "
+                       "so no play gives it the class's values. Add the section and the "
+                       f"line `{host}`")
+        if str(meta.get("lan_address", "")) == "none" and re.search(r"\bansible_host=", line):
+            class_fail(f"{tag} {host} has an ansible_host in inventory/mgmt-hosts.ini, and a "
+                       f"{name} node has no LAN address. Leave the line as the name alone; "
+                       "its mesh address goes in inventory/mgmt-hosts-mesh.ini")
+    return {**declared, **v}
 
 
 def load_group(group):
@@ -573,6 +753,15 @@ def main():
     ap.add_argument("--scaffold-from", metavar="GROUP",
                     help="reference group for --scaffold and --scaffold-plan "
                          "(default: the parity manifest's `reference`)")
+    ap.add_argument("--before-enrolment", action="store_true",
+                    help="the node has not enrolled yet: a mesh-address "
+                         "placeholder (TBD_..MESH_IP..) is a warning, not a "
+                         "failure (join-node phases 3 and 7)")
+    ap.add_argument("--class", dest="machine_class", metavar="NAME",
+                    help="the machine class of the site's node (join-node "
+                         "--class phone): check the site against "
+                         "group_vars/class_<NAME>.yml and judge it with the "
+                         "class's declarations under its own")
     ap.add_argument("--force", action="store_true",
                     help="overwrite files that already exist")
     ap.add_argument("--scaffold-plan", action="store_true",
@@ -588,11 +777,18 @@ def main():
 
     v, raw = load_group(args.group)
 
+    # [H5] the machine class's declarations stand under the site's own
+    if args.machine_class:
+        v = apply_machine_class(args.machine_class, args.group, v)
+
     # [30/32] the config surface is a FILE SET, not one vars.yml
     check_file_inventory(args.group)
 
     # [Spock discovery] management-stack groups are children of mgmt_hosts
     check_mgmt_hosts_membership(args.group, v)
+
+    # [first host] the stand-up's first-host plays match mgmt-<site_id>-01*
+    check_first_host_name(args.group, v)
 
     # [ADR 1183] the two rescue classes are declared, or their absence is
     check_rescue_nodes(v, args.group)
@@ -620,13 +816,7 @@ def main():
                          f"use its own relays from ops/relay/health/relays*.conf)")
 
     # [P1] TBD_ sentinels — the runbook's own first-boot gate, surfaced early.
-    for m in sorted(set(re.findall(r"TBD_[A-Z0-9_]+", raw))):
-        fail(f"TBD sentinel still present: {m}")
-
-    # [16] sidecar owns 127.0.0.1:8080 — every goatnet must override.
-    if "mgmt_container_host_port" not in v:
-        fail("mgmt_container_host_port undefined — first compose up will hit "
-             "address-already-in-use against the ntp-admit-sidecar (row 16)")
+    check_tbd_sentinels(raw, args.before_enrolment or founder_before_enrolment(v))
 
     # [22] cleartext signal: peers register but stay Signal-disconnected.
     if str(v.get("signal_proto", "http")).lower() != "https":
@@ -722,6 +912,10 @@ def main():
     if FAILS:
         for f_ in FAILS:
             print(f"  FAIL: {f_}")
+        if CLASS_FAILS:
+            print(f"GB-301: {args.group} does not hold what the machine class "
+                  f"{args.machine_class} declares: {len(CLASS_FAILS)} [class "
+                  f"{args.machine_class}] line(s) above")
         print(f"{len(FAILS)} check(s) failed — fix group_vars before the "
               "first play; each failure above cost a live retry on 2026-08-04.")
         return 1

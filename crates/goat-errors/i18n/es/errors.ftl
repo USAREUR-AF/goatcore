@@ -415,7 +415,6 @@ gb-062-cause-1 = la condición lee un valor que solo se conoce cuando el play se
 gb-063-title = el límite de host de un paso del standup no selecciona ningún host
 gb-063-what = El plan ejecuta este play con --limit <pattern>, y el patrón no coincide con ningún host del grupo objetivo en el inventario, así que el play no corre en nada y reporta éxito.
 gb-063-cause-1 = el límite asume el nombre de host mgmt-<site>-01 y este sitio nombra sus hosts de otra forma
-gb-063-cause-2 = el paso es solo para el fundador y este sitio es un joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = las declaraciones publicadas están desordenadas o alteradas
@@ -519,7 +518,7 @@ gb-075-cause-2 = el disco está lleno
 
 # machine-translated additions (2026-10-30) — review per i18n-provenance.toml
 gb-074-title = el goatbuilder descargado no está avalado por su release
-gb-074-what = Antes de tocar nada, update comprueba que el <asset>.sha256 que sirve la superficie coincide con el SHA256SUMS del release, que la firma de SHA256SUMS se verifica contra la identidad del workflow de release (cuando cosign está en PATH) y que el binario descargado tiene ese hash. Una de estas comprobaciones falló, así que se negó a instalar; el binario instalado no cambia.
+gb-074-what = Antes de tocar nada, update comprueba que el <asset>.sha256 que sirve la superficie coincide con el SHA256SUMS del release y que el binario descargado tiene ese hash. Una de estas comprobaciones falló, así que se negó a instalar; el binario instalado no cambia. La firma de SHA256SUMS la comprueba el propio binario; una firma que no se verifica es GB-261, y un goatbuilder más antiguo la notifica como GB-074.
 gb-074-cause-1 = la superficie está en pleno despliegue y el binario, su checksum y SHA256SUMS son de releases distintos
 gb-074-cause-2 = la descarga fue alterada o truncada en el camino
 gb-074-cause-3 = la firma de SHA256SUMS no es del workflow de release del repositorio que indica goatbuilder.yaml

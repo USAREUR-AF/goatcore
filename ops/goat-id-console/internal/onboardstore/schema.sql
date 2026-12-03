@@ -115,6 +115,28 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     -- first requester wins; the runner carries the handle into the revoke.
     offboard_requested_by TEXT COLLATE "C" NOT NULL DEFAULT '',
     offboard_requested_at BIGINT NOT NULL DEFAULT 0,
+    -- The requester's Kratos identity id, from the authenticated session
+    -- ('' when the session carried none); names the approver in the runner's
+    -- admin.offboard operator-action record (goat#1910).
+    offboard_requested_by_identity TEXT COLLATE "C" NOT NULL DEFAULT '',
+    -- The runner's operator-action outcome for the cut: 'recorded', or
+    -- 'failed: <why>' when the admin.offboard record did not reach the audit
+    -- fabric or names no approver. '' before a runner reports one.
+    offboard_operator_audit TEXT COLLATE "C" NOT NULL DEFAULT '',
+    -- The departure the cut records (ADR 1272): reason class (new-position |
+    -- left-service | other), one line of text, and the effective day
+    -- (YYYY-MM-DD). '' on rows queued before the console asked for a reason.
+    offboard_reason_class TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_reason_text TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_effective TEXT COLLATE "C" NOT NULL DEFAULT '',
+    -- The departure's finish step (ADR 1272 section 6): the run on an admin's
+    -- computer that covers the team-wide planes, host keys and every other
+    -- goatnet. When it reported, who ran it, its outcome (success | failed |
+    -- incomplete) and one line of summary. 0 / '' until it reports.
+    offboard_finished_at BIGINT NOT NULL DEFAULT 0,
+    offboard_finished_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_finish_outcome TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_finish_summary TEXT COLLATE "C" NOT NULL DEFAULT '',
     -- When a runner claimed this row (onboarding/offboarding); the requeue
     -- sweep's anchor for a claim a dead runner abandoned (goat#977). 0 when
     -- unclaimed or requeued.
@@ -250,6 +272,9 @@ CREATE TABLE IF NOT EXISTS operator_keys (
   reason        TEXT COLLATE "C" NOT NULL DEFAULT '',   -- what the person says they need it for
   status        TEXT COLLATE "C" NOT NULL DEFAULT 'requested',
   fingerprint   TEXT COLLATE "C" NOT NULL DEFAULT '',   -- sha256:… — identifies the key in logs without being one
+  -- The Kratos identity id of the person the key was issued to, bound when
+  -- the key is collected (GHSA-mxf4-8rv7-774w); '' on rows issued before.
+  holder_identity_id TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- The live value, held ONLY between approval and its single delivery to the
   -- requester, then emptied. A console database that permanently held live
   -- bearer tokens would be a strictly worse thing to lose than one holding

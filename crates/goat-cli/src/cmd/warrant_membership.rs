@@ -323,7 +323,6 @@ impl OryPrivilegeIndex {
 #[derive(Default, Deserialize)]
 struct OryIdentityTraits {
     email: Option<String>,
-    groups: Option<Vec<String>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -361,10 +360,12 @@ fn absorb_ory_page(index: &mut OryPrivilegeIndex, body: &str) -> anyhow::Result<
         else {
             continue;
         };
+        // Login groups come only from admin-managed metadata_public; traits are
+        // self-editable through the settings flow and are never read as groups
+        // (GHSA-9v3v). An identity without metadata_public.groups holds none.
         let groups = identity
             .metadata_public
             .and_then(|m| m.groups)
-            .or(identity.traits.groups)
             .unwrap_or_default()
             .into_iter()
             .collect();
@@ -2492,7 +2493,11 @@ pub async fn run_resume(ctx: &crate::cmd::Ctx, a: ResumeArgs) -> anyhow::Result<
 // Execution
 // ---------------------------------------------------------------------------
 
-fn nb_client(scope: &str, mgmt_url: Option<&str>) -> anyhow::Result<NetbirdClient> {
+fn nb_client(
+    scope: &str,
+    mgmt_url: Option<&str>,
+    roots_pem: &[u8],
+) -> anyhow::Result<NetbirdClient> {
     let scoped = format!("{}_NB_API_TOKEN", scope.to_uppercase().replace('-', "_"));
     let token = std::env::var("GOAT_NB_API_TOKEN")
         .ok()
@@ -2512,7 +2517,8 @@ fn nb_client(scope: &str, mgmt_url: Option<&str>) -> anyhow::Result<NetbirdClien
                 "NetBird management URL not set — pass --mgmt-url or export $GOAT_NB_MGMT_URL"
             )
         })?;
-    Ok(NetbirdClient::new(url, token))
+    NetbirdClient::with_roots(url, token, roots_pem)
+        .map_err(|e| anyhow::anyhow!("the goat context's ca-roots.pem: {e}"))
 }
 
 /// Taxonomy prefixes longer than ours that start with ours (see [`is_managed`]).
@@ -2665,7 +2671,11 @@ pub async fn run_apply(ctx: &crate::cmd::Ctx, a: ApplyArgs) -> anyhow::Result<()
     let mode = mode_under_pause(requested, &pause);
     announce_pause(&pause, &a);
 
-    let nb = nb_client(&a.scope, a.mgmt_url.as_deref())?;
+    let roots = ctx
+        .profile
+        .netbird_tls_roots()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", ctx.profile.ca_roots_path().display()))?;
+    let nb = nb_client(&a.scope, a.mgmt_url.as_deref(), &roots)?;
     let live = read_live(&nb).await?;
     let baselines = live.baselines(&decl);
     let mut plan = plan_membership(
@@ -3303,6 +3313,25 @@ mod tests {
             index.groups_for(&email_hash("alice@example.test")).unwrap(),
             &set(&["PLATFORM-ADMIN"])
         );
+    }
+
+    #[test]
+    fn ory_projection_ignores_self_edited_trait_groups() {
+        let mut index = OryPrivilegeIndex::default();
+        let body = r#"[
+          {"traits":{"email":"nometa@example.test","groups":["PLATFORM-ADMIN"]}},
+          {"traits":{"email":"nogroups@example.test","groups":["IAM-ADMIN"]},
+           "metadata_public":{"external_subjects":[]}}
+        ]"#;
+        assert_eq!(absorb_ory_page(&mut index, body).unwrap(), 2);
+        assert!(index
+            .groups_for(&email_hash("nometa@example.test"))
+            .unwrap()
+            .is_empty());
+        assert!(index
+            .groups_for(&email_hash("nogroups@example.test"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

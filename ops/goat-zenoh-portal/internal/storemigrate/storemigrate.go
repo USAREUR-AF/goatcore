@@ -17,6 +17,12 @@
 // whose later columns were added by ALTER TABLE dumps the same as a fresh one,
 // and it does not depend on either engine's collation.
 //
+// Both directions copy schema version 1, the step A schema the SQLite file
+// maps to one to one. Import creates version 1 only; the portal applies the
+// later versions (ADR 1165 step B) when it next starts. Export refuses a
+// database the portal has moved past version 1: from step B on, the way back
+// is a Postgres point-in-time restore, not a SQLite file.
+//
 // This package is the only place in the module that reads SQLite.
 package storemigrate
 
@@ -33,6 +39,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/pgstore"
@@ -82,14 +89,14 @@ type Store struct {
 	// ExportOrder is the ORDER BY used when export inserts a table's rows, so
 	// rowids in the new file follow creation order.
 	ExportOrder map[string]string
-	// migrate creates the store's Postgres schema (the store's own Open).
+	// migrate creates the store's Postgres schema at version 1.
 	migrate func(dsn string) error
 }
 
 // Registry is the portal registry (PORTAL_DB / PORTAL_DB_DSN).
 var Registry = Store{
 	Name:         "registry",
-	Tables:       registry.Tables,
+	Tables:       registry.TablesV1,
 	SQLiteSchema: registrySQLiteSchema + registrySQLiteAdditive,
 	Identity: map[string]string{
 		"topics":              "id",
@@ -120,12 +127,21 @@ var Registry = Store{
 		"probation":             "held_at, id",
 		"topic_budgets":         "owner",
 	},
+	// Version 1 only: the copy maps the version 1 tables one to one. Later
+	// registry migrations (2: slot generations and slot_leaves, GHSA-rr3p)
+	// apply when the portal next opens the database, after the import.
 	migrate: func(dsn string) error {
-		r, err := registry.Open(dsn)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		db, err := pgstore.Open(ctx, dsn)
 		if err != nil {
 			return err
 		}
-		return r.Close()
+		defer func() { _ = db.Close() }() //nolint:errcheck // process exit
+		if err := pgstore.Migrate(ctx, db, registry.Migrations[:1]); err != nil {
+			return fmt.Errorf("apply schema version 1: %w", err)
+		}
+		return pgstore.RequireTables(ctx, db, registry.TablesV1...)
 	},
 }
 

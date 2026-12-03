@@ -2,26 +2,40 @@
 """The leak gate for pull requests: scan the lines a change adds, never print what matched.
 
     scan-diff.py --base <sha> --head <sha> [--repo <dir>] [--needles-file <file>]
+    scan-diff.py ... --messages [--text-env NAME=label ...]
+    scan-diff.py --text-file <file> [--needles-file <file>]
     scan-diff.py --self-test
 
 Reads the lines added between the merge base of <base> and <head> (git diff,
-no context) and fails on two classes:
+no context) and the path of every file the change adds, copies or renames,
+and fails on two classes:
 
   derived-token  a name of the maintainers' own deployments. The list is not
                  in this repository: it arrives in the environment variable
                  GOAT_LEAK_NEEDLES (an encrypted repository secret: base64 of
                  the newline-separated list, gzip-compressed or plain), or in
-                 --needles-file. Matching is case-insensitive substring.
+                 --needles-file. Matching is case-insensitive substring; a
+                 name written with a leading "=" matches as a whole word only
+                 (letters and digits bound a word), so it may be short.
   shapes         material that is never right in this repository whatever its
-                 value: a PEM private-key block, AWS access key ids, JWTs,
-                 agent-session URLs, releasability markings.
+                 value: a private-key block (PEM, OpenSSH, encrypted, PGP),
+                 AWS access key ids (long-term and temporary), GitHub, Slack
+                 and Google API tokens, JWTs, agent-session URLs,
+                 releasability markings.
+
+--messages also scans the commit messages (sign-off trailers left out), and
+--text-env scans the text of an environment variable (a title or a body).
+--text-file scans one text alone, without a diff.
 
 A line carrying `oss-allow: <reason>` is exempt from both classes, as in the
-export's own gate; each exemption is listed as a notice for the reviewer.
+export's own gate; each exemption is listed as a notice for the reviewer. A
+path is never exempt.
 
 A hit prints as <file>:<line>: <class> and, for a derived token, the first 12
 hex characters of the sha256 of the lower-cased needle. Neither the needle nor
-the line is ever printed. Under GitHub Actions each hit is also an annotation.
+the line is ever printed. A hit in a path prints as <path>:0: path <class>,
+with every matched part of the path replaced by <needle#id> or <class>. Under
+GitHub Actions each hit is also an annotation.
 
 Exit: 0 clean, 1 hits, 2 usage error or no needle list (fails closed).
 """
@@ -38,8 +52,11 @@ import tempfile
 
 SHAPES = [
     # the header standing alone on its line is a key block; inside a string literal it is code
-    ("pem-private", r"^\s*-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED |)PRIVATE KEY-----\s*$"),
-    ("aws-access-key-id", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("pem-private", r"^\s*-----BEGIN ((RSA |EC |OPENSSH |DSA |ENCRYPTED |)PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----\s*$"),
+    ("aws-access-key-id", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("github-token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b"),
+    ("slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
     ("jwt", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
     ("agent-session-url", r"claude\.ai/code/|chatgpt\.com/c/|/sessions?/[0-9a-f-]{20,}"),
     ("releasability-marking", r"^\s*(CUI|UNCLASSIFIED|CONFIDENTIAL|SECRET|TOP SECRET)//|//(NOFORN|REL TO [A-Z]{3})"),
@@ -66,7 +83,7 @@ def decode_needles(raw: str) -> list:
 
 def parse_needles(text: str) -> list:
     out = {ln.strip().lower() for ln in text.splitlines()}
-    return sorted((n for n in out if len(n) >= 4 and not n.startswith("#")), key=lambda s: (-len(s), s))
+    return sorted((n for n in out if (len(n) >= 4 or (n.startswith("=") and len(n) >= 3)) and not n.startswith("#")), key=lambda s: (-len(s), s))
 
 
 def load_needles(path):
@@ -107,6 +124,18 @@ def added_lines(repo: str, base: str, head: str):
             lineno += 1
 
 
+def added_paths(repo: str, base: str, head: str):
+    """Yield the path of every file the change adds, copies or renames (a rename is an add here)."""
+    cmd = ["git", "-C", repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+           "--diff-filter=AC", "-z", f"{base}...{head}"]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        sys.exit("leak-gate: git diff failed: " + proc.stderr.decode("utf-8", "replace")[-400:])
+    for raw in proc.stdout.split(b"\0"):
+        if raw:
+            yield raw.decode("utf-8", "replace")
+
+
 def skipped(path: str) -> bool:
     return path.endswith(SKIP_SUFFIXES) or any(p in "/" + path for p in SKIP_PARTS)
 
@@ -139,8 +168,75 @@ def trie_regex(words) -> str:
     return emit(trie)
 
 
+class NeedleMatcher:
+    """finditer over both kinds of name: substring, and whole word (leading "=")."""
+
+    def __init__(self, needles):
+        plain = [n for n in needles if not n.startswith("=")]
+        words = [n[1:] for n in needles if n.startswith("=")]
+        self.res = []
+        if plain:
+            self.res.append(re.compile(trie_regex(plain)))
+        if words:
+            self.res.append(re.compile("(?<![a-z0-9])(?:" + trie_regex(words) + ")(?![a-z0-9])"))
+
+    def finditer(self, text):
+        for rx in self.res:
+            yield from rx.finditer(text)
+
+
+TRAILER = re.compile(r"^(signed-off-by|co-authored-by|reviewed-by|acked-by|reported-by):", re.I)
+
+
+def message_lines(repo: str, base: str, head: str):
+    """Yield (label, line_number, text) for the commit messages of base..head, without trailers."""
+    cmd = ["git", "-C", repo, "log", "--format=%x00%h%n%B", f"{base}..{head}"]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        sys.exit("leak-gate: git log failed: " + proc.stderr.decode("utf-8", "replace")[-400:])
+    for chunk in proc.stdout.decode("utf-8", "replace").split("\0"):
+        sha, _, body = chunk.partition("\n")
+        for i, text in enumerate(body.split("\n"), 1):
+            if text and not TRAILER.match(text):
+                yield f"commit message {sha}", i, text
+
+
+def text_lines(label: str, text: str):
+    for i, line in enumerate((text or "").splitlines(), 1):
+        if not TRAILER.match(line):
+            yield label, i, line
+
+
+def scan_paths(paths, needles):
+    """Return hits in path names, each with the path redacted so no matched value is printed."""
+    needle_re = NeedleMatcher(needles) if needles else None
+    hits = []
+    for path in paths:
+        found, spans = [], []
+        if needle_re is not None:
+            for m in needle_re.finditer(path.lower()):
+                nid = needle_id(m.group(0))
+                found.append(("path derived-token", nid))
+                spans.append((m.start(), m.end(), f"<needle#{nid}>"))
+        for cls, rx in SHAPE_RES:
+            for m in rx.finditer(path):
+                found.append(("path " + cls, ""))
+                spans.append((m.start(), m.end(), f"<{cls}>"))
+        if not found:
+            continue
+        shown, last = [], 0
+        for start, end, mark in sorted(spans):
+            if start < last:
+                continue
+            shown.append(path[last:start] + mark)
+            last = end
+        redacted = "".join(shown) + path[last:]
+        hits.extend((redacted, 0, cls, nid) for cls, nid in dict.fromkeys(found))
+    return hits
+
+
 def scan(lines, needles):
-    needle_re = re.compile(trie_regex(needles)) if needles else None
+    needle_re = NeedleMatcher(needles) if needles else None
     hits, exempt = [], []
     for path, lineno, text in lines:
         if skipped(path):
@@ -175,7 +271,10 @@ def report(result, n_needles) -> int:
     for path, lineno, cls, nid in hits:
         what = f"{cls} needle#{nid}" if nid else cls
         print(f"{path}:{lineno}: {what}")
-        if in_actions:
+        if in_actions and lineno == 0:
+            # a path hit: the redacted path names no file, so the annotation carries it as text
+            print(f"::error title=leak-gate::{annotation_escape(path)}: {what}")
+        elif in_actions:
             print(f"::error file={annotation_escape(path)},line={lineno},title=leak-gate::{what}")
     print(f"leak-gate: needles={n_needles} hits={len(hits)} exempt={len(exempt)}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -203,6 +302,8 @@ def self_test() -> int:
         git("init", "-q", "-b", "main")
         with open(os.path.join(d, "a.txt"), "w") as fh:
             fh.write("one\n" + needle + " was here before\n")
+        with open(os.path.join(d, "old.txt"), "w") as fh:
+            fh.write("renamed below\n")
         git("add", "-A"); git("commit", "-q", "-m", "base")
         base = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         with open(os.path.join(d, "a.txt"), "a") as fh:
@@ -211,6 +312,19 @@ def self_test() -> int:
                      + '"-----BEGIN ' + 'PRIVATE KEY-----\\n"\n' + "-----BEGIN " + "PRIVATE KEY-----\n")
         with open(os.path.join(d, "go.sum"), "w") as fh:
             fh.write(needle + "\n")
+        dashes = "-" * 5
+        with open(os.path.join(d, "b.txt"), "w") as fh:
+            fh.write("ASIA" + "Q" * 16 + "\n"
+                     + "gh" + "p_" + "a" * 36 + "\n"
+                     + "github" + "_pat_" + "b" * 30 + "\n"
+                     + "xox" + "b-" + "1" * 12 + "-abc\n"
+                     + "AI" + "za" + "c" * 35 + "\n"
+                     + dashes + "BEGIN PGP " + "PRIVATE KEY BLOCK" + dashes + "\n"
+                     + dashes + "BEGIN ENCRYPTED " + "PRIVATE KEY" + dashes + "\n")
+        os.makedirs(os.path.join(d, "notes", needle))
+        with open(os.path.join(d, "notes", needle, "readme.md"), "w") as fh:
+            fh.write("nothing here\n")
+        git("mv", "old.txt", "moved-" + needle + ".txt")
         git("add", "-A"); git("commit", "-q", "-m", "head")
         head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         env = dict(os.environ, GOAT_LEAK_NEEDLES=base64.b64encode(gzip.compress((needle + "\n#comment\n").encode())).decode())
@@ -221,7 +335,12 @@ def self_test() -> int:
         want = [f"a.txt:4: derived-token needle#{needle_id(needle)}", "a.txt:6: aws-access-key-id",
                 "a.txt:5: exempt by oss-allow: aws-access-key-id",
                 f"a.txt:7: exempt by oss-allow: derived-token needle#{needle_id(needle)}",
-                "a.txt:9: pem-private", "hits=3 exempt=2"]
+                "a.txt:9: pem-private",
+                "b.txt:1: aws-access-key-id", "b.txt:2: github-token", "b.txt:3: github-token",
+                "b.txt:4: slack-token", "b.txt:5: google-api-key", "b.txt:6: pem-private", "b.txt:7: pem-private",
+                f"notes/<needle#{needle_id(needle)}>/readme.md:0: path derived-token needle#{needle_id(needle)}",
+                f"moved-<needle#{needle_id(needle)}>.txt:0: path derived-token needle#{needle_id(needle)}",
+                "hits=12 exempt=2"]
         problems = [f"missing {w!r}" for w in want if w not in out]
         if needle.lower() in out.lower() or key in out:
             problems.append("a matched value was printed")
@@ -232,6 +351,10 @@ def self_test() -> int:
                             capture_output=True, text=True, env=env)
         if r2.returncode != 2:
             problems.append(f"no needle list: exit {r2.returncode}, want 2")
+    words = parse_needles("=qzx\nplainname\nabc\n")
+    thits, _ = scan(text_lines("t", "the QZX deploy\nxqzxy\nproc-qzx\na/qzx_9\nmyplainnames\nabc\nSigned-off-by: qzx"), words)
+    if [h[1] for h in thits] != [1, 3, 4, 5]:
+        problems.append(f"whole-word names: lines {[h[1] for h in thits]}, want [1, 3, 4, 5]")
     if problems:
         print("self-test FAILED: " + "; ".join(problems))
         return 1
@@ -245,18 +368,32 @@ def main() -> int:
     ap.add_argument("--head")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--needles-file")
+    ap.add_argument("--messages", action="store_true")
+    ap.add_argument("--text-env", action="append", default=[], metavar="NAME=label")
+    ap.add_argument("--text-file")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
         return self_test()
-    if not (a.base and a.head):
+    if not a.text_file and not (a.base and a.head):
         ap.error("--base and --head are required")
     needles = load_needles(a.needles_file)
     if not needles:
         print("leak-gate: no needle list. The repository secret GOAT_LEAK_NEEDLES is unset or empty; "
               "an owner sets it. The gate fails closed.", file=sys.stderr)
         return 2
-    return report(scan(added_lines(a.repo, a.base, a.head), needles), len(needles))
+    if a.text_file:
+        with open(a.text_file, encoding="utf-8", errors="replace") as fh:
+            return report(scan(text_lines("text", fh.read()), needles), len(needles))
+    extra = list(message_lines(a.repo, a.base, a.head)) if a.messages else []
+    for spec in a.text_env:
+        name, _, label = spec.partition("=")
+        extra.extend(text_lines(label or name, os.environ.get(name, "")))
+    hits, exempt = scan(added_lines(a.repo, a.base, a.head), needles)
+    hits = scan_paths(added_paths(a.repo, a.base, a.head), needles) + hits
+    thits, texempt = scan(extra, needles)
+    hits, exempt = hits + thits, exempt + texempt
+    return report((hits, exempt), len(needles))
 
 
 if __name__ == "__main__":

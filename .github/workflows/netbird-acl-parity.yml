@@ -31,6 +31,7 @@ name: netbird-acl-parity
 # Rollback: rm this file + ops/ci/check-netbird-acl-parity.py.
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   # push: on main REMOVED — this workflow is a guard, not a publisher. It
   # already gates the pull request, and a squash merge puts the reviewed diff
   # on main unchanged, so re-running it there re-verifies a commit whose answer
@@ -73,23 +74,27 @@ on:
       - 'ops/ci/test-machine-provenance-guard-wrapper.sh'
       - 'ops/ansible/roles/machine-provenance-guard/**'
       - 'ops/ansible/filter_plugins/**'
+      - 'tests/ansible_filter_plugins/test_acl_scope.py'
       - '.github/workflows/netbird-acl-parity.yml'
 
 concurrency:
   group: netbird-acl-parity-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 jobs:
   acl-parity:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.x'
-      - name: Install PyYAML
-        run: pip install --no-input pyyaml
+      - name: Install PyYAML and pytest
+        run: pip install --no-input pyyaml pytest
       # WHERE THE OTHER THREE RUN. check-netbird-acl-parity.py,
       # test-netbird-acl-parity-qualified.py and test-gear-acting-group-scope.py
       # judge a goatnet's REAL pair: its taxonomy and the matrix generated from
@@ -103,7 +108,7 @@ jobs:
       # enforce actually refuses something. A guard that passes but never fails
       # is worthless, so the negative tests are part of the gate, not optional.
       - name: ADR 1124 resolver — resolution + fail-closed behaviour
-        run: python3 ops/ansible/filter_plugins/test_acl_scope.py
+        run: python3 -m pytest -q tests/ansible_filter_plugins/test_acl_scope.py
       # Gear is enrolled PER SCOPE, so a group that acts on gear and exists only
       # at goatnet altitude can never reach it.
       - name: Gear-acting groups are declared scope-locally

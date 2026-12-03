@@ -21,9 +21,8 @@
 //! for the phase-10 step to call immediately before the core router restarts.
 
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::config;
 use crate::Check;
@@ -43,6 +42,11 @@ pub const CHECKS: &[(&str, &str, &str)] = &[
         "core-ports",
         "the republisher metrics port is free on the core",
         "GB-132",
+    ),
+    (
+        "clock",
+        "edge and core clocks are synchronized, within the budget",
+        "GB-268",
     ),
     (
         "slot-anchors",
@@ -364,6 +368,11 @@ fn from_deployment(
             "goatbuilder.yaml peerings: with",
         ),
         input(
+            "FED_PACKAGE_VERSION",
+            Some(peering.package_version().to_string()),
+            "goatbuilder.yaml peerings: package (absent: v1)",
+        ),
+        input(
             "FED_CORE_GROUP",
             Some(core_group.clone()),
             "the allocated core group, else <with>_core",
@@ -448,7 +457,7 @@ fn from_deployment(
         ),
     };
     v.push(input("FED_CA_KEY_AGE", age_key, age_src));
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::federate::runenv::var("HOME").unwrap_or_default();
     let (ident, ident_src) = match gv("goat_federation_age_identity") {
         Some(i) => (Some(i), at("goat_federation_age_identity")),
         None => (
@@ -506,20 +515,25 @@ pub fn unset_derived(
         .collect()
 }
 
-/// Put every derived value the operator has not set into this process's
-/// environment, so the plan's commands, phase 1 and every helper read it.
+/// Put every derived value the operator has not set into this run's
+/// environment (runenv), so the plan's commands, phase 1 and every helper
+/// read it; the process environment is not changed.
 /// Called only for a real run: a dry run and a mock change nothing, and a dry
 /// run's commands stay word for word the script's (the parity gate).
 pub fn export(inputs: &[Input]) {
-    for (k, v) in unset_derived(inputs, |k| std::env::var(k).ok()) {
-        std::env::set_var(k, v);
+    for (k, v) in unset_derived(inputs, |k| crate::federate::runenv::var(k).ok()) {
+        crate::federate::runenv::set(k, v);
     }
     // When the core router's daemon could not be derived, phase 1's
     // core-router refusal (GB-138) names where it was looked for.
-    let unset = |k: &str| std::env::var(k).map(|v| v.is_empty()).unwrap_or(true);
+    let unset = |k: &str| {
+        crate::federate::runenv::var(k)
+            .map(|v| v.is_empty())
+            .unwrap_or(true)
+    };
     if unset("FED_ROUTER_DOCKER_HOST") {
         if let Some(i) = inputs.iter().find(|i| i.name == "FED_ROUTER_DOCKER_HOST" && i.value.is_none()) {
-            std::env::set_var("FED_ROUTER_DOCKER_HOST_SOURCES", &i.source);
+            crate::federate::runenv::set("FED_ROUTER_DOCKER_HOST_SOURCES", i.source.clone());
         }
     }
 }
@@ -537,7 +551,9 @@ pub fn plan_rows(inputs: &[Input]) -> Vec<Check> {
         })
         .collect();
     for i in inputs {
-        let set = std::env::var(i.name).ok().filter(|v| !v.is_empty());
+        let set = crate::federate::runenv::var(i.name)
+            .ok()
+            .filter(|v| !v.is_empty());
         let detail = match (&set, &i.value) {
             (Some(v), _) => format!("{}={v}  (set in the environment; it wins)", i.name),
             (None, Some(v)) => format!("{}={v}  (from {})", i.name, i.source),
@@ -588,7 +604,7 @@ pub fn recheck_slot_anchors(repo: &Path, peering: &str, work: &str) -> Result<Sl
     // result) must never stand in for this run's.
     let result = Path::new(work).join("preflight/slot-recheck.json");
     let _ = std::fs::remove_file(&result);
-    let status = Command::new("python3")
+    let status = crate::federate::runenv::command("python3")
         .arg(&script)
         .args([
             peering,
@@ -601,12 +617,11 @@ pub fn recheck_slot_anchors(repo: &Path, peering: &str, work: &str) -> Result<Sl
         .arg(&result)
         .current_dir(repo)
         .status()
-        .with_context(|| format!("python3 {}", script.display()))?;
+        .map_err(|e| goat_errors::coded("GB-320", format!("could not start python3 {}: {e}", script.display())))?;
     let r = read_slot_result(&result)?;
     anyhow::ensure!(
         status.success() == r.allows_restart(),
-        "the slot recheck exited {status} but its result says {}; not trusting either",
-        r.outcome
+        goat_errors::coded("GB-315", format!("the slot recheck exited {status} but its result says {}; not trusting either", r.outcome))
     );
     Ok(r)
 }
@@ -615,13 +630,13 @@ pub fn recheck_slot_anchors(repo: &Path, peering: &str, work: &str) -> Result<Sl
 #[allow(dead_code)]
 fn read_slot_result(path: &Path) -> Result<SlotRecheck> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("no preflight result at {}", path.display()))?;
-    let doc: serde_json::Value =
-        serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
+        .map_err(|e| goat_errors::coded("GB-321", format!("no preflight result at {} ({e})", path.display())))?;
+    let doc: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| goat_errors::coded("GB-321", format!("{} is not JSON ({e})", path.display())))?;
     let r = doc["results"]
         .as_array()
         .and_then(|rs| rs.iter().find(|r| r["check"] == "slot-anchors"))
-        .with_context(|| format!("{} has no slot-anchors result", path.display()))?;
+        .ok_or_else(|| goat_errors::coded("GB-321", format!("{} has no slot-anchors result", path.display())))?;
     Ok(SlotRecheck {
         outcome: r["outcome"].as_str().unwrap_or("").to_string(),
         detail: r["detail"].as_str().unwrap_or("").to_string(),
@@ -661,6 +676,12 @@ mod tests {
         assert_eq!(get(&v, "FED_COUNTERPARTY_ID").value.as_deref(), Some("xab"));
         assert_eq!(get(&v, "FED_SLOT_ENV").value.as_deref(), Some("zagros"));
         assert_eq!(get(&v, "FED_CORE_GROUP").value.as_deref(), Some("xab_core"));
+        // The package version: v1 unless the peering selects v2.
+        assert_eq!(get(&v, "FED_PACKAGE_VERSION").value.as_deref(), Some("v1"));
+        let mut p2 = peering();
+        p2.package = Some("v2".into());
+        let v2 = from_deployment(repo.path(), &p2, "/w", "xab_edge", None);
+        assert_eq!(get(&v2, "FED_PACKAGE_VERSION").value.as_deref(), Some("v2"));
         for n in [
             "FED_SIGNING_KEY",
             "FED_DIRECTORY_URL",

@@ -1,14 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
-	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/certmint"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 )
@@ -49,12 +50,18 @@ type collectResponse struct {
 	SlotID       string `json:"slot_id"`       // the anchor: cert CN AND write namespace
 	SystemHandle string `json:"system_handle"` // the live alias, display-only (ADR 1039)
 	APIKey       string `json:"api_key"`       // one-time; bcrypt hash kept, plaintext unrecoverable
-	BundleURL    string `json:"bundle_url"`    // one-time tarball download URL
+	BundleURL    string `json:"bundle_url"`    // tarball download URL, valid for BundleTTL after mint
 	BundleToken  string `json:"bundle_token"`
 	URISAN       string `json:"uri_san"`
 	IdentityID   string `json:"identity_id"` // echoed so the console confirms who it collected for
 	CollectedAt  int64  `json:"collected_at"`
 	NoteToShare  string `json:"note_to_share"`
+	// LeafCN is the collected leaf's Subject CN, "<slot_id>.g<generation>"
+	// (GHSA-rr3p). slot_id stays the write namespace.
+	LeafCN string `json:"leaf_cn"`
+	// LeafStatus is live when the router host's reload record shows the
+	// router admits leaf_cn, unknown when this host has no such record.
+	LeafStatus string `json:"leaf_status"`
 }
 
 // collectFabricCredential handles POST /api/orgs/collect.
@@ -67,13 +74,17 @@ type collectResponse struct {
 //
 // Collection is the same mint onboarding does today, moved later and
 // authenticated differently. No new decoupled portal operation is required.
+// collectionWorkTimeout bounds the checks, key rotation, mint and stamp a
+// collection runs while it holds its slot's lock.
+const collectionWorkTimeout = 2 * time.Minute
+
 func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request) {
 	var req collectRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	identityID := strings.TrimSpace(req.IdentityID)
+	identityID := registry.NormalizeIdentityID(req.IdentityID)
 	if identityID == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "identity_id is required")
 		return
@@ -109,6 +120,36 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	anchor := slot.SlotID
+	// One collection of this slot at a time: the checks below, the key
+	// rotation, the mint and the stamp run under the slot's lock, and the
+	// slot is read again once the lock is held.
+	unlock, err := s.reg.LockSlotCollection(r.Context(), anchor)
+	if errors.Is(err, registry.ErrCollectionBusy) {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "collection_busy",
+			"another collection of this slot is running and did not finish in time; nothing was handed out, collect again shortly")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
+	defer unlock()
+	// The work under the lock has a deadline of its own, so a stalled write
+	// cannot hold the slot's lock for as long as the client waits.
+	wctx, cancel := context.WithTimeout(r.Context(), collectionWorkTimeout)
+	defer cancel()
+	r = r.WithContext(wctx)
+	slot, err = s.reg.SlotForIdentity(r.Context(), identityID)
+	switch {
+	case errors.Is(err, registry.ErrNotFound) || (err == nil && slot.SlotID != anchor):
+		writeError(w, http.StatusConflict, "slot_changed_hands",
+			"the slot linked to this identity changed while the collection waited; nothing was handed out, collect again")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
 	handle := ""
 	if slot.AssignedTo != nil {
 		handle = *slot.AssignedTo
@@ -123,6 +164,20 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "already_collected",
 			"this identity's fabric credential was already collected and shown once; the plaintext is unrecoverable. "+
 				"If it was lost, an operator re-issues in place with POST /api/orgs/{anchor}/rotate — which invalidates the previous copy deliberately.")
+		return
+	}
+
+	// Collection happens at the site whose slot range holds the slot (island
+	// mode, design §3 class 2). Another site refuses before minting anything:
+	// two cut-off sites each handing out the one collection is the failure
+	// this check exists to stop.
+	if err := s.reg.RequireSlotOwner(r.Context(), anchor); err != nil {
+		if errors.Is(err, registry.ErrNotOwnerSite) {
+			writeError(w, http.StatusConflict, "not_owner_site",
+				"this identity's fabric credential is collected at the site that holds its slot, not here: "+err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
 
@@ -152,6 +207,37 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Collection is the onboard mint, moved later. The collected leaf must
+	// carry a CN no earlier leaf for this slot carried (GHSA-rr3p): if a leaf
+	// was already issued at the slot's current generation, or the slot is
+	// still at generation 0 (the bare anchor every pre-generation leaf has),
+	// advance it first. A generation with no leaf yet (the one a deferred
+	// onboard's assignment made, or one an earlier pending collect advanced to)
+	// is used as is.
+	gen := slot.Generation
+	fresh, err := s.reg.HasLeafAt(r.Context(), anchor, gen)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
+	if gen == 0 || fresh {
+		if gen, err = s.reg.BumpSlotGeneration(r.Context(), anchor); err != nil {
+			writeError(w, http.StatusInternalServerError, "bump_generation", err.Error())
+			return
+		}
+	}
+	defer s.syncSlotFragment(r.Context())
+	// Hold the credential until the router admits it: a leaf the router
+	// refuses would be shown once and then not work, and the person could not
+	// collect again. Nothing is minted on this path, so a retry is safe.
+	if s.leafStatus(anchor, gen) == leafPending {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, "fabric_pending",
+			"your fabric slot is being prepared on the router and nothing has been minted yet; "+
+				"try again in a few minutes (the router loads slot changes within its reload interval, 5 minutes by default)")
+		return
+	}
+
 	apiKey, err := generateAPIKey(anchor)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "gen_key", err.Error())
@@ -172,10 +258,11 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "update_key", err.Error())
 		return
 	}
+	if testHookCollectRotated != nil {
+		testHookCollectRotated()
+	}
 
-	// CN = the bare anchor, matching the router's pre-baked cert_common_names.
-	// Identical to the onboard mint — collection is that mint, moved later.
-	res, err := s.minter.Mint(r.Context(), anchor, apiKey, certmint.MintOptions{CommonName: anchor})
+	res, err := s.mintSlotLeaf(r.Context(), anchor, apiKey, gen, false, identityID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "mint", err.Error())
 		return
@@ -184,8 +271,8 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "mark_bundle", err.Error())
 		return
 	}
-	if err := s.reg.StampSlotCert(r.Context(), anchor, res.BundleToken, res.TarballPath); err != nil {
-		writeError(w, http.StatusInternalServerError, "stamp_slot", err.Error())
+	if err := s.reg.StampSlotCertAt(r.Context(), anchor, res.BundleToken, res.TarballPath, gen, identityID); err != nil {
+		writeError(w, http.StatusConflict, "slot_changed_hands", err.Error()+"; nothing was handed out, collect again")
 		return
 	}
 
@@ -212,8 +299,21 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 	// (write the artefact before reporting success). A failure anywhere above
 	// leaves collected_at NULL and the person can collect again; stamping first
 	// would burn their one collection on a mint that never produced a bundle.
-	if err := s.reg.StampSlotCollected(r.Context(), anchor); err != nil {
-		writeError(w, http.StatusInternalServerError, "stamp_collected", err.Error())
+	if err := s.reg.StampSlotCollectedAt(r.Context(), anchor, gen, identityID); err != nil {
+		switch {
+		case errors.Is(err, registry.ErrAlreadyDone):
+			// Another request collected this assignment between the check
+			// above and now. The bundle this request minted is not handed out.
+			writeError(w, http.StatusConflict, "already_collected",
+				"this identity's fabric credential was collected by another request a moment ago; "+
+					"if that was not the holder, an operator re-issues in place with POST /api/orgs/{anchor}/rotate.")
+		case errors.Is(err, registry.ErrNotOwnerSite):
+			writeError(w, http.StatusConflict, "not_owner_site", err.Error())
+		case errors.Is(err, registry.ErrStaleGeneration), errors.Is(err, registry.ErrNotFound):
+			writeError(w, http.StatusConflict, "slot_changed_hands", err.Error()+"; nothing was handed out, collect again")
+		default:
+			writeError(w, http.StatusInternalServerError, "stamp_collected", err.Error())
+		}
 		return
 	}
 	collected, err := s.reg.SlotForIdentity(r.Context(), identityID)
@@ -238,6 +338,8 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusCreated, &collectResponse{
+		LeafCN:       registry.LeafCN(anchor, gen),
+		LeafStatus:   s.leafStatus(anchor, gen),
 		SlotID:       anchor,
 		SystemHandle: handle,
 		APIKey:       apiKey,
@@ -246,8 +348,13 @@ func (s *Server) collectFabricCredential(w http.ResponseWriter, r *http.Request)
 		URISAN:       res.URISAN,
 		IdentityID:   identityID,
 		CollectedAt:  collectedAt,
-		NoteToShare: "Shown once. The api_key is stored only as a hash and the tarball URL is single-use — neither can be re-read, " +
+		NoteToShare: "Shown once. The api_key is stored only as a hash and the tarball URL expires 24 h after it is issued — neither can be re-read, " +
 			"and nobody, including an operator, can show them to you again. Do not ask for a rotation to get a working copy: " +
 			"rotation re-issues in place and invalidates whatever you already hold.",
 	})
 }
+
+// Test hooks: nil outside tests (export_test.go sets them).
+var (
+	testHookCollectRotated func()
+)

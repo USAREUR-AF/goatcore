@@ -7,9 +7,9 @@ measures the running system and refuses, by name, for anything it cannot derive
 would drift. This checks what init cannot: the inputs that must exist BEFORE
 init is worth running, and the deployment surface that phases 8-12 will need long
 after init has passed -- the ports the tunnel, the edge router and the
-republisher will bind, the core router and its receive stores, the committed slot
-list, and the CA phase 8 signs with. Every failure the first driven runs hit late
-is checked here first (docs/design/federation-preflight.md).
+republisher will bind, each host's clock, the core router and its receive stores,
+the committed slot list, and the CA phase 8 signs with. Every failure the first
+driven runs hit late is checked here first (docs/design/federation-preflight.md).
 
 Fail-closed: every missing thing is named with where to declare it. Nothing is
 defaulted that belongs to a deployment, and nothing on a host is changed: the
@@ -29,6 +29,13 @@ sets them by hand. An explicitly set variable always wins.
   --only ID[,ID...]      run only these checks (ids from --list); the phase-10
                          restart step runs `--only slot-anchors` just before the
                          core router restarts
+  --side edge|core       run only one side's checks, for a peering run from two
+                         drivers (docs/design/federation-two-drivers.md): edge on
+                         the machine that reaches the edge, core on the one that
+                         reaches the core and holds the CA key. Each side probes
+                         only its own hosts and asks only for its own inputs.
+  FED_CLOCK_BUDGET_MS=N    the clock check's offset budget in ms (default 250,
+                           half the 500 ms a Zenoh router allows)
   FED_PREFLIGHT_NO_LIVE=1  skip the live reads (each reported SKIP)
   FED_PREFLIGHT_STRICT=1   a SKIP refuses too
 
@@ -39,6 +46,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import preflight_live as live  # noqa: E402
+import ca_key_source  # noqa: E402
+
+
+def ca_key_missing(env, group):
+    """The inputs row's entry for our CA key, by phase 8's own rule
+    (ca_key_source.py): (input, where to declare it), or None when phase 8
+    has a key to open."""
+    kind, path = ca_key_source.from_env(env)
+    if kind == "none":
+        return ("FED_CA_KEY or FED_CA_KEY_AGE", "goat_federation_ca_key (PEM) or goat_federation_ca_key_age "
+                "in group_vars, or secrets.federation.ca_key in goatbuilder.yaml; goatbuilder derives "
+                "<deploy.state_dir>/<site>-ca/ca.key.age")
+    if kind == "age-not-opted-in":
+        return ("FED_CA_KEY_FROM_AGE", f"phase 8 opens {path} only with the opt-in: "
+                f"goat_federation_ca_key_from_age: true in group_vars/{group}/, or FED_CA_KEY_FROM_AGE=1; "
+                "or name a key file with goat_federation_ca_key")
+    return None
 from preflight_live import BLOCKED, FAIL, NA, PASS, SKIP, Result  # noqa: E402
 
 MARK = {PASS: "[✓]", FAIL: "[✗]", BLOCKED: "[!]", SKIP: "[-]", NA: "[ ]"}
@@ -248,6 +272,7 @@ def main(argv=None):
     ap.add_argument("--core-group", default=os.environ.get("FED_CORE_GROUP", ""))
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[3]))
     ap.add_argument("--only", default="")
+    ap.add_argument("--side", choices=["edge", "core"], default="")
     ap.add_argument("--list", action="store_true")
     # Where the results go; the restart recheck writes its own file so it never
     # reads, or overwrites, the full phase-1 result.
@@ -263,14 +288,26 @@ def main(argv=None):
         print(f"preflight: unknown check id(s) {', '.join(sorted(unknown))}; --list names them", file=sys.stderr)
         return 2
 
+    def on(side):
+        """Whether a check of `side` (edge, core or both) runs on this side."""
+        return not a.side or side in ("both", a.side)
+
+    other = sorted(c for c in only if not on(live.SIDES[c]))
+    if other:
+        print(f"preflight: --side {a.side} does not run {', '.join(other)}: "
+              + ", ".join(f"{c} is a {live.SIDES[c]} check" for c in other)
+              + "; run it with that side", file=sys.stderr)
+        return 2
+
     def want(cid):
-        return not only or cid in only
+        return (not only or cid in only) and on(live.SIDES[cid])
 
     static = not only
     no_live = env.get("FED_PREFLIGHT_NO_LIVE", "") == "1"
     profile_dir = a.profile_dir or ("/root/.goat" if os.geteuid() == 0
                                     else str(Path.home() / ".goat"))
-    print(f"preflight — peering {a.peering}" + (f" (only {', '.join(sorted(only))})" if only else ""))
+    print(f"preflight — peering {a.peering}" + (f" (only {', '.join(sorted(only))})" if only else "")
+          + (f" ({a.side} side)" if a.side else ""))
     ctx = Path(profile_dir) / "contexts" / a.context
     group = a.edge_group or f"{a.peering}_edge"
     core = a.core_group or f"{a.peering}_core"
@@ -290,7 +327,10 @@ def main(argv=None):
     offers = bool(m and m.group(1).strip().strip(","))
     receives = bool(re.search(r'^\s*accept_(hz|bytes_per_message|distinct_keys)\s*=', decl_text, re.M))
 
-    if static:
+    # The declaration is the controller's: every check that reads it (this one, the
+    # republisher inventory, core-ports, ingress-stores) is a core check, and phase 1's
+    # hand-off carries nothing to the edge driver (docs/design/federation-two-drivers.md).
+    if static and on("core"):
         # 1 — the declaration. init reads it and refuses without it, but it refuses
         #     AFTER printing a template, which reads like an error rather than a
         #     first step. Saying it here, first, is the difference.
@@ -325,17 +365,20 @@ def main(argv=None):
                         "A capability typed by an operator is a claim, and a wrong claim stays\n"
                         "wrong until the link fails in front of a partner.", "GB-144")
 
+    # 2, 3, 3b — what the controller holds: init derives identity and signs
+    # there, and phase 5 exchanges through the directory there.
+    if static and on("core"):
         # 2 — profile identity. init derives trust_domain and ca_fingerprint from
         #     these two files; without them phase 3 cannot start.
         cert, roots = ctx / "mtls.cert.pem", ctx / "ca-roots.pem"
         if not cert.is_file():
-            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         elif b"-----BEGIN CERTIFICATE-----" not in cert.read_bytes():
             bad("profile certificate", f"{cert} is not a PEM certificate", code="GB-144")
         else:
             ok("profile certificate", str(cert))
         if not roots.is_file():
-            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         else:
             ok("CA root bundle", str(roots))
 
@@ -379,6 +422,7 @@ def main(argv=None):
             else:
                 ok("peering directory", f"{url}, counterparty {env['FED_COUNTERPARTY_ID']}")
 
+    if static:
         # 4 — somewhere to work.
         work = Path(a.work)
         try:
@@ -388,6 +432,8 @@ def main(argv=None):
         except OSError as e:
             bad("working directory", f"{work} is not writable: {e}", code="GB-148")
 
+    # 5 — the edge's deployment surface: the edge driver runs its plays.
+    if static and on("edge"):
         # 5 — the deployment surface phases 11-13 need. Checked NOW because it is
         #     free to check and expensive to discover at phase 11.
         if not inv.is_file():
@@ -415,10 +461,11 @@ def main(argv=None):
                     "`--limit` on an empty group runs against nothing and reports SUCCESS,\n"
                     "so phase 12 would 'pass' having deployed no edge at all.", "GB-143")
 
+    if static:
         # 5b — where the outbound republisher runs, when the declaration offers a
         #      release set: our core host, --limit <peering>_core, under
         #      [peering_cores:children].
-        if offers and inv.is_file():
+        if offers and inv.is_file() and on("core"):
             hosts = group_hosts(inv_text, core)
             if not hosts:
                 bad("republisher inventory", f"{inv} has no [{core}] group with a host in it",
@@ -469,9 +516,9 @@ def main(argv=None):
             missing.append(("FED_CA_CERT", f"goat_federation_ca_cert in group_vars/{group}/ or "
                             "secrets.federation.ca_cert in goatbuilder.yaml; goatbuilder derives "
                             "ops/ansible/enrollment/ca/<site>/root-cert.pem"))
-        if not ca_key and not ca_key_age:
-            missing.append(("FED_CA_KEY or FED_CA_KEY_AGE", "goat_federation_ca_key (PEM) or goat_federation_ca_key_age "
-                            "in group_vars, or secrets.federation.ca_key in goatbuilder.yaml; goatbuilder derives <deploy.state_dir>/<site>-ca/ca.key.age"))
+        gap = ca_key_missing(env, group)
+        if gap:
+            missing.append(gap)
 
     ports = live.resolve_port_inputs(a.repo, group, core, env)
     need_ports = [n for n in ("FED_WG_INTERFACE", "FED_WG_LISTEN_PORT", "FED_EDGE_LISTEN_PORT")] if want("edge-ports") else []
@@ -512,13 +559,17 @@ def main(argv=None):
     # The core certificate must carry a SAN for every address the edge will dial.
     endpoints = edge_core_endpoints(a.repo, group)
     san = env.get("FED_CORE_SAN", "")
-    if static and not san:
+    if static and on("core") and not san:
         dials = f"the addresses the edge dials ({', '.join(endpoints)}); " if endpoints else ""
         missing.append(("FED_CORE_SAN", f"{dials}the names phase 8 puts on the core certificate, which it does not "
                         f"mint without them. goatbuilder reads them from goat_zenoh_edge_core_endpoints in "
                         f"group_vars/{group}/, goat_fed_republisher_core_endpoint in group_vars/{core}/ or "
                         f"group_vars/all/, peerings[].hosts.core in goatbuilder.yaml, or the ansible_host of the "
                         f"one host of [{core}] in the peering inventory; none of them declares one"))
+
+    budget_ms, budget_bad = live.clock_budget(env)
+    if want("clock") and budget_bad:
+        missing.append(("FED_CLOCK_BUDGET_MS", budget_bad))
 
     if want("inputs"):
         record(live.check_inputs(missing))
@@ -533,25 +584,40 @@ def main(argv=None):
     core_na = "core-ports" in port_checks and not offers
     if core_na:
         port_checks.remove("core-ports")
-    if port_checks and no_live:
+    port_label = {"edge-ports": "edge ports free", "core-ports": "core metrics port free"}
+    # The clock is read on each side's own hosts by the same probe.
+    clock_groups = ([("edge", group, edge_hosts)] if on("edge") else []) + \
+                   ([("core", core, core_hosts)] if on("core") else [])
+    clock_on = want("clock")
+    if no_live:
         for c in port_checks:
-            skipped(c, "edge ports free" if c == "edge-ports" else "core metrics port free")
-    elif port_checks:
+            skipped(c, port_label[c])
+        if clock_on:
+            skipped("clock", "clock synchronized")
+    else:
+        ports_run = bool(port_checks)
         blocked = [n for n in need_ports if n in unusable]
-        if blocked:
+        if port_checks and blocked:
             for c in port_checks:
-                record(Result(c, "edge ports free" if c == "edge-ports" else "core metrics port free", BLOCKED,
+                record(Result(c, port_label[c], BLOCKED,
                               "no usable " + ", ".join(blocked) + " (see required inputs)", "GB-130"))
-        elif not inv.is_file():
+            ports_run = False
+        elif port_checks and not inv.is_file():
             for c in port_checks:
-                record(Result(c, "edge ports free" if c == "edge-ports" else "core metrics port free", BLOCKED,
-                              f"no inventory at {inv}", "GB-143"))
-        else:
+                record(Result(c, port_label[c], BLOCKED, f"no inventory at {inv}", "GB-143"))
+            ports_run = False
+        clock_run = clock_on and not budget_bad and inv.is_file()
+        facts = {}
+        # The edge group is probed for the ports unless only the core side runs;
+        # for the clock, each side's group that lists a host.
+        probe_edge = (ports_run and a.side != "core") or (clock_run and on("edge") and bool(edge_hosts))
+        probe_core = (ports_run and "core-ports" in port_checks) or (clock_run and on("core") and bool(core_hosts))
+        groups = ([group] if probe_edge else []) + ([core] if probe_core else [])
+        if groups:
             out_dir = Path(a.work) / "preflight" / "probe"
             out_dir.mkdir(parents=True, exist_ok=True)
             for old in out_dir.glob("*.json"):
                 old.unlink()  # a previous run's answer is not this run's evidence
-            groups = [group] + ([core] if "core-ports" in port_checks else [])
             argv = live.probe_command(a.repo, f"inventory/{inv.name}", ":".join(groups), out_dir,
                                       env.get("GOAT_AWS_PROFILE", "") or "default")
             print(f"     probing {', '.join(groups)} read-only: ansible-playbook ... peering-preflight.yml")
@@ -561,18 +627,25 @@ def main(argv=None):
             if rc != 0 and not facts:
                 tail = (live.text(out) + live.text(err)).strip().splitlines()[-3:]
                 print("     probe: " + " / ".join(tail))
-            if "edge-ports" in port_checks:
-                bind, _ = live.edge_bind_address(a.repo, a.work, group, env)
-                record(live.check_edge_ports(
-                    facts, edge_hosts, int(ports["FED_WG_LISTEN_PORT"][0]), ports["FED_WG_INTERFACE"][0],
-                    int(ports["FED_EDGE_LISTEN_PORT"][0]),
-                    str(live.group_var(a.repo, group, "goat_zenoh_edge_stack") or f"goat-zenoh-edge-{counterparty}"),
-                    group, bind))
-            if "core-ports" in port_checks:
-                record(live.check_core_ports(
-                    facts, core_hosts, int(ports["FED_REPUBLISHER_METRICS_PORT"][0]),
-                    str(live.group_var(a.repo, core, "goat_fed_republisher_stack") or f"goat-fed-republisher-{counterparty}"),
-                    core))
+        if ports_run and "edge-ports" in port_checks:
+            bind, _ = live.edge_bind_address(a.repo, a.work, group, env)
+            record(live.check_edge_ports(
+                facts, edge_hosts, int(ports["FED_WG_LISTEN_PORT"][0]), ports["FED_WG_INTERFACE"][0],
+                int(ports["FED_EDGE_LISTEN_PORT"][0]),
+                str(live.group_var(a.repo, group, "goat_zenoh_edge_stack") or f"goat-zenoh-edge-{counterparty}"),
+                group, bind))
+        if ports_run and "core-ports" in port_checks:
+            record(live.check_core_ports(
+                facts, core_hosts, int(ports["FED_REPUBLISHER_METRICS_PORT"][0]),
+                str(live.group_var(a.repo, core, "goat_fed_republisher_stack") or f"goat-fed-republisher-{counterparty}"),
+                core))
+        if clock_on and budget_bad:
+            record(Result("clock", "clock synchronized", BLOCKED,
+                          "no usable FED_CLOCK_BUDGET_MS (see required inputs)", "GB-130"))
+        elif clock_on and not inv.is_file():
+            record(Result("clock", "clock synchronized", BLOCKED, f"no inventory at {inv}", "GB-143"))
+        elif clock_on:
+            record(live.check_clock(facts, clock_groups, budget_ms))
 
     if core_na:
         record(Result("core-ports", "core metrics port free", NA,
@@ -586,7 +659,8 @@ def main(argv=None):
 
     router = None
     docker_host = live.effective_docker_host(env.get("FED_ROUTER_DOCKER_HOST", ""), env)
-    call = live.docker_caller(docker_host)
+    # The core's container runtime, made only when a core check reads it.
+    call = live.docker_caller(docker_host) if want("core-router") or want("ingress-stores") else None
     if want("core-router") or want("ingress-stores"):
         if no_live:
             if want("core-router"):
@@ -607,10 +681,11 @@ def main(argv=None):
                                              counterparty))
 
     if want("signing-ca"):
-        record(live.check_signing_ca(ca_cert, ca_key, ca_key_age, age_id))
+        record(live.check_signing_ca(ca_cert, ca_key, ca_key_age, age_id,
+                                     from_age=env.get("FED_CA_KEY_FROM_AGE", "")))
 
     if static:
-        if endpoints and san:
+        if endpoints and san and on("core"):
             not_covered = [e for e in endpoints if e not in san.split(",")]
             if not_covered:
                 bad("core certificate SANs (phase 8)", f"FED_CORE_SAN does not cover: {', '.join(not_covered)}",
@@ -629,7 +704,8 @@ def main(argv=None):
     try:
         result_path.parent.mkdir(parents=True, exist_ok=True)
         result_path.write_text(json.dumps({
-            "schema": live.SCHEMA, "peering": a.peering, "only": sorted(only), "ready": ready,
+            "schema": live.SCHEMA, "peering": a.peering, "only": sorted(only), "side": a.side or "both",
+            "ready": ready,
             "results": [r.as_dict() for r in results]}, indent=2) + "\n")
     except OSError as e:
         print(f"[✗] result file — {result_path} could not be written: {e}")

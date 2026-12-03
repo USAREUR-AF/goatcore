@@ -10,6 +10,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -188,7 +189,11 @@ func (s *Server) handleWelcomeDownload(w http.ResponseWriter, r *http.Request) {
 	// so the renderer falls to the no-link branch and points at /setup-code.
 	art := welcome.Artifacts{SetupKey: p.SetupKey, BundleURL: s.bundleLink(p.BundlePath),
 		CollabAccount: p.CollabAccount}
-	if link := s.mintRecoveryForEmail(r, p.Email); link != nil {
+	// Above the actor's tier the package carries no credential: no recovery
+	// link, setup key, handset key, bundle link or API key (GHSA-vr6w).
+	if s.personAboveTierVr6w(r, p) {
+		art = welcome.Artifacts{CollabAccount: p.CollabAccount}
+	} else if link := s.mintRecoveryForEmail(r, p.Email); link != nil {
 		art.RecoveryLink = link.RecoveryLink
 		art.RecoveryCode = link.RecoveryCode
 		art.RecoveryExpiresAt = link.ExpiresAt
@@ -240,6 +245,10 @@ func (s *Server) handleWelcomeResend(w http.ResponseWriter, r *http.Request) {
 		// Blank strings + false leave every other stored field untouched (the
 		// store only overwrites on non-empty, and collab_activated only latches).
 		if err := s.Onboard.SetProposalResult(r.Context(), id, p.Status, setupKey, handsetKey, "", "", "", false); err != nil {
+			if errors.Is(err, onboardstore.ErrNotOwnerSite) {
+				s.renderError(w, r, http.StatusConflict, "another site owns this proposal ("+ownerLabel(p.OwnerSite)+"); store the key there")
+				return
+			}
 			s.renderError(w, r, 500, "persist setup key: "+err.Error())
 			return
 		}
@@ -333,9 +342,14 @@ func (s *Server) mintRecoveryForEmail(r *http.Request, email string) *kratos.Rec
 		return nil
 	}
 	var idID string
-	for _, i := range ids {
-		if strings.EqualFold(i.Email(), email) {
-			idID = i.ID
+	for i := range ids {
+		if strings.EqualFold(ids[i].Email(), email) {
+			idID = ids[i].ID
+			// A browser admin downloading the package gets no recovery link
+			// for an account above their own tier (GHSA-vr6w).
+			if actor := actorFromCtx(r.Context()); actor.Email != "" && targetOutranksActor(actor, &ids[i]) {
+				return nil
+			}
 			break
 		}
 	}

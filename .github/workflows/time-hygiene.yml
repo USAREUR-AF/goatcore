@@ -1,6 +1,7 @@
 name: time-hygiene
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   # push: on main REMOVED — this workflow is a guard, not a publisher. It
   # already gates the pull request, and a squash merge puts the reviewed diff
   # on main unchanged, so re-running it there re-verifies a commit whose answer
@@ -28,14 +29,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Match the patched Go pin in ci.yml. Go 1.27 export data is not
           # supported by the current linter.
@@ -47,7 +51,7 @@ jobs:
         run: go vet ./...
 
       - name: golangci-lint (Block 50A.3 — strict config)
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.13.2
           working-directory: ops/time-hygiene

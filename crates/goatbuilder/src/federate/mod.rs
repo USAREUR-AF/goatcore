@@ -38,13 +38,14 @@
 
 /// `goatbuilder federate init|lint|compose|diff|verify|apply` (the six verbs).
 pub mod verbs;
+pub mod runenv;
 
 use std::path::Path;
-use std::process::Command;
 
 pub mod backout;
+pub mod rotation;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::Result;
 
 use crate::config;
 
@@ -59,13 +60,17 @@ pub mod federation_toml;
 pub mod declared;
 pub mod forwarder;
 pub mod hostalloc;
+pub mod edge_delivery;
 pub mod hostfw;
 pub mod peering_files;
 mod admit;
 mod admit_leaf;
 mod admit_role;
 mod confirm;
+pub mod acceptance;
 pub mod deploy;
+pub mod directory;
+pub mod handoff;
 pub mod site_values;
 pub mod switches;
 pub mod site_hosts;
@@ -142,14 +147,14 @@ fn row(name: &str, detail: String) -> Check {
     Check { name: name.into(), ok: true, detail, fix: None }
 }
 
-fn env_or(name: &str, default: String) -> String {
-    std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or(default)
+pub(crate) fn env_or(name: &str, default: String) -> String {
+    runenv::var(name).ok().filter(|v| !v.is_empty()).unwrap_or(default)
 }
 
 /// `$(command -v goat || echo goat)`.
 fn goat_bin() -> String {
     env_or("GOAT_BIN", {
-        let path = std::env::var("PATH").unwrap_or_default();
+        let path = runenv::var("PATH").unwrap_or_default();
         path.split(':').map(|d| Path::new(d).join("goat")).find(|p| p.is_file()).map(|p| p.display().to_string()).unwrap_or_else(|| "goat".to_string())
     })
 }
@@ -181,7 +186,23 @@ fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     Some((url, Some(pkg).filter(|v| !v.is_empty()), Some(id).filter(|v| !v.is_empty())))
 }
 
-/// Phase 5's label and body, word for word the script's.
+/// Whether phase 5 asks the directory step for one package per counterparty
+/// (`--per-counterparty`; gate row B6, ADR 1225 decision 6). On unless the
+/// operator sets FED_DIRECTORY_PER_COUNTERPARTY: then the command adds no flag
+/// and directory.py reads the variable itself (1, true or yes on; 0, false,
+/// no or empty off; any other word refused, the step doing nothing). Off is
+/// the single slot and pointer, for a directory or partner that has no
+/// per-counterparty slots.
+fn per_counterparty(switch: Option<std::ffi::OsString>) -> bool {
+    switch.is_none()
+}
+
+fn per_counterparty_by_default() -> bool {
+    per_counterparty(std::env::var_os("FED_DIRECTORY_PER_COUNTERPARTY"))
+}
+
+/// Phase 5's label and body: the script's words, and the switch the script
+/// leaves off.
 fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) -> (&'static str, String) {
     let directory_label = "exchange through the directory; read the key and CA fingerprint aloud";
     let (label, head) = if env_or("FED_NO_DIRECTORY", String::new()) == "1" {
@@ -194,9 +215,15 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
             Some((url, pkg, id)) => (
                 directory_label,
                 format!(
-                    "Directory step, run before this stop (it grants nothing):\n       python3 '{r}/ops/federation/standup/directory.py' --url '{url}' --ours '{ours}'{} --their-id '{}'\n     It uploads our package (unless FED_PACKAGE_URL names our own host), CA and\n     SPIFFE bundle (when phase 2 wrote one), publishes our pointer, fetches\n     theirs to {counterparty}, {work}/theirs-ca.pem and\n     {work}/theirs.spiffe-bundle, checks digest, signatures and CA\n     fingerprint, and prints both verifying keys and CA fingerprints in groups\n     of four and a compatibility report. Their entry not there yet: run phase 5\n     again after they run theirs.",
+                    "Directory step, run before this stop (it grants nothing):\n       python3 '{r}/ops/federation/standup/directory.py' --url '{url}' --ours '{ours}'{} --their-id '{}'{}\n     It uploads our package (unless FED_PACKAGE_URL names our own host), CA and\n     SPIFFE bundle (when phase 2 wrote one), publishes our pointer, fetches\n     theirs to {counterparty}, {work}/theirs-ca.pem and\n     {work}/theirs.spiffe-bundle, checks digest, signatures and CA\n     fingerprint, and prints both verifying keys and CA fingerprints in groups\n     of four and a compatibility report. Their entry not there yet: run phase 5\n     again after they run theirs.{}",
                     pkg.map(|p| format!(" --package-url '{p}'")).unwrap_or_default(),
-                    id.unwrap_or_else(|| "<unset>".to_string())
+                    id.unwrap_or_else(|| "<unset>".to_string()),
+                    if per_counterparty_by_default() { " --per-counterparty" } else { "" },
+                    if per_counterparty_by_default() {
+                        "\n     One package per counterparty: ours also goes to our slot for them, and\n     theirs is looked up first in their slot for us, so each of our peerings\n     keeps its own package. Until their key is in the keyring, their CA and\n     SPIFFE bundle wait beside it as <file>.unconfirmed: once both keys are\n     recorded, run phase 5 again to place them. A package that reached us only\n     through their pointer is held until it is confirmed on the call.\n     FED_DIRECTORY_PER_COUNTERPARTY=0 is the single slot and pointer alone."
+                    } else {
+                        ""
+                    }
                 ),
             ),
             None if !env_or("FED_DIRECTORY_URL", String::new()).is_empty() => (
@@ -236,6 +263,9 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
         a.extend(["--their-id".into(), i]);
     }
     a.extend(["--keyring".into(), env_or("FED_KEYRING", format!("{work}/keys.txt")), "--work".into(), work.to_string()]);
+    if per_counterparty_by_default() {
+        a.push("--per-counterparty".into());
+    }
     Some(a)
 }
 
@@ -281,6 +311,13 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
     let router_host = env_or("FED_ROUTER_DOCKER_HOST", String::new());
     let init_env: Vec<(String, String)> = if router_host.is_empty() { Vec::new() } else { vec![("DOCKER_HOST".into(), router_host.clone())] };
     let mut init_words = w(&["init", "--with-transport", "--with-data"]);
+    // The package version the peering selects (FED_PACKAGE_VERSION, from
+    // goatbuilder.yaml `peerings: package`). v1 adds nothing, so a v1 peering's
+    // command lines are the ones they were.
+    let v2 = env_or("FED_PACKAGE_VERSION", String::new()) == "v2";
+    if v2 {
+        init_words.extend(w(&["--package-version", "v2"]));
+    }
     if !signing.is_empty() {
         init_words.extend(w(&["--signing-key", &signing]));
     }
@@ -301,10 +338,10 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
     let core_group = format!("{}_core", o.with);
 
     let mut ev = vec![
-        p(1, "GATE", "peering preflight (fail-closed)", format!("python3 '{r}/ops/federation/standup/preflight.py' '{}' --work '{work}' --edge-group '{edge_group}'", o.with)),
+        p(1, "GATE", "peering preflight (fail-closed)", format!("python3 '{r}/ops/federation/standup/preflight.py' '{}' --work '{work}' --edge-group '{edge_group}'{}", o.with, clock_only(work))),
         p(2, "A", "prepare what the package measures: the federation interface and the SPIRE bundle", play("peering-prepare.yml")),
         if measure_ssh {
-            let words = measure::phase3_words(init_words, o.with, edge_group, std::env::var("FED_ROUTER_CONTAINER").ok().as_deref(), repo);
+            let words = measure::phase3_words(init_words, o.with, edge_group, runenv::var("FED_ROUTER_CONTAINER").ok().as_deref(), repo);
             Phase { n: 3, kind: "T", label: "init — our half, read from the running system".into(), cmd: format!("goatbuilder federate {}", shell_words(&words)), verb: Some((Vec::new(), words)) }
         } else {
             t(3, "init — our half, read from the running system", init_env, init_words)
@@ -312,8 +349,16 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         t(4, "lint our package against the spec", Vec::new(), w(&["lint", &ours])),
         { let (label, body) = exchange(&r, &ours, work, &counterparty, &keyring); p(5, "MANUAL", label, body) },
     ];
-    // Each `sovereign=key` line in the keyring becomes one --key argument; a
-    // missing keyring is left for compose's own refusal to name.
+    // The agreement is between us and the peering's declared partner
+    // (FED_COUNTERPARTY_ID, which preflight derives from goatbuilder.yaml's
+    // `with`), named to compose as --party: a package of any other party is
+    // refused, even when a keyring shared by several peerings binds its key.
+    // Of the keyring, the lines of those two parties become --key arguments;
+    // with our id not known yet, every line does, and --party still holds
+    // the agreement to the partner. A missing keyring is left for compose's
+    // own refusal to name.
+    let partner = runenv::var("FED_COUNTERPARTY_ID").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| o.with.to_string());
+    let us = o.r#as.map(String::from).or_else(|| our_id(work));
     let mut compose_words = w(&["compose", &ours, &counterparty]);
     if let Ok(text) = std::fs::read_to_string(&keyring) {
         for line in text.lines() {
@@ -321,12 +366,26 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
                 continue;
             }
             let clean: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            let id = clean.split('=').next().unwrap_or_default();
+            if let Some(us) = &us {
+                if id != us && id != partner {
+                    continue;
+                }
+            }
             // An unsafe line is left out: compose then refuses, naming the
             // party whose key is not bound (fail closed).
             if shell_safe(&clean) {
                 compose_words.extend(w(&["--key", &clean]));
             }
         }
+    }
+    for party in us.iter().chain(std::iter::once(&partner)) {
+        if shell_safe(party) {
+            compose_words.extend(w(&["--party", party]));
+        }
+    }
+    if v2 {
+        compose_words.extend(w(&["--package-version", "v2"]));
     }
     compose_words.extend(w(&["--out", &agreement]));
     ev.push(t(6, "compose — one agreement, one digest, no perspective", Vec::new(), compose_words));
@@ -358,9 +417,44 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
     }
     ev.push(p(12, "A", "deploy the sovereign edge router and the outbound republisher", format!("{} && {}", play("peering-zenoh-edge.yml"), play_on(&core_group, "peering-republisher.yml"))));
     ev.push(p(13, "A", "federate the SPIRE trust domains (ADR 1157 step 2)", play("peering-spire.yml")));
-    ev.push(p(14, "GATE", "acceptance — carries, refuses, and round-trips", format!("'{r}/ops/federation/standup/acceptance.sh' '{agreement}'{as_arg}")));
+    ev.push(p(14, "GATE", "acceptance — carries, refuses, and round-trips", format!("{}'{r}/ops/federation/standup/acceptance.sh' '{agreement}'{as_arg}", bilateral_env(work))));
     let _ = resume;
     ev
+}
+
+/// Phase 1 right before a derived session's phase 14 (`federate test
+/// --bilateral`): the clock check alone (GB-268), because the session rests on
+/// the two sides' clocks agreeing within FED_SESSION_WAIT
+/// (docs/design/federation-acceptance.md §6.3). Its result goes to its own file,
+/// so phase 1's full result stays as it was. Nothing when the run did not ask
+/// for a derived session.
+fn clock_only(work: &str) -> String {
+    if runenv::var("FED_ACCEPTANCE_ATTEMPT").ok().filter(|v| !v.is_empty()).is_none() {
+        return String::new();
+    }
+    format!(" --only clock --result '{work}/preflight/clock-before-acceptance.json'")
+}
+
+/// The variables phase 14 is given on a session both sides derive
+/// (`federate test --bilateral`, docs/design/federation-acceptance.md §6.3):
+/// the attempt, this binary as signer and verifier, and the peering's keyring,
+/// the keys phase 5 bound. Nothing when the run did not ask for it.
+fn bilateral_env(work: &str) -> String {
+    let Some(attempt) = runenv::var("FED_ACCEPTANCE_ATTEMPT").ok().filter(|v| !v.is_empty()) else {
+        return String::new();
+    };
+    let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "goatbuilder".into());
+    let keyring = run::Paths::new(work).keyring.display().to_string();
+    format!(
+        "FED_ACCEPTANCE_ATTEMPT={} FED_ACCEPTANCE_SIGNER={} FED_ACCEPTANCE_VERIFIER={} FED_KEYRING={} ",
+        sq(&attempt),
+        sq(&format!("{exe} acceptance-result sign")),
+        sq(&format!("{exe} acceptance-result verify")),
+        sq(&keyring)
+    )
 }
 
 /// Our sovereign id when `--as` is absent, by the same rule on both avenues
@@ -368,7 +462,7 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
 /// goat context the verbs read (`federation.toml`, found as `verbs::resolve_site`
 /// finds it), else `sovereign_id` of our half, `<work>/ours.canonical.json`.
 /// None when neither names a well-formed id.
-fn our_id(work: &str) -> Option<String> {
+pub(crate) fn our_id(work: &str) -> Option<String> {
     let well_formed = |s: &String| {
         (2..=32).contains(&s.len()) && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     };
@@ -387,11 +481,47 @@ fn our_id(work: &str) -> Option<String> {
     })
 }
 
+/// What federate's phase `n` is for, in a person's words: the plan page's step
+/// column and the runner's frame read it.
+fn purpose(n: u32) -> &'static str {
+    match n {
+        1 => "Check this site is ready to peer",
+        2 => "Make the link interface and export our trust bundle",
+        3 => "Build our half of the agreement from the running system",
+        4 => "Check our half is valid",
+        5 => "Swap halves through the directory, and read their key back",
+        6 => "Combine both halves into one agreement",
+        7 => "Check the agreement from our side",
+        8 => "Create the certificates for this peering",
+        9 => "Write the access rules and settings",
+        10 => "Review what was written, and let the router onto our core",
+        11 => "Open the connection the agreement chooses",
+        12 => "Deploy the edge router, and the republisher on our core",
+        13 => "Trust the other party's identity service",
+        14 => "Test that allowed traffic passes and the rest is refused",
+        _ => "",
+    }
+}
+
+/// Phase 10, admitting the edge on our core. It stays a person's step in the
+/// plan's rows (the script avenue has no admission command, and the parity gate
+/// compares the rows), but goatbuilder runs it: `plan`, then `deploy
+/// --approve-plan --approve-admission`. The page and the stop say that first.
+const ADMIT_PHASE: u32 = 10;
+
 /// How a dry run reads to a person, the way kubeadm prints its phases: a
-/// header, one aligned table of phases, then each phase's command wrapped to
-/// the page, with this checkout's path and the home folder shortened.
-fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[Phase]) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+/// header, one aligned table of phases with this checkout's path and the home
+/// folder shortened, then each phase's command verbatim and unwrapped, so a
+/// line pastes as the command it runs.
+#[cfg(test)]
+fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[Phase], listed: &[crate::inputs::Input]) -> String {
+    plan_view_of(repo, o, work, edge_group, phases, listed, |n| n >= o.from && n <= o.to)
+}
+
+/// [`plan_view`] of the phases `runs` names: a stage's own phases
+/// (`federate test --bilateral` runs phase 1 and phase 14), else `--from` to `--to`.
+fn plan_view_of(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[Phase], listed: &[crate::inputs::Input], runs: impl Fn(u32) -> bool) -> String {
+    let home = runenv::var("HOME").unwrap_or_default();
     // The resolved path: with `-C ../..` the literal "../../" must not be
     // stripped from paths that merely contain it.
     let repo_s = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()).display().to_string();
@@ -426,23 +556,7 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
             let chose = ph.label.split("no play for '").nth(1).and_then(|r| r.split('\'').next()).unwrap_or("?");
             return format!("Open the connection: refused, the agreement chose '{chose}'");
         }
-        let plain = match ph.n {
-            1 => "Check this site is ready to peer",
-            2 => "Make the link interface and export our trust bundle",
-            3 => "Build our half of the agreement from the running system",
-            4 => "Check our half is valid",
-            5 => "Swap halves through the directory, and read their key back",
-            6 => "Combine both halves into one agreement",
-            7 => "Check the agreement from our side",
-            8 => "Create the certificates for this peering",
-            9 => "Write the access rules and settings",
-            10 => "Review what was written, and let the router onto our core",
-            11 => "Open the connection the agreement chooses",
-            12 => "Deploy the edge router, and the republisher on our core",
-            13 => "Trust the other party's identity service",
-            14 => "Test that allowed traffic passes and the rest is refused",
-            _ => "",
-        };
+        let plain = purpose(ph.n);
         if !plain.is_empty() {
             return plain.to_string();
         }
@@ -450,7 +564,11 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
         let mut c = l.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     };
-    let shown: Vec<&Phase> = phases.iter().filter(|p| p.n >= o.from && p.n <= o.to).collect();
+    let shown: Vec<&Phase> = phases.iter().filter(|p| runs(p.n)).collect();
+    // The first person's step on the page, other than phase 10, which has its
+    // own section below: goatbuilder runs it.
+    let admit = |ph: &Phase| ph.n == ADMIT_PHASE && ph.kind == "MANUAL";
+    let hand_step = shown.iter().copied().find(|p| p.kind == "MANUAL" && !admit(p));
     let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
     let bold = |t: &str| if color { format!("\x1b[1m{t}\x1b[0m") } else { t.to_string() };
     let mut s = format!("{} federate {}\n", bold("Plan:"), o.with);
@@ -460,7 +578,17 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
     for ph in &shown {
         s.push_str(&format!("{:<6} {:<8} {}\n", ph.n, kind(ph.kind), step(ph)));
     }
-    if let Some(ph) = shown.iter().find(|p| p.kind == "MANUAL") {
+    // Each phase's command as the run executes it, verbatim and unwrapped, so a
+    // line can be pasted to run that phase by hand (docs/design/goatbuilder-legibility.md,
+    // step 3). A manual phase is spelled out below instead.
+    let runs: Vec<&&Phase> = shown.iter().filter(|p| p.kind != "MANUAL").collect();
+    if !runs.is_empty() {
+        s.push_str(&format!("\n{}\n", bold("What each phase runs:")));
+        for ph in runs {
+            s.push_str(&format!("\n{}  {}\n    {}\n", ph.n, step(ph), ph.cmd));
+        }
+    }
+    if let Some(ph) = hand_step {
         let found = |re: &str| regex::Regex::new(re).ok().and_then(|r| r.captures(&ph.cmd).map(|m| short(&m[1])));
         let (ours, theirs, keys) = (found(r"Send (\S+) (?:and|to)"), found(r"place (?:it|them) at:\s+(\S+)"), found(r"line, at:\s+(\S+)"));
         s.push_str(&format!("\n{}\n", bold(&format!("What a real run would leave to you, at phase {}:", ph.n))));
@@ -496,13 +624,30 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
             }
         }
     }
+    if shown.iter().any(|p| admit(p)) {
+        s.push_str(&format!("\n{}\n", bold("At phase 10, goatbuilder runs this for you:")));
+        s.push_str(&format!(
+            "  goatbuilder federate plan {w}\n  goatbuilder federate deploy {w}\n  goatbuilder federate test {w}\n\n",
+            w = o.with
+        ));
+        s.push_str(&crate::tutor::fill(
+            "deploy asks you to approve the plan, then what our core admits, and runs phases 10 to 13. Without a terminal, pass what you approved: --approve-plan <plan hash> --approve-admission <digest>.",
+            "  ",
+            "  ",
+        ));
+        s.push_str(&crate::tutor::fill(
+            "By hand instead, the fallback: review what apply rendered, admit the edge on our core yourself (goatbuilder explain federate 10 lists the steps), then carry on with --from 11.",
+            "  ",
+            "  ",
+        ));
+    }
     if shown.iter().any(|p| p.n == 1) {
         s.push_str(&format!("\n{}\n", bold("Phase 1 checks these before anything changes:")));
         for (id, what, _) in preflight::CHECKS {
             s.push_str(&format!("  {id:<15} {what}\n"));
         }
     }
-    s.push_str(&format!("\n{} add -o json to see every phase's command, or read\ndocs/operations/sovereign-federation-runbook.md.\n", bold("To see more:")));
+    s.push_str(&format!("\n{} -o json lists every row of the plan, and\ndocs/operations/sovereign-federation-runbook.md says what each phase proves.\n", bold("To see more:")));
     match shown.iter().find(|p| p.n == 11) {
         Some(_) if !agreement_known => {
             s.push_str("Phase 11 depends on what phase 6 agrees: wireguard and ipsec-fips each have\na play. Any other choice stops the run there.\n");
@@ -531,8 +676,11 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
             None => w,
         }
     };
-    let manual = shown.iter().find(|p| p.kind == "MANUAL").map(|p| p.n);
+    let lines: Vec<String> = listed.iter().map(|i| short(&i.line())).collect();
+    s.push_str(&crate::inputs::section(&lines, &bold));
+    let manual = hand_step.map(|p| p.n);
     match manual {
+        None if shown.iter().any(|p| admit(p)) => s.push_str(&format!("\n{} remove --dry-run. At phase 10, at a terminal, the run hands over to\nplan and deploy, which ask you to approve the plan and what our core admits:\n\n{}\n", bold("To run it for real:"), bold(laid(again(o.from)).trim_end()))),
         Some(n) => s.push_str(&format!("\n{} remove --dry-run. The run stops at phase {n} for you. When you\nfinish those steps, carry on with:\n\n{}\n", bold("To run it for real:"), bold(laid(again(n + 1)).trim_end()))),
         None => s.push_str(&format!("\n{}\n\n{}\n", bold("To run it for real:"), bold(laid(again(o.from)).trim_end()))),
     }
@@ -543,6 +691,58 @@ fn plan_view(repo: &Path, o: &Options, work: &str, edge_group: &str, phases: &[P
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn federate(repo: &Path, o: &Options) -> Result<Report> {
     federate_with(repo, o, &mut Surface::default())
+}
+
+/// The configuration file a run reads: `--mock <dir>`'s flat
+/// `<dir>/goatbuilder.yaml`, else the repository's own.
+fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
+    match o.mock {
+        Some(m) => m.join("goatbuilder.yaml"),
+        None => repo.join("ops/goatbuilder/goatbuilder.yaml"),
+    }
+}
+
+/// GB-267 for a two-driver peering whose run (`runs(n)`) would reach a phase
+/// after 3 that needs the edge (federate/handoff.rs), or would run phase 3
+/// measured on this machine (FED_MEASURE=here), which has no halves. A
+/// peering that is not declared is left to C1.
+fn refuse_two_drivers(cfg: &config::Config, o: &Options, runs: impl Fn(u32) -> bool) -> Result<()> {
+    let two = cfg
+        .peerings
+        .iter()
+        .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
+        .is_some_and(|p| handoff::two(p.drivers.as_deref()));
+    if !two {
+        return Ok(());
+    }
+    // A run whose first phase that needs the edge is 3; a run from 1 or 2
+    // stops at that phase's hand-off before it reaches 3.
+    if handoff::first_edge_phase(&runs) == Some(3) && !measure::driver_measures_over_ssh() {
+        return Err(goat_errors::coded(
+            handoff::NOT_BUILT,
+            format!("{}. Refused before this run acted: nothing of phase 3 ran, and no phase before it in this run. {}", handoff::MEASURED_HERE, handoff::MEASURED_HERE_FIX),
+        )
+        .into());
+    }
+    match handoff::refused_before_running(runs) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// The same refusal for a stage that acts before its run starts (deploy
+/// approves its plan first), over the phases it will run.
+pub(crate) fn refuse_two_drivers_before(repo: &Path, o: &Options, runs: impl Fn(u32) -> bool) -> Result<()> {
+    refuse_two_drivers(&config::load(&config_path(repo, o))?, o, runs)
+}
+
+/// The edge group a run deploys the peering's edge half to: `--edge-group`,
+/// else `<partner>_edge`. One place, so a check made before the run (the
+/// carrier rotation's forwarder switch) reads the group the run deploys to.
+pub(super) fn run_edge_group(o: &Options) -> String {
+    o.edge_group
+        .map(String::from)
+        .unwrap_or_else(|| format!("{}_edge", o.with))
 }
 
 /// A run with what the caller asked for beyond the phases (run.rs). A real
@@ -556,19 +756,16 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // cannot pick a different path on each avenue.
     let fed_verbs = env_or("FED_VERBS", String::new());
     if !matches!(fed_verbs.as_str(), "" | "goat" | "goatbuilder") {
-        return Err(anyhow!("FED_VERBS is goat or goatbuilder, not '{fed_verbs}'"));
+        return Err(goat_errors::coded("GB-240", format!("FED_VERBS is goat or goatbuilder, not '{fed_verbs}'")).into());
     }
     // `--mock <dir>` reads the flat `<dir>/goatbuilder.yaml`, the same fixture
     // shape standup opens; without it, the repository's own config.
-    let cfg_path = match o.mock {
-        Some(m) => m.join("goatbuilder.yaml"),
-        None => repo.join("ops/goatbuilder/goatbuilder.yaml"),
-    };
+    let cfg_path = config_path(repo, o);
     let cfg = config::load(&cfg_path)?;
     measure::check_driver_measure()?;
     if let Some(env) = o.env {
         if !cfg.environments.iter().any(|e| e.name == env) {
-            return Err(anyhow!("unknown environment \"{env}\"; declared: {:?}", cfg.environments.iter().map(|e| e.name.as_str()).collect::<Vec<_>>()));
+            return Err(goat_errors::coded("GB-241", format!("unknown environment \"{env}\"; declared: {:?}", cfg.environments.iter().map(|e| e.name.as_str()).collect::<Vec<_>>())).into());
         }
     }
     // C1: an empty list declares nothing, so it refuses every name. It used to pass
@@ -576,14 +773,31 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // peering: the repository's own.
     if !cfg.peerings.iter().any(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true)) {
         let declared = cfg.peerings.iter().map(|p| format!("{} on {}", p.with, p.environment)).collect::<Vec<_>>().join(", ");
-        return Err(anyhow!("peering '{}' is not declared in {} peerings: (declared: {}) — declare it first (C1)", o.with, cfg_path.display(), if declared.is_empty() { "none" } else { &declared }));
+        return Err(goat_errors::coded("GB-149", format!("peering '{}' is not declared in {} peerings: (declared: {}) — declare it first (C1)", o.with, cfg_path.display(), if declared.is_empty() { "none" } else { &declared })).into());
     }
-    // THE PROFILE DIRECTORY, resolved once and exported, so preflight and every
+    // Two drivers: a run that would reach a phase after 2 needing the edge is
+    // refused here, before a deploy's lock, live recheck or admission acts.
+    refuse_two_drivers(&cfg, o, |n| s.runs(n, o.from, o.to))?;
+    // A rotation of a two-driver peering: its runs reach the edge after phase
+    // 11 (the leaves, made on the edge, need new requests from it), which is
+    // not built. Refused before it acts, as before phase 11's hand-off was.
+    if s.rotate_leaves || s.rotate_carrier.is_some() || s.rotate_transport.is_some() {
+        let two = cfg
+            .peerings
+            .iter()
+            .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
+            .is_some_and(|p| handoff::two(p.drivers.as_deref()));
+        if two {
+            return Err(goat_errors::coded(handoff::NOT_BUILT, format!("rotating a key of a two-driver peering (drivers: two) is not built: its run reaches the edge after phase 11, and a leaf the edge made needs a new request from the edge driver (docs/design/federation-two-drivers.md). Refused before this run acted: nothing ran. Run the rotation with one driver for now: remove drivers: two from {}'s peerings: entry, from a machine that reaches both the edge host and the core host", o.with)).into());
+        }
+    }
+    // THE PROFILE DIRECTORY, resolved once for this run, so preflight and every
     // `goat` call below agree (a run under sudo reads the invoking user's HOME).
-    if std::env::var("GOAT_PROFILE_DIR").map(|v| v.is_empty()).unwrap_or(true) {
-        let home = std::env::var("HOME").unwrap_or_default();
+    // Kept in the run's environment (runenv), never the process's.
+    if runenv::var("GOAT_PROFILE_DIR").map(|v| v.is_empty()).unwrap_or(true) {
+        let home = runenv::var("HOME").unwrap_or_default();
         let dir = if is_root() { "/root/.goat".to_string() } else { format!("{home}/.goat") };
-        std::env::set_var("GOAT_PROFILE_DIR", dir);
+        runenv::set("GOAT_PROFILE_DIR", dir);
     }
     // A peering's offer: may narrow federation.toml's release sets, never widen them.
     if o.mock.is_none() {
@@ -603,7 +817,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     } else {
         o
     };
-    let edge_group = o.edge_group.map(String::from).unwrap_or_else(|| format!("{}_edge", o.with));
+    let edge_group = run_edge_group(o);
     let resume = format!("goatbuilder federate {}{}", o.with, o.env.map(|e| format!(" --env {e}")).unwrap_or_default());
     // Once `goatbuilder federate allocate` has recorded this peering, the run must use its values.
     peering_files::driver_agrees(&cfg, cfg_path.parent().unwrap_or(repo), o, &work, &edge_group)?;
@@ -622,16 +836,41 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     let peering = cfg.peerings.iter().find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true)).expect("C1 found it");
     // With what goatbuilder.yaml itself declares for the run merged in (federate/declared.rs).
     let inputs = preflight::derive_inputs(repo, &cfg, peering, &work, &edge_group, None);
+    // Every value the run uses, with its source (gate row F2), read before the
+    // phase-1 exports below change the environment: the run record carries it,
+    // and a dry run prints it. A secret by its source only.
+    let listed = crate::inputs::federate::inputs(repo, o, &|k: &str| runenv::var(k).ok());
+    if let Ok(l) = &listed {
+        crate::inputs::record(l);
+    }
+    // `drivers: two`: an edge driver and a controller (federate/handoff.rs).
+    let two_drivers = handoff::two(peering.drivers.as_deref());
+    if s.edge.is_some() && !two_drivers {
+        return Err(goat_errors::coded("GB-189", format!("--side edge is the edge driver's run of a peering declared with two drivers (drivers: two); peering {} declares one, so run it without --side edge", o.with)).into());
+    }
+    let mut handed: Option<serde_json::Value> = None;
     if executes {
         preflight::export(&inputs);
         // Phase 14 reads our core and edge declarations by group
         // (acceptance_surfaces.py): the edge group this run uses, whatever the
         // environment held, so --edge-group is never typed a second time.
-        std::env::set_var("FED_EDGE_GROUP", &edge_group);
+        runenv::set("FED_EDGE_GROUP", &edge_group);
     }
     let mut phases = plan(repo, o, &work, &edge_group, &resume);
     // A peering a forwarder relays: the forwarder runs inside phase 2 (federate/forwarder.rs).
     forwarder::splice(&mut phases, &cfg, cfg_path.parent().unwrap_or(repo), o, &edge_group)?;
+    if s.rotate_leaves {
+        rotation::leaves(&mut phases);
+    }
+    if let Some(c) = &s.rotate_carrier {
+        rotation::carrier(&mut phases, c, o.with);
+    }
+    if let Some(t) = &s.rotate_transport {
+        rotation::transport(&mut phases, t)?;
+    }
+    if let Some(i) = &s.rotate_ipsec {
+        rotation::ipsec(&mut phases, i)?;
+    }
     let banner_mode = if o.dry_run {
         "(DRY RUN — nothing executes)"
     } else if o.mock.is_some() {
@@ -653,13 +892,55 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     }
     let mut exit = EXIT_OK;
     let mut stopped = false;
+    // A peering confirmed by a build that did not record the partner's package:
+    // the package held now is recorded as the confirmed one, as a migration
+    // (ADR 1229), before any phase, so the checks below hold for it too. A held
+    // package that cannot be read stops the run (GB-310).
+    let mut migration_stopped = false;
+    if let Some(r) = run.as_mut() {
+        let id = r.id.clone();
+        if let Some(step) = confirm::migrate(&r.paths, &mut r.state, &id) {
+            checks.extend(step.rows);
+            match step.verdict {
+                confirm::Verdict::Continue => {
+                    let _ = r.state.save(Path::new(&work));
+                }
+                confirm::Verdict::Stop(_) | confirm::Verdict::Fail(_) => {
+                    exit = EXIT_REFUSED;
+                    migration_stopped = true;
+                }
+            }
+        }
+    }
+    // `rotate <partner> transport`: our package changes (the new WireGuard key),
+    // so phases 5 and 6 run again with nothing on our side to decide when the
+    // keys and the agreement are as confirmed (see phase 5 and 6 below).
+    let transport_rotation = s.rotate_transport.is_some();
     // Phase 5 confirmed in this run writes the keyring phase 6 reads: the
     // phases after it are planned again from what is there now.
     let mut replanned: Option<Vec<Phase>> = None;
     for planned in &phases {
+        if migration_stopped {
+            break;
+        }
         let ph = replanned.as_ref().and_then(|v| v.iter().find(|p| p.n == planned.n)).unwrap_or(planned);
         if !s.runs(ph.n, o.from, o.to) {
             continue;
+        }
+        // Before each phase after 5 this run reaches, run or skipped: the
+        // partner's package on disk is the one the last confirmation names. A
+        // phase in between (compose, a play) could have replaced it.
+        if ph.n > 5 {
+            if let Some(r) = run.as_mut() {
+                if let Some(step) = confirm::compose_guard(&r.paths, &r.state, ph.n) {
+                    checks.extend(step.rows);
+                    if let confirm::Verdict::Fail(d) | confirm::Verdict::Stop(d) = step.verdict {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
         }
         if let Some(r) = run.as_mut().filter(|r| r.skips(ph)) {
             checks.push(r.skipped(ph));
@@ -670,6 +951,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         if o.dry_run {
             continue;
         }
+        // The commands that follow are this phase's: the runner frames and
+        // records them under it (crates/goatbuilder/src/runner.rs).
+        crate::runner::phase(&ph.n.to_string(), &ph.label, purpose(ph.n));
         // A mock has no hosts. Recording the phase is the whole of what it does.
         if !executes {
             checks.push(row("mock", format!("phase {} recorded against the fixture; not executed", ph.n)));
@@ -685,14 +969,434 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 break;
             }
         }
+        // Phase 12 from a driver that is not the edge host: the files phase 8
+        // wrote in <work>/pki here reach the edge only through the role's install
+        // (federate/edge_delivery.rs, GB-275).
+        if ph.n == 12 && executes {
+            if let Some(d) = edge_delivery::check(repo, &edge_group, &work) {
+                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("set goat_zenoh_edge_install_certs: true in group_vars/{edge_group}, run goatbuilder federate allocate when the deployment is rendered, then resume: {resume} --from 12")) });
+                if let Some(r) = run.as_mut() {
+                    r.end(ph, state::Outcome::Failed, &d);
+                }
+                exit = EXIT_REFUSED;
+                break;
+            }
+        }
+        // Two drivers: a phase whose edge result was imported runs its core
+        // half here, against that result (federate/handoff.rs).
+        let mut core_cmd: Option<String> = None;
+        // The edge key record a two-driver phase 8 signs into; journaled once it passes.
+        let mut signed_record: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
+        let mut edge_result: Option<serde_json::Value> = None;
+        // Phase 3's halves run in process with their own words (`init
+        // --over-ssh ... --side core|edge`), their report on stderr.
+        let mut half: Option<HalfWords> = None;
+        if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
+            let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
+            // Phase 13's import is used only for the stop it was imported
+            // for; otherwise a new hand-off is made below, bound to what is
+            // here now.
+            if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+                let why = match handoff::check_imported(Path::new(&work), 13, file, bound) {
+                    Ok(doc) => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+                    Err(c) => Some(c.detail),
+                };
+                if let Some(why) = why {
+                    checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                    imported = None;
+                }
+            }
+            if let Some((file, bound)) = imported {
+                match handoff::check_imported(Path::new(&work), ph.n, &file, &bound) {
+                    // Measured here, phase 3 has no core half: refused below.
+                    Ok(_) if ph.n == 3 && ph.verb.is_none() => {}
+                    Ok(_) if ph.n == 3 => {
+                        let Some((env, words)) = &ph.verb else { unreachable!("checked above") };
+                        let mut words = words.clone();
+                        words.extend(["--side".to_string(), "core".into(), "--edge-half".into(), Path::new(&work).join(&file).display().to_string(), "--edge-half-sha256".into(), bound.trim_start_matches("sha256:").to_string()]);
+                        checks.push(row("handoff", format!("phase 3's edge half, imported at {bound}: its core half runs here")));
+                        half = Some((env.clone(), words));
+                    }
+                    // Phase 13's core half: the tasks on our SPIRE server
+                    // host alone, told where the edge listens for our server.
+                    Ok(edge) if ph.n == 13 => {
+                        let refusal = match handoff::phase_13_edge_result(&edge, o.with) {
+                            Err(why) => Some(Check { name: "handoff".into(), ok: false, detail: format!("{}: phase 13's imported edge result, imported at {bound}, does not hold: {why}; phase 13's core half did not run", handoff::WAITING), fix: Some(format!("run the edge driver's phase 13 again: goatbuilder federate {} --from 13", o.with)) }),
+                            Ok(listen) => match handoff::phase_13_half(&ph.cmd, handoff::Half13::Core(listen)) {
+                                Some(c) => {
+                                    let at = listen.map(|l| format!("the edge's forwards listen for our SPIRE server on {l}")).unwrap_or_else(|| "SPIRE is off on the edge".into());
+                                    checks.push(row("handoff", format!("phase 13's edge half, imported at {bound}: {at}; its core half (the tasks on our SPIRE server host) runs here")));
+                                    core_cmd = Some(c);
+                                    None
+                                }
+                                None => Some(handoff::phase_13_not_built()),
+                            },
+                        };
+                        if let Some(refusal) = refusal {
+                            let d = refusal.detail.clone();
+                            checks.push(refusal);
+                            if let Some(r) = run.as_mut() {
+                                r.end(ph, state::Outcome::Failed, &d);
+                            }
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                    }
+                    // Phase 14 after the hand-off: decided from the edge's
+                    // lines for the ids this machine fired; nothing fires again.
+                    Ok(_) if ph.n == 14 => {
+                        checks.push(row("handoff", format!("phase 14's edge lines, imported at {bound}: the checks that read our edge's trace are decided here from them; no probe fires again")));
+                        core_cmd = Some(handoff::phase_14_core(&ph.cmd, Some(&Path::new(&work).join(&file))));
+                    }
+                    // Phase 2's core half: its play with the core half named,
+                    // the SPIRE bundle export, which never reaches the edge.
+                    Ok(_) if ph.n == 2 => match handoff::phase_2_half(&ph.cmd, o.with, "core", None) {
+                        Ok(c) => {
+                            checks.push(row("handoff", format!("phase 2's edge half, imported at {bound}: its core half (the SPIRE bundle export) runs here")));
+                            core_cmd = Some(c);
+                        }
+                        Err(why) => {
+                            let refusal = handoff::phase_2_no_halves(why, &ph.cmd);
+                            let d = refusal.detail.clone();
+                            checks.push(refusal);
+                            if let Some(r) = run.as_mut() {
+                                r.end(ph, state::Outcome::Failed, &d);
+                            }
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                    },
+                    Ok(edge) => {
+                        let problems = handoff::phase_1_edge_problems(&edge);
+                        if !problems.is_empty() {
+                            let d = format!("phase 1's edge checks, imported from the edge driver, are not ready: {}; phase 1's core half did not run", problems.join("; "));
+                            checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("fix what the edge checks name, run the edge driver's phase 1 again, import its new result, then goatbuilder federate {} --from 1", o.with)) });
+                            if let Some(r) = run.as_mut() {
+                                r.end(ph, state::Outcome::Failed, &d);
+                            }
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                        checks.push(row("handoff", format!("phase {}'s edge result, imported at {bound}: its core half runs here", ph.n)));
+                        core_cmd = Some(format!("{} --side core", ph.cmd));
+                        edge_result = Some(edge);
+                    }
+                    Err(stop) => {
+                        let d = stop.detail.clone();
+                        checks.push(stop);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Stopped, &d);
+                        }
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+        }
+        // Two drivers: a phase that needs the edge stops here, before acting,
+        // and hands it to the edge driver (docs/design/federation-two-drivers.md).
+        // The edge driver's run: its phase's edge half, writing the result
+        // the way back names (federate/handoff.rs).
+        // Phase 8 of a two-driver peering signs the edge's two certificate
+        // requests, imported in phase 2; their keys stay on the edge. The record
+        // of every edge key signed for the peering is kept beside our CA's state,
+        // outside <work>, so a reused key is refused even after <work> is gone;
+        // a peering's edge_key_record: moves it, never into <work>. Once phase 8
+        // has signed, the journal names the record, and a missing one is refused
+        // rather than started fresh.
+        if two_drivers && s.edge.is_none() && ph.n == 8 {
+            if let Some(r) = run.as_ref() {
+                let default = Path::new(&crate::settings::state_dir_abs(repo)).join(format!("{}-ca/{}-edge-leaf-keys.json", peering.site, o.with));
+                let marker = handoff::key_record_marker(&default);
+                let record = handoff::marked_record(&marker).and_then(|marked| {
+                    let record = handoff::key_record(peering.edge_key_record.as_deref(), default.clone(), Path::new(&work))?;
+                    handoff::key_record_expected(
+                        (!r.state.edge_key_record.is_empty())
+                            .then(|| handoff::Marked {
+                                record: r.state.edge_key_record.clone(),
+                                len: r.state.edge_key_record_len,
+                                sha256: (!r.state.edge_key_record_sha256.is_empty()).then(|| r.state.edge_key_record_sha256.clone()),
+                            })
+                            .as_ref(),
+                        marked.as_ref(),
+                        &record,
+                    ).map(|()| record)
+                });
+                match record.and_then(|record| handoff::phase_8_requests(Path::new(&work), &r.state, &record).map(|flags| (flags, record))) {
+                    Ok((flags, record)) => {
+                        signed_record = Some((record, marker));
+                        checks.push(row("handoff", "phase 8 signs the edge's two certificate requests, imported in phase 2; their keys stay on the edge".into()));
+                        core_cmd = Some(format!("{}{flags}", ph.cmd));
+                    }
+                    Err(refusal) => {
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                }
+            }
+        }
+        // The edge's two leaf names, as phase 8 derives them from the agreement:
+        // us from --as, them as the plan names the partner.
+        let them = runenv::var("FED_COUNTERPARTY_ID").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| o.with.to_string());
+        let edge_cns = handoff::edge_leaf_cns(o.r#as.unwrap_or_default(), &them);
+        let mut edge_cmd: Option<String> = None;
+        if let Some(e) = &s.edge {
+            if let Some(dir) = e.result.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| goat_errors::coded("GB-184", format!("cannot create the working folder {} for the edge result: {e}", dir.display())))?;
+            }
+            // A play that writes nothing must not leave an earlier run's
+            // result to be confirmed: the old one goes first, or nothing runs.
+            match std::fs::remove_file(&e.result) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(goat_errors::coded("GB-184", format!("cannot remove the earlier edge result {} before phase {} runs ({err}); nothing ran on the edge: remove it, then run the same command again", e.result.display(), ph.n)).into());
+                }
+                _ => {}
+            }
+            match &ph.verb {
+                Some((env, words)) if ph.n == 3 => {
+                    let mut env = env.clone();
+                    env.push((measure::PHASE3_IN_RUN.to_string(), "1".to_string()));
+                    let mut words = words.clone();
+                    words.extend(["--side".to_string(), "edge".into(), "--half-out".into(), e.result.display().to_string()]);
+                    half = Some((env, words));
+                }
+                _ if ph.n == 2 && o.r#as.is_none() => {
+                    return Err(goat_errors::coded("GB-189", format!("--side edge --from 2: the edge's key requests are named with our sovereign id, and this run has none: give --as <our sovereign id>, as the controller's hand-off names it (goatbuilder federate {} --as <us> --side edge --from 2 --to 2 ...). Nothing ran on the edge", o.with)).into());
+                }
+                _ if ph.n == 2 => match handoff::phase_2_half(&ph.cmd, o.with, "edge", Some((&e.result, &edge_cns.0, &edge_cns.1))) {
+                    Ok(c) => edge_cmd = Some(c),
+                    Err(why) => {
+                        let refusal = handoff::phase_2_no_halves(why, &ph.cmd);
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
+                // Phase 11: the transport play, writing what the interface
+                // holds; the partner's package is the one carried here.
+                _ if ph.n == 11 => match handoff::phase_11_half(&ph.cmd, o.with, Some((&e.result, &Path::new(&work).join("theirs.canonical.json")))) {
+                    Some(c) => edge_cmd = Some(c),
+                    None => {
+                        let refusal = handoff::phase_11_not_built(&ph.cmd);
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
+                // Phase 13: the SPIRE play's edge half alone, the forwards on
+                // the edge, writing what they hold.
+                _ if ph.n == 13 => match handoff::phase_13_half(&ph.cmd, handoff::Half13::Edge(&e.result, o.with)) {
+                    Some(c) => edge_cmd = Some(c),
+                    None => {
+                        let refusal = handoff::phase_13_not_built();
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
+                // Phase 14: our edge router's lines for the ids carried here.
+                _ if ph.n == 14 => edge_cmd = Some(handoff::phase_14_half(repo, o.with, &edge_group, Path::new(&work), &e.result)),
+                _ => edge_cmd = Some(format!("{} --side edge --result '{}'", ph.cmd, e.result.display())),
+            }
+        }
+        if two_drivers && ph.n == 3 && ph.verb.is_none() {
+            let refusal = handoff::measured_here();
+            let d = refusal.detail.clone();
+            checks.push(refusal);
+            if let Some(r) = run.as_mut() {
+                r.end(ph, state::Outcome::Failed, &d);
+            }
+            exit = EXIT_REFUSED;
+            break;
+        }
+        // Phase 14 binds by id: the controller's half fires first, deferred,
+        // and the stop after it carries the ids it fired. The checkout is
+        // checked before anything fires, as at every hand-off.
+        let mut deferred_14: Option<String> = None;
+        if core_cmd.is_none() && s.edge.is_none() && two_drivers && ph.n == 14 {
+            // An ids file left by an earlier run is removed before this one fires, so
+            // only the ids this run writes are ever carried.
+            match handoff::clean_commit(repo).and_then(|c| handoff::clear_phase_14_ids(Path::new(&work)).map(|()| c)) {
+                Ok(commit) => {
+                    core_cmd = Some(handoff::phase_14_core(&ph.cmd, None));
+                    deferred_14 = Some(commit);
+                }
+                Err(refusal) => {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
+        }
+        if core_cmd.is_none() && edge_cmd.is_none() && half.is_none() && two_drivers && matches!(handoff::side_of(ph.n), handoff::Side::Edge | handoff::Side::Both) {
+            if !handoff::hands_off(ph.n) {
+                let refusal = handoff::later_phase_not_built(ph.n);
+                let d = refusal.detail.clone();
+                checks.push(refusal);
+                if let Some(r) = run.as_mut() {
+                    r.end(ph, state::Outcome::Failed, &d);
+                }
+                exit = EXIT_REFUSED;
+                break;
+            }
+            // Phase 11 carries what its play reads from <work>, and is built
+            // for the wireguard play only. Phase 13 carries what the SPIRE
+            // play's edge half reads, and is built for that one play.
+            let mut carry = Vec::new();
+            if ph.n == 13 {
+                let refusal = if handoff::phase_13_half(&ph.cmd, handoff::Half13::Core(None)).is_none() {
+                    Some(handoff::phase_13_not_built())
+                } else {
+                    match handoff::phase_13_carry(Path::new(&work), &edge_group) {
+                        Ok(c) => {
+                            carry = c;
+                            None
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                };
+                if let Some(refusal) = refusal {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
+            if ph.n == 11 {
+                let refusal = if handoff::phase_11_half(&ph.cmd, o.with, None).is_none() {
+                    Some(handoff::phase_11_not_built(&ph.cmd))
+                } else {
+                    match handoff::phase_11_carry(Path::new(&work), &edge_group, &handoff::counterparty(Path::new(&work))) {
+                        Ok(c) => {
+                            carry = c;
+                            None
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                };
+                if let Some(refusal) = refusal {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
+            match handoff::clean_commit(repo) {
+                Ok(commit) => {
+                    // Phase 13: this controller's own answer to what the edge
+                    // half will read, at this commit, which the import holds
+                    // the edge's result to.
+                    let mut values = None;
+                    if ph.n == 13 {
+                        match handoff::phase_13_values(repo, Path::new(&work), &ph.cmd, &commit) {
+                            Ok(d) => values = Some(d),
+                            Err(refusal) => {
+                                let d = refusal.detail.clone();
+                                checks.push(refusal);
+                                if let Some(r) = run.as_mut() {
+                                    r.end(ph, state::Outcome::Failed, &d);
+                                }
+                                exit = EXIT_REFUSED;
+                                break;
+                            }
+                        }
+                    }
+                    let us = o.r#as.map(String::from).or_else(|| our_id(&work));
+                    let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
+                    if let Some(env) = o.env {
+                        scope.extend(["--env".to_string(), env.to_string()]);
+                    }
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    checks.extend(stop.rows);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
+                        if matches!(ph.n, 11 | 13) {
+                            let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+                            r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
+                        if let Some(d) = &values {
+                            r.bind_values(ph.n, d);
+                        }
+                        r.hand_off(ph.n, &stop.object);
+                    }
+                    handed = Some(stop.object);
+                    stopped = true;
+                }
+                Err(refusal) => {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                }
+            }
+            break;
+        }
         if ph.kind == "MANUAL" {
             // The directory step, inside phase 5 before the stop. It is
             // advisory: its exit status is never read.
             let phase_started = std::time::SystemTime::now();
             if ph.n == 5 {
-                if let Some(args) = directory_args(repo, &work) {
-                    let _ = Command::new("python3").args(&args).current_dir(repo).status();
+                let directory_ran = if let Some(args) = directory_args(repo, &work) {
+                    let _ = runenv::command("python3").args(&args).current_dir(repo).status();
                     checks.push(row("directory", "the directory step ran; it is advisory and its result changes no phase".into()));
+                    true
+                } else {
+                    false
+                };
+                // A transport rotation of ours: only our package changed. With the
+                // keys confirmed before unchanged on both sides, and no new package of
+                // the partner's waiting, phase 5 has nothing to ask; the partner
+                // confirms our new package on their side. The agreement on disk must
+                // be the one whose digest was confirmed, and phase 6 checks the digest
+                // again after compose. Any change stops here as before.
+                if transport_rotation && !s.values.active() {
+                    if let Some(r) = run.as_mut() {
+                        if !r.paths.work.join(confirm::INCOMING).exists()
+                            && confirm::keys_unchanged(&r.paths, &r.state)
+                            && confirm::agreement_unchanged(&r.paths, &r.state)
+                        {
+                            // With no directory step (the hand exchange) nobody has
+                            // sent our new package yet.
+                            let send = if directory_ran {
+                                "the partner confirms our new package on their side".to_string()
+                            } else {
+                                format!("send our new package, {}, to them now; they confirm it on their side", r.paths.ours.display())
+                            };
+                            checks.push(row("confirm", format!("a transport rotation of ours: our package changed (the new WireGuard key), the keys confirmed before are unchanged on both sides, and the agreement is the one whose digest was confirmed, so phase 5 has nothing to ask; {send}, and the agreement digest is checked again after compose")));
+                            r.end(ph, state::Outcome::Passed, "a transport rotation: our package changed; the keys and the agreement confirmed before are unchanged");
+                            replanned = Some(plan(repo, o, &work, &edge_group, &resume));
+                            continue;
+                        }
+                    }
                 }
             }
             // Confirmation 1, when asked for: a package the directory held
@@ -700,7 +1404,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
                 // The directory step again, its report on stderr (stdout
                 // carries -o json); success is judged by what it placed.
-                let rerun = || directory_args(repo, &work).map(|a| Command::new("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 if let Some(step) = confirm::pointer(&r.paths, s, &mut r.state, &r.id.clone(), Some(phase_started), &rerun) {
                     checks.extend(step.rows);
                     match step.verdict {
@@ -718,16 +1422,60 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     }
                 }
             }
+            // Confirmation 1, when asked for: a new package from the
+            // partner under the key already bound is placed only once a
+            // person confirms its digest (ADR 1229).
+            if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
+                if let Some(step) = confirm::incoming(&r.paths, s, &mut r.state, &r.id.clone()) {
+                    checks.extend(step.rows);
+                    match step.verdict {
+                        // The new package is confirmed and placed. When the keys
+                        // confirmed before are unchanged (a transport rotation),
+                        // confirmation 1 is not asked again: phase 5 is done, and
+                        // the phases after it are planned again from the new package.
+                        confirm::Verdict::Continue if s.values.partner_key.is_none()
+                            && s.values.partner_ca_fingerprint.is_none()
+                            && confirm::keys_unchanged(&r.paths, &r.state) =>
+                        {
+                            checks.push(row("confirm", "the keys confirmed before are unchanged for the new package: confirmation 1 is not asked again".into()));
+                            r.end(ph, state::Outcome::Passed, "the partner's new package confirmed; the keys confirmed before are unchanged");
+                            replanned = Some(plan(repo, o, &work, &edge_group, &resume));
+                            if s.rotate_leaves {
+                                if let Some(p) = replanned.as_mut() {
+                                    rotation::leaves(p);
+                                }
+                            }
+                            continue;
+                        }
+                        confirm::Verdict::Continue => {}
+                        confirm::Verdict::Stop(d) => {
+                            r.end(ph, state::Outcome::Stopped, &d);
+                            stopped = true;
+                            break;
+                        }
+                        confirm::Verdict::Fail(d) => {
+                            r.end(ph, state::Outcome::Failed, &d);
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                    }
+                }
+            }
             // Confirmation 1, when asked for: the command binds the keys
             // and carries on instead of stopping.
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
-                let rerun = || directory_args(repo, &work).map(|a| Command::new("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 let step = confirm::exchange(&r.paths, s, &mut r.state, &r.id.clone(), &rerun);
                 checks.extend(step.rows);
                 match step.verdict {
                     confirm::Verdict::Continue => {
                         r.end(ph, state::Outcome::Passed, "keys confirmed");
                         replanned = Some(plan(repo, o, &work, &edge_group, &resume));
+                        if s.rotate_leaves {
+                            if let Some(p) = replanned.as_mut() {
+                                rotation::leaves(p);
+                            }
+                        }
                         continue;
                     }
                     confirm::Verdict::Stop(d) => {
@@ -769,7 +1517,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // approved plan. With a person at the terminal the run hands over
             // to plan, deploy (which asks to approve the plan, then what our
             // core admits) and test; without one, the stop names them.
-            if ph.n == 10 && s.plan.is_none() && s.only.is_none() {
+            let named_the_command = ph.n == ADMIT_PHASE && s.plan.is_none() && s.only.is_none();
+            if named_the_command {
                 if s.hand_off_at_10 {
                     checks.push(row("note", format!("phase 10 by the command: making the plan for {}, then deploy asks to approve it and what our core admits, and runs 10 to 13; then acceptance", o.with)));
                     if let Some(r) = run.as_mut() {
@@ -779,9 +1528,13 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     stopped = true;
                     break;
                 }
-                checks.push(row("note", format!("or by the command: goatbuilder federate plan {w}, then goatbuilder federate deploy {w} (it asks to approve the plan and what our core admits, at a terminal), then goatbuilder federate test {w}", w = o.with)));
+                checks.push(row("note", format!("goatbuilder runs phase 10 for you: goatbuilder federate plan {w}, then goatbuilder federate deploy {w} --approve-plan <plan hash> --approve-admission <digest> (at a terminal it asks for both), then goatbuilder federate test {w}", w = o.with)));
             }
-            checks.push(row("note", format!("^ OPERATOR STEP — do the above, then re-run with --from {}", ph.n + 1)));
+            if named_the_command {
+                checks.push(row("note", format!("^ OPERATOR STEP — or by hand instead, the fallback: do the above, then re-run with --from {}", ph.n + 1)));
+            } else {
+                checks.push(row("note", format!("^ OPERATOR STEP — do the above, then re-run with --from {}", ph.n + 1)));
+            }
             if let Some(again) = &s.again {
                 checks.push(row("note", format!("the command that carries on: {again} --from {}", ph.n + 1)));
             }
@@ -791,30 +1544,115 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             stopped = true;
             break;
         }
-        let rc = match &ph.verb {
+        let rc = match (&half, &ph.verb) {
+            // One of phase 3's halves, in process, its report on stderr.
+            (Some((env, words)), _) => run_half_in_process(repo, env, words),
             // A federation verb, in process: the same words the plan printed.
-            Some((env, words)) => run_verb_in_process(repo, env, words),
-            None => {
+            (None, Some((env, words))) => run_verb_in_process(repo, env, words),
+            (None, None) => {
                 // -e, like standup and join-node: a phase that is several statements
                 // stops at the first failure instead of running on past it.
-                let status = Command::new("bash").args(["-euo", "pipefail", "-c", &ph.cmd]).current_dir(repo).status().context("bash")?;
+                let cmd = core_cmd.as_deref().or(edge_cmd.as_deref()).unwrap_or(&ph.cmd);
+                let status = runenv::command("bash").args(["-euo", "pipefail", "-c", cmd]).current_dir(repo).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
                 if status.success() { 0 } else { status.code().unwrap_or(1) }
             }
         };
+        if let Some(commit) = deferred_14.filter(|_| rc == handoff::PHASE_14_PENDING) {
+            match handoff::phase_14_carry(Path::new(&work)) {
+                Ok(carry) => {
+                    checks.push(row("handoff", "phase 14's half here fired every probe; the checks that read our edge's trace wait on the edge driver's lines for the ids it fired".into()));
+                    let us = o.r#as.map(String::from).or_else(|| our_id(&work));
+                    let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
+                    if let Some(env) = o.env {
+                        scope.extend(["--env".to_string(), env.to_string()]);
+                    }
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    checks.extend(stop.rows);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
+                        let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+                        r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        r.hand_off(ph.n, &stop.object);
+                    }
+                    handed = Some(stop.object);
+                    stopped = true;
+                }
+                Err(refusal) => {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                }
+            }
+            break;
+        }
         if rc != 0 {
-            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase {} (\"{}\") FAILED — exit {rc}. No later phase has run; the peering is left partway through phase {}. `goat federate` exit codes are specific: 20 composition refused, 21 lint refused, 22 diff refused, 23 a value could not be derived. Phase 14 (acceptance) exits 3 when a required check was BLOCKED or skipped: nothing was proven by it (X-ACCEPT-001); exit 2 when the agreement or the evidence bundle could not be read or written. docs/operations/sovereign-federation-runbook.md names this phase's \"worked when\"; Steps 7 and 8 are the acceptance criteria.", ph.n, ph.label, ph.n), fix: Some(match &s.again {
+            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase {} (\"{}\") FAILED — exit {rc} (GB-183). No later phase has run; the peering is left partway through phase {}. `goat federate` exit codes are specific: 20 composition refused, 21 lint refused, 22 diff refused, 23 a value could not be derived. Phase 14 (acceptance) exits 3 when a required check was BLOCKED or skipped: nothing was proven by it (X-ACCEPT-001); exit 2 when the agreement or the evidence bundle could not be read or written. docs/operations/sovereign-federation-runbook.md names this phase's \"worked when\"; Steps 7 and 8 are the acceptance criteria.", ph.n, ph.label, ph.n), fix: Some(match &s.again {
                 Some(again) => format!("fix the cause, then run the stage again (its checks and plays all run again): {again}"),
                 None => format!("fix the cause, then resume — every phase is idempotent: {resume} --from {}", ph.n),
             }) });
+            // F5: the failed phase's output, matched against the error catalog
+            // (explain_phase::failed_phase); the runner kept it in a log.
+            let phase_id = ph.n.to_string();
+            let log = crate::runner::commands()
+                .into_iter()
+                .rev()
+                .find(|c| c.phase.as_deref() == Some(phase_id.as_str()) && c.log.is_some())
+                .and_then(|c| c.log);
+            let output = log.as_deref().and_then(|l| std::fs::read_to_string(l).ok()).unwrap_or_default();
+            if let Some(f) = crate::explain_phase::failed_phase("federate", &phase_id, &output, log.as_deref()) {
+                checks.push(Check { name: "interpreted".into(), ok: false, detail: f.detail(), fix: Some(f.fix.clone()) });
+            }
             if let Some(r) = run.as_mut() {
                 r.end(ph, state::Outcome::Failed, &format!("GB-183: phase {} failed with exit {rc}", ph.n));
             }
             exit = EXIT_REFUSED;
             break;
         }
+        // The edge driver's way back: the run waits on the controller's import.
+        if let Some(e) = &s.edge {
+            let back = handoff::way_back(o.with, ph.n, e)?;
+            checks.extend(back.rows);
+            handed = Some(back.object);
+            if let Some(r) = run.as_mut() {
+                r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the controller's import", handoff::WAITING));
+            }
+            stopped = true;
+            break;
+        }
+        // Phase 1's two sides, joined into the one result the later phases read.
+        if let Some(edge) = &edge_result {
+            match handoff::join_phase_1(Path::new(&work), edge) {
+                Ok(true) => checks.push(row("handoff", "phase 1's edge and core results are joined in preflight/result.json; both sides are ready".into())),
+                Ok(false) | Err(_) => {
+                    let d = "phase 1's edge and core results could not be joined as ready (preflight/result.json)".to_string();
+                    checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("goatbuilder federate {} --from 1", o.with)) });
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
+        }
         if let Some(r) = run.as_mut() {
+            // The package the agreement was composed from, kept beside it.
+            if ph.n == 6 {
+                if let Err(e) = run::keep_composed(&r.paths) {
+                    // The working folder cannot be written (GB-184), as for its lock and journal.
+                    let d = format!("phase 6 could not keep {} as {}/ours.composed.json: {e} (GB-184)", r.paths.ours.display(), r.paths.work.display());
+                    checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("goatbuilder federate {} --from 6", o.with)) });
+                    r.end(ph, state::Outcome::Failed, &d);
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
             // Confirmation 1, second half: the agreement digest after compose.
-            if ph.n == 6 && s.values.active() {
+            // A transport rotation of ours checks the digest too: unchanged, it goes
+            // on (it was compared before); changed, it stops for the comparison.
+            if ph.n == 6 && (s.values.active() || transport_rotation) {
                 let step = confirm::agreement(&r.paths, s, &mut r.state, &r.id.clone());
                 checks.extend(step.rows);
                 match step.verdict {
@@ -831,53 +1669,119 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     }
                 }
             }
+            if let Some((record, marker)) = &signed_record {
+                // The journal and the marker beside our CA's state both say a
+                // record now exists; the marker outlives <work>.
+                r.state.edge_key_record = record.display().to_string();
+                // The journal holds the record to its length and digest too, so the
+                // check stands with the marker gone.
+                let marked = handoff::record_digest(record).and_then(|(len, sum)| {
+                    r.state.edge_key_record_len = Some(len);
+                    r.state.edge_key_record_sha256 = sum;
+                    handoff::mark_record(marker, o.with, record)
+                });
+                if let Err(e) = marked {
+                    let d = format!("{}: phase 8 signed the edge's keys into {}, but the marker that says so beside our CA's state was not written: {e}", handoff::KEY_RECORD, record.display());
+                    checks.push(Check { name: "handoff".into(), ok: false, detail: d.clone(), fix: Some(format!("make {} writable, then run phase 8 again; the journal names the record, so it is used again", marker.parent().map(|p| p.display().to_string()).unwrap_or_default())) });
+                    r.end(ph, state::Outcome::Failed, &d);
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
             r.end(ph, state::Outcome::Passed, "");
+            for w in rotation::after_phase(s, ph.n, Path::new(&work)) {
+                checks.push(row("warning", w));
+            }
         }
     }
     if let Some(r) = run.as_mut() {
         checks.extend(r.finish(if exit != EXIT_OK { "failed" } else if stopped { "stopped" } else { "passed" }));
     }
     let printed = o.dry_run && o.table;
+    // The plan stands for every row but one: when the values this run uses
+    // could not be listed, the plan shows none, and that row is printed after
+    // it (output::after_view).
+    let mut view_rows = None;
     if printed {
         // The plan is the human answer; the rows still go to -o json and the
         // tutor's log, but are not printed again as a table.
-        print!("{}", plan_view(repo, o, &work, &edge_group, &phases));
+        print!("{}", plan_view_of(repo, o, &work, &edge_group, &phases, listed.as_deref().unwrap_or_default(), |n| s.runs(n, o.from, o.to)));
     }
     if o.dry_run {
         checks.extend(preflight::plan_rows(&inputs));
-        checks.push(row("footer", "PLAN ONLY — nothing above executed. Phases 5 and 10 are MANUAL and stop the run; resume with --from 6 and --from 11. Acceptance criteria for every phase: docs/operations/sovereign-federation-runbook.md. The shape and why: docs/design/staged-delivery-pattern.md".into()));
+        match &listed {
+            Ok(l) => checks.extend(crate::inputs::rows(l)),
+            Err(e) => {
+                view_rows = Some(checks.len());
+                checks.push(Check { name: "input".into(), ok: false, detail: format!("the values this run uses could not be listed: {e:#}"), fix: None });
+            }
+        }
+        checks.push(row("footer", "PLAN ONLY — nothing above executed. Phases 5 and 10 are MANUAL and stop the run; resume with --from 6 and --from 11. Acceptance criteria for every phase: docs/operations/sovereign-federation-runbook.md. The shape and why: https://github.com/usareur-af/goatdocs/blob/main/docs/design/staged-delivery-pattern.md".into()));
     }
     let mut r = Report::new("federate", checks, EXIT_REFUSED);
     r.exit = exit;
     r.ok = exit == EXIT_OK;
     r.printed = printed;
+    r.view_rows = view_rows;
+    r.handoff = handed;
     Ok(r)
 }
 
 /// One federation verb in process, run in `dir` (the repository, where the
 /// shell phases run, so a relative path means the same thing either way) with
-/// `env` set for its duration (phase 3's DOCKER_HOST). Returns its exit code:
+/// `env` recorded for its duration (phase 3's DOCKER_HOST). Returns its exit code:
 /// 0, a verb's own 20 to 24, 2 for a refused command line, a coded refusal's
 /// catalog code (GB-100: 2), 101 for a panic, or 1 for any other fault, which
-/// is printed.
+/// is printed. The verb's report goes to stderr, as phase 3's halves' do:
+/// stdout carries the run's own report, one JSON document under `-o json`.
 fn run_verb_in_process(dir: &Path, env: &[(String, String)], words: &[String]) -> i32 {
-    // set_var and set_current_dir change process-global state. This is safe
-    // only while the driver is single-threaded, as it is here: it runs one
-    // phase at a time and spawns no thread. A driver that runs phases or verbs
-    // concurrently must pass the environment and directory to the verb instead.
-    let saved: Vec<(String, Option<std::ffi::OsString>)> = env.iter().map(|(k, _)| (k.clone(), std::env::var_os(k))).collect();
+    // The verb runs in this process. goatbuilder's verbs read their values
+    // through runenv, which is this thread's, so the verb's own values go there
+    // for its duration and are put back after. The library's `init` reads the
+    // core router's DOCKER_HOST and FED_ROUTER_CONTAINER from runenv too: they
+    // reach it as values (verbs::router_env, measure_here_with), and the
+    // process environment is never written. set_current_dir is still
+    // process-global, so this stays one verb at a time; a driver that runs
+    // verbs concurrently must pass the directory to the verb instead.
+    let saved_run: Vec<(String, Option<String>)> = env.iter().map(|(k, _)| (k.clone(), runenv::recorded(k))).collect();
     for (k, v) in env {
-        std::env::set_var(k, v);
+        runenv::set(k, v.clone());
     }
     let here = std::env::current_dir().ok();
-    let rc = guarded(|| std::env::set_current_dir(dir).map_err(anyhow::Error::from).and_then(|_| verbs::run_argv(words)));
+    let rc = guarded(|| std::env::set_current_dir(dir).map_err(anyhow::Error::from).and_then(|_| verbs::run_argv_to(words, &mut std::io::stderr())));
     if let Some(h) = here {
         let _ = std::env::set_current_dir(h);
     }
-    for (k, v) in saved {
+    for (k, v) in saved_run {
         match v {
-            Some(v) => std::env::set_var(&k, v),
-            None => std::env::remove_var(&k),
+            Some(v) => runenv::set(&k, v),
+            None => runenv::unset(&k),
+        }
+    }
+    rc
+}
+
+/// One of phase 3's halves to run in process: the run's values for it, and
+/// the words after `goatbuilder federate`.
+type HalfWords = (Vec<(String, String)>, Vec<String>);
+
+/// One of phase 3's halves for a two-driver peering (`init --over-ssh ...
+/// --side edge|core`), in process as [`run_verb_in_process`] runs a verb,
+/// with its report on stderr: stdout carries the run's own report.
+fn run_half_in_process(dir: &Path, env: &[(String, String)], words: &[String]) -> i32 {
+    let saved_run: Vec<(String, Option<String>)> = env.iter().map(|(k, _)| (k.clone(), runenv::recorded(k))).collect();
+    for (k, v) in env {
+        runenv::set(k, v.clone());
+    }
+    let here = std::env::current_dir().ok();
+    let rc = guarded(|| std::env::set_current_dir(dir).map_err(anyhow::Error::from).and_then(|_| verbs::run_argv_to(words, &mut std::io::stderr())));
+    if let Some(h) = here {
+        let _ = std::env::set_current_dir(h);
+    }
+    for (k, v) in saved_run {
+        match v {
+            Some(v) => runenv::set(&k, v),
+            None => runenv::unset(&k),
         }
     }
     rc
@@ -906,12 +1810,20 @@ pub fn work_dir(o: &Options) -> String {
 }
 
 fn is_root() -> bool {
-    Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+    runenv::command("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_package_per_counterparty_is_the_default_and_a_set_variable_is_the_directory_steps() {
+        assert!(per_counterparty(None));
+        for v in ["0", "", "no", "1", "yes", "on"] {
+            assert!(!per_counterparty(Some(v.into())), "{v:?}");
+        }
+    }
 
     fn repo() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -960,16 +1872,248 @@ mod tests {
         assert!(!shell_safe("") && !shell_safe("a b") && !shell_safe("a'b") && !shell_safe("$(x)") && !shell_safe("`x`"));
     }
 
+    /// Phase 6 composes only between us and the peering's declared partner:
+    /// compose is given both as --party, and of the keyring only their two
+    /// lines, so a keyring shared by several peerings binds no other party.
+    #[test]
+    fn phase_6_names_the_two_parties_and_passes_only_their_keys() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        std::fs::write(work.path().join("keys.txt"), "xaa=QUJD\nvelmara=QUJE\nxac=QUJF\n").unwrap();
+        let o = Options { with: "velmara", env: None, r#as: Some("xaa"), edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        let phases = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        let six = &phases.iter().find(|p| p.n == 6).unwrap().cmd;
+        assert!(six.contains("--party 'xaa'") && six.contains("--party 'velmara'"), "{six}");
+        assert!(six.contains("--key 'xaa=QUJD'") && six.contains("--key 'velmara=QUJE'"), "{six}");
+        assert!(!six.contains("xac"), "a third party's key reached compose: {six}");
+    }
+
+    /// With our id not known (no --as, no declaration, no package of ours
+    /// yet), phase 6 passes every keyring line and names the partner alone:
+    /// --party <partner> still holds the agreement to the declared partner,
+    /// and compose refuses another party's package with only that party named
+    /// (goat-federation `compose_takes_only_the_parties_it_is_given`).
+    #[test]
+    fn phase_6_with_our_id_unknown_names_the_partner_alone() {
+        let work = tempfile::tempdir().unwrap();
+        let ctx = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        std::fs::write(work.path().join("keys.txt"), "xaa=QUJD\nvelmara=QUJE\nxac=QUJF\n").unwrap();
+        runenv::set("GOAT_CONTEXT_DIR", ctx.path().display().to_string());
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        let phases = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        runenv::unset("GOAT_CONTEXT_DIR");
+        let six = &phases.iter().find(|p| p.n == 6).unwrap().cmd;
+        assert_eq!(six.matches("--party").count(), 1, "{six}");
+        assert!(six.contains("--party 'velmara'"), "{six}");
+        for k in ["xaa=QUJD", "velmara=QUJE", "xac=QUJF"] {
+            assert!(six.contains(&format!("--key '{k}'")), "{k}: {six}");
+        }
+    }
+
+    /// `rotate <partner> leaves` (docs/design/federation-key-rotation.md §5,
+    /// K3): phase 8 replaces every leaf with --rotate, and only phase 8's
+    /// command changes; the run is 8 to 14.
+    #[test]
+    fn rotating_the_leaves_asks_phase_8_to_replace_them_and_nothing_else() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        let before = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        let mut after = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        rotation::leaves(&mut after);
+        for (a, b) in before.iter().zip(after.iter()) {
+            if a.n == 8 {
+                assert_eq!(b.cmd, format!("{} --rotate", a.cmd));
+            } else {
+                assert_eq!(a.cmd, b.cmd, "phase {}", a.n);
+            }
+        }
+        let (o2, s) = rotation::leaves_run(&o);
+        assert_eq!((o2.from, o2.to), (8, 14));
+        assert!(s.rotate_leaves && !s.resume);
+        assert_eq!(s.stage, "rotate");
+        assert_eq!(s.again.as_deref(), Some("goatbuilder federate rotate velmara leaves"));
+        // The carry-on after the phase-10 stop names --from 11: that start
+        // reaches the run, and the leaves are not minted again.
+        let (o3, s3) = rotation::leaves_run(&Options { from: 11, ..o });
+        assert_eq!((o3.from, o3.to), (11, 14));
+        assert!(!s3.rotate_leaves, "phase 8 is not in the run, so nothing is re-minted");
+        assert!(s3.again.is_none(), "its stop and failure hints offer the plain resume, never rotate again");
+        // Once phase 8 has passed, the command that carries on is the plain
+        // resume, so following a stop or a failure never mints another set.
+        let mut s4 = rotation::leaves_run(&o).1;
+        rotation::after_phase(&mut s4, 7, Path::new("/nonexistent/w"));
+        assert!(s4.again.is_some());
+        rotation::after_phase(&mut s4, 8, Path::new("/nonexistent/w"));
+        assert!(s4.again.is_none() && !s4.rotate_leaves);
+    }
+
+    /// `rotate <partner> transport` (docs/design/federation-key-rotation.md
+    /// §5, K4): on the plan the command runs, only phase 2's command changes,
+    /// and it carries the rotation's id to goat-peering-wg.
+    #[test]
+    fn rotating_the_peering_key_changes_phase_2_of_the_real_plan_and_nothing_else() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        let before = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        let mut after = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+        let t = rotation::Pending { id: "transport-1".into(), file: work.path().join(rotation::TRANSPORT_FILE) };
+        rotation::transport(&mut after, &t).unwrap();
+        for (a, b) in before.iter().zip(after.iter()) {
+            if a.n == 2 {
+                assert_eq!(b.cmd, a.cmd.replace(" -e fed_work='", " -e peering_wg_transport_rotation='transport-1' -e fed_work='"));
+                assert!(b.cmd.contains("peering_wg_transport_rotation='transport-1'"), "{}", b.cmd);
+            } else {
+                assert_eq!(a.cmd, b.cmd, "phase {}", a.n);
+            }
+        }
+    }
+
+    /// Conformance check (d), for federate: every phase the plan can hold, for
+    /// each transport an agreement may select (or none), has its entry in the
+    /// phase catalog (ops/phases/catalog.yaml), with every field `explain`
+    /// answers from.
+    #[test]
+    fn every_federate_phase_has_a_phase_catalog_entry() {
+        for transport in [None, Some("wireguard"), Some("ipsec-fips"), Some("quic")] {
+            let work = tempfile::tempdir().unwrap();
+            if let Some(t) = transport {
+                std::fs::write(work.path().join("agreement.json"), format!(r#"{{"transport":{{"kind":"{t}"}}}}"#)).unwrap();
+            }
+            let work_s = work.path().display().to_string();
+            let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+            let phases = plan(&repo(), &o, &work_s, "velmara_edge", "resume");
+            assert_eq!(phases.len(), 14, "{transport:?}");
+            for ph in &phases {
+                let e = goat_errors::phases::explain_phase("federate", &ph.n.to_string())
+                    .unwrap_or_else(|| panic!("federate phase {} ({}) has no phase-catalog entry", ph.n, ph.label));
+                assert!(!e.what.is_empty() && !e.why.is_empty() && !e.by_hand.is_empty(), "federate phase {}", ph.n);
+            }
+        }
+    }
+
+    /// The catalog's `by_hand` is the command the plan runs: for every phase
+    /// the plan runs a command for (not the MANUAL stops, whose `by_hand` is
+    /// what the person does), the entry's `by_hand` with its placeholders
+    /// filled from the plan's own values, `[...]` an optional part, equals the
+    /// phase's command once the repository prefix and the quoting are taken
+    /// out. Someone who copies it reaches the hosts and credentials the tool
+    /// would.
+    #[test]
+    fn the_catalog_by_hand_is_the_command_the_plan_runs() {
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("agreement.json"), r#"{"transport":{"kind":"wireguard"}}"#).unwrap();
+        std::fs::write(work.path().join("keys.txt"), "xaa=QUJD\nvelmara=QUJE\n").unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: Some("xaa"), edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        // The checkout as it is, and one whose peering has its own inventory
+        // file (allocate renders inventory/peering-<edge-group>.ini), which the
+        // plays then read beside the hand-written one.
+        let own = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(own.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::write(own.path().join("ops/ansible/inventory/peering-velmara_edge.ini"), "").unwrap();
+        for r in [repo(), own.path().to_path_buf()] {
+        let phases = plan(&r, &o, &work_s, "velmara_edge", "resume");
+        let root = format!("{}/", r.display());
+        let norm = |s: &str| -> String {
+            s.replace(&root, "").replace('\'', "").split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let fill = |s: &str| -> String {
+            s.replace("<work>", &work_s)
+                .replace("<peering>", "velmara")
+                .replace("<edge-group>", "velmara_edge")
+                .replace("<core-group>", "velmara_core")
+                .replace("<counterparty-file>", &format!("{work_s}/theirs.canonical.json"))
+                .replace("<us>", "xaa")
+                .replace("<profile>", &crate::settings::aws_profile(&r))
+                .replace("<repository>", &r.display().to_string())
+                .replace("<keys>", "--key xaa=QUJD --key velmara=QUJE")
+                .replace("<declaration>", "")
+                .replace("<router>", "")
+        };
+        // `[...]` is optional: every combination of each part kept or left out.
+        fn readings(s: &str) -> Vec<String> {
+            let Some(i) = s.find('[') else { return vec![s.to_string()] };
+            let Some(j) = s[i..].find(']').map(|j| i + j) else { return vec![s.to_string()] };
+            let (head, part, tail) = (&s[..i], &s[i + 1..j], &s[j + 1..]);
+            readings(tail)
+                .into_iter()
+                .flat_map(|t| [format!("{head}{part}{t}"), format!("{head}{t}")])
+                .collect()
+        }
+        let mut wrong = Vec::new();
+        for ph in phases.iter().filter(|p| p.kind != "MANUAL") {
+            let e = goat_errors::phases::explain_phase("federate", &ph.n.to_string()).unwrap();
+            let want = norm(&ph.cmd);
+            if !readings(&fill(&e.by_hand)).iter().any(|b| norm(b) == want) {
+                wrong.push(format!("phase {}:\n    by_hand: {}\n    the plan: {want}", ph.n, norm(&fill(&e.by_hand))));
+            }
+        }
+        assert!(wrong.is_empty(), "by_hand is not the command the plan runs ({}):\n  {}", r.display(), wrong.join("\n  "));
+        }
+    }
+
     /// A dry run reads as a plan: one aligned phase table, then the commands;
     /// no `=== Phase ===` banners, no em dashes, no `a/b/../../c` paths, and
     /// phase 11 says it waits on the agreement rather than "REFUSED".
+    /// A federate run on one thread changes nothing another thread reads:
+    /// the profile directory, the edge group and every derived input reach the
+    /// run's own reads and its children through runenv, never the process
+    /// environment. Tests run in parallel; the plan tests read FED_* and
+    /// GOAT_* while other tests run federate.
+    #[test]
+    fn a_run_on_another_thread_leaves_this_threads_environment_alone() {
+        let names = ["GOAT_PROFILE_DIR", "FED_EDGE_GROUP", "FED_GB_ENV_PROBE"];
+        let before: Vec<_> = names.iter().map(|n| runenv::var_os(n)).collect();
+        let seen = std::thread::spawn(|| {
+            let work = tempfile::tempdir().unwrap();
+            let work_s = work.path().display().to_string();
+            let fx = fixture();
+            let o = Options { with: "hello-ally", env: None, r#as: Some("zagros"), edge_group: None, work: Some(&work_s), mock: Some(&fx), from: 1, to: 1, dry_run: true, table: false };
+            let _ = federate(&repo(), &o);
+            preflight::export(&[preflight::Input { name: "FED_GB_ENV_PROBE", value: Some("x".into()), source: "test".into() }]);
+            // The run that exported it reads it.
+            runenv::var("FED_GB_ENV_PROBE").ok()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(seen.as_deref(), Some("x"), "the exporting run reads its own value");
+        let after: Vec<_> = names.iter().map(|n| runenv::var_os(n)).collect();
+        assert_eq!(before, after, "the process environment is unchanged");
+        assert!(runenv::var("FED_GB_ENV_PROBE").is_err(), "and this thread does not see the other run's value");
+    }
+
+    /// `federate test --bilateral` runs phase 1 (its clock check alone) and
+    /// phase 14: its plan table lists those two, not the phases between.
+    #[test]
+    fn a_stage_plan_table_lists_only_the_stage_phases() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 14, to: 14, dry_run: true, table: true };
+        let phases = plan(&repo(), &o, &work_s, "velmara_edge", "goatbuilder federate velmara");
+        let view = plan_view_of(&repo(), &o, &work_s, "velmara_edge", &phases, &[], |n| n == 1 || n == 14);
+        let rows: Vec<&str> = view.lines().skip_while(|l| !l.starts_with("PHASE")).skip(1).take_while(|l| !l.is_empty()).collect();
+        let numbers: Vec<&str> = rows.iter().filter_map(|l| l.split_whitespace().next()).collect();
+        assert_eq!(numbers, ["1", "14"], "{view}");
+    }
+
     #[test]
     fn a_dry_run_prints_a_plan_table() {
         let work = tempfile::tempdir().unwrap();
         let work_s = work.path().display().to_string();
         let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: true };
         let phases = plan(&repo(), &o, &work_s, "velmara_edge", "goatbuilder federate velmara");
-        let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases);
+        let full = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases, &[]);
+        // The commands, verbatim: each phase that runs one, by its number.
+        let (head, rest) = full.split_once("What each phase runs:\n").expect("the commands section");
+        let (cmds, tail) = rest.split_once("\nWhat a real run would leave").map(|(c, t)| (c, format!("\nWhat a real run would leave{t}"))).unwrap_or((rest, String::new()));
+        for ph in phases.iter().filter(|p| p.kind != "MANUAL") {
+            assert!(cmds.contains(&format!("\n    {}\n", ph.cmd)), "phase {}'s command, verbatim:\n{cmds}", ph.n);
+        }
+        // The prose around them reads as before.
+        let view = format!("{head}{tail}");
         assert!(view.contains("PHASE  TYPE     STEP"), "{view}");
         assert!(!view.contains("==="), "{view}");
         assert!(!view.contains('\u{2014}'), "{view}");
@@ -981,9 +2125,46 @@ mod tests {
         }
         assert!(view.contains("1. Phase 5 exchanges your half") && view.contains("Read your key and CA fingerprint aloud on one call"), "{view}");
         assert!(!view.contains('\u{2717}'), "a plan owes nothing, so it marks nothing: {view}");
-        assert!(view.lines().all(|l| l.chars().count() <= 80 || !l.trim().contains(' ')), "{view}");
+        // Every line fits 80 columns, but a line that names the working folder:
+        // that is the test's temporary path, as long as the machine's TMPDIR.
+        assert!(view.lines().filter(|l| !l.trim_start().starts_with("Working folder:")).all(|l| l.chars().count() <= 80 || !l.trim().contains(' ')), "{view}");
         let is_row = |l: &&str| l.split_whitespace().next().is_some_and(|w| w.parse::<u32>().is_ok());
         assert_eq!(view.lines().filter(is_row).count(), 14, "one table row per phase:\n{view}");
+    }
+
+    /// Phase 10 stays a person's step in the plan's rows and the catalog (the
+    /// script avenue has no admission command, and the parity gate compares
+    /// the rows), but goatbuilder runs it: `plan`, then `deploy --approve-plan
+    /// --approve-admission`. The page's phase-10 section and the catalog's
+    /// `runs` name that command path before the steps by hand.
+    #[test]
+    fn phase_10_names_the_command_path_before_the_hand_step() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        for from in [1, 6] {
+            let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from, to: 14, dry_run: true, table: false };
+            let phases = plan(&repo(), &o, &work_s, "velmara_edge", "goatbuilder federate velmara");
+            // The rows both avenues print, unchanged.
+            let p10 = phases.iter().find(|p| p.n == 10).unwrap();
+            assert_eq!(p10.kind, "MANUAL");
+            assert!(p10.label.starts_with("review what apply rendered"), "{}", p10.label);
+            assert!(p10.cmd.starts_with("Review "), "{}", p10.cmd);
+            let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases, &[]);
+            let row10 = view.lines().find(|l| l.split_whitespace().next() == Some("10")).unwrap_or_default();
+            assert_eq!(row10.split_whitespace().nth(1), Some("manual"), "{view}");
+            let runs = view.find("At phase 10, goatbuilder runs this for you:").unwrap_or_else(|| panic!("from {from}: {view}"));
+            let plan_at = view[runs..].find("goatbuilder federate plan velmara").map(|i| i + runs);
+            let deploy_at = view[runs..].find("goatbuilder federate deploy velmara").map(|i| i + runs);
+            let hand = view[runs..].find("By hand instead").map(|i| i + runs);
+            assert!(plan_at.is_some() && deploy_at.is_some() && hand.is_some(), "from {from}: {view}");
+            assert!(plan_at < hand && deploy_at < hand, "from {from}: {view}");
+            assert!(!view.contains("The run stops at phase 10 for you"), "from {from}: {view}");
+        }
+        let e = goat_errors::phases::explain_phase("federate", "10").expect("phase 10's entry");
+        assert_eq!(e.kind, "MANUAL");
+        assert!(e.runs.starts_with("goatbuilder runs it for you: goatbuilder federate plan <peering>, then goatbuilder federate deploy <peering> --approve-plan"), "{}", e.runs);
+        assert!(e.runs.contains("--approve-admission <digest>") && e.runs.contains("--from 11"), "{}", e.runs);
+        assert!(e.by_hand.contains("acl-assemble.py"), "the hand splice stays the fallback: {}", e.by_hand);
     }
 
     /// An agreement that chose a transport with no play: the page says refused,
@@ -995,7 +2176,7 @@ mod tests {
         let work_s = work.path().display().to_string();
         let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
         let phases = plan(&repo(), &o, &work_s, "velmara_edge", "goatbuilder federate velmara");
-        let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases);
+        let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases, &[]);
         assert!(view.contains("refused, the agreement chose 'quic'"), "{view}");
         assert!(view.contains("a real run stops at phase 11"), "{view}");
         assert!(!view.contains("Open the connection the agreement chooses"), "{view}");
@@ -1009,8 +2190,37 @@ mod tests {
         let work_s = work.path().display().to_string();
         let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
         let phases = plan(&repo(), &o, &work_s, "velmara_edge", "goatbuilder federate velmara");
-        let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases);
+        let view = plan_view(&repo(), &o, &work_s, "velmara_edge", &phases, &[]);
         assert!(view.contains("Open the connection the agreement chooses") && !view.contains("Refused"), "{view}");
+    }
+
+    /// A peering that selects package v2 (FED_PACKAGE_VERSION, from
+    /// goatbuilder.yaml `peerings: package`) has phase 3 emit v2 and phase 6
+    /// compose it: both verb lines carry `--package-version v2`, and they parse
+    /// as the verb line. A v1 peering's plan is the plan it was.
+    #[test]
+    fn a_v2_peering_emits_and_composes_v2_and_a_v1_plan_is_unchanged() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        runenv::unset("FED_PACKAGE_VERSION");
+        let before = plan_with(&repo(), &o, &work_s, "edge-x", "resume", true, false);
+        runenv::set("FED_PACKAGE_VERSION", "v1");
+        let v1 = plan_with(&repo(), &o, &work_s, "edge-x", "resume", true, false);
+        runenv::set("FED_PACKAGE_VERSION", "v2");
+        let v2 = plan_with(&repo(), &o, &work_s, "edge-x", "resume", true, false);
+        runenv::unset("FED_PACKAGE_VERSION");
+        let cmds = |ps: &[Phase]| ps.iter().map(|p| (p.n, p.cmd.clone())).collect::<Vec<_>>();
+        assert_eq!(cmds(&before), cmds(&v1), "v1 changes nothing");
+        for n in [3, 6] {
+            let (_, words) = v2.iter().find(|p| p.n == n).unwrap().verb.clone().expect("in process");
+            let joined = words.join(" ");
+            assert!(joined.contains("--package-version v2"), "phase {n}: {joined}");
+            assert!(verbs::parses(&words), "phase {n}'s words parse: {joined}");
+        }
+        for (a, b) in before.iter().zip(v2.iter()).filter(|(a, _)| a.n != 3 && a.n != 6) {
+            assert_eq!((a.n, &a.cmd), (b.n, &b.cmd));
+        }
     }
 
     /// FED_MEASURE=ssh: phase 3 runs `goatbuilder federate init --over-ssh` in
@@ -1083,8 +2293,17 @@ mod tests {
     fn an_in_process_panic_or_parse_error_becomes_an_exit_code() {
         assert_eq!(guarded(|| panic!("a verb panicked")), 101);
         assert_eq!(guarded(|| Ok(23)), 23);
-        assert_eq!(guarded(|| verbs::run_argv(&["lint".into(), "--no-such-flag".into()])), 2);
-        assert_eq!(guarded(|| Err(anyhow!("a fault"))), 1);
+        assert_eq!(guarded(|| verbs::run_argv_to(&["lint".into(), "--no-such-flag".into()], &mut std::io::sink())), 2);
+        assert_eq!(guarded(|| Err(anyhow::anyhow!("a fault"))), 1);
+    }
+
+    /// Each of federate's fourteen phases has a purpose, for the runner's frame.
+    #[test]
+    fn every_phase_has_a_purpose_for_the_frame() {
+        for n in 1..=14 {
+            assert!(!purpose(n).is_empty(), "phase {n}");
+        }
+        assert!(purpose(15).is_empty());
     }
 
     /// An in-process verb returns the verb's own exit code (21 for a malformed
@@ -1098,10 +2317,12 @@ mod tests {
         let good = v.join("compose-full/package-xaa.canonical.json").display().to_string();
         let bad = v.join("malformed/no-signature.json").display().to_string();
         assert_eq!(run_verb_in_process(&here, &[], &["lint".into(), good]), 0);
+        // The verb's own value is the run's, for the verb's duration: never the
+        // process environment's, and gone afterwards.
         let key = "GOATBUILDER_TEST_VERB_ENV";
-        std::env::remove_var(key);
         assert_eq!(run_verb_in_process(&here, &[(key.into(), "x".into())], &["lint".into(), bad]), 21);
-        assert!(std::env::var_os(key).is_none(), "the verb's environment leaked");
+        assert!(runenv::var_os(key).is_none(), "the verb's environment leaked");
+        assert!(std::env::var_os(key).is_none(), "the verb's environment reached the process");
         assert_eq!(run_verb_in_process(&here, &[], &["lint".into(), "/no/such/package".into()]), 1, "a fault exits 1, as in goat");
         // A relative path is relative to the directory the verb runs in (the
         // repository, in the driver), as it is for a shell phase.
@@ -1222,19 +2443,14 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let sentinel = root.join("ran");
         let stub = root.join("goat-stub");
-        std::fs::write(&stub, format!("#!/bin/sh\ntouch '{}'\n", sentinel.display())).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        std::env::set_var("GOAT_BIN", &stub);
+        crate::test_support::executable(&stub, &format!("#!/bin/sh\ntouch '{}'\n", sentinel.display()));
+        runenv::set("GOAT_BIN", stub.display().to_string());
         let work = root.join("work");
         let work_s = work.display().to_string();
         let fx = fixture();
         let o = Options { with: "hello-ally", env: None, r#as: Some("zagros"), edge_group: None, work: Some(&work_s), mock: Some(&fx), from: 1, to: 99, dry_run: false, table: false };
         let r = federate(&repo(), &o).unwrap();
-        std::env::remove_var("GOAT_BIN");
+        runenv::unset("GOAT_BIN");
         assert_eq!(r.exit, EXIT_OK);
         assert_eq!(r.checks.iter().filter(|c| c.name == "mock").count(), 14, "every phase is recorded, past the MANUAL ones");
         assert!(!sentinel.exists(), "a mock ran a real command");

@@ -23,7 +23,11 @@
 #   beside a goatrodeo role -> 0; a marker without goatrodeo -> as before
 #   pre-disclosure patches (embargo=), carried in the overlay or declared by
 #   digest in embargo/<id>/patches.sha256: recorded and applied -> 0; any
-#   other change, a missing or altered patch, a marker that disagrees -> GB-064
+#   other change, a missing or altered patch, a marker that disagrees -> GB-064;
+#   each patch judged against its own repository: a path both patches leave
+#   with the same bytes -> 0; a goatstuff patch to a file each repository
+#   carries for itself (goatcore's stays) -> 0; different bytes at any other
+#   path both carry -> GB-064
 # and that a clone (no marker) is still judged by the trunk-remote path.
 # No network, no host.
 set -euo pipefail
@@ -40,8 +44,11 @@ bad()  { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
 mkdir -p "$S/core/ops/scripts/lib" "$S/core/ops/ansible/roles/x/tasks"
 cp "$REPO/ops/scripts/fresh-source.sh" "$S/core/ops/scripts/"
 cp "$REPO/ops/scripts/lib/source_of_record.py" "$S/core/ops/scripts/lib/"
+cp "$REPO/ops/scripts/lib/standup_written.py" "$S/core/ops/scripts/lib/"
 echo "- debug: msg=core" > "$S/core/ops/ansible/roles/x/tasks/main.yml"
 echo "core: example" > "$S/core/ops/ansible/group_vars_all.yml"
+mkdir -p "$S/core/crates"; echo "# goatcore workspace" > "$S/core/crates/Cargo.toml"
+mkdir -p "$S/core/ops/ci"; echo "goatcore-only-entry" > "$S/core/ops/ci/manifest-allowlist.txt"
 git "${G[@]}" -C "$S/core" init -q
 git -C "$S/core" add -A
 git "${G[@]}" -C "$S/core" commit -q -m "chore: export from the source tree at 0123456789ab"
@@ -107,6 +114,23 @@ echo "stray" > "$S/t/ops/ansible/new.yml"
 expect "file added in the tree" 1 "neither goatcore" fs
 
 assemble
+mkdir -p "$S/t/ops/dns/x"; echo "{}" > "$S/t/ops/dns/x/name-snapshot.json"; echo "sig" > "$S/t/ops/dns/x/name-snapshot.json.sig"
+expect "the stand-up's own name snapshot is named, not refused" 0 "written by the stand-up itself" fs
+echo "stray" > "$S/t/ops/dns/x/mesh-hosts"
+expect "a hand file beside it is still refused" 1 "neither goatcore" fs
+
+# A stand-up step records what it writes (standup_written.py); those exact bytes pass, a later edit does not.
+assemble
+mkdir -p "$S/state"
+echo "x: recorded" > "$S/t/ops/ansible/group_vars/x_hosts/vars.yml"
+( cd "$S/t" && GOAT_STANDUP_STATE_DIR="$S/state" python3 -B -c "
+import sys; sys.path.insert(0, 'ops/scripts/lib'); import standup_written
+standup_written.record('.', ['ops/ansible/group_vars/x_hosts/vars.yml'])" )
+expect "an overlay file the stand-up recorded writing is named, not refused" 0 "written by the stand-up itself" env GOAT_STANDUP_STATE_DIR="$S/state" "$S/t/ops/scripts/fresh-source.sh" --repo "$S/t"
+echo "x: hand, after" > "$S/t/ops/ansible/group_vars/x_hosts/vars.yml"
+expect "a hand edit after the recorded write is refused" 1 "edited after assembly" env GOAT_STANDUP_STATE_DIR="$S/state" "$S/t/ops/scripts/fresh-source.sh" --repo "$S/t"
+
+assemble
 git "${G[@]}" -C "$S/t" commit -q --allow-empty -m moved
 expect "HEAD not at goatcore.ref" 1 "not the goatcore.ref commit" fs
 
@@ -131,6 +155,8 @@ mkdir -p "$S/stuff/ops/ansible/roles/y/tasks" "$S/stuff/ops/ansible/roles/z/defa
 echo "- debug: msg=stuff" > "$S/stuff/ops/ansible/roles/y/tasks/main.yml"
 echo "z: stuff" > "$S/stuff/ops/ansible/roles/z/defaults/main.yml"
 echo "goatstuff" > "$S/stuff/README.md"
+mkdir -p "$S/stuff/crates"; echo "# goatstuff workspace" > "$S/stuff/crates/Cargo.toml"
+mkdir -p "$S/stuff/ops/ci"; echo "goatstuff-only-entry" > "$S/stuff/ops/ci/manifest-allowlist.txt"
 git "${G[@]}" -C "$S/stuff" init -q
 git -C "$S/stuff" add -A
 git "${G[@]}" -C "$S/stuff" commit -q -m "goatstuff"
@@ -151,6 +177,7 @@ assemble_stuff() {   # <goatstuff commit> -> $S/t: goatcore, then goatstuff's op
   git clone -q "$S/stuff" "$S/st"
   git -C "$S/st" -c advice.detachedHead=false checkout -q "$1"
   (cd "$S/st" && git ls-files ops) | while IFS= read -r f; do
+    case "$f" in ops/ci/manifest-allowlist.txt|ops/ci/manifest-version-exceptions.txt) continue ;; esac  # each repository's own: goatcore's stays
     mkdir -p "$S/t/$(dirname "$f")"; cp -p "$S/st/$f" "$S/t/$f"
   done
   (cd "$S/ov" && git ls-files) | while IFS= read -r f; do
@@ -170,6 +197,13 @@ expect "goatstuff layered, pinned run" 0 "$CORE" env GOAT_FRESH_SOURCE_TRUNK="$C
 
 echo "- debug: msg=hand" > "$S/t/ops/ansible/roles/y/tasks/main.yml"
 expect "goatstuff file edited in the tree" 1 "differ from goatstuff" fs
+
+# a file each repository carries for itself (its CI manifest allowlist): the tree keeps goatcore's,
+# so goatstuff's different copy is not looked for; an edit to goatcore's copy is still refused
+assemble_stuff "$STUFF"
+expect "goatstuff's own CI manifest differs, goatcore's stays" 0 "$CORE" fs
+echo "hand-entry" >> "$S/t/ops/ci/manifest-allowlist.txt"
+expect "goatcore's CI manifest edited in the tree" 1 "GB-064 REFUSE" fs
 
 assemble_stuff "$STUFF2"
 expect "another goatstuff commit layered than the marker names" 1 "differ from goatstuff" fs
@@ -230,8 +264,13 @@ fs --quiet >/dev/null 2>&1 || true
 OBJ_AFTER="$(git -C "$S/t" count-objects -v | tr '\n' ' ')$(git -C "$S/stuff" count-objects -v | tr '\n' ' ')"
 if [ "$OBJ_BEFORE" = "$OBJ_AFTER" ]; then ok "the check writes no object into the tree or the goatstuff checkout"; else bad "objects written: $OBJ_BEFORE -> $OBJ_AFTER"; fi
 
+PP="$(python3 "$S/t/ops/scripts/lib/source_of_record.py" patched-paths --repo "$S/t")"
+if [ "$PP" = "$(printf 'ops/ansible/group_vars_all.yml\nops/ansible/roles/x/tasks/main.yml')" ]; then ok "patched-paths names the goatcore paths the patches change"; else bad "patched-paths: $PP"; fi
+
 echo "- debug: msg=more" >> "$S/t/ops/ansible/roles/x/tasks/main.yml"
 expect "a patched goatcore file edited further" 1 "pre-disclosure patches change are not" fs
+PP="$(python3 "$S/t/ops/scripts/lib/source_of_record.py" patched-paths --repo "$S/t")"
+if [ "$PP" = "ops/ansible/group_vars_all.yml" ]; then ok "patched-paths leaves out a patched file edited further"; else bad "patched-paths after an edit: $PP"; fi
 assemble_embargo
 echo "- debug: msg=more" >> "$S/t/ops/ansible/roles/y/tasks/main.yml"
 expect "a patched goatstuff file edited further" 1 "pre-disclosure patches change are not" fs
@@ -274,6 +313,8 @@ expect "patches declared by digest and fetched into the tree, current tree runs"
 assemble_declared
 echo "# changed" >> "$S/t/embargo/A/core.patch"
 expect "a fetched patch differs from its declared digest" 1 "in this tree has sha256" fs
+PP="$(python3 "$S/t/ops/scripts/lib/source_of_record.py" patched-paths --repo "$S/t")"
+if [ -z "$PP" ]; then ok "patched-paths names nothing when a patch differs from its digest"; else bad "patched-paths with an altered patch: $PP"; fi
 assemble_declared
 rm -f "$S/t/embargo/B/core.patch"
 expect "a declared patch missing from the tree" 1 "not in this tree" fs
@@ -283,6 +324,61 @@ git "${G[@]}" -C "$S/ov" commit -q -m "embargo A and B disclosed"
 git -C "$S/ov" push -q origin main
 assemble_stuff "$STUFF"
 expect "patches removed from the overlay, unpatched tree runs" 0 "$CORE" fs
+
+# --- each patch is judged against its own repository ----------------------------
+# C: both patches add the same file under ops/ and each changes its own
+# crates/Cargo.toml (a file each repository carries for itself: the tree keeps
+# goatcore's); the goatstuff patch also changes a goatstuff role.
+mkdir -p "$S/ov/embargo/C"
+mkpatch "$S/core" "$CORE" "$S/ov/embargo/C/core.patch" sh -c 'mkdir -p ops/ci && echo "guard" > ops/ci/guard.sh && echo "core-dep = 1" >> crates/Cargo.toml && git add -N ops/ci/guard.sh'
+mkpatch "$S/stuff" "$STUFF" "$S/ov/embargo/C/stuff.patch" sh -c 'mkdir -p ops/ci && echo "guard" > ops/ci/guard.sh && echo "stuff-dep = 1" >> crates/Cargo.toml && echo "- debug: msg=fixed" >> ops/ansible/roles/y/tasks/main.yml && git add -N ops/ci/guard.sh'
+echo "# C" > "$S/ov/embargo/C/README.md"
+git -C "$S/ov" add -A
+git "${G[@]}" -C "$S/ov" commit -q -m "embargo C"
+git -C "$S/ov" push -q origin main
+assemble_own() {   # <id>: core.patch on the goatcore files; of stuff.patch, what a layered goatstuff adds (its role)
+  assemble_stuff "$STUFF"
+  (cd "$S/t" && git apply "$S/ov/embargo/$1/core.patch" && git apply --include='ops/ansible/*' "$S/ov/embargo/$1/stuff.patch")
+  printf 'embargo=%s/core.patch:%s,%s/stuff.patch:%s\n' "$1" "$(sha256 "$S/ov/embargo/$1/core.patch")" \
+    "$1" "$(sha256 "$S/ov/embargo/$1/stuff.patch")" >> "$S/t/.goat-assembled"
+}
+assemble_own C
+expect "both patches leave one path with the same bytes; a goatstuff patch to its own workspace manifest" 0 "pre-disclosure patches C" fs
+echo "stuff-dep = 1" >> "$S/t/crates/Cargo.toml"
+expect "a file goatcore's patch changes, edited further" 1 "pre-disclosure patches change are not" fs
+assemble_own C
+echo "more" >> "$S/t/ops/ci/guard.sh"
+expect "a file both patches add, edited further" 1 "pre-disclosure patches change are not" fs
+
+# D: the two patches add one path under ops/ with different bytes
+git -C "$S/ov" rm -q -r embargo/C
+mkdir -p "$S/ov/embargo/D"
+mkpatch "$S/core" "$CORE" "$S/ov/embargo/D/core.patch" sh -c 'mkdir -p ops/ci && echo "guard" > ops/ci/guard.sh && git add -N ops/ci/guard.sh'
+mkpatch "$S/stuff" "$STUFF" "$S/ov/embargo/D/stuff.patch" sh -c 'mkdir -p ops/ci && echo "another guard" > ops/ci/guard.sh && git add -N ops/ci/guard.sh'
+echo "# D" > "$S/ov/embargo/D/README.md"
+git -C "$S/ov" add -A
+git "${G[@]}" -C "$S/ov" commit -q -m "embargo D"
+git -C "$S/ov" push -q origin main
+assemble_stuff "$STUFF"
+(cd "$S/t" && git apply "$S/ov/embargo/D/core.patch")
+printf 'embargo=D/core.patch:%s,D/stuff.patch:%s\n' "$(sha256 "$S/ov/embargo/D/core.patch")" "$(sha256 "$S/ov/embargo/D/stuff.patch")" >> "$S/t/.goat-assembled"
+expect "the two patches leave one path with different bytes" 1 "different content at a path both repositories carry: ops/ci/guard.sh" fs
+
+# E: a goatstuff patch writes a path goatcore carries (not one of a repository's own files)
+git -C "$S/ov" rm -q -r embargo/D
+mkdir -p "$S/ov/embargo/E"
+mkpatch "$S/stuff" "$STUFF" "$S/ov/embargo/E/stuff.patch" sh -c 'mkdir -p ops/ansible/roles/x/tasks && echo "- debug: msg=theirs" > ops/ansible/roles/x/tasks/main.yml && git add -N ops/ansible/roles/x/tasks/main.yml'
+echo "# E" > "$S/ov/embargo/E/README.md"
+git -C "$S/ov" add -A
+git "${G[@]}" -C "$S/ov" commit -q -m "embargo E"
+git -C "$S/ov" push -q origin main
+assemble_stuff "$STUFF"
+printf 'embargo=E/stuff.patch:%s\n' "$(sha256 "$S/ov/embargo/E/stuff.patch")" >> "$S/t/.goat-assembled"
+expect "a goatstuff patch leaves other bytes at a goatcore path" 1 "different content at a path both repositories carry: ops/ansible/roles/x/tasks/main.yml" fs
+
+git -C "$S/ov" rm -q -r embargo
+git "${G[@]}" -C "$S/ov" commit -q -m "embargo E disclosed"
+git -C "$S/ov" push -q origin main
 
 # a marker without goatstuff_ref records no goatstuff
 assemble

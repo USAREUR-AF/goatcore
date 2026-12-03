@@ -12,12 +12,14 @@ Zenoh trial fabric onto a single host. Per design at
   `ops/goat-zenoh-portal/Dockerfile`).
 - A persistent volume holding the SQLite registry + minted vendor
   tarballs.
-- Bind-mounts for the **live** zenohd config-dir + the host docker
-  socket + the per-vendor rocksdb storage parent dir. The portal
-  applies marker-based incremental edits to the live `config.json5`
-  on vendor approval, mkdirs the per-vendor storage dir, then SIGHUPs
-  the zenohd container by POSTing to the Docker Engine API over the
-  mounted socket. No shell-out (compatible with the Chainguard
+- Bind-mounts for the **live** zenohd config-dir + the per-vendor
+  rocksdb storage parent dir. The portal applies marker-based
+  incremental edits to the live `config.json5` on vendor approval,
+  mkdirs the per-vendor storage dir, and pushes the change to the
+  running router through admin-REST. No Docker socket is mounted
+  unless `portal_acl_docker_socket` is set (GHSA-6828): a mesh-facing
+  service holding it is root on the host, and the SIGHUP it would send
+  is ignored by zenohd 1.9. No shell-out (compatible with the Chainguard
   distroless image).
 - A bind-mount of the operator's age-identity file (read-only) so the
   portal can shell out to `cert-sign --age-identity ...` for vendor
@@ -34,8 +36,9 @@ Zenoh trial fabric onto a single host. Per design at
 | `portal_data_dir` | base for SQLite + bundle tarballs | `/opt/goat-zenoh-portal` |
 | `portal_zenoh_rest_url` | zenohd REST plugin URL | `http://zenohd:8000` |
 | `portal_acl_config_path` | live zenohd `config.json5` the portal edits in place | `/etc/goat-zenoh/config.json5` |
-| `portal_acl_container_name` | zenohd container — SIGHUP target | `goat-zenoh-router` |
-| `portal_acl_docker_socket` | Docker Engine API socket (mounted into portal) | `/var/run/docker.sock` |
+| `portal_acl_container_name` | zenohd container — target of the opt-in SIGHUP | `goat-zenoh-router` |
+| `portal_acl_docker_socket` | Docker Engine API socket for the opt-in router SIGHUP. Empty: no socket is mounted and no signal is sent. Set, it is mounted read-write and regrouped to the portal's gid, which makes the portal root on the host (GHSA-6828); zenohd 1.9 ignores SIGHUP, so leave it empty | `""` |
+| `portal_docker_host_socket`, `portal_docker_socket_group` | with `portal_acl_docker_socket` empty, a socket at this path that an earlier deploy left with the portal's gid (65532) is given back to this group, mode 0660 (`tasks/docker-socket.yml`) | `/var/run/docker.sock`, `docker` |
 | `portal_acl_storage_dir_prefix` | per-vendor rocksdb parent dir | `/var/lib/goat-zenoh/rocksdb` |
 | `portal_acl_reload_fake` | skip SIGHUP step (marker edits still run) | `false` |
 | `portal_ca_bundle_dir` | mounted ro into container | `/etc/<site_id>-ca` |
@@ -46,9 +49,14 @@ Zenoh trial fabric onto a single host. Per design at
 | `portal_operator_approval_required` | flips first-cohort vendor approval | `true` |
 | `portal_traefik_host` | Traefik router rule | `portal.{{ site_dns_zone }}` |
 | `portal_sunset_date` | shown in UI banner | `""` |
+| `portal_site`, `portal_hub_site` | this site's Spock node name and the goatnet's hub, rendered as `GOAT_SITE` and `GOAT_HUB_SITE`; from `goatnet_site` (host_vars) and `goatnet_hub_site` (group_vars). The portal logs both at start. No `goatnet_site`: neither is rendered, single-site. A site without a hub fails the deploy | `""`, `""` |
+| `portal_slot_ranges` | each site's share of the slot pool, `site:lo-hi,...`, rendered as `PORTAL_SLOT_RANGES`; from `goatnet_slot_ranges` (group_vars), the same list at every site. Required when `goatnet_site` is set, on a goatnet of one site too: remove `goatnet_site` to run single-site, or declare its one range. The portal refuses a start whose list differs from the ranges its registry holds | `""` |
 | `portal_release_sets` | this goatnet's release sets, `[{set, prefix, members}]` in the shape of `ops/permissions/release-sets.yaml`; declared in the goatnet's `group_vars/<site>_hosts/data-access.yml`. Non-empty: the role renders the portal's registry from it (`templates/release-sets.yaml.j2`). Empty: the deploy fails unless `portal_release_sets_use_example` is true | `[]` |
 | `portal_release_sets_use_example` | with no `portal_release_sets`, install the example registry `ops/permissions/release-sets.yaml`; otherwise the deploy fails (`tasks/release-sets-guard.yml`) | true on the example goatnet (`site_id` zagros, zagros-*), else `false` |
 | `portal_release_sets_path` | where the registry lands on the host; `""` disables the Data-Access release reveal | `{{ portal_data_dir }}/release-sets.yaml` |
+| `portal_carriage_signer_key_pem`, `portal_carriage_signer_cert_pem` | the pod-carriage generation signer (ADR 1251): ECDSA P-256 key and its certificate, PEM. Supplied by the goatnet overlay from its own prefixed environment names (`<SITE>_PORTAL_CARRIAGE_SIGNER_KEY_PEM` / `_CERT_PEM` through `with-secrets`); the role reads no environment for them. Both set: written to `portal_carriage_dir` (key 0600), mounted read-only, `PORTAL_CARRIAGE_SIGNER_KEY/_CERT` set. Both empty: carriage unconfigured, one line says so (`tasks/carriage-signer.yml`) | `""` |
+| `portal_carriage_enabled` | refuse the deploy unless both signer PEMs are set | `false` |
+| `portal_carriage_max_rule_days`, `portal_carriage_reactivation_days`, `portal_carriage_read` | goatnet carriage settings passed to the portal | `90`, `183`, `*/**` |
 | `portal_max_streams_per_principal` | concurrent `/api/topics/stream` connections one org or slot key may hold (operators exempt); rendered as `PORTAL_MAX_STREAMS_PER_PRINCIPAL` only when set. Raise it where people share one org key; `0` turns the cap off | `""` (the portal's default, 8) |
 
 ## Prerequisites
@@ -57,8 +65,9 @@ Zenoh trial fabric onto a single host. Per design at
   baseline covers this).
 - The goat-zenoh role's zenohd container running on the same host
   so `portal_acl_config_path` (the same live `config.json5` zenohd reads)
-  is bind-mounted into the portal AND the SIGHUP target is reachable
-  via the host docker socket.
+  is bind-mounted into the portal. The portal gets no Docker socket by
+  default; ACL edits reach the running router through admin-REST or at
+  its next restart.
 - An age-identity file at `portal_age_identity_path` containing the
   operator's age private key — used by `cert-sign` to decrypt the
   goatnet's CA key for per-vendor leaf issuance.

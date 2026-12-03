@@ -33,8 +33,8 @@ that is proven e2e will live in a hello galaxy repo".
 |---|---|---|
 | Tutorial text | `docs/tutorials/` in this repository; served in the goatbuilder book at `docs.<site>/goatbuilder/`; cited from the gym's platform-operator lane | It teaches the tool this repository ships and versions with it |
 | The fixtures' shape and the rehearsal semantics | `goatbuilder standup --mock` (`crates/goatbuilder/src/standup.rs`) | The tool's own conformance surface |
-| The checks that keep the text true | `ops/tutorials/check.sh` and the `goatnet_from_scratch_*` tests | They gate this repository's pull requests |
-| The worked example | the Hello Galaxy series: `USAREUR-AF/hello-galaxy-goatenv` (`./run` rehearses the three tutorials against its checkpoints). This repository keeps the same directories at `ops/goatbuilder/fixtures/goatnet-from-scratch/` for its own checks; `ops/tutorials/sync-goatnet-from-scratch.sh` keeps the two equal | The series is where every runnable, end-to-end proven example lives; a reader clones one example without the whole platform |
+| The checks that keep the text true | `ops/tutorials/check.sh`, `ops/tutorials/check-hardware-commands.py` and the `goatnet_from_scratch_*` tests | They gate this repository's pull requests |
+| The worked example | the Hello Galaxy series: `USAREUR-AF/hello-galaxy-goatenv` (`./run` rehearses the three tutorials against its checkpoints). This repository keeps the same directories at `ops/goatbuilder/fixtures/goatnet-from-scratch/` for its own checks; `ops/tutorials/sync-goatnet-from-scratch.sh` keeps the step directories equal (only the files this repository holds; the clone's own files are kept) and has the clone's `./run` re-record its checkpoints, which name the clone's own fixture paths | The series is where every runnable, end-to-end proven example lives; a reader clones one example without the whole platform |
 
 The worked example holds the goatnet's declaration (`goatbuilder.yaml`), its
 digest-pinned refs, the scripted converger, the records each step starts from,
@@ -91,7 +91,7 @@ F-424).
 |---|---|
 | Audience | A platform admin who has finished tutorial 2, with a counterparty ready to peer |
 | Prerequisites | A goatnet whose gate is green; an edge host in a `--edge-group`; the peering declared when `goatbuilder.yaml` keeps peerings; a peering directory both sides reach (`FED_DIRECTORY_URL`); a FIPS-mode fabric image on both edge routers |
-| Commands | `federate <peering> --env <env> --as <ours> --dry-run` then without `--dry-run`; it stops at phases 5 and 10 (the exchange through the peering directory with the key read-back, and the review of what was rendered) and resumes with `--from 6` and `--from 11`. Scripts: `peering-standup.sh <peering> --plan`, then without `--plan` |
+| Commands | `federate <peering> --env <env> --as <ours> --dry-run` then without `--dry-run`; at a terminal it asks at phases 5, 6 and 10 (the exchange through the peering directory with the key read-back, the agreement digest, and the review of what was rendered); without a terminal, or with `--no-confirm`, it stops at 5 and 10 and resumes with `--from 6` and `--from 11`. Scripts: `peering-standup.sh <peering> --plan`, then without `--plan` |
 | Checkpoints | (1) the rehearsal matches `checkpoints/03-boundary-node.txt` — the plan of all fourteen phases; (2) phase 14 acceptance green: a sample **carries** in the agreed direction, a write outside the agreed prefix is **refused** (live fire, not by reading config — F-177), and a nonce **round-trips** through the counterparty's own router |
 | Done | Checkpoint 2 on a live peering |
 | Undo | Cut the peering on your own edge host; the partner's certificate-authority file is the revocation instrument (`cross-sovereign-federation.md` §7) |
@@ -144,8 +144,20 @@ the whole exchange.
    (`ops/e2e/doc-as-test.py`). When it lands, the tutorials' "Run it on your
    hardware" sections join it with `--only-dry-run` and the harness's own
    goatnet substitutions, so the hardware commands are checked as well as the
-   rehearsal. Until then those sections are checked by hand against
-   `goatbuilder --help`.
+   rehearsal. Until then, for tutorials 1, 2 and 3,
+   `ops/tutorials/check-hardware-commands.py <goatbuilder>` runs on every pull
+   request in `goatbuilder-pr.yml` (built): it reads the "Before the real run"
+   and "Run it on your hardware" sections and their subsections, runs every
+   `goatbuilder` command in them with its placeholders filled and `--help`
+   appended (an unknown command, flag or value exits 2 before anything runs),
+   and checks that every script and play they name under `ops/scripts/`,
+   `ops/validation/`, `ops/tutorials/` or `ops/ansible/playbooks/` exists. It
+   takes the binary as its argument, so the same check runs against a release
+   candidate before row C2's run on hardware. It does not prove a command
+   works, only that the binary accepts it. Tutorial 4 is not read. A command
+   known not to parse with `--help` can be listed in the check with its open issue:
+   it is reported and not counted, and fails the check once it parses. The list
+   is empty: tutorial 1's `secrets init` parses since issue 1609 was fixed.
 3. **The live canary.** Where a runner can reach a goatnet, the nightly canary
    re-proves the worked example's verbs live. No such runner exists today; the
    canary is the harness's `live-canary.sh`, run from an operator laptop.
@@ -164,3 +176,7 @@ more: `federate` honors `--mock <dir>` and reads that directory's flat
 `goatbuilder.yaml`, so a worked-example peering is planned against a declaration
 in the fixture rather than the repository's own config — the same `--mock` every
 other verb already took.
+
+What a hardware run of tutorials 2 and 3 has to show, and what tutorial 3
+needs from its counterparty, is in
+[goatbuilder-hardware-measurement.md](goatbuilder-hardware-measurement.md#the-tutorials-on-hardware).

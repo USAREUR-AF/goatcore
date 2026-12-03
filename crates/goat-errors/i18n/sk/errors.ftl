@@ -415,7 +415,6 @@ gb-062-cause-1 = podmienka číta hodnotu známu až pri behu playu
 gb-063-title = limit hostiteľov kroku standupu nevyberie žiadneho hostiteľa
 gb-063-what = Plán spúšťa tento play s --limit <pattern> a vzor nezodpovedá žiadnemu hostiteľovi cieľovej skupiny v inventári, takže play nebeží na ničom a ohlási úspech.
 gb-063-cause-1 = limit predpokladá pomenovanie hostiteľov mgmt-<site>-01, ale táto lokalita ich pomenúva inak
-gb-063-cause-2 = krok je určený len pre zakladateľa a táto lokalita je joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = publikované deklarácie sú v nesprávnom poradí alebo upravené
@@ -513,7 +512,7 @@ gb-073-cause-1 = tento stroj nie je v mesh sieti goatnetu (get.<site> je dostupn
 gb-073-cause-2 = zdroj sa práve nasadzuje alebo nepublikuje binárku pre túto platformu
 gb-073-cause-3 = linka sa zasekla; pomalá linka nevadí, ticho na 30 sekúnd áno
 gb-074-title = stiahnutý goatbuilder nie je potvrdený svojím vydaním
-gb-074-what = Pred akýmkoľvek zásahom update overí, že <asset>.sha256 zo zdroja súhlasí so SHA256SUMS vydania, že podpis SHA256SUMS sedí s identitou release workflowu (ak je cosign v PATH) a že hash stiahnutej binárky zodpovedá tomuto súčtu. Jedna z kontrol zlyhala, preto inštaláciu odmietol; nainštalovaná binárka je nezmenená.
+gb-074-what = Pred akýmkoľvek zásahom update overí, že <asset>.sha256 zo zdroja súhlasí so SHA256SUMS vydania a že hash stiahnutej binárky zodpovedá tomuto súčtu. Jedna z kontrol zlyhala, preto inštaláciu odmietol; nainštalovaná binárka je nezmenená. Podpis SHA256SUMS overuje samotná binárka; podpis, ktorý neprejde overením, je GB-261 a staršia verzia goatbuilder ho hlási ako GB-074.
 gb-074-cause-1 = zdroj sa práve nasadzuje a binárka, jej kontrolný súčet a SHA256SUMS pochádzajú z rôznych vydaní
 gb-074-cause-2 = sťahovanie bolo cestou zmenené alebo skrátené
 gb-074-cause-3 = podpis SHA256SUMS nepochádza z release workflowu repozitára, ktorý uvádza goatbuilder.yaml

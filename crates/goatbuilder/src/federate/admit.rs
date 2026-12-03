@@ -25,7 +25,13 @@
 //!   4. the restart, through the deployment's play or its own command.
 //!
 //! A failure in 1 to 3 puts the backups back and says whether every one went
-//! back. "Review in a pull request instead" (`pr` at the terminal, or
+//! back. After 4, the journal records the admission as placed, bound to the
+//! digest of what was placed (the approval digest without the plan hash). A
+//! later run whose admission has that digest, with every target byte for
+//! byte what it would place (on a goat-zenoh role core, the fragment fetched
+//! from the host as well), places nothing, restarts nothing and asks for no
+//! approval: there is nothing to approve. A target changed by hand, or a
+//! restart that failed, is admitted again. "Review in a pull request instead" (`pr` at the terminal, or
 //! `--review-in-pr`) writes the summary to `<work>/admission/review.md` and
 //! stops; the next run asks again, or takes `--approve-admission <digest>`.
 //!
@@ -51,7 +57,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::confirm::{pem_fingerprints, sha256, Step, Verdict};
 use super::prompt::{self, groups};
@@ -85,7 +90,9 @@ fn fail(code: &str, detail: impl Into<String>, fix: impl Into<String>) -> Step {
 }
 
 fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    crate::federate::runenv::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 /// Lines before the first header, and each region's lines.
@@ -183,7 +190,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 fn cert_line(p: &Path) -> String {
-    let out = Command::new("openssl")
+    let out = crate::federate::runenv::command("openssl")
         .args(["x509", "-noout", "-subject", "-enddate", "-in"])
         .arg(p)
         .output();
@@ -216,19 +223,58 @@ fn slot_anchor_file(repo: &Path, env_name: &str) -> PathBuf {
         .join("zenoh-lazy-storage.yml")
 }
 
-struct Core {
+/// The goat-zenoh role core admission restarts through, when the deployment
+/// names no restart of its own (FED_CORE_PLAY and FED_CORE_RESTART unset): the
+/// role group whose address is FED_CORE_GROUP's, else `<with>_core`'s. The
+/// back-out decides the same way (backout.rs `driver_core`).
+pub(super) fn role_core(
+    repo: &Path,
+    with: &str,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<super::admit_role::RoleCore>, String> {
+    let env = |k: &str| var(k).filter(|v| !v.trim().is_empty());
+    if env("FED_CORE_PLAY").is_some() || env("FED_CORE_RESTART").is_some() {
+        return Ok(None);
+    }
+    let core_group = env("FED_CORE_GROUP").unwrap_or_else(|| format!("{with}_core"));
+    super::admit_role::find(repo, &core_group)
+}
+
+/// Where our core router's leaf goes: FED_CORE_CERT and FED_CORE_KEY, else,
+/// on a goat-zenoh role core, where the role reads it (admit_leaf.rs
+/// `router_leaf`). The one composition, for admission's `Core` and the
+/// back-out's `role_leaf`, so the two never disagree.
+pub(super) fn router_leaf_paths(
+    repo: &Path,
+    role: Option<&super::admit_role::RoleCore>,
+    var: impl Fn(&str) -> Option<String>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let env = |k: &str| var(k).filter(|v| !v.trim().is_empty());
+    let (cert, key) = match role {
+        Some(r) => super::admit_leaf::router_leaf(repo, r),
+        None => (None, None),
+    };
+    (
+        env("FED_CORE_CERT")
+            .map(PathBuf::from)
+            .or(cert.map(|c| c.0)),
+        env("FED_CORE_KEY").map(PathBuf::from).or(key.map(|k| k.0)),
+    )
+}
+
+pub(super) struct Core {
     /// The org fragment as a file on this machine (FED_CORE_ACL_ORG); `None`
     /// on a goat-zenoh role core, whose fragment is read and placed on the core
     /// host at the role's goat_zenoh_acl_org_path.
-    org: Option<PathBuf>,
-    seed: Option<PathBuf>,
-    out: Option<PathBuf>,
-    cert: Option<PathBuf>,
-    key: Option<PathBuf>,
-    play: Option<String>,
-    group: String,
-    restart: Option<String>,
-    dry_run: Option<String>,
+    pub(super) org: Option<PathBuf>,
+    pub(super) seed: Option<PathBuf>,
+    pub(super) out: Option<PathBuf>,
+    pub(super) cert: Option<PathBuf>,
+    pub(super) key: Option<PathBuf>,
+    pub(super) play: Option<String>,
+    pub(super) group: String,
+    pub(super) restart: Option<String>,
+    pub(super) dry_run: Option<String>,
     slot: Slot,
     /// The goat-zenoh role core, when the deployment names no route of its own
     /// (federate/admit_role.rs).
@@ -243,6 +289,19 @@ impl Core {
         env_name: &str,
         role: Option<super::admit_role::RoleCore>,
     ) -> Result<Core, Vec<&'static str>> {
+        Core::from_vars(repo, with, env_name, role, env)
+    }
+
+    /// [`Core::from_env`], with each variable read through `var` (the
+    /// back-out reads the same route the same way: backout.rs `driver_core`).
+    pub(super) fn from_vars(
+        repo: &Path,
+        with: &str,
+        env_name: &str,
+        role: Option<super::admit_role::RoleCore>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Result<Core, Vec<&'static str>> {
+        let env = |k: &str| var(k).filter(|v| !v.trim().is_empty());
         let mut missing = Vec::new();
         let (org, seed, out) = (
             env("FED_CORE_ACL_ORG").map(PathBuf::from),
@@ -290,21 +349,15 @@ impl Core {
         if !missing.is_empty() {
             return Err(missing);
         }
-        let leaf = match &role {
-            Some(r) => {
-                let (c, k) = super::admit_leaf::router_leaf(repo, r);
-                (c.map(|x| x.0), k.map(|x| x.0))
-            }
-            None => (None, None),
-        };
+        // On a goat-zenoh role core the router leaf goes where the role
+        // reads it (federate/admit_leaf.rs); FED_CORE_CERT/KEY override.
+        let (cert, key) = router_leaf_paths(repo, role.as_ref(), &var);
         Ok(Core {
             org,
             seed,
             out,
-            // On a goat-zenoh role core the router leaf goes where the role
-            // reads it (federate/admit_leaf.rs); FED_CORE_CERT/KEY override.
-            cert: env("FED_CORE_CERT").map(PathBuf::from).or_else(|| leaf.0.clone()),
-            key: env("FED_CORE_KEY").map(PathBuf::from).or_else(|| leaf.1.clone()),
+            cert,
+            key,
             play,
             group: env("FED_CORE_GROUP").unwrap_or_else(|| format!("{with}_core")),
             restart,
@@ -314,19 +367,16 @@ impl Core {
         })
     }
 
-    fn play_cmd(&self, repo: &Path, work: &Path, check: bool) -> Option<String> {
+    pub(super) fn play_cmd(&self, repo: &Path, work: &Path, check: bool) -> Option<String> {
         let Some(play) = self.play.as_ref() else {
             return self.role.as_ref().map(|r| r.play_cmd(repo, check));
         };
         let aws = crate::settings::aws_profile(repo);
         // The per-peering inventory files too, as the driver's plays read
         // them: the core group may be in one of them (plan::per_peering_inventories).
-        let more: String = super::plan::per_peering_inventories(repo)
-            .iter()
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|n| format!(" -i {}", sh_quote(&format!("inventory/{n}")))))
-            .collect();
+        let inventories = super::plan::inventory_args(repo);
         Some(format!(
-            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini{more} --limit {} -e fed_work={} {}{}",
+            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh {inventories} --limit {} -e fed_work={} {}{}",
             sh_quote(&repo.join("ops/ansible").display().to_string()),
             sh_quote(&aws),
             sh_quote(&self.group),
@@ -336,7 +386,7 @@ impl Core {
         ))
     }
 
-    fn route(&self) -> String {
+    pub(super) fn route(&self) -> String {
         match (&self.play, &self.restart) {
             (Some(p), _) => format!("the play {p} on {}", self.group),
             (None, Some(c)) => format!("FED_CORE_RESTART ({c})"),
@@ -347,7 +397,7 @@ impl Core {
 
 fn bash(repo: &Path, cmd: &str) -> Result<(), i32> {
     // Their output goes to stderr: stdout carries the report (-o json).
-    match Command::new("bash")
+    match crate::federate::runenv::command("bash")
         .args(["-euo", "pipefail", "-c", cmd])
         .current_dir(repo)
         .stdout(std::process::Stdio::from(std::io::stderr()))
@@ -399,35 +449,56 @@ fn write_in_place(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, to)
 }
 
+/// One file [`publish`] placed: where, the backup of what was there (none
+/// when nothing was), and the record it left beside the backups.
+pub(super) type Placed = (PathBuf, Option<PathBuf>, PathBuf);
+
+/// The second line of a `<n>-<file name>.target` record when admission
+/// placed the file where nothing was (see [`publish`]).
+pub(super) const ABSENT: &str = "absent";
+
 /// Place `bytes` at `to`, keeping what was there in `backups` (in `dir`).
-fn publish(
+///
+/// Every file placed leaves a record beside the backups,
+/// `<n>-<file name>.target`: its first line is the path placed, and its
+/// second is [`ABSENT`] when nothing was there, else the backup is
+/// `<n>-<file name>`. The back-out puts a path back by the earliest record of
+/// it (backout.rs `CoreLeaf::first_record`).
+pub(super) fn publish(
     bytes: &[u8],
     to: &Path,
-    backups: &mut Vec<(PathBuf, Option<PathBuf>)>,
+    backups: &mut Vec<Placed>,
     dir: &Path,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    let name = format!(
+        "{}-{}",
+        backups.len(),
+        to.file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+    let record = dir.join(format!("{name}.target"));
     let kept = if to.exists() {
-        let b = dir.join(format!(
-            "{}-{}",
-            backups.len(),
-            to.file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default()
-        ));
+        let b = dir.join(&name);
         std::fs::copy(to, &b)?;
+        std::fs::write(&record, format!("{}\n", to.display()))?;
         Some(b)
     } else {
+        std::fs::write(&record, format!("{}\n{ABSENT}\n", to.display()))?;
         None
     };
-    backups.push((to.to_path_buf(), kept));
+    backups.push((to.to_path_buf(), kept, record));
     write_in_place(to, bytes)
 }
 
-/// Put every backup back; the files that could not be, by name.
-fn restore(backups: &[(PathBuf, Option<PathBuf>)]) -> Vec<String> {
+/// Put every backup back; the files that could not be, by name. When every
+/// one is put back, the run never took effect: its records and backups are
+/// deleted, so a later back-out is not decided by them (backout.rs
+/// `CoreLeaf::first_record`). When one is not, they stay, to copy by hand.
+fn restore(backups: &[Placed]) -> Vec<String> {
     let mut failed = Vec::new();
-    for (to, kept) in backups.iter().rev() {
+    for (to, kept, _) in backups.iter().rev() {
         let r = match kept {
             Some(b) => std::fs::read(b).and_then(|bytes| write_in_place(to, &bytes)),
             None => std::fs::remove_file(to).or_else(|e| {
@@ -442,10 +513,25 @@ fn restore(backups: &[(PathBuf, Option<PathBuf>)]) -> Vec<String> {
             failed.push(format!("{} ({e})", to.display()));
         }
     }
+    if failed.is_empty() {
+        for (to, kept, record) in backups {
+            for f in kept.iter().chain(std::iter::once(record)) {
+                if let Err(e) = std::fs::remove_file(f) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        failed.push(format!(
+                            "the record of {} at {} ({e})",
+                            to.display(),
+                            f.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
     failed
 }
 
-fn put_back(backups: &[(PathBuf, Option<PathBuf>)]) -> String {
+pub(super) fn put_back(backups: &[Placed]) -> String {
     match restore(backups).as_slice() {
         [] => "every file placed is put back".into(),
         f => format!(
@@ -507,8 +593,14 @@ fn fragment_text(fragment: &str) -> String {
     s
 }
 
+/// The journal's record of an admission placed and restarted, bound to the
+/// digest of what was placed (the approval digest without the plan).
+const PLACED: &str = "admission-placed";
+
 /// Phase 10 by the command: stage what our core will load, show it, take the
 /// approval bound to its digest, then place, dry-run, check slots, restart.
+/// An admission already placed and restarted, byte for byte, is not done
+/// again (item 1b of docs/design/federation-key-rotation.md §7).
 #[allow(clippy::too_many_arguments)]
 pub fn admit(
     repo: &Path,
@@ -612,16 +704,9 @@ pub fn admit(
             "do not admit the edge; ask the partner which CA is current",
         );
     }
-    // A core the goat-zenoh role deploys is restarted by the role's own play,
-    // found from its declarations, unless the deployment names a route.
-    let role = if env("FED_CORE_PLAY").is_none() && env("FED_CORE_RESTART").is_none() {
-        let core_group = env("FED_CORE_GROUP").unwrap_or_else(|| format!("{with}_core"));
-        match super::admit_role::find(repo, &core_group) {
-            Ok(r) => r,
-            Err(e) => return fail("GB-236", e, "declare what it names, or set FED_CORE_PLAY or FED_CORE_RESTART, make a new plan, and deploy again"),
-        }
-    } else {
-        None
+    let role = match role_core(repo, with, env) {
+        Ok(r) => r,
+        Err(e) => return fail("GB-236", e, "declare what it names, or set FED_CORE_PLAY or FED_CORE_RESTART, make a new plan, and deploy again"),
     };
     let core = match Core::from_env(repo, with, env_name, role) {
         Ok(c) => c,
@@ -755,7 +840,7 @@ pub fn admit(
     }
     if let (Some(seed), Some(out)) = (&core.seed, &core.out) {
         let cfg = staged.join("core-config.json5");
-        let assembled = Command::new("python3")
+        let assembled = crate::federate::runenv::command("python3")
             .arg(repo.join("ops/ansible/roles/goat-zenoh/files/acl-assemble.py"))
             .args(["assemble", "--seed"])
             .arg(seed)
@@ -831,6 +916,31 @@ pub fn admit(
         .map(|(l, b)| (l.as_str(), b.as_slice()))
         .collect();
     let digest = digest(&refs);
+    // What is placed, without the plan it came from: a new plan of the same
+    // admission places the same bytes in the same places.
+    let placed_refs: Vec<(&str, &[u8])> =
+        refs.iter().filter(|(l, _)| *l != "plan").copied().collect();
+    let placed = super::state::digest(&placed_refs);
+    // Already in place (item 1b): the admission placed and restarted under
+    // this digest, and every file on the core byte for byte what it would
+    // place. Nothing is placed and nothing restarted, so a run that only
+    // passes through phase 10 (a partner's --from 5 after our new package,
+    // a new plan of the same peering) leaves our core router running.
+    let same = |to: &Path, bytes: &[u8]| std::fs::read(to).is_ok_and(|b| b == bytes);
+    if st.confirmed(PLACED, 10, &placed).is_some()
+        && plan.iter().all(|(_, bytes, to)| same(to, bytes))
+        && remote
+            .as_ref()
+            .is_none_or(|_| same(&fetched, merged.as_bytes()))
+    {
+        return Step {
+            rows: vec![ok(
+                "unchanged",
+                format!("the admission placed and restarted as {placed} is on our core byte for byte: nothing placed, nothing restarted"),
+            )],
+            verdict: Verdict::Continue,
+        };
+    }
 
     // The summary a person approves.
     let mut sum = format!("What our core will admit for {them}\n\n  The access-control fragment, as rendered from the agreement:\n{}", fragment_text(&fragment));
@@ -961,7 +1071,7 @@ pub fn admit(
         }
     }
     // Put back the local backups and, on a role core, the fetched fragment.
-    let back_all = |backups: &[(PathBuf, Option<PathBuf>)]| -> String {
+    let back_all = |backups: &[Placed]| -> String {
         let local = put_back(backups);
         match &remote {
             None => local,
@@ -1025,7 +1135,7 @@ pub fn admit(
     };
     match slot {
         Some(args) => {
-            let rc = Command::new("python3")
+            let rc = crate::federate::runenv::command("python3")
                 .arg(&script)
                 .args(&args)
                 .current_dir(repo)
@@ -1068,6 +1178,15 @@ pub fn admit(
         "restart",
         format!("our core router restarted through {}", core.route()),
     ));
+    // Placed and restarted: a later run with the same bytes changes nothing.
+    st.confirm(
+        run,
+        10,
+        PLACED,
+        "restarted",
+        &placed,
+        BTreeMap::from([("partner".to_string(), them.clone())]),
+    );
     Step {
         rows,
         verdict: Verdict::Continue,
@@ -1162,7 +1281,11 @@ mod tests {
             !fresh.exists(),
             "a file that was not there is removed again"
         );
-        let gone = vec![(target.clone(), Some(d.path().join("no-such-backup")))];
+        let gone = vec![(
+            target.clone(),
+            Some(d.path().join("no-such-backup")),
+            d.path().join("no-such-record"),
+        )];
         assert_eq!(restore(&gone).len(), 1);
     }
 }

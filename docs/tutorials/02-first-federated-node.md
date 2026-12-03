@@ -19,7 +19,7 @@ A goatnet federating with **another** goatnet, owned by someone else, is a
 different act with its own trust model; that is tutorial 3's ground, not this
 one. Here both sites belong to the same goatnet and the same owner.
 
-## The three things that make a joiner different
+## The four things that make a joiner different
 
 1. **It declares itself a joiner.** Its site configuration says
    `goatnet_founder: false` and names the founder it attaches to
@@ -87,7 +87,9 @@ checkpoint 2 on hardware proves.
 ## Before the real run
 
 1. **The joiner's declaration.** Its `group_vars/<joiner-site>_hosts/vars.yml`
-   with `goatnet_founder: false` and `join_founder_site: <founder-site>`.
+   with `goatnet_founder: false`, `join_founder_site: <founder-site>` and
+   `zenoh_stack: <joiner-site_id>-zenoh`, the name its data router and every
+   health publisher read. Without it, `join-node` refuses the plan with GB-361.
 2. **The founder names the joiner.** The founder's configuration must list the
    joiner as a replication peer before the mirror runs. The driver cannot
    supply this; the configuration must. Both sites' groups are children of
@@ -95,8 +97,11 @@ checkpoint 2 on hardware proves.
    peers by walking that group, and the config preflight fails, naming the line
    to add, when a site running the management stack is missing from it.
 3. **The pins.** The joiner's member group added to the goatnet's row in
-   `ops/pins/fleet-pins.yaml`, with `absent: true` for components that stay
-   single-homed on the founder.
+   `ops/pins/fleet-pins.yaml`, with `absent: true` for components that are
+   single-homed on the founder. The admin write components (portal, id console,
+   onboarding runner) are single-homed only until
+   [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) lifts
+   their write class; their intended placement is every site.
 4. **Signal federation, declared on both sides.** Each site's group_vars name
    the other's mesh address and federation hostname, the shared token by
    reference, the proxy and the ingress
@@ -112,10 +117,17 @@ checkpoint 2 on hardware proves.
 
 ## Run it on your hardware
 
+Your hardware is any machine you reach over the network: a physical board or a cloud host.
+
+For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+
 ```text
 goatbuilder doctor --env <env> --credentials
 goatbuilder standup <env> --site <joiner-site> --dry-run
 ```
+
+As for the founder, the plan starts with the run's graph, and a real run takes
+`--mode max-speed` (the default) or `--mode sequential`.
 
 The plan shows the joiner's passes and the founder-side mirror by name. When it
 reads right:
@@ -128,6 +140,12 @@ ops/scripts/with-secrets \
 Resume after a manual phase or a fixed failure with `--from <phase>`, as in
 tutorial 1.
 
+`standup` turns signal federation on in phase 9, before the data router, with
+the federation rows of the phase 13 table below, from the federation gate to
+the federation proof ([signal-federation-pair.md](../design/signal-federation-pair.md)).
+A joiner that declares `signal_federation_absent_reason` gets the gate and a
+SKIP line instead.
+
 **Each further machine at a site** joins with its own verb, which runs the
 node-addition sequence (reach, key seeding, the narrowed baseline, the class's
 converge) in numbered phases:
@@ -138,14 +156,36 @@ goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core
   --address <its LAN address> --yes
 ```
 
+Like `standup`, `join-node` draws its graph first and takes `--mode`; its
+graph is still a chain of its phases, so both modes run the same order. It prints the path of its log, then each phase's
+heading and `ok in <time>`, with a running line while a phase runs long. Add `-q` for failures only, `-v` to see the full
+output of Ansible and the scripts, or `-vv` to see every command as well; the
+log always holds everything
+([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).
+
 A laptop that is not on the goatnet's mesh adds `--via door`. Every play then
 takes `inventory/mgmt-hosts.ini` with `inventory/doors-groupvars.ini`, never the
 mesh inventory as well, and the plan's first line opens the door
 (`ops/scripts/door-open.sh <env>`); a run opens it before phase 1.
 
+Phase 1 checks the box answers over SSH at `--address`, and the run goes on:
+one batch-mode connection that reaches the box's SSH server is enough, even when
+the box refuses the login, because before phase 2 seeds your key a box that
+takes only its first-login password refuses every batch login. A box that does
+not answer stops the run at phase 1 with GB-314: reach it on the site LAN
+(`ssh <user>@<address>`), pass its real address, and resume with `--from 1`.
+
 Phase 2 seeds the SSH key only when the box needs it: it first tries
 `ssh -o BatchMode=yes <user>@<address> sudo -n true`, and a box installed
 unattended with your key and passwordless sudo passes that and skips the seed.
+Phase 3, after the repository checks and before anything on the box changes,
+reads the box's clock over ssh, read-only: `chronyc -c tracking`, else
+`timedatectl show`. A Zenoh router refuses a timestamp more than 500 ms ahead
+of its own clock, so a box that is not synchronized to an outside time source,
+or is more than 250 ms off (`JOIN_NODE_CLOCK_BUDGET_MS` changes the budget), is
+refused with GB-297; repair its time synchronization and resume with
+`--from 3`. A box whose time service answers neither command is reported as
+not verified, never as passed, and the run goes on.
 Phase 6, the first WireGuard pass, is expected to fail on one check before
 enrolment, the one that looks for `wt0`; any other failure stops the run.
 
@@ -156,6 +196,7 @@ federation, in this order. Each step depends on the one before.
 
 | Step | Play | What it does |
 |---|---|---|
+| Replication declared | `spock-join-replication-declared.yml -e join_check_node=<node> -e join_check_founder_group=<founder group>` | Read-only. Refuses (GB-417) a node or a founder whose own variables do not declare `participates_in_spock: true`, an `inter_site_spock_topology` other than `none`, `ory_spock_enabled: true`, and `spock_mesh_databases` pulling the `netbird_mgmt` set with the seed's tables (ADR 1084 D1): without them the mirror and the rewire below do nothing, and the seeded management tables would drift. A goatlite founder declares none of them until it grows ([goatlite-growth.md](../design/goatlite-growth.md#5-the-database-one-site-to-two)) |
 | Pass 1 | `site-bootstrap-for.yml -e bootstrap_site=<joiner-site>` (or the site's own `<site>-bootstrap.yml`) with `participates_in_spock=false` | Brings the stack up with no account. Postgres initialises with the founder's cluster encoding, read from the founder; an existing cluster with a different encoding is refused |
 | Ory | `ory-deploy.yml` | Creates the identity schemas the seed loads into |
 | Pass 2 | `site-seed-from-peer.yml` | Installs the hub directive ledger on both ends, then copies identity and mesh data from the founder. Refuses an account that is already populated |
@@ -195,15 +236,37 @@ that proves it, so the same steps can be run one at a time.
 
 ## Done means proven, not deployed
 
+join-node's phase 15 runs the acceptance rows against the site's end state
+(`endstate.py model <site>`, passed as `--endstate`): a row for a service the
+site declares absent reads N/A, not FAIL.
+
 **Checkpoint 2.** `goatbuilder assay <joiner-site>` is green for the joiner,
 with the fresh-peer rows run from the joiner's network and a goat context for
-each site on the machine that runs it (`goat_context` for the joiner,
-`goat_context_peer` for the founder). **Checkpoint 3**, the federation
+each site on the machine that runs it. The cross-site round trip uses the
+contexts named after the two sites, `<joiner-site>` and `<founder-site>`; add
+`--var goat_context=<name> --var goat_context_peer=<name>` when yours are named
+otherwise. **Checkpoint 3**, the federation
 evidence: every replication subscription reports `replicating` in both
-directions; a write on the founder appears in the joiner's database; the
+directions (`goatbuilder assay <founder-site>` reads the founder's half); a write on the founder appears in the joiner's database; the
 same deletion replicates back; and `signal-federation-verify.yml` passes, naming
 which directions a forward proved (a direction whose target peer is homed on
-the sender's own signal reports UNPROVEN until peers home on the joiner). **Checkpoint 4:**
+the sender's own signal reports UNPROVEN until peers home on the joiner).
+
+The write and the deletion have their own probe. It writes, so it is optional
+on a live goatnet and runs only with `--write`:
+
+```text
+ops/validation/identity-roundtrip.sh --write \
+  --founder <founder's Kratos admin URL> --joiner <joiner's Kratos admin URL>
+```
+
+It creates one inactive test identity, `goat-roundtrip-<stamp>-<random>@example.org`,
+at the founder. It waits for that identity at the joiner, deletes it there,
+and waits for the deletion to reach the founder. It passes on exit 0 with
+`identity-roundtrip: PASS …`. It refuses, writing nothing, when the address
+already exists. When it fails part way, it still deletes what it created and
+says so. Each admin URL is that site's Kratos admin API, for example through
+`ssh -L` to the management host. **Checkpoint 4:**
 
 ```text
 goatbuilder status --env <env>

@@ -65,7 +65,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import secrets
 import sys
 
@@ -143,6 +142,149 @@ def new_manifest(agreement_path, us, hours=24, policy_path=None, now=None):
         # sample, at no more than the agreement's lowest rate.
         "limits": {"samples_per_set": 2, "hz": min(hz) if hz else None},
     }
+
+
+DERIVED_SCHEMA = "goat-federation-acceptance-session-derived/v1"
+# The first line of the input the derived session id is hashed from, so it can
+# never be confused with any other digest of the agreement.
+DERIVED_DOMAIN = "goat-acceptance-session/v1\n"
+
+
+def canonical_bytes(v):
+    """Sorted keys, no whitespace, UTF-8: the bytes a derived session's digest covers."""
+    return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def derive_session(agreement_path, us, attempt, policy_path=None):
+    """The session both sides work out from the agreement they hold and the attempt
+    number, with no file passed between them (§6.2). Nothing in it is random or read
+    from a clock, so the two sides get the same bytes. Each side's challenge is not in
+    it: a challenge stays that side's own and random, and travels with its samples."""
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+        raise Refused("the attempt %r is not a whole number from 1" % (attempt,))
+    ag = load(agreement_path, "the agreement")
+    ps = parties(ag)
+    if us not in ps or len(ps) != 2:
+        raise Refused("the agreement is not a two-party agreement naming %s" % us)
+    expires = ag.get("expires")
+    try:
+        end = datetime.datetime.strptime(str(expires), "%Y-%m-%d")
+    except ValueError:
+        raise Refused("the agreement's expires %r is not a date YYYY-MM-DD" % (expires,))
+    agreement_sha = sha256_file(agreement_path)
+    sid = hashlib.sha256(("%s%s\n%d\n" % (DERIVED_DOMAIN, agreement_sha, attempt)).encode()).hexdigest()[:32]
+    hz = [f.get("envelope", {}).get("hz") for f in ag.get("flows", [])]
+    hz = [h for h in hz if isinstance(h, (int, float)) and h > 0]
+    body = {
+        "schema": DERIVED_SCHEMA,
+        "session_id": "ses-" + sid,
+        "attempt": attempt,
+        "agreement_sha256": agreement_sha,
+        "policy": {"name": os.path.basename(policy_path) if policy_path else DEFAULT_POLICY,
+                   "sha256": sha256_file(policy_path) if policy_path else sha256_bytes(DEFAULT_POLICY.encode())},
+        "participants": [{"sovereign_id": s, "trust_domain": p.get("trust_domain"), "peering_cn": p.get("peering_cn")}
+                         for s, p in sorted(ps.items())],
+        # A derived session lasts as long as the agreement it is derived from; each
+        # run's own challenge, not a window, is what makes a result fresh.
+        "expires_at": end.strftime("%Y-%m-%dT23:59:59Z"),
+        "limits": {"samples_per_set": 2, "hz": min(hz) if hz else None},
+    }
+    return dict(body, digest=sha256_bytes(canonical_bytes(body)))
+
+
+def compare_sessions(ours, theirs):
+    """Refuse two derived sessions that are not the same, naming each member that
+    differs, and a session whose digest does not cover its own members."""
+    problems = []
+    for name, s in (("ours", ours), ("theirs", theirs)):
+        body = {k: v for k, v in s.items() if k != "digest"}
+        if s.get("digest") != sha256_bytes(canonical_bytes(body)):
+            problems.append("%s's digest does not cover its own members" % name)
+    differ = sorted(k for k in set(ours) | set(theirs) if k != "digest" and ours.get(k) != theirs.get(k))
+    if differ:
+        problems.append("the two sides derived different sessions: %s differ" % ", ".join(differ))
+    if problems:
+        raise Refused("%s; both sides must hold the same agreement and attempt (GB-274)" % "; ".join(problems))
+
+
+def challenge():
+    """One run's challenge: 128 random bits from the operating system's CSPRNG, as 32
+    lowercase hex digits. Never derived: a derived session's freshness rests on it."""
+    return secrets.token_hex(16)
+
+
+def run_manifest(derived_path, us, our_challenge, their_challenge, started):
+    """What a run on a derived session (§6.2) keeps for itself, in the shape `combine`
+    reads: the derived session's members, this run's challenge and, once their sample
+    has arrived, the challenge the partner's run staged. It never leaves this side."""
+    d = load(derived_path, "the derived session")
+    them = [p["sovereign_id"] for p in d.get("participants", []) if p.get("sovereign_id") != us]
+    if len(them) != 1:
+        raise Refused("the derived session does not name %s and one partner" % us)
+    for c in filter(None, (our_challenge, their_challenge)):
+        if not CHALLENGE.fullmatch(c):
+            raise Refused("a challenge is not 16 to 64 lowercase hex digits")
+    ch = {us: our_challenge}
+    if their_challenge:
+        ch[them[0]] = their_challenge
+    return {"schema": SCHEMA, "session_id": d["session_id"], "agreement_sha256": d["agreement_sha256"],
+            "policy": d["policy"], "participants": d["participants"], "created_by": us, "created_at": started,
+            "not_before": started, "expires_at": d["expires_at"], "challenges": ch, "limits": d["limits"],
+            "derived": {"digest": d["digest"], "attempt": d["attempt"]}}
+
+
+def import_signed(manifest_path, us, evidence, bundle_path, verified):
+    """Keep the partner's result, its signature verified under the key bound to them at
+    phase 5 (§6.1), beside our own evidence, marked authenticated. A run on a derived
+    session has no time window: what makes the result this run's is the challenge."""
+    m, them = _shape(load(manifest_path, "the run's session"), us)
+    b = load(bundle_path, "the partner's result")
+    if b.get("schema") != BUNDLE_SCHEMA:
+        raise Refused("not an acceptance result (schema %r) (GB-272)" % b.get("schema"))
+    run = b.get("run") or {}
+    if not RUN_ID.fullmatch(str(run.get("id"))):
+        raise Refused("the result's run id %r is not of the form acc-<letters, digits, hyphens> (GB-272)" % run.get("id"))
+    if run.get("observed_by") != them or run.get("us") != them:
+        raise Refused("the result was observed by %r, not by the partner %s (GB-273)" % (run.get("observed_by"), them))
+    sess = b.get("session") or {}
+    if sess.get("id") != m.get("session_id"):
+        raise Refused("the result belongs to session %r, not %s (GB-273)" % (sess.get("id"), m.get("session_id")))
+    if sess.get("derived_digest") != (m.get("derived") or {}).get("digest"):
+        raise Refused("the partner derived another session (%s, ours %s) (GB-274)" % (
+            sess.get("derived_digest"), (m.get("derived") or {}).get("digest")))
+    if (b.get("agreement") or {}).get("sha256") != m.get("agreement_sha256"):
+        raise Refused("the result observed another agreement (%s) (GB-273)" % (b.get("agreement") or {}).get("sha256"))
+    if sess.get("challenge") != (m.get("challenges") or {}).get(them):
+        raise Refused("the result carries another challenge than the one the partner's samples carried here (GB-273)")
+    ours = (m.get("challenges") or {}).get(us)
+    for c in b.get("checks", []):
+        if c.get("name", "").startswith("delivery/inbound/") and c.get("verdict") == "PASS":
+            if ours not in (c.get("observations") or {}).get("received", ""):
+                raise Refused("%s reports a delivery that does not carry this run's challenge (GB-273)" % c["name"])
+    for k in ("key_sha256", "key_b64", "result_sha256"):
+        if not isinstance((verified or {}).get(k), str):
+            raise Refused("the verifier's answer has no %s" % k)
+    if verified["result_sha256"] != sha256_file(bundle_path).split(":", 1)[1]:
+        raise Refused("the result kept is not the result verified (GB-272)")
+    d = os.path.join(evidence, "peer", them)
+    os.makedirs(d, exist_ok=True)
+    index_path = os.path.join(d, "imported.json")
+    index = load(index_path, "the import index") if os.path.exists(index_path) else {}
+    rid, digest = str(run.get("id")), sha256_file(bundle_path)
+    if digest in index or any(v.get("run") == rid for v in index.values()):
+        raise Refused("this result (%s, run %s) was already imported: a result is accepted once" % (digest, rid))
+    stored = dict(b)
+    stored["imported"] = {"at": ts(utcnow()), "from_file": os.path.basename(bundle_path), "sha256": digest,
+                          "peer_reported": True, "authenticated": True,
+                          "key": {"sha256": verified["key_sha256"], "b64": verified["key_b64"]}}
+    with open(os.path.join(d, rid + ".json"), "w") as f:
+        json.dump(stored, f, indent=2)
+        f.write("\n")
+    index[digest] = {"run": rid, "session": sess.get("id"), "imported_at": stored["imported"]["at"]}
+    with open(index_path, "w") as f:
+        json.dump(index, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return them, os.path.join(d, rid + ".json")
 
 
 def validate(manifest, agreement_path, us, now=None):
@@ -375,6 +517,19 @@ def combine(manifest_path, us, evidence):
         "authenticated": False,
         "gate": "operator review required: peer-reported rows are the partner's own report and are not "
                 "authenticated; no automatic decision may rest on them",
+    }
+    key = ((peer or {}).get("imported") or {}).get("key") if ((peer or {}).get("imported") or {}).get(
+        "authenticated") else None
+    if key:
+        # The partner's result verified under the key bound to them at phase 5; that key
+        # is kept here, beside the evidence, so it is read back against the key it was
+        # signed under and never against a later one (§6.1).
+        out["authenticated"] = True
+        out["peer_key"] = {"sha256": key["sha256"], "b64": key["b64"]}
+        out["gate"] = ("peer-reported rows are the partner's own report, signed under the key bound to %s at "
+                       "phase 5 (sha256:%s)" % (them, key["sha256"]))
+    out = {
+        **out,
         "rows": rows,
     }
     bd = os.path.join(evidence, "bilateral")
@@ -448,12 +603,12 @@ def propose(manifest_path, us, evidence, partner_file, approvals, out_dir, now=N
     if not sid or sid.group(1) != them:
         raise Refused("the partner file declares %r, not this session's partner %s" % (sid.group(1) if sid else None,
                                                                                          them))
-    ag_expires = None
     try:
         with open(local["agreement"]["path"]) as f:
             ag_expires = json.load(f).get("expires")
     except (OSError, ValueError, KeyError, TypeError):
-        pass
+        # If agreement expiry cannot be read, use the session date below.
+        ag_expires = None
     combined_path = os.path.join(evidence, "bilateral", m["session_id"] + ".json")
     block = "\n".join([
         "acceptance:",
@@ -536,6 +691,26 @@ def main(argv=None):
     n.add_argument("--out", required=True)
     n.add_argument("--hours", type=float, default=24)
     n.add_argument("--policy")
+    sub.add_parser("challenge")
+    rm = sub.add_parser("run-manifest")
+    rm.add_argument("--derived", required=True)
+    rm.add_argument("--us", required=True)
+    rm.add_argument("--our-challenge", required=True)
+    rm.add_argument("--their-challenge", default="")
+    rm.add_argument("--started", required=True)
+    rm.add_argument("--out", required=True)
+    isg = sub.add_parser("import-signed")
+    isg.add_argument("--manifest", required=True)
+    isg.add_argument("--us", required=True)
+    isg.add_argument("--evidence", required=True)
+    isg.add_argument("--verified", required=True)
+    isg.add_argument("bundle")
+    dv = sub.add_parser("derive")
+    dv.add_argument("--agreement", required=True)
+    dv.add_argument("--us", required=True)
+    dv.add_argument("--attempt", type=int, required=True)
+    dv.add_argument("--policy")
+    dv.add_argument("--out", required=True)
     g = sub.add_parser("digest")
     g.add_argument("manifest")
     v = sub.add_parser("validate")
@@ -576,6 +751,27 @@ def main(argv=None):
                 f.write("\n")
             print("session %s, valid until %s" % (m["session_id"], m["expires_at"]))
             print("manifest digest %s: read it aloud to the partner and compare" % sha256_file(a.out))
+            return 0
+        if a.cmd == "challenge":
+            print(challenge())
+            return 0
+        if a.cmd == "run-manifest":
+            m = run_manifest(a.derived, a.us, a.our_challenge, a.their_challenge, a.started)
+            with open(a.out, "w") as f:
+                json.dump(m, f, indent=2, sort_keys=True)
+                f.write("\n")
+            return 0
+        if a.cmd == "import-signed":
+            them, path = import_signed(a.manifest, a.us, a.evidence, a.bundle, load(a.verified, "the verifier's answer"))
+            print("imported %s's result, signed under the key bound at phase 5: %s" % (them, path))
+            return 0
+        if a.cmd == "derive":
+            d = derive_session(a.agreement, a.us, a.attempt, a.policy)
+            with open(a.out, "w") as f:
+                json.dump(d, f, indent=2, sort_keys=True)
+                f.write("\n")
+            print("session %s, attempt %d, valid until %s" % (d["session_id"], d["attempt"], d["expires_at"]))
+            print("session digest %s: the partner derives the same from the same agreement" % d["digest"])
             return 0
         if a.cmd == "digest":
             print(sha256_file(a.manifest))

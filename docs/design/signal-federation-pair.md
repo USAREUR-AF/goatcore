@@ -5,9 +5,16 @@ per-node assert (`ops/ansible/tasks/signal-federation-assert.yml`), the plays
 (`signal-federation-transport.yml`, `signal-federation-verify.yml`) and the
 `goatbuilder join-node` phase are built and unit-tested; the sequence is
 unmeasured end to end through these plays on hardware.
-`goatbuilder standup --site <joiner>` and `goat-standup.sh` do not run the
-federation steps; a joiner turns it on through `join-node` phase 13 or the
-plays below.
+`goatbuilder standup --site <joiner>` runs the same steps in its phase 9, built
+by the same function as join-node's phase 13 (`signal_federation_rows` in
+`crates/goatbuilder/src/joinnode.rs`), and `goat-standup.sh` writes them the
+same way (the standup parity gate); built and unit-tested, not run on
+hardware. Teardown of a joiner's federation: not built. `goatbuilder teardown`
+declares the five converging rows refused (`ops/goatbuilder/teardown.yaml`),
+because they leave state at the founder: the founder's signal proxy
+forwarding to the joiner, the founder's relay backend and pin for it, and the
+joiner's tunnel to the founder's relays. No verb backs it out; it comes down
+by hand, on both sides at once, as tutorial 2's Undo says.
 
 A NetBird peer holds its signalling stream on exactly one signal server. When a
 goatnet has two management nodes, an offer from a peer homed on one to a peer
@@ -32,6 +39,7 @@ peer address and name are the other side's own.
 | `signal_federation_ingress_fqdn` | this node's own name, e.g. `federation-a.<zone>` / `federation-b.<zone>` |
 | `signal_federation_token` | `"{{ lookup('env', '<GOATNET>_SIGNAL_FEDERATION_TOKEN') }}"`, the same variable on both sides |
 | `signal_negative_cache_ttl` | `20` (seconds; caches a recipient no server holds) |
+| `signal_federation_circuit_open` | default `3s` where the proxy is on: how long signal skips the peer after 5 failed forwards. The binary's 30 s would turn every leg switch into 30 s of failed forwards |
 | `mgmt_host_compose_watch_services` | includes `federation-proxy` |
 
 Outside group_vars, two more facts:
@@ -77,6 +85,9 @@ assert: it is standing by and forwards nothing.
 
 `goatbuilder join-node <env> --site <joiner> --node <n> --class core` plans it in
 phase 13, after the founder-side mirror and the joiner's second Spock wiring.
+`goatbuilder standup <env> --site <joiner>` plans the same rows in phase 9,
+after its Spock wiring (phase 6) and its mesh enrolment (phase 8), before the
+data router.
 The token is enforced before any public path reaches a node.
 
 | # | Kind | Command (from `ops/ansible`) | Proves |
@@ -137,6 +148,8 @@ one node (the joiner's balanced weight 0): the founder holds every peer, so
 only joiner → founder is provable. The play passes on transport both ways, one
 proven direction, and no FAILED probe. The other direction becomes provable when peers home on
 the joiner, by balanced weight or a signal home pin (ADR 1085).
+
+The end state grades the proxy too, which is **built**: `federation-proxy` has a row in `ops/goatbuilder/endstate/catalog.yaml`. The row is present where a site declares `signal_federation_proxy_enabled: true`, and absent, with that flag as its reason, where it does not. It is deployed by `signal-federation-transport.yml`, and both that play and `mgmt-host.yml` read the flag. `goatbuilder endstate` then checks that its container runs on a site that turns it on. `tests/test_endstate_federation_proxy.py` tests the row, its presence for each value of the flag, and its play. Before the row, the model graded it neither way, though two joined sites of a standing goatnet run it.
 
 While the joiner holds no peers, every forward from the founder misses; the
 negative cache (`signal_negative_cache_ttl`) bounds the repeats per offline

@@ -20,9 +20,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -42,6 +41,7 @@ pub const LIVE_CHECKS: &[&str] = &[
     "slot-anchors",
     "core-router",
     "ingress-stores",
+    "clock",
 ];
 
 pub struct PlanOptions<'a> {
@@ -194,10 +194,67 @@ pub struct Plan {
     /// machine (the host-level allocation check, federate/hostalloc.rs). Only
     /// the conflicts this peering is part of.
     pub conflicts: Vec<hostalloc::Conflict>,
+    /// SKIPs the operator judged and accepted with `plan --accept <check>`,
+    /// each with the exact detail it had (#742). Inside the hash, so the
+    /// approval covers them; absent when none, so an older plan's hash holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<Accepted>,
     /// READY, `READY, <n> check(s) not verified` (SKIP is never a pass), or BLOCKED.
     pub verdict: String,
     /// sha256 over the plan without this field and without readiness details.
     pub hash: String,
+    /// The goatbuilder that made the plan (`goatbuilder <version>`), so a
+    /// build that cannot read it can say which one did.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub written_by: String,
+}
+
+/// A SKIP the operator accepted, as it read when accepted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Accepted {
+    pub check: String,
+    pub detail: String,
+}
+
+/// The checks `plan --accept` takes: those deploy does not run again, whose
+/// SKIP would otherwise make the plan unready for good.
+pub const ACCEPTABLE: &[&str] = &["host-allocation"];
+
+/// Record each named check's SKIP as accepted, with its exact detail, and
+/// write the new hash. Refused for a check that cannot be accepted, or one
+/// that is not SKIP in this plan.
+pub fn accept(p: &mut Plan, checks: &[String]) -> Result<()> {
+    for c in checks {
+        if !ACCEPTABLE.contains(&c.as_str()) {
+            return Err(goat_errors::coded(
+                "GB-189",
+                format!(
+                    "--accept {c}: only a check deploy does not run again can be accepted ({}); a live check is rerun before anything changes",
+                    ACCEPTABLE.join(", ")
+                ),
+            )
+            .into());
+        }
+        let Some(row) = p.readiness.iter().find(|r| r.check == *c) else {
+            return Err(goat_errors::coded("GB-325", format!("--accept {c}: the plan has no {c} row")).into());
+        };
+        if row.outcome != "SKIP" {
+            return Err(goat_errors::coded(
+                "GB-189",
+                format!("--accept {c}: {c} is {} in this plan, so there is nothing to accept", row.outcome),
+            )
+            .into());
+        }
+        let a = Accepted {
+            check: c.clone(),
+            detail: row.detail.clone(),
+        };
+        if !p.accepted.contains(&a) {
+            p.accepted.push(a);
+        }
+    }
+    p.hash = plan_hash(p);
+    Ok(())
 }
 
 /// The sections an input change can move, by name, for the recheck's report.
@@ -226,7 +283,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// field order is the struct's (serde_json keeps insertion order here), so the
 /// same plan always serializes to the same bytes.
 pub fn plan_hash(p: &Plan) -> String {
-    let mut v = serde_json::to_value(p).expect("a plan serializes");
+    hash_of_value(serde_json::to_value(p).expect("a plan serializes"))
+}
+
+/// The plan hash over a plan as a JSON value: the file as written, or a plan
+/// this build serialized.
+fn hash_of_value(mut v: serde_json::Value) -> String {
     if let Some(o) = v.as_object_mut() {
         o.remove("hash");
         o.remove("created_at");
@@ -304,7 +366,10 @@ pub(super) fn resolve(
         source,
     };
     if let Some(e) = env_name {
-        if let Some(v) = std::env::var(e).ok().filter(|v| !v.is_empty()) {
+        if let Some(v) = crate::federate::runenv::var(e)
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
             return r(Some(v), format!("${e}"));
         }
     }
@@ -348,6 +413,21 @@ pub fn peering_inventory_text(repo: &Path) -> String {
         }
     }
     text
+}
+
+/// The `-i` arguments every play of a peering takes, relative to ops/ansible:
+/// `inventory/peering-edges.ini`, then each per-peering file
+/// ([`per_peering_inventories`]). The admission (admit.rs) and the back-out
+/// (backout.rs) both use it, so the back-out reaches every host the forward
+/// path reached.
+pub fn inventory_args(repo: &Path) -> String {
+    let mut a = String::from("-i inventory/peering-edges.ini");
+    for p in per_peering_inventories(repo) {
+        if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
+            a.push_str(&format!(" -i '{}'", format!("inventory/{n}").replace('\'', "'\\''")));
+        }
+    }
+    a
 }
 
 /// The per-peering inventory files beside peering-edges.ini, in name order.
@@ -483,7 +563,7 @@ fn host_var(repo: &Path, host: &str, key: &str) -> Option<String> {
 
 fn source_version(repo: &Path) -> String {
     let git = |args: &[&str]| {
-        Command::new("git")
+        crate::federate::runenv::command("git")
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -507,11 +587,11 @@ fn source_version(repo: &Path) -> String {
 }
 
 fn goat_version() -> String {
-    let bin = std::env::var("GOAT_BIN")
+    let bin = crate::federate::runenv::var("GOAT_BIN")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "goat".to_string());
-    Command::new(&bin)
+    crate::federate::runenv::command(&bin)
         .arg("--version")
         .output()
         .ok()
@@ -533,7 +613,7 @@ pub fn agreement_facts(work: &str) -> Result<Option<AgreementFacts>> {
         return Ok(None);
     };
     let v: serde_json::Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not JSON", path.display()))?;
+        .map_err(|e| goat_errors::coded("GB-321", format!("{} is not JSON ({e})", path.display())))?;
     let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let flows = v["flows"]
         .as_array()
@@ -607,7 +687,12 @@ pub fn certificates(pki: &Path) -> (Vec<CertFact>, Vec<Readiness>) {
         .collect();
     files.sort();
     let (mut facts, mut rows) = (Vec::new(), Vec::new());
-    let openssl = |args: &[&str], f: &Path| Command::new("openssl").args(args).arg(f).output();
+    let openssl = |args: &[&str], f: &Path| {
+        crate::federate::runenv::command("openssl")
+            .args(args)
+            .arg(f)
+            .output()
+    };
     for f in files {
         let name = f
             .file_name()
@@ -721,7 +806,7 @@ fn acceptance(agreement: Option<&AgreementFacts>) -> AcceptancePolicy {
     }
     AcceptancePolicy {
         runner: "ops/federation/standup/acceptance.sh".into(),
-        strict: std::env::var("FED_ACCEPTANCE_STRICT").is_ok_and(|v| v == "1"),
+        strict: crate::federate::runenv::var("FED_ACCEPTANCE_STRICT").is_ok_and(|v| v == "1"),
         required,
     }
 }
@@ -737,17 +822,17 @@ fn phase1_env(
 ) -> Vec<(String, String)> {
     let inputs = preflight::derive_inputs(repo, cfg, peering, work, edge_group, None);
     let mut env: Vec<(String, String)> =
-        preflight::unset_derived(&inputs, |k| std::env::var(k).ok())
+        preflight::unset_derived(&inputs, |k| crate::federate::runenv::var(k).ok())
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-    if std::env::var("GOAT_PROFILE_DIR")
+    if crate::federate::runenv::var("GOAT_PROFILE_DIR")
         .map(|v| v.is_empty())
         .unwrap_or(true)
     {
         // As the driver resolves it (federate/mod.rs): a run under sudo reads
         // root's profile, not the invoking user's HOME.
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::federate::runenv::var("HOME").unwrap_or_default();
         let dir = if is_root() {
             "/root/.goat".to_string()
         } else {
@@ -759,7 +844,7 @@ fn phase1_env(
 }
 
 fn is_root() -> bool {
-    Command::new("id")
+    crate::federate::runenv::command("id")
         .arg("-u")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
@@ -785,7 +870,9 @@ fn effective_inputs(
     work: &str,
     edge_group: &str,
 ) -> Vec<Resolved> {
-    effective_inputs_with(repo, cfg, peering, work, edge_group, |k| std::env::var(k).ok())
+    effective_inputs_with(repo, cfg, peering, work, edge_group, |k| {
+        crate::federate::runenv::var(k).ok()
+    })
 }
 
 /// [`effective_inputs`] with the environment given, so a test sets nothing in
@@ -857,10 +944,10 @@ fn run_phase1(
         }
     }
     if let Some(dir) = result.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| goat_errors::coded("GB-184", format!("cannot create the working folder {}: {e}", dir.display())))?;
     }
     let script = repo.join("ops/federation/standup/preflight.py");
-    let mut cmd = Command::new("python3");
+    let mut cmd = crate::federate::runenv::command("python3");
     cmd.arg(&script)
         .args([
             peering.with.as_str(),
@@ -881,23 +968,26 @@ fn run_phase1(
     }
     let out = cmd
         .output()
-        .with_context(|| format!("python3 {}", script.display()))?;
-    let (ready, rows) = read_readiness(result).with_context(|| {
-        format!(
-            "phase 1 exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+        .map_err(|e| goat_errors::coded("GB-320", format!("could not start python3 {}: {e}", script.display())))?;
+    let (written, _, _) = read_result(result).map_err(|e| {
+        goat_errors::coded(
+            "GB-315",
+            format!(
+                "phase 1 exited {}: {} ({e:#})",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
         )
     })?;
     anyhow::ensure!(
-        out.status.success() == ready,
-        "phase 1 exited {} but its result says ready={ready}; not trusting either",
-        out.status
+        out.status.success() == written,
+        goat_errors::coded("GB-315", format!("phase 1 exited {} but its result says ready={written}; not trusting either", out.status))
     );
+    // Read again for the verdict: a one-sided result is not ready on its own.
+    let (_, rows) = read_readiness(result)?;
     anyhow::ensure!(
         !rows.is_empty(),
-        "phase 1 wrote no results to {}",
-        result.display()
+        goat_errors::coded("GB-321", format!("phase 1 wrote no results to {}", result.display()))
     );
     Ok(rows)
 }
@@ -907,14 +997,34 @@ fn blocks(outcome: &str) -> bool {
 }
 
 /// Whether a phase-1 result file (`goat-federation-preflight/v1`) says ready,
-/// and its outcomes.
+/// and its outcomes. Phase 1 passes only when both sides' results are ready:
+/// a result that carries `side` `edge` or `core` (written by the phase-1
+/// sides change, #558) is never ready on its own, and a `sides` row says why. Combining it with the other side's result
+/// is the two-driver import, which is not built.
 pub fn read_readiness(path: &Path) -> Result<(bool, Vec<Readiness>)> {
+    let (ready, side, mut rows) = read_result(path)?;
+    if let Some(side) = side.filter(|s| s != "both") {
+        rows.push(Readiness {
+            check: "sides".into(),
+            outcome: "BLOCKED".into(),
+            code: None,
+            detail: format!("this phase 1 result holds only the {side} side's checks; phase 1 passes only when both sides' results are ready, and a one-sided result is never ready on its own"),
+        });
+        return Ok((false, rows));
+    }
+    Ok((ready, rows))
+}
+
+/// A phase-1 result file as written: its own ready flag, its side (absent in
+/// a result written before sides), and its outcomes.
+fn read_result(path: &Path) -> Result<(bool, Option<String>, Vec<Readiness>)> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("no phase 1 result at {}", path.display()))?;
-    let doc: serde_json::Value =
-        serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
+        .map_err(|e| goat_errors::coded("GB-321", format!("no phase 1 result at {} ({e})", path.display())))?;
+    let doc: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| goat_errors::coded("GB-321", format!("{} is not JSON ({e})", path.display())))?;
     let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let ready = doc["ready"].as_bool() == Some(true);
+    let side = doc["side"].as_str().map(String::from);
     let rows = doc["results"]
         .as_array()
         .map(|rs| {
@@ -931,7 +1041,7 @@ pub fn read_readiness(path: &Path) -> Result<(bool, Vec<Readiness>)> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok((ready, rows))
+    Ok((ready, side, rows))
 }
 
 /// The declared peering (C1), and every declared peering (for the host check),
@@ -948,11 +1058,14 @@ fn declared(repo: &Path, o: &PlanOptions) -> Result<(config::Peering, config::Co
         .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
         .cloned()
         .ok_or_else(|| {
-            anyhow!(
-                "peering '{}' is not declared in {} peerings: — declare it first (C1)",
-                o.with,
-                cfg_path.display()
-            )
+            anyhow::Error::from(goat_errors::coded(
+                "GB-149",
+                format!(
+                    "peering '{}' is not declared in {} peerings: — declare it first (C1)",
+                    o.with,
+                    cfg_path.display()
+                ),
+            ))
         })?;
     Ok((found, cfg))
 }
@@ -960,7 +1073,11 @@ fn declared(repo: &Path, o: &PlanOptions) -> Result<(config::Peering, config::Co
 fn work_of(o: &PlanOptions) -> String {
     o.work
         .map(String::from)
-        .or_else(|| std::env::var("FED_WORK").ok().filter(|v| !v.is_empty()))
+        .or_else(|| {
+            crate::federate::runenv::var("FED_WORK")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| format!("/var/lib/goat-federation/{}", o.with))
 }
 
@@ -1045,7 +1162,7 @@ fn inputs_part(
         .collect();
     // The containers, named as the roles name them: the group's own
     // `*_stack`, else `<role>-<partner id>` (the roles' templated default).
-    let partner_id = std::env::var("FED_COUNTERPARTY_ID")
+    let partner_id = crate::federate::runenv::var("FED_COUNTERPARTY_ID")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| with.to_string());
@@ -1141,7 +1258,7 @@ fn inputs_part(
     // The baseline host firewall is opt-in per host (`goat_host_firewall_baseline`,
     // default false). Off: NOT APPLICABLE, nothing rendered. On: the ruleset and
     // hash from the role's own renderer, or BLOCKED naming why it cannot be shown.
-    let our_package = std::env::var("FED_COUNTERPARTY")
+    let our_package = crate::federate::runenv::var("FED_COUNTERPARTY")
         .ok()
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -1224,6 +1341,7 @@ fn inputs_part(
         resources,
         host_firewall,
         conflicts,
+        accepted: Vec::new(),
         edge_group,
         core_group,
         work,
@@ -1231,6 +1349,7 @@ fn inputs_part(
         readiness: Vec::new(),
         verdict: String::new(),
         hash: String::new(),
+        written_by: format!("goatbuilder {}", env!("CARGO_PKG_VERSION")),
     };
     Ok((plan, rows))
 }
@@ -1277,12 +1396,13 @@ pub fn build(repo: &Path, o: &PlanOptions) -> Result<Plan> {
 /// place, so a reader never sees half a plan.
 pub fn write(p: &Plan) -> Result<PathBuf> {
     let path = Path::new(&p.work).join("plan.json");
-    std::fs::create_dir_all(&p.work).with_context(|| format!("mkdir {}", p.work))?;
+    let cannot = |what: String, e: std::io::Error| goat_errors::coded("GB-184", format!("cannot write the working folder: {what} ({e})"));
+    std::fs::create_dir_all(&p.work).map_err(|e| cannot(format!("create {}", p.work), e))?;
     let tmp = path.with_extension("json.tmp");
-    let mut text = serde_json::to_string_pretty(p)?;
+    let mut text = serde_json::to_string_pretty(p).map_err(|e| goat_errors::coded("GB-322", format!("could not serialize: {e}")))?;
     text.push('\n');
-    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("rename to {}", path.display()))?;
+    std::fs::write(&tmp, text).map_err(|e| cannot(format!("write {}", tmp.display()), e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| cannot(format!("rename to {}", path.display()), e))?;
     Ok(path)
 }
 
@@ -1297,7 +1417,7 @@ pub fn read(path: &Path) -> Result<Plan> {
             ),
         )
     })?;
-    let p: Plan = serde_json::from_str(&text).map_err(|e| {
+    let not_a_plan = |e: serde_json::Error| {
         goat_errors::coded(
             "GB-201",
             format!(
@@ -1305,8 +1425,46 @@ pub fn read(path: &Path) -> Result<Plan> {
                 path.display()
             ),
         )
-    })?;
-    if p.schema != SCHEMA || plan_hash(&p) != p.hash {
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(not_a_plan)?;
+    let by = v["written_by"]
+        .as_str()
+        .filter(|w| !w.is_empty())
+        .map(|w| format!(", written by {w}"))
+        .unwrap_or_default();
+    let schema = v["schema"].as_str().unwrap_or_default().to_string();
+    if schema != SCHEMA {
+        return Err(goat_errors::coded(
+            "GB-201",
+            format!(
+                "{} is a {schema} plan{by}, and this goatbuilder reads {SCHEMA} (GB-201): deploy it with the goatbuilder that made it, or make a new plan with this one",
+                path.display()
+            ),
+        )
+        .into());
+    }
+    let written_hash = v["hash"].as_str().unwrap_or_default().to_string();
+    let as_written = hash_of_value(v.clone());
+    let p: Plan = serde_json::from_value(v.clone()).map_err(not_a_plan)?;
+    if plan_hash(&p) != p.hash && as_written == written_hash {
+        // Intact, but it holds what a later goatbuilder wrote and this one
+        // does not read: approving it here would approve what is not shown.
+        let ours = serde_json::to_value(&p).unwrap_or_default();
+        let unread: Vec<String> = v
+            .as_object()
+            .map(|o| o.keys().filter(|k| ours.get(k.as_str()).is_none()).cloned().collect())
+            .unwrap_or_default();
+        return Err(goat_errors::coded(
+            "GB-201",
+            format!(
+                "{} was made by a later goatbuilder{by} and holds what this one does not read ({}) (GB-201): make a new plan with this goatbuilder, or deploy it with the one that made it",
+                path.display(),
+                if unread.is_empty() { "fields inside its sections".to_string() } else { unread.join(", ") }
+            ),
+        )
+        .into());
+    }
+    if plan_hash(&p) != p.hash {
         return Err(goat_errors::coded(
             "GB-201",
             format!(
@@ -1362,6 +1520,9 @@ pub struct Recheck {
     /// The checks the approved plan itself recorded as SKIP. The person
     /// approved the plan with them shown, so the same SKIP now is no change.
     pub skipped_in_plan: Vec<String>,
+    /// The SKIPs the approved plan accepted (`plan --accept`): such a check
+    /// holds only while it reads exactly as accepted.
+    pub accepted: Vec<Accepted>,
 }
 
 impl Recheck {
@@ -1380,9 +1541,26 @@ impl Recheck {
 
     /// Whether one rechecked row lets the change go ahead.
     pub fn holds(&self, r: &Readiness) -> bool {
+        if r.outcome == "SKIP" {
+            if let Some(a) = self.accepted.iter().find(|a| a.check == r.check) {
+                return a.detail == r.detail;
+            }
+        }
         r.outcome == "PASS"
             || r.outcome == "NOT APPLICABLE"
             || (r.outcome == "SKIP" && self.skipped_in_plan.contains(&r.check))
+    }
+
+    /// Why a rechecked row does not hold, for the refusal: an accepted
+    /// check names what it reads now and what was accepted.
+    pub fn why_not(&self, r: &Readiness) -> String {
+        match self.accepted.iter().find(|a| a.check == r.check) {
+            Some(a) if r.outcome == "SKIP" => format!(
+                "{} SKIP is not the SKIP the plan accepted: it reads now: {}; it was accepted as: {}",
+                r.check, r.detail, a.detail
+            ),
+            _ => format!("{} {}", r.check, r.outcome),
+        }
     }
 }
 
@@ -1390,7 +1568,7 @@ impl Recheck {
 /// else 24. A saved plan is not proof the environment stayed the same, and an
 /// old one with unchanged inputs is aged out by this.
 fn plan_max_age_hours() -> i64 {
-    std::env::var("FED_PLAN_MAX_AGE_HOURS")
+    crate::federate::runenv::var("FED_PLAN_MAX_AGE_HOURS")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|h| *h > 0)
@@ -1398,7 +1576,8 @@ fn plan_max_age_hours() -> i64 {
 }
 
 /// Why a saved plan cannot be approved as it stands: a FAIL or BLOCKED in its
-/// readiness, a SKIP of a check the recheck does not rerun, or its age.
+/// readiness, a SKIP of a check the recheck does not rerun, or its age. Each
+/// row's reason carries the row's detail, which says what clears it.
 fn unready(saved: &Plan) -> Vec<String> {
     unready_at(saved, chrono::Utc::now(), plan_max_age_hours())
 }
@@ -1408,9 +1587,18 @@ fn unready_at(saved: &Plan, now: chrono::DateTime<chrono::Utc>, max_hours: i64) 
         .readiness
         .iter()
         .filter(|r| {
-            blocks(&r.outcome) || (r.outcome == "SKIP" && !LIVE_CHECKS.contains(&r.check.as_str()))
+            blocks(&r.outcome)
+                || (r.outcome == "SKIP"
+                    && !LIVE_CHECKS.contains(&r.check.as_str())
+                    && !saved.accepted.iter().any(|a| a.check == r.check && a.detail == r.detail))
         })
-        .map(|r| format!("{} was {} when the plan was made", r.check, r.outcome))
+        .map(|r| {
+            if r.detail.is_empty() {
+                format!("{} was {} when the plan was made", r.check, r.outcome)
+            } else {
+                format!("{} was {} when the plan was made: {}", r.check, r.outcome, r.detail)
+            }
+        })
         .collect();
     match chrono::DateTime::parse_from_rfc3339(&saved.created_at) {
         Ok(t) => {
@@ -1531,10 +1719,11 @@ pub fn recheck_live_prerequisites(repo: &Path, plan_path: &Path, with: &str) -> 
     Ok(Recheck {
         peering: saved.peering.clone(),
         unready: unready(&saved),
-        plan_hash: saved.hash,
+        plan_hash: saved.hash.clone(),
         changed,
         live,
         skipped_in_plan,
+        accepted: saved.accepted,
     })
 }
 
@@ -1668,6 +1857,14 @@ fn rows_of(p: &Plan) -> Vec<Check> {
             r.code.clone().filter(|_| blocks(&r.outcome)),
         ));
     }
+    for a in &p.accepted {
+        c.push(row(
+            "accepted",
+            true,
+            format!("{} SKIP accepted by the operator, as it read: {}; deploy goes ahead only while it reads the same", a.check, a.detail),
+            None,
+        ));
+    }
     for h in &p.host_firewall {
         c.push(row(
             "host-firewall",
@@ -1689,7 +1886,16 @@ fn rows_of(p: &Plan) -> Vec<Check> {
 /// `goatbuilder federate plan <partner>`: build the plan, write it (not under
 /// `--mock`), and report it. Exit 0 when READY, refused when BLOCKED.
 pub fn plan(repo: &Path, o: &PlanOptions) -> Result<Report> {
-    let p = build(repo, o)?;
+    plan_accepting(repo, o, &[])
+}
+
+/// [`plan`], recording each SKIP named by `--accept` with its exact detail
+/// ([`accept`]).
+pub fn plan_accepting(repo: &Path, o: &PlanOptions, accepting: &[String]) -> Result<Report> {
+    let mut p = build(repo, o)?;
+    if !accepting.is_empty() {
+        accept(&mut p, accepting)?;
+    }
     let mut checks = rows_of(&p);
     if o.mock.is_none() {
         let path = write(&p)?;
@@ -1702,24 +1908,32 @@ pub fn plan(repo: &Path, o: &PlanOptions) -> Result<Report> {
 /// runs, on demand. Exit 0 only when a change may go ahead.
 pub fn recheck(repo: &Path, o: &PlanOptions) -> Result<Report> {
     if o.mock.is_some() {
-        return Err(anyhow!(
-            "--recheck reads the hosts, and --mock reads none: recheck without --mock"
-        ));
+        return Err(goat_errors::coded(
+            "GB-325",
+            "--recheck reads the hosts, and --mock reads none: recheck without --mock",
+        )
+        .into());
     }
     if !o.live {
-        return Err(anyhow!(
-            "--recheck reruns the live checks; --no-live would skip exactly those"
-        ));
+        return Err(goat_errors::coded(
+            "GB-325",
+            "--recheck reruns the live checks; --no-live would skip exactly those",
+        )
+        .into());
     }
     let path = Path::new(&work_of(o)).join("plan.json");
     let saved = read(&path)?;
     let differs = |given: Option<&str>, planned: Option<&str>| given.is_some() && given != planned;
     if differs(o.edge_group, Some(&saved.edge_group)) || differs(o.r#as, saved.us.as_deref()) {
-        return Err(anyhow!(
-            "--edge-group or --as differs from the saved plan's ({}, {}): make a new plan with them",
-            saved.edge_group,
-            saved.us.as_deref().unwrap_or("not given")
-        ));
+        return Err(goat_errors::coded(
+            "GB-325",
+            format!(
+                "--edge-group or --as differs from the saved plan's ({}, {}): make a new plan with them",
+                saved.edge_group,
+                saved.us.as_deref().unwrap_or("not given")
+            ),
+        )
+        .into());
     }
     let r = recheck_live_prerequisites(repo, &path, o.with)?;
     let mut checks = vec![row(
@@ -1748,7 +1962,7 @@ pub fn recheck(repo: &Path, o: &PlanOptions) -> Result<Report> {
         ));
     }
     for l in &r.live {
-        let ok = l.outcome == "PASS" || l.outcome == "NOT APPLICABLE";
+        let ok = r.holds(l);
         checks.push(row(
             "live",
             ok,
@@ -1811,20 +2025,48 @@ pub enum Stage {
         /// file was altered, an input changed, or a live prerequisite fails.
         #[arg(long)]
         recheck: bool,
+        /// Accept this check's SKIP, as it reads now, into the plan and its
+        /// hash: deploy then goes ahead while it reads exactly the same, and
+        /// refuses when it reads otherwise. Only host-allocation, a check
+        /// deploy does not run again. Repeatable.
+        #[arg(long, value_name = "CHECK")]
+        accept: Vec<String>,
     },
     /// Back out ONE peering: survey its hosts, confirm, remove its tunnel,
     /// SPIRE federation, edge router, republisher, forwarder mapping and core
     /// admission, and leave every other peering and the core as they were.
     #[command(name = super::backout::VERB)]
     Backout(super::backout::BackoutArgs),
+    /// Read the peering directory (saltlick): `ls`, `show <party>`, `check
+    /// <party> [--for <counterparty>]`. Reads only. `check` says, for each file
+    /// a peering reads, whether it is there, not uploaded by the party, or a
+    /// route the directory's release does not serve. URL from --url or
+    /// $FED_DIRECTORY_URL.
+    Directory(super::directory::DirectoryArgs),
+    /// Replace one key of a running peering and run the command again from
+    /// the first phase it changes: `rotate <partner> leaves` (phases 8 to 14),
+    /// `rotate <partner> carrier` (phases 2 to 14), or on an ipsec-fips peering
+    /// `rotate <partner> ipsec-leaf|ipsec-ca` (phases 11 to 14). The other keys
+    /// are refused, each saying why (docs/design/federation-key-rotation.md).
+    #[command(name = super::rotation::VERB)]
+    Rotate(super::rotation::RotateArgs),
+    /// A two-driver peering's import of an edge result, as a hand-off object
+    /// names it: checked against the edge driver's confirm code, placed under
+    /// the working directory and journaled. Built for phases 1 and 3; another
+    /// phase's import refuses with GB-267 (docs/design/federation-two-drivers.md).
+    Import(super::handoff::ImportArgs),
 }
 
 /// Run one stage.
 pub fn run(repo: &Path, stage: &Stage, mock: Option<&Path>) -> Result<Report> {
     match stage {
         // main.rs runs the verbs before it reads a repository.
-        Stage::Verb(_) | Stage::Backout(_) => {
-            Err(anyhow!("the federation verbs and backout are run before this point"))
+        Stage::Verb(_) | Stage::Backout(_) | Stage::Rotate(_) | Stage::Directory(_) => {
+            Err(goat_errors::coded("GB-322", "the federation verbs, backout, rotate and directory are run before this point").into())
+        }
+        Stage::Import(a) => {
+            let work = a.work.clone().unwrap_or_else(|| super::env_or("FED_WORK", format!("/var/lib/goat-federation/{}", a.with)));
+            super::handoff::import(a, Path::new(&work), repo)
         }
         Stage::Plan {
             with,
@@ -1834,6 +2076,7 @@ pub fn run(repo: &Path, stage: &Stage, mock: Option<&Path>) -> Result<Report> {
             work,
             no_live,
             recheck: again,
+            accept: accepting,
         } => {
             let o = PlanOptions {
                 with,
@@ -1845,9 +2088,12 @@ pub fn run(repo: &Path, stage: &Stage, mock: Option<&Path>) -> Result<Report> {
                 live: !no_live,
             };
             if *again {
+                if !accepting.is_empty() {
+                    return Err(goat_errors::coded("GB-325", "--accept records into a new plan; --recheck reads the saved one: run them apart").into());
+                }
                 recheck(repo, &o)
             } else {
-                plan(repo, &o)
+                plan_accepting(repo, &o, accepting)
             }
         }
     }
@@ -2047,6 +2293,33 @@ mod tests {
         assert!(e.contains("GB-201"), "{e}");
     }
 
+    /// A plan a later goatbuilder made, intact but holding a field this one
+    /// does not read, is refused by name, not as an edited plan; a later
+    /// schema names the writer.
+    #[test]
+    fn a_plan_from_a_later_goatbuilder_is_refused_by_name() {
+        let r = tempfile::tempdir().unwrap();
+        let w = work_with_agreement();
+        let p = planned(r.path(), &w.path().display().to_string());
+        let path = write(&p).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["written_by"] = "goatbuilder 0.9.0".into();
+        v["rotation"] = serde_json::json!({"key": "transport"});
+        let h = hash_of_value(v.clone());
+        v["hash"] = h.into();
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        let e = read(&path).unwrap_err().to_string();
+        assert!(
+            e.contains("later goatbuilder, written by goatbuilder 0.9.0") && e.contains("rotation") && e.contains("GB-201"),
+            "{e}"
+        );
+        assert!(!e.contains("changed after it was written"), "{e}");
+        v["schema"] = "goat-federation-plan/v2".into();
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        let e = read(&path).unwrap_err().to_string();
+        assert!(e.contains("goat-federation-plan/v2") && e.contains("goatbuilder 0.9.0"), "{e}");
+    }
+
     /// The recheck rebuilds the inputs and names what moved since the plan.
     /// A mock plan writes nothing, so the plan here is written by hand.
     #[test]
@@ -2081,6 +2354,31 @@ mod tests {
         );
     }
 
+    /// A recheck given --edge-group or --as other than the saved plan's is a
+    /// command line wrong for that plan: a usage error (the contract's exit 2),
+    /// GB-325, not GB-200 (a plan input that changed, exit 1).
+    #[test]
+    fn a_recheck_with_flags_other_than_the_saved_plans_is_a_usage_error() {
+        let w = work_with_agreement();
+        let ws = w.path().display().to_string();
+        let fx = fixture();
+        let o = PlanOptions {
+            with: "hello-ally",
+            env: None,
+            r#as: Some("xaa"),
+            edge_group: None,
+            work: Some(&ws),
+            mock: Some(&fx),
+            live: false,
+        };
+        write(&build(&repo(), &o).unwrap()).unwrap();
+        let again = PlanOptions { mock: None, live: true, edge_group: Some("another_edge"), ..o };
+        let e = recheck(&repo(), &again).unwrap_err();
+        let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+        assert_eq!(code.as_deref(), Some("GB-325"), "{e:#}");
+        assert_eq!(goat_errors::explain("GB-325").and_then(|x| x.exit), Some(2));
+    }
+
     /// A change may go ahead only with nothing changed and every live check
     /// PASS or NOT APPLICABLE; a SKIP, a FAIL or no answer stops it.
     #[test]
@@ -2107,6 +2405,7 @@ mod tests {
             changed,
             live,
             skipped_in_plan: Vec::new(),
+            accepted: Vec::new(),
         };
         assert!(r(vec![], vec![], all("PASS")).allows_change());
         assert!(r(vec![], vec![], all("NOT APPLICABLE")).allows_change());
@@ -2255,6 +2554,30 @@ mod tests {
         assert_eq!(rows[0].code.as_deref(), Some("GB-131"));
         assert_eq!(rows[1].code, None);
         assert!(read_readiness(&d.path().join("none.json")).is_err());
+    }
+
+    /// Phase 1 passes only when both sides' results are ready: a result that
+    /// carries `side` `edge` or `core` (written by the phase-1 sides change,
+    /// #558) is never ready on its own, however its own checks went. A result for both, or with no side, reads as before.
+    #[test]
+    fn a_one_sided_phase_1_result_is_never_ready_on_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("r.json");
+        let doc = |side: &str| format!(r#"{{"schema":"goat-federation-preflight/v1","ready":true,{side}"results":[{{"check":"inputs","outcome":"PASS","code":"","detail":""}}]}}"#);
+        for side in ["edge", "core"] {
+            std::fs::write(&f, doc(&format!(r#""side":"{side}","#))).unwrap();
+            let (ready, rows) = read_readiness(&f).unwrap();
+            assert!(!ready, "a {side}-only result read as ready");
+            let row = rows.iter().find(|r| r.check == "sides").expect("a row saying why");
+            assert_eq!(row.outcome, "BLOCKED");
+            assert!(row.detail.contains(side) && row.detail.contains("both sides"), "{}", row.detail);
+        }
+        for side in [r#""side":"both","#, ""] {
+            std::fs::write(&f, doc(side)).unwrap();
+            let (ready, rows) = read_readiness(&f).unwrap();
+            assert!(ready, "{side}");
+            assert!(rows.iter().all(|r| r.check != "sides"));
+        }
     }
 
     /// A plan that was not ready cannot be approved later: a FAIL, a BLOCKED,
@@ -2443,6 +2766,47 @@ mod tests {
         }
     }
 
+    /// The CA-key opt-in reaches plan's phase 1 from the same place the run
+    /// exports it for phase 8: goat_federation_ca_key_from_age: true in the
+    /// edge group's vars gives FED_CA_KEY_FROM_AGE=1 to both, and an operator's
+    /// own FED_CA_KEY_FROM_AGE=1 is what both read.
+    #[test]
+    fn plan_and_phase_8_read_the_ca_key_opt_in_from_one_place() {
+        let r = tempfile::tempdir().unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let ws = w.path().display().to_string();
+        let c = cfg_of(peering());
+        let opt_in = |env: &dyn Fn(&str) -> Option<String>| {
+            let plan = effective_inputs_with(r.path(), &c, &peering(), &ws, "velmara_edge", env);
+            let plain =
+                preflight::derive_inputs(r.path(), &c, &peering(), &ws, "velmara_edge", None);
+            let exported: Option<String> = preflight::unset_derived(&plain, env)
+                .into_iter()
+                .find(|(k, _)| *k == "FED_CA_KEY_FROM_AGE")
+                .map(|(_, v)| v)
+                .or_else(|| env("FED_CA_KEY_FROM_AGE"));
+            let planned = plan
+                .iter()
+                .find(|i| i.name == "FED_CA_KEY_FROM_AGE")
+                .and_then(|i| i.value.clone());
+            assert_eq!(planned, exported);
+            planned
+        };
+        let none = |_: &str| None;
+        let from_env = |k: &str| (k == "FED_CA_KEY_FROM_AGE").then(|| "1".to_string());
+        assert_eq!(opt_in(&none), None);
+        assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
+        let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(
+            gv.join("zz-federation.yml"),
+            "goat_federation_ca_key_from_age: true\n",
+        )
+        .unwrap();
+        assert_eq!(opt_in(&none).as_deref(), Some("1"));
+        assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
+    }
+
     /// `federate` exports each derived input before its phases. A recheck in
     /// the same process must see the same inputs, not a change of source.
     #[test]
@@ -2500,6 +2864,96 @@ mod tests {
             unready_at(&p, made, 24),
             ["the plan has no creation time; make a new plan"]
         );
+    }
+
+    /// A check the recheck does not rerun, recorded as SKIP, makes the plan
+    /// unready; the refusal and the plan view carry the row's detail, which
+    /// names the case and what to do (#742).
+    #[test]
+    fn a_skip_row_carries_its_detail_into_the_refusal_and_the_view() {
+        let r = tempfile::tempdir().unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let mut p = planned(r.path(), &w.path().display().to_string());
+        let now = chrono::Utc::now();
+        p.created_at = now.to_rfc3339();
+        p.readiness = vec![Readiness {
+            check: "host-allocation".into(),
+            outcome: "SKIP".into(),
+            code: None,
+            detail: "not verified: the value named here".into(),
+        }];
+        assert_eq!(
+            unready_at(&p, now, 24),
+            ["host-allocation was SKIP when the plan was made: not verified: the value named here"]
+        );
+        let view = super::super::deploy::summary(&p, Path::new("/w/plan.json"));
+        assert!(
+            view.contains("readiness:  host-allocation SKIP: not verified: the value named here"),
+            "{view}"
+        );
+    }
+
+    /// `plan --accept host-allocation` (#742 part 3): the SKIP the operator
+    /// judged is recorded with its exact detail, inside the hash. The plan
+    /// is then not unready for it, the plan view shows it, and the recheck
+    /// lets the same SKIP through and no other. A plan with no acceptance
+    /// serializes as before, so its hash does not change.
+    #[test]
+    fn an_accepted_skip_is_bound_into_the_hash_and_honoured_only_for_its_detail() {
+        let r = tempfile::tempdir().unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let mut p = planned(r.path(), &w.path().display().to_string());
+        let before = serde_json::to_value(&p).unwrap();
+        assert!(before.get("accepted").is_none(), "{before}");
+        let now = chrono::Utc::now();
+        p.created_at = now.to_rfc3339();
+        let skip = |detail: &str| Readiness {
+            check: "host-allocation".into(),
+            outcome: "SKIP".into(),
+            code: None,
+            detail: detail.into(),
+        };
+        p.readiness = vec![skip("not verified: X")];
+        // Only a check deploy does not run again can be accepted, and only
+        // when it is SKIP.
+        let e = accept(&mut p.clone(), &["slot-anchors".to_string()]).unwrap_err();
+        assert!(format!("{e:#}").contains("host-allocation"), "{e:#}");
+        let mut passing = p.clone();
+        passing.readiness[0].outcome = "PASS".into();
+        let e = accept(&mut passing, &["host-allocation".to_string()]).unwrap_err();
+        assert!(format!("{e:#}").contains("nothing to accept"), "{e:#}");
+
+        accept(&mut p, &["host-allocation".to_string()]).unwrap();
+        assert_eq!(
+            p.accepted,
+            [Accepted {
+                check: "host-allocation".into(),
+                detail: "not verified: X".into()
+            }]
+        );
+        assert!(unready_at(&p, now, 24).is_empty(), "{:?}", unready_at(&p, now, 24));
+        let h = plan_hash(&p);
+        assert_eq!(p.hash, h, "accept writes the new hash");
+        let mut other = p.clone();
+        other.accepted[0].detail = "not verified: Y".into();
+        assert_ne!(plan_hash(&other), h, "the accepted detail is hashed");
+        let view = super::super::deploy::summary(&p, Path::new("/w/plan.json"));
+        assert!(
+            view.contains("accepted:   host-allocation SKIP, as it read when accepted: not verified: X"),
+            "{view}"
+        );
+
+        let rc = |row: Readiness| Recheck {
+            peering: "velmara".into(),
+            plan_hash: h.clone(),
+            unready: Vec::new(),
+            changed: Vec::new(),
+            live: vec![row],
+            skipped_in_plan: vec!["host-allocation".into()],
+            accepted: p.accepted.clone(),
+        };
+        assert!(rc(skip("not verified: X")).holds(&skip("not verified: X")));
+        assert!(!rc(skip("not verified: Y")).holds(&skip("not verified: Y")));
     }
 
     /// Private keys under <work>/pki are not hashed into the plan; the

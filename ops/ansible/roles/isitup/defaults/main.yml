@@ -80,6 +80,10 @@
 #   4. Brings up the compose overlay (docker-compose.isitup.yml).
 #   5. Installs the cron job that ticks check.sh every 5 minutes inside the
 #      `isitup` container.
+#
+# The row list alone (services.env + data/meta.json) is refreshed by
+# ops/ansible/isitup-rows.yml (tasks/rows-only.yml). That play needs neither
+# secret above and touches no Hydra client.
 
 isitup_dir: /opt/mgmt-host/isitup
 isitup_compose_file: /opt/mgmt-host/docker-compose.isitup.yml
@@ -90,7 +94,7 @@ isitup_envfile: /opt/mgmt-host/isitup.env
 # there alongside OAUTH2_PROXY_OIDC_HOST_ENTRY). Bumps require an
 # append to deploy-history.yml (CI checks via
 # .github/workflows/deploy-history-check.yml). Upstream nginx image.
-isitup_image: "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
+isitup_image: "nginx:1.30.6-alpine@sha256:583b7f2fce1cdb8da5ad5c39ebd3c33b98b87d493190e548bdee1fa8c619c311"
 
 # Public FQDN for this isitup instance. Override per-site if the convention
 # changes; the default tracks the per-site mesh-internal naming pattern.
@@ -190,3 +194,8 @@ isitup_traefik_ratelimit_middleware: "goat-ratelimit@file"
 # simply absent reads as "nobody decided", and a surface can then reach
 # production serving HTTP 200 to any caller.
 isitup_oauth2_proxy_allowed_groups: ""
+
+# The packages this role installs, each list in one variable (docs/design/site-bundle.md
+# section 4): the role's package task installs from it, and nothing else.
+isitup_packages:
+  - cron

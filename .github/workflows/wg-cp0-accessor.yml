@@ -61,13 +61,17 @@ jobs:
   unit:
     name: unit tests + lint
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 20
     defaults:
       run:
         working-directory: ops/enrollment
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/apt-failover
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # 'stable' matches the sibling enrollment.yml workflow's
           # rationale — pinned numeric versions resolve to patchlevels
@@ -109,8 +113,8 @@ jobs:
       run:
         working-directory: ops/enrollment
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
           cache-dependency-path: ops/enrollment/go.sum
@@ -151,8 +155,8 @@ jobs:
       GOOS: ${{ matrix.target.goos }}
       GOARCH: ${{ matrix.target.goarch }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
           cache-dependency-path: ops/enrollment/go.sum
@@ -177,7 +181,7 @@ jobs:
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
           echo "$sum  ${{ steps.outname.outputs.binary }}" > "${{ steps.outname.outputs.binary }}.sha256"
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wg-cp0-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
           path: |

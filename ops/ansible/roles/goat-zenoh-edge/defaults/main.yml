@@ -60,6 +60,10 @@ goat_zenoh_edge_inward_key: "{{ (goat_zenoh_edge_cert_dir ~ '/peering-inward-key
 # changes a file and stops before the edge restarts leaves .restart-pending in
 # the directory, and the next run restarts the edge.
 goat_zenoh_edge_install_certs: false
+# A two-driver peering (gate row B10): the edge makes its own two leaf keys in phase 2
+# (tasks/edge-keys.yml, with goat_zenoh_edge_key_cns naming each leaf's common name),
+# and only their requests leave it.
+goat_zenoh_edge_key_cns: {}
 # The per-peering directory on the edge. Each peering has its own: several
 # peerings on one edge never share or overwrite files. goatbuilder federate
 # allocate renders this same value for an edge group with the switch on. It is
@@ -72,6 +76,11 @@ goat_zenoh_edge_cert_dir: "/etc/goat-zenoh-edge-{{ goat_zenoh_edge_partner_id }}
 goat_zenoh_edge_cert_src_dir: "{{ fed_work | default('') }}/pki"
 goat_zenoh_edge_partner_ca_src: "{{ fed_work | default('') }}/theirs-ca.pem"
 goat_zenoh_edge_agreement_src: "{{ fed_work | default('') }}/agreement.json"
+# Our CA's certificate, where phase 8 places it beside the leaves. Read only when
+# goat_zenoh_edge_our_ca_path is <cert_dir>/our-ca.pem: the file must be named
+# our-ca.pem and hold exactly one certificate and nothing else (a private key is
+# refused).
+goat_zenoh_edge_our_ca_src: "{{ goat_zenoh_edge_cert_src_dir }}/our-ca.pem"
 # Empty: read from the agreement. Set it only to pin the value as well; a value
 # that differs from the agreement is refused.
 goat_zenoh_edge_partner_ca_fingerprint: ""
@@ -101,7 +110,8 @@ goat_zenoh_edge_partner_dial: ""
 # This needs the edge on the host's network, so each link carries its real
 # interface: the partner link the tunnel interface, the core link the interface
 # routing to the core. In a bridge network both read as the container's eth0 and
-# the binding cannot separate them. Empty: detected at deploy from the routes, and
+# the binding cannot separate them, so the role refuses bridge mode while
+# goat_zenoh_edge_core_cn is set. Empty: detected at deploy from the routes, and
 # the role refuses when the two come out the same.
 goat_zenoh_edge_network_mode: host        # host | bridge (bridge cannot bind by interface)
 goat_zenoh_edge_core_interface: ""
@@ -126,11 +136,16 @@ goat_zenoh_edge_egress_key_exprs: []   # e.g. from/<sovereign>/**
 # partner-receive (egress) still sends only goat_zenoh_edge_egress_key_exprs, and the
 # core sends this edge only the offered sets (the fragment's fed-r rule).
 goat_zenoh_edge_egress_interest_key_exprs: []
-# Check inspectable local cores for a receive store matching each admitted
-# ingress scope. A retained broad history store is compatible when the required
-# scoped stores exist. Unreadable/separate cores are explicitly SKIP, not PASS.
-# False disables this supplementary inspection and reports that decision.
+# Check the core for a receive store matching each admitted ingress scope. A
+# retained broad history store is compatible when the required scoped stores
+# exist. The core is read on this host, or on the one host of
+# goat_zenoh_edge_core_group when the core router runs elsewhere. A core that
+# cannot be found or read fails the play; it is never a pass. False disables
+# this inspection and reports that decision.
 goat_zenoh_edge_ingress_scope_check: true
+# The inventory group holding our core host, read when the core router is not on
+# this host. The driver deploys the outbound republisher to the same group.
+goat_zenoh_edge_core_group: "{{ goat_zenoh_edge_partner_id }}_core"
 
 # Key-bundle read for grant-keyed encryption. Empty means this partner
 # exchanges UNSEALED only: it cannot obtain a DEK, so it can neither read sealed
@@ -141,18 +156,28 @@ goat_zenoh_edge_ingress_scope_check: true
 # publishing on keys/** means wrapping a DEK of your own choosing.
 # Refuse a deploy whose core key storage is wider than what this edge grants.
 # A wider queryable is refused silently, so the partner fetches nothing and it
-# reads as "no bundle published". Set false only to accept that
-# deliberately.
+# reads as "no bundle published". The core is read where it runs (this host,
+# else the one host of goat_zenoh_edge_core_group); a comparison that cannot
+# run fails the play. False skips the comparison and reports that decision;
+# set it only to accept an unverified key storage deliberately.
 goat_zenoh_edge_key_scope_check: true
-# The core router container read to make that comparison (and the ingress
-# storage check). Empty (the default) discovers it on this host the way
+# The core router container on this host read to make that comparison and the
+# ingress storage check. Empty (the default) discovers it on this host the way
 # `goat federate init` does: one running container labeled
 # org.goat.component=zenoh-core, else named *-zenoh-router (the standard core
 # role's {{ zenoh_stack }}-router), else the legacy goat-zenoh. None or several
-# found means those checks report "could not run" and the reason; they do not
-# pass. Set a name or ID here only for a layout discovery cannot find
+# found: the key-storage comparison reports "could not run" and the reason, and
+# the ingress storage check looks the same way on the core host
+# (goat_zenoh_edge_core_group) and fails if it cannot read a core there. Neither
+# passes. Set a name or ID here only for a layout discovery cannot find
 # (tasks/discover-core.yml, docs/design/federation-router-discovery.md).
 goat_zenoh_edge_core_container: ""
+# Where that core router reads its configuration, inside its container, for a
+# router whose start arguments name none. The path a router's -c/--config
+# argument names is always the one read; an override that differs from it is
+# refused, printing both. Empty: /etc/zenoh/config.json5 (the goat-zenoh role's
+# path) for a router whose arguments name none.
+goat_zenoh_edge_core_config_path: ""
 
 goat_zenoh_edge_key_bundle_key_exprs: []
 
@@ -177,7 +202,11 @@ goat_zenoh_edge_stack: "goat-zenoh-edge-{{ goat_zenoh_edge_partner_id }}"
 # agreed prefix is refused silently, so an unexpectedly quiet link is more likely
 # a prefix mismatch than a rate limit.
 
-# Max publication frequency per key expression, in Hertz.
+# Max publication frequency per RULE, in Hertz: zenoh keeps one timer per rule, not per key,
+# so a rule admits at most one message per 1/freq seconds across every key it matches and
+# drops a second one inside that interval (one INFO line; each drop only at trace level).
+# For a partner lane the rule is the whole `from/<partner>/**` and freq is the agreement's
+# accept_hz, the lane's aggregate ceiling (ADR 1244, Proposed).
 #   - { key_expr: "from/svn/**", freq: 100.0 }
 goat_zenoh_edge_downsampling_rules: []
 
@@ -263,7 +292,12 @@ goat_zenoh_edge_inward_settle_seconds: 8
 # inward-link check at the end of this role catches a wrong choice, so a mismatch
 # is reported rather than served silently.
 goat_zenoh_edge_trust_mode: fragment        # fragment | bundle
-goat_zenoh_edge_our_ca_path: ""             # required when trust_mode is bundle
+# Our CA's certificate ON THE EDGE. With goat_zenoh_edge_install_certs on, it is
+# <cert_dir>/our-ca.pem and the role installs it there from goat_zenoh_edge_our_ca_src
+# (the certificate alone, never the CA's key); set it to another path only for a CA
+# placed on the edge by hand, which the role then reads where it is. With the switch
+# off it must be set (fragment and bundle both read it) and placed by hand.
+goat_zenoh_edge_our_ca_path: "{{ (goat_zenoh_edge_cert_dir ~ '/our-ca.pem') if goat_zenoh_edge_install_certs | bool else '' }}"
 goat_zenoh_edge_bundle_path: "/etc/goat-zenoh-edge-{{ goat_zenoh_edge_partner_id }}/trust-bundle.pem"
 
 # The Common Name our OWN core presents on the inward link. Without it the edge

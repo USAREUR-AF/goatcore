@@ -503,12 +503,19 @@ fn shadowed(repo: &Path, r: &Rendered, hosts: &[String]) -> Option<(PathBuf, Vec
     let mut others: Vec<PathBuf> = Vec::new();
     // The group itself, the parent groups the rendered inventory puts it under,
     // and the inventory names in it: each would set the same variable.
-    let mut places: Vec<String> = vec![
-        format!("group_vars/{group}"),
-        "group_vars/peering_edges".into(),
-        "group_vars/peering_cores".into(),
-        "group_vars/peering_forwarders".into(),
-    ];
+    // A forwarder group is a child of peering_forwarders only (forwarder.rs,
+    // inventory), so the edges' and cores' parent groups never reach its hosts.
+    let parents: &[&str] = if r.path.ends_with("/peering-forwarder.yml") {
+        &["group_vars/peering_forwarders"]
+    } else {
+        &[
+            "group_vars/peering_edges",
+            "group_vars/peering_cores",
+            "group_vars/peering_forwarders",
+        ]
+    };
+    let mut places: Vec<String> = vec![format!("group_vars/{group}")];
+    places.extend(parents.iter().map(|s| s.to_string()));
     places.extend(hosts.iter().map(|h| format!("host_vars/{h}")));
     for place in places {
         let dir = repo.join("ops/ansible").join(&place);
@@ -568,11 +575,26 @@ fn hand_group_files(repo: &Path, group: &str) -> Vec<PathBuf> {
 /// Whether hand-written group_vars turn on `goat_zenoh_edge_install_certs` for
 /// an edge group: the group's own files, else its parent `peering_edges`, else
 /// `all`, the way Ansible's group precedence reads them.
-fn installs_certs(repo: &Path, edge_group: &str) -> bool {
+pub(super) fn installs_certs(repo: &Path, edge_group: &str) -> bool {
+    hand_edge_switch(repo, edge_group, "goat_zenoh_edge_install_certs")
+}
+
+/// Whether hand-written group_vars turn on `peering_wg_via_forwarder` for an
+/// edge group: goat-peering-wg's own switch for building the carrier to a
+/// peering forwarder, the way a hand-run deployment declares its forwarder.
+/// Read with the same precedence as [`installs_certs`].
+pub(super) fn via_forwarder(repo: &Path, edge_group: &str) -> bool {
+    hand_edge_switch(repo, edge_group, "peering_wg_via_forwarder")
+}
+
+/// A boolean the hand-written group_vars set for an edge group: the group's
+/// own files, else its parent `peering_edges`, else `all`, the way Ansible's
+/// group precedence reads them. Unset anywhere: false.
+fn hand_edge_switch(repo: &Path, edge_group: &str, var: &str) -> bool {
     let read = |f: &Path| -> Option<bool> {
         let text = std::fs::read_to_string(f).ok()?;
         let v: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-        match v.get("goat_zenoh_edge_install_certs")? {
+        match v.get(var)? {
             serde_yaml::Value::Bool(b) => Some(*b),
             serde_yaml::Value::String(s) => Some(matches!(
                 s.to_ascii_lowercase().as_str(),
@@ -618,19 +640,31 @@ fn runs_by_hand(repo: &Path, edge_group: &str) -> bool {
     hand_run_reason(repo, edge_group).is_some()
 }
 
+/// The edge-group settings an operator declares before the first allocate,
+/// for the peering to come: goat-zenoh-edge's certificate install, and phase
+/// 8's opt-in to the age-encrypted CA key. A hand file that sets only these
+/// is not evidence that the peering runs.
+const FOR_A_PEERING_TO_COME: &[&str] = &[
+    "goat_zenoh_edge_install_certs",
+    "goat_federation_ca_key_from_age",
+];
+
 /// Why a peering counts as running from hand-written configuration (its edge
 /// group's hand group_vars, else the hand inventory naming the group), or
 /// `None` when it does not.
 pub(super) fn hand_run_reason(repo: &Path, edge_group: &str) -> Option<String> {
-    // A file that only turns on goat-zenoh-edge's certificate install is a
-    // setting for the peering to come, not evidence that it runs.
+    // A file whose every key is in FOR_A_PEERING_TO_COME is a setting for the
+    // peering to come, not evidence that it runs.
     let evidence: Vec<String> = hand_group_files(repo, edge_group)
         .iter()
         .filter(|f| {
             let keys = std::fs::read_to_string(f)
                 .map(|t| yaml_keys(&t))
                 .unwrap_or_default();
-            keys.is_empty() || keys.iter().any(|k| k != "goat_zenoh_edge_install_certs")
+            keys.is_empty()
+                || keys
+                    .iter()
+                    .any(|k| !FOR_A_PEERING_TO_COME.contains(&k.as_str()))
         })
         .map(|f| f.strip_prefix(repo).unwrap_or(f).display().to_string())
         .collect();
@@ -927,12 +961,31 @@ pub fn deployment_halves(
         // admission places there once its fingerprint matches the agreement.
         // When the role installs the certificates itself, it derives the
         // partner CA's path from goat_zenoh_edge_cert_dir and refuses any other.
-        edge.push_str(&format!(
-            "\n# Our CA: phase 8 places it here (peering_leaf_material.py).\n\
-             goat_zenoh_edge_our_ca_path: {}\n",
-            q(&our_ca)
-        ));
-        if !installs_certs(repo, &v.edge_group) {
+        // With the role's install on, our CA is installed on the edge at
+        // <cert_dir>/our-ca.pem, from the controller's copy, and mounted there; the
+        // controller's <work>/pki path exists only on the machine phase 8 ran on.
+        let installs = installs_certs(repo, &v.edge_group);
+        let our_ca_on_edge = if installs {
+            format!("/etc/goat-zenoh-edge-{}/tls/our-ca.pem", v.peering)
+        } else {
+            our_ca.clone()
+        };
+        if installs {
+            edge.push_str(&format!(
+                "\n# Our CA: phase 8 places it in {} (peering_leaf_material.py); the role\n\
+                 # installs the certificate alone here and mounts it.\n\
+                 goat_zenoh_edge_our_ca_path: {}\n",
+                v.cert_dir,
+                q(&our_ca_on_edge)
+            ));
+        } else {
+            edge.push_str(&format!(
+                "\n# Our CA: phase 8 places it here (peering_leaf_material.py).\n\
+                 goat_zenoh_edge_our_ca_path: {}\n",
+                q(&our_ca)
+            ));
+        }
+        if !installs {
             edge.push_str(&format!(
                 "# Their CA: admission places it here, checked against the agreement's fingerprint.\n\
                  goat_zenoh_edge_partner_ca_path: {}\n",
@@ -946,7 +999,7 @@ pub fn deployment_halves(
         {
             edge.push_str(&format!(
                 "goat_zenoh_edge_core_endpoints:\n  - {}\n",
-                q(&format!("{ep}#root_ca_certificate_file={our_ca}"))
+                q(&format!("{ep}#root_ca_certificate_file={our_ca_on_edge}"))
             ));
         }
         let mut core = header(&format!(
@@ -1113,10 +1166,17 @@ pub fn run_scoped(repo: &Path, o: &Options, only: Option<&str>) -> Result<Report
     let mut others: Vec<String> = Vec::new();
     if let Some(name) = only {
         let Some(named) = super::declaration::peering(&full, name, o.env)? else {
-            return Err(anyhow::anyhow!(
-                "peering '{name}' is not declared in {} peerings: (C1); `goatbuilder federate allocate <peering>` allocates one declared peering",
-                cfg_path.display()
-            ));
+            // GB-359, exit 2: the contract's "names something the config does not
+            // declare". GB-149, a peering run's partner not declared, exits 1;
+            // whether it moves to 2 is GB-149's own question.
+            return Err(goat_errors::coded(
+                "GB-359",
+                format!(
+                    "peering '{name}' is not declared in {} peerings: (C1); `goatbuilder federate allocate <peering>` allocates one declared peering",
+                    cfg_path.display()
+                ),
+            )
+            .into());
         };
         let named_key = format!("{}/{}", named.environment, named.with);
         let recorded = |p: &config::Peering| {
@@ -1152,7 +1212,7 @@ pub fn run_scoped(repo: &Path, o: &Options, only: Option<&str>) -> Result<Report
     let values = alloc::allocate_all(&cfg, &ctx)?;
     // A peering with no hosts: takes its machines from the site inventory (federate/site_hosts.rs).
     let (cfg, host_rows) = super::site_hosts::fill(repo, cfg, &values)?;
-    let moves: Vec<String> = std::env::var("FED_ALLOCATE_MOVE")
+    let moves: Vec<String> = crate::federate::runenv::var("FED_ALLOCATE_MOVE")
         .unwrap_or_default()
         .split(',')
         .map(|m| m.trim().to_string())
@@ -1346,12 +1406,12 @@ pub fn run_scoped(repo: &Path, o: &Options, only: Option<&str>) -> Result<Report
             "would write"
         } else {
             if let Some(parent) = t.parent() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(parent)).display())))?;
             }
             // Whole or not at all: a reader never sees half a record.
             let tmp = t.with_extension("goatbuilder-tmp");
-            std::fs::write(&tmp, &r.body)?;
-            std::fs::rename(&tmp, &t)?;
+            std::fs::write(&tmp, &r.body).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&tmp)).display())))?;
+            std::fs::rename(&tmp, &t).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&tmp)).display())))?;
             "written"
         };
         let detail = if writes || same {
@@ -1729,6 +1789,33 @@ mod tests {
         );
     }
 
+    /// The forwarder machine's values have one owner too, and only the
+    /// forwarder's own groups can set them: an edge parent group's file that
+    /// sets the same name (an edge's ansible_user) is not the forwarder's, and
+    /// is left alone; a file of the forwarder group that sets one the
+    /// declaration renders is refused.
+    #[test]
+    fn a_forwarders_machine_value_is_owned_by_its_declaration_only_on_its_groups() {
+        let mut x = p("xab", true);
+        x["forwarder"] = json!({"endpoint": "203.0.113.7", "ansible_user": "goat"});
+        let d = repo_with(json!([x]));
+        let edges = d.path().join("ops/ansible/group_vars/peering_edges");
+        std::fs::create_dir_all(&edges).unwrap();
+        std::fs::write(edges.join("vars.yml"), "ansible_user: ops\n").unwrap();
+        run(d.path(), &opts(false)).unwrap();
+        let f = d.path().join("ops/ansible/group_vars/peering_forwarders/forwarder-host.yml");
+        std::fs::write(&f, "ansible_user: goat\n").unwrap();
+        let e = run(d.path(), &opts(false)).unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+            "GB-125"
+        );
+        assert!(
+            e.to_string().contains("ansible_user") && e.to_string().contains("forwarder-host.yml"),
+            "{e}"
+        );
+    }
+
     fn role_defaults(d: &Path) {
         let wg = d.join("ops/ansible/roles/goat-peering-wg/defaults");
         std::fs::create_dir_all(&wg).unwrap();
@@ -1911,6 +1998,55 @@ mod tests {
         assert!(!installs_certs(d.path(), "xab_edge"));
     }
 
+    /// An edge group whose only hand files set things for the peering to come
+    /// (the CA-key opt-in, the edge role's certificate install) is not a
+    /// running peering: allocate records it. Any other key still is (GB-230).
+    #[test]
+    fn settings_for_a_peering_to_come_are_not_a_running_peering() {
+        let d = repo_with(json!([p("xab", false)]));
+        role_defaults(d.path());
+        let g = d.path().join("ops/ansible/group_vars/xab_edge");
+        std::fs::create_dir_all(&g).unwrap();
+        let c = config::load(&d.path().join("ops/goatbuilder/goatbuilder.yaml")).unwrap();
+        let vs = alloc::allocate_all(&c, &AllocContext::default()).unwrap();
+        for body in [
+            "goat_federation_ca_key_from_age: true\n",
+            "goat_federation_ca_key_from_age: true\ngoat_zenoh_edge_install_certs: true\n",
+            "goat_federation_ca_key_from_age: \"{{ fed_ca_from_age }}\"\n",
+        ] {
+            std::fs::write(g.join("zz-federation.yml"), body).unwrap();
+            assert_eq!(hand_run_reason(d.path(), "xab_edge"), None, "{body}");
+            assert!(
+                adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).is_ok(),
+                "{body}"
+            );
+        }
+        // A second file whose keys are all on the list changes nothing.
+        std::fs::write(g.join("certs.yml"), "goat_zenoh_edge_install_certs: true\n").unwrap();
+        assert_eq!(hand_run_reason(d.path(), "xab_edge"), None);
+        assert!(adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).is_ok());
+        let refused = |why: &str| {
+            let e = adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).unwrap_err();
+            assert_eq!(
+                e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+                "GB-230",
+                "{why}"
+            );
+        };
+        // Any other key, in the opt-in's file or a second one, is evidence.
+        std::fs::write(g.join("deployment.yml"), "goat_zenoh_edge_image: x\n").unwrap();
+        assert!(hand_run_reason(d.path(), "xab_edge")
+            .is_some_and(|r| r.contains("deployment.yml") && !r.contains("zz-federation.yml")));
+        refused("a second file with another key");
+        std::fs::remove_file(g.join("deployment.yml")).unwrap();
+        std::fs::write(
+            g.join("zz-federation.yml"),
+            "goat_federation_ca_key_from_age: true\ngoat_zenoh_edge_image: x\n",
+        )
+        .unwrap();
+        refused("the opt-in beside another key");
+    }
+
     /// A repository with one peering still hand-written (xac) and one to adopt
     /// (xab). `allocate` over every peering refuses (xac would move);
     /// `allocate xab` allocates and renders xab alone, around the values xac
@@ -2056,11 +2192,69 @@ mod tests {
         let _: serde_yaml::Value = serde_yaml::from_str(&core).unwrap();
     }
 
+    /// With goat_zenoh_edge_install_certs on for the edge group, the role installs
+    /// our CA on the edge itself, at <cert_dir>/our-ca.pem, and mounts it there. So
+    /// the rendered edge half names that path for our CA and in the core endpoint's
+    /// override, never the controller's <work>/pki/our-ca.pem, which a driver that
+    /// is not the edge host never places on the edge. The core half keeps the
+    /// controller's path: it is the republisher's source, read on the controller.
+    #[test]
+    fn with_the_roles_install_on_the_edge_names_our_ca_where_the_role_installs_it() {
+        let mut a = p("xab", false);
+        a["deployment"] = json!("rendered");
+        let d = repo_with_site(json!([a]), SITE);
+        let g = d.path().join("ops/ansible/group_vars/xab_edge");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("certs.yml"), "goat_zenoh_edge_install_certs: true\n").unwrap();
+        run(d.path(), &opts(false)).unwrap();
+        let gv = d.path().join("ops/ansible/group_vars");
+        let edge = std::fs::read_to_string(gv.join("xab_edge/peering-deployment.yml")).unwrap();
+        for frag in [
+            "goat_zenoh_edge_our_ca_path: \"/etc/goat-zenoh-edge-xab/tls/our-ca.pem\"",
+            "goat_zenoh_edge_core_endpoints:\n  - \"tls/192.0.2.10:7447#root_ca_certificate_file=/etc/goat-zenoh-edge-xab/tls/our-ca.pem\"",
+        ] {
+            assert!(edge.contains(frag), "{frag}\n---\n{edge}");
+        }
+        assert!(
+            !edge.contains("/var/lib/goat-federation/xab/pki/our-ca.pem"),
+            "{edge}"
+        );
+        let core = std::fs::read_to_string(gv.join("xab_core/peering-deployment.yml")).unwrap();
+        assert!(
+            core.contains(
+                "goat_fed_republisher_core_ca_src: \"/var/lib/goat-federation/xab/pki/our-ca.pem\""
+            ),
+            "{core}"
+        );
+    }
+
+    /// With the role's install off, the deployment halves are what the release
+    /// before this change rendered, byte for byte: the two files under
+    /// src/federate/testdata were rendered by goatcore main 607a1244, from the
+    /// same declaration and site values, before our CA's install-mode path existed.
+    #[test]
+    fn with_the_roles_install_off_the_deployment_halves_are_unchanged_byte_for_byte() {
+        let mut a = p("xab", false);
+        a["deployment"] = json!("rendered");
+        let d = repo_with_site(json!([a]), SITE);
+        run(d.path(), &opts(false)).unwrap();
+        let gv = d.path().join("ops/ansible/group_vars");
+        assert_eq!(
+            std::fs::read_to_string(gv.join("xab_edge/peering-deployment.yml")).unwrap(),
+            include_str!("testdata/peering-deployment-edge-install-off.yml")
+        );
+        assert_eq!(
+            std::fs::read_to_string(gv.join("xab_core/peering-deployment.yml")).unwrap(),
+            include_str!("testdata/peering-deployment-core-install-off.yml")
+        );
+    }
+
     /// The rendered edge half names both CAs the edge router trusts, in the
     /// allocated cert_dir: admission reads goat_zenoh_edge_partner_ca_path from
     /// the edge group's vars to place their CA (GB-194 without it), and the edge
     /// role asserts both. When the role installs the certificates itself, it
-    /// derives the partner CA's path, so only ours is rendered.
+    /// derives the partner CA's path, so only ours is rendered, at the path on
+    /// the edge where the role installs it.
     #[test]
     fn the_rendered_edge_half_names_both_ca_paths_in_the_cert_dir() {
         let mut a = p("xab", false);
@@ -2095,7 +2289,7 @@ mod tests {
         .unwrap();
         assert!(
             edge.contains(
-                "goat_zenoh_edge_our_ca_path: \"/var/lib/goat-federation/xab/pki/our-ca.pem\""
+                "goat_zenoh_edge_our_ca_path: \"/etc/goat-zenoh-edge-xab/tls/our-ca.pem\""
             ),
             "{edge}"
         );
@@ -2190,6 +2384,31 @@ mod tests {
         site_inventory(d);
     }
 
+    /// A pin the environment declares absent (a goatlite's render does that
+    /// for every component above its tier) gives no value, and the refusal
+    /// says it is absent there rather than only that the pin was read.
+    #[test]
+    fn a_pin_declared_absent_for_the_environment_is_named_as_absent() {
+        let mut a = p("xab", true);
+        a["deployment"] = json!("rendered");
+        let d = repo_with_site(json!([a]), "# none\n");
+        with_owners(d.path());
+        std::fs::write(
+            d.path().join("ops/pins/fleet-pins.yaml"),
+            "goatnets: {}\ncomponents:\n  goat-fed-republisher:\n    var: goat_fed_republisher_image\n    \
+             fleet: ghcr.io/{{ ghcr_org }}/goat-fed-republisher@sha256:22\n    deviations:\n      dev:\n        \
+             absent: true\n        reason: above this goatnet's tier\n",
+        )
+        .unwrap();
+        let e = run(d.path(), &opts(false)).unwrap_err();
+        let msg = e.to_string();
+        assert!(
+            msg.contains("components.goat-fed-republisher is declared absent for environment dev")
+                && msg.contains("set goat_fed_republisher_image in the group_vars of dev_hosts"),
+            "{msg}"
+        );
+    }
+
     /// goat-peering-spire's own default for the bundle endpoint port.
     fn spire_role(d: &Path) {
         let r = d.join("ops/ansible/roles/goat-peering-spire/defaults");
@@ -2257,7 +2476,7 @@ mod tests {
         assert_eq!(cn, pinned);
 
         // The real phase 8, with that value, on a disposable CA.
-        let have_openssl = std::process::Command::new("openssl")
+        let have_openssl = crate::federate::runenv::command("openssl")
             .arg("version")
             .output()
             .is_ok_and(|o| o.status.success());
@@ -2267,7 +2486,7 @@ mod tests {
         }
         let t = tempfile::tempdir().unwrap();
         let (ca, key) = (t.path().join("ca.pem"), t.path().join("ca-key.pem"));
-        let ok = |c: &mut std::process::Command| {
+        let ok = |c: &mut crate::runner::Cmd| {
             let o = c.output().unwrap();
             assert!(
                 o.status.success(),
@@ -2290,7 +2509,7 @@ mod tests {
              subjectKeyIdentifier = hash\n",
         )
         .unwrap();
-        ok(std::process::Command::new("openssl")
+        ok(crate::federate::runenv::command("openssl")
             .args([
                 "ecparam",
                 "-name",
@@ -2300,7 +2519,7 @@ mod tests {
                 "-out",
             ])
             .arg(&key));
-        ok(std::process::Command::new("openssl")
+        ok(crate::federate::runenv::command("openssl")
             .args([
                 "req",
                 "-x509",
@@ -2316,7 +2535,7 @@ mod tests {
             .arg(&key)
             .arg("-out")
             .arg(&ca));
-        let der = ok(std::process::Command::new("openssl")
+        let der = ok(crate::federate::runenv::command("openssl")
             .args(["x509", "-outform", "DER", "-in"])
             .arg(&ca));
         use sha2::Digest;
@@ -2332,7 +2551,7 @@ mod tests {
         let out = t.path().join("pki");
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ops/federation/standup/mint-peering-leaves.sh");
-        let mut mint = std::process::Command::new("bash");
+        let mut mint = crate::federate::runenv::command("bash");
         mint.arg(&script)
             .arg(&agreement)
             .arg(&out)
@@ -2349,7 +2568,7 @@ mod tests {
             }
         }
         ok(&mut mint);
-        let subject = ok(std::process::Command::new("openssl")
+        let subject = ok(crate::federate::runenv::command("openssl")
             .args(["x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in"])
             .arg(out.join("core.pem")));
         // OpenSSL prints `subject=CN=x`, LibreSSL `subject= CN=x`.

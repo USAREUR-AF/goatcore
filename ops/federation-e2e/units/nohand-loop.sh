@@ -32,7 +32,7 @@ loop_note() {
 # The refusal of a run: the first failed line of the transcript, cleaned.
 loop_refusal() { # $1 transcript
   sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$1" 2>/dev/null \
-    | grep -m3 -E '✗|FAIL |GB-[0-9]+|refused|ACCEPTANCE FAILED|BLOCKED' | sed 's/^ *//' | tr '\n' ' ' | cut -c1-400
+    | grep -m3 -E '✗|FAIL |GB-[0-9]+|refused|ACCEPTANCE FAILED|ACCEPTANCE INCOMPLETE|BLOCKED' | sed 's/^ *//' | tr '\n' ' ' | cut -c1-400
 }
 
 loop_install() { # the fixer's build and tree onto the lab
@@ -98,11 +98,29 @@ print(failed[-1] if failed else "?")
 PY
 }
 
+nh_phase14_outcome() { # $1 us: phase 14's outcome in the status document, or nothing
+  python3 - "$RECORD/status-$1.json" <<'PY'
+import json, sys
+try:
+    p = json.load(open(sys.argv[1]))["peerings"][0]
+except Exception:
+    sys.exit(0)
+o = [x.get("outcome", "") for x in p.get("phases", []) if x.get("phase") == 14]
+print(o[-1] if o else "")
+PY
+}
+
 # Phase 14 in the command BLOCKED only on the counterparty's surfaces (the partner's REST,
 # SPIRE, probes) is the designed production reading, lab-only here (the separate strict
-# acceptance proves those): not a refusal.
+# acceptance proves those): not a refusal. The journal records it as phase 14 "failed", or,
+# from the release that tells the two apart, "waiting" (exit 3, GB-199); either is read the
+# same, and the transcript must still show nothing but counterparty surfaces BLOCKED.
 loop_only_counterparty() { # $1 us, $2 transcript
-  [ "$(nh_failed_phase "$1")" = 14 ] || return 1
+  case "$(nh_phase14_outcome "$1")" in
+    failed) [ "$(nh_failed_phase "$1")" = 14 ] || return 1 ;;
+    waiting) ;;
+    *) return 1 ;;
+  esac
   # Phase 14's own run only: after the last "=== loop: phase 14 ===" marker the wrapper wrote
   # (acceptance prints its rows before the command's banner and header), else the whole file.
   local t; t="$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$2" 2>/dev/null | awk '/^=== loop: phase 14 ===$/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}')"
@@ -160,7 +178,7 @@ oc_env_more() { # $1 us, $2 them
     -e "FED_SPIRE_THEIRS=ssh goat@$(core_ip "$them") docker exec spire-server /opt/spire/bin/spire-server"
     -e FED_PROBE_LAUNCHER=/usr/local/sbin/fe2e-probe-launcher
     -e "FE2E_PL_SSH=goat@$(edge_ip "$them")" -e "FE2E_PL_REST_IP=$(edge_ip "$them")" -e "FE2E_PL_FAR_IP=$far"
-    -e FE2E_PL_DIR=/root/fe2e-launcher -e FE2E_PL_PORT=8201 -e FE2E_PL_TEMPLATE=/root/fe2e-launcher/probe.json5 -e "FE2E_PL_IMAGE=$ZENOH_IMAGE")
+    -e FE2E_PL_DIR=/root/fe2e-launcher -e "FE2E_PL_PORT=$PL_PORT" -e FE2E_PL_TEMPLATE=/root/fe2e-launcher/probe.json5 -e "FE2E_PL_IMAGE=$ZENOH_IMAGE")
 }
 loop_reach_on() { # $1 us, $2 them: the probes' identities and the reach, as oc_accept gives them
   local s="$1" them="$2" h pl pub; h="$(drv_host "$s")"; pl="$WORK/$s/launcher-$them"; mkdir -p "$pl"
@@ -168,14 +186,15 @@ loop_reach_on() { # $1 us, $2 them: the probes' identities and the reach, as oc_
   docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/peering-outward-key.pem" "$pl/agreed-key.pem"
   cp "$WORK/$them/keys/forged.pem" "$pl/forged-cert.pem"; cp "$WORK/$them/keys/forged-key.pem" "$pl/forged-key.pem"
   cp "$WORK/$them/keys/impersonate-$s.pem" "$pl/impersonate-cert.pem"; cp "$WORK/$them/keys/impersonate-$s-key.pem" "$pl/impersonate-key.pem"
-  cp "$WORK/$s/keys/ca.pem" "$pl/far-ca.pem"; chmod 0644 "$pl"/*
+  cp "$WORK/$s/keys/ca.pem" "$pl/far-ca.pem"; chmod 0644 "$pl"/*-cert.pem "$pl/far-ca.pem"; chmod 0600 "$pl"/*-key.pem
   docker cp -q "$(drv_host "$s"):/var/lib/goat-federation/$them/agreement.json" "$pl/agreement.json"
   host_exec "$h" install -d -m 0700 /root/fe2e-launcher
   for f in "$pl"/*-cert.pem "$pl"/*-key.pem "$pl/far-ca.pem"; do docker cp -q "$f" "$h:/root/fe2e-launcher/"; done
   docker cp -q "$HERE/lib/probe-launcher.sh" "$h:/usr/local/sbin/fe2e-probe-launcher"
   docker cp -q "$HERE/probe.json5" "$h:/root/fe2e-launcher/probe.json5"
   host_exec "$h" chmod 0755 /usr/local/sbin/fe2e-probe-launcher
-  docker network connect "$NP-$them" "$h" >/dev/null 2>&1 || true
+  # At the address the partner's edge firewall admits (drill_reach_ip, lib/hostfw.sh).
+  docker network connect --ip "$(drill_reach_ip "$them" "$s")" "$NP-$them" "$h" >/dev/null 2>&1 || true
   pub="$(cat "$WORK/$s/keys/id_ed25519.pub")"
   for t in "$HP-$them-core" "$HP-$them-edge"; do docker exec "$t" sh -c "grep -qxF '$pub' /home/goat/.ssh/authorized_keys || printf '%s\n' '$pub' >> /home/goat/.ssh/authorized_keys"; done
   hand "values FED_THEIRS_REST, FED_SSH_THEIRS, FED_SPIRE_THEIRS, FED_PROBE_LAUNCHER and the drill's reach into the partner's network, given to phase 14 (\`goatbuilder federate $them --from 14\`) on $s: lab-only: only a drill owns both sides; a production operator holds only their own (docs/design/federation-acceptance.md)"

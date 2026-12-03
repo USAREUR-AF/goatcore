@@ -89,7 +89,7 @@ func (s *Server) mayGovernProducer(r *http.Request, producer string) bool {
 	if p == nil || p.Vendor == "" || s.cfg.RosterPath == "" {
 		return false
 	}
-	dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+	dr, err := s.rosters.Load(s.cfg.RosterPath)
 	if err != nil {
 		return false // fail-closed: can't confirm org membership → no org authority
 	}
@@ -213,8 +213,10 @@ type decideRequestBody struct {
 }
 
 // handleApproveAccessRequest approves a pending request: the producer custodian
-// or an operator mints a grant row from the request's grantee + producer, then
-// marks the request approved (a single-shot guarded UPDATE — no double-mint).
+// or an operator records the approval and mints the grant row from the
+// request's grantee + producer, in one transaction (registry.ApproveRequest:
+// one decision per request, at the request's owner site — no double-mint, and
+// no grant behind a request another site declined).
 func (s *Server) handleApproveAccessRequest(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.loadPendingRequest(w, r)
 	if !ok {
@@ -239,19 +241,10 @@ func (s *Server) handleApproveAccessRequest(w http.ResponseWriter, r *http.Reque
 		Justification: justification,
 		EffectiveTo:   body.EffectiveTo,
 	}
-	if err := s.reg.CreateGrant(r.Context(), grant); err != nil {
-		writeError(w, http.StatusBadRequest, "validate", err.Error())
-		return
-	}
-	if err := s.reg.DecideRequest(r.Context(), req.ID, registry.RequestApproved, actorOf(r), grant.ID, body.Note); err != nil {
-		// The grant was minted but the request wasn't pending anymore — revoke the
-		// just-minted grant so we never leave a stray grant behind a lost race.
-		_ = s.reg.RevokeGrant(r.Context(), grant.ID, actorOf(r))
-		if errors.Is(err, registry.ErrRequestNotPending) {
-			writeError(w, http.StatusConflict, "not_pending", "request was already decided")
-			return
+	if err := s.reg.ApproveRequest(r.Context(), req.ID, actorOf(r), body.Note, grant); err != nil {
+		if !writeDecideError(w, err) {
+			writeError(w, http.StatusBadRequest, "validate", err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, "decide", err.Error())
 		return
 	}
 	_ = s.reg.LogAuditEvent(r.Context(), actorOf(r), "data.access.approve", req.Producer,
@@ -273,16 +266,29 @@ func (s *Server) handleDeclineAccessRequest(w http.ResponseWriter, r *http.Reque
 	var body decideRequestBody
 	_ = readJSON(w, r, &body)
 	if err := s.reg.DecideRequest(r.Context(), req.ID, registry.RequestDeclined, actorOf(r), "", body.Note); err != nil {
-		if errors.Is(err, registry.ErrRequestNotPending) {
-			writeError(w, http.StatusConflict, "not_pending", "request was already decided")
-			return
+		if !writeDecideError(w, err) {
+			writeError(w, http.StatusInternalServerError, "decide", err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, "decide", err.Error())
 		return
 	}
 	_ = s.reg.LogAuditEvent(r.Context(), actorOf(r), "data.access.decline", req.Producer,
 		fmt.Sprintf(`{"request":%q,"note":%q}`, req.ID, body.Note))
 	writeJSON(w, http.StatusOK, map[string]any{"request": req.ID, "status": registry.RequestDeclined})
+}
+
+// writeDecideError answers the decision errors every decide path shares and
+// reports whether it wrote a response.
+func writeDecideError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, registry.ErrRequestNotPending):
+		writeError(w, http.StatusConflict, "not_pending", "request was already decided")
+	case errors.Is(err, registry.ErrNotOwnerSite):
+		writeError(w, http.StatusConflict, "not_owner_site",
+			"this request is decided at the site that took it: "+err.Error())
+	default:
+		return false
+	}
+	return true
 }
 
 // loadPendingRequest loads the {id} request and confirms it is still pending,
@@ -346,7 +352,7 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	// audience read to say so. The usual slip is a member's anchor where its org
 	// id belongs, so the refusal names the org that declares that anchor.
 	if body.GranteeKind == registry.GranteeOrg && s.cfg.RosterPath != "" {
-		dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+		dr, err := s.rosters.Load(s.cfg.RosterPath)
 		if err != nil {
 			log.Printf("data-access: load roster: %v", err)
 			writeError(w, http.StatusInternalServerError, "registry", "could not load the declared registry")
@@ -434,7 +440,7 @@ func (s *Server) handleCreateMultipubTopic(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, "no_roster", "roster unavailable — cannot confirm governance authority")
 		return
 	}
-	dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+	dr, err := s.rosters.Load(s.cfg.RosterPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "roster", err.Error())
 		return
@@ -558,7 +564,7 @@ func (s *Server) handleCreateCoPublishGrant(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusServiceUnavailable, "no_roster", "roster unavailable — cannot confirm governance authority")
 		return
 	}
-	dr, err := access.LoadDataRoster(s.cfg.RosterPath)
+	dr, err := s.rosters.Load(s.cfg.RosterPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "roster", err.Error())
 		return
@@ -599,6 +605,9 @@ func (s *Server) handleCreateCoPublishGrant(w http.ResponseWriter, r *http.Reque
 		Justification: body.Justification,
 		EffectiveTo:   body.EffectiveTo,
 	}
+	// The writer's copub-<anchor> subject carries its CN only while it holds
+	// an active co-publish grant (GHSA-rr3p): re-render the slot fragment.
+	defer s.syncSlotFragment(r.Context())
 	if err := s.reg.CreateGrant(r.Context(), grant); err != nil {
 		writeError(w, http.StatusBadRequest, "validate", err.Error())
 		return
@@ -681,6 +690,9 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "not_custodian", "only the producer's custodian or an operator may revoke its grants")
 		return
 	}
+	// A revoked co-publish grant stops at the router through the slot
+	// fragment's copub-<anchor> subject (GHSA-rr3p r7): re-render it.
+	defer s.syncSlotFragment(r.Context())
 	if err := s.reg.RevokeGrant(r.Context(), id, actorOf(r)); err != nil {
 		writeError(w, http.StatusInternalServerError, "revoke", err.Error())
 		return

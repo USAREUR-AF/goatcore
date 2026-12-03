@@ -22,34 +22,40 @@ Five top-level keys are required: `schema`, `repo`, `components`,
 schema: goatbuilder/v1
 preset: full                       # full | lite: lite supplies defaults
 repo:
-  source: <org>/<repo>             # where declarations and tags live
-  image_namespace: ghcr.io/<org>   # where component images are pushed
+  source: example-org/zagros       # <org>/<repo>: where declarations and tags live
+  image_namespace: ghcr.io/example-org   # where component images are pushed
   signing: intent-sign             # how intents are signed
-  release_source: <org>/<repo>     # who signs the goatbuilder binaries; default: source
+  release_source: example-org/zagros     # a goatbuilder publisher trusted beside goatbuilder's own; default: source
 deploy:
-  aws_profile: <profile>           # GOAT_AWS_PROFILE overrides it; default: default
-  ssh_user: <user>                 # the account join-node first reaches a machine as
+  aws_profile: zagros              # GOAT_AWS_PROFILE overrides it; default: default
+  ssh_user: ubuntu                 # the account join-node first reaches a machine as
 components:
   portal:
     image_workflow: portal-image.yml        # the CI workflow that builds it
     declared_in: ops/pins/fleet-pins.yaml   # where its digest is declared
     var: portal_image                       # the group var the play reads
 environments:
-  - name: <goatnet>                # the pins' goatnet key
+  - name: zagros_dev               # the pins' goatnet key
     converger: push-ansible
-    groups: [<site>_hosts]         # the Ansible member groups
+    groups: [zagros_dev_hosts]     # the Ansible member groups (<site>_hosts)
+  - name: zagros_preprod
+    converger: push-ansible
+    groups: [zagros_preprod_hosts]
+  - name: zagros
+    converger: push-ansible
+    groups: [zagros_hosts]
 promotion:
   path:
     - name: dev
       kind: rung
-      environment: <dev goatnet>
+      environment: zagros_dev      # an environment declared above
     - name: preprod
       kind: rung
-      environment: <preprod goatnet>
+      environment: zagros_preprod
       gates: [{id: candidate-record}, {id: validation-evidence}]
     - name: prod
       kind: rung
-      environment: <prod goatnet>
+      environment: zagros
       gates:
         - {id: candidate-record}
         - {id: soak, min_days: 1}
@@ -112,6 +118,14 @@ mechanism (`spire-federation`) and the key prefix the partner's data arrives
 under (`ingress_prefix`, of the form `from/<partner>`). `goatbuilder federate
 <with>` refuses a peering that is not declared here.
 
+`package` selects the federation package version the peering runs: `v1`, the
+default, or `v2` (ADR 1242). v2 adds the announcement of a next CA, so our CA
+can rotate without a gap. Both parties select the same version in reviewed
+configuration before either emits it; a pair of one v1 and one v2 package is
+refused, never composed. With v2, phase 3 emits a v2 package and phase 6
+composes the v2 pair; nothing else changes until a CA rotation announces a next
+CA (`docs/design/federation-package-v2-spec.md`, "Status").
+
 ```yaml
 peerings:
   - with: <partner>
@@ -119,6 +133,7 @@ peerings:
     site: <site>
     edge_class: core
     tunnel: wireguard
+    package: v1            # optional; v1 unless both parties select v2
     trust: spire-federation
     ingress_prefix: from/<partner>
 ```
@@ -144,8 +159,11 @@ ok    config  basic/goatbuilder.yaml validates against goatbuilder/v1
 validate: ok (1 check)
 ```
 
-A config that does not validate is GB-025. In goat's repository, regenerate
-rather than edit:
+A config that is YAML but does not validate (the schema, or a cross-field
+rule) is GB-025, exit 1. A file that is not YAML at all is GB-245, exit 2:
+its fix is the syntax error the message names, at its line and column. A
+config that cannot be read is GB-244. In goat's repository, regenerate rather
+than edit:
 
 ```bash
 python3 ops/goatbuilder/gen-config.py

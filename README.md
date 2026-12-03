@@ -21,6 +21,7 @@
 
 > [!NOTE]
 > goat is pre-1.0: interfaces can still change between releases.
+> To build on goat, use the [`stable`](https://github.com/usareur-af/goatcore/tree/stable) branch or the `goatcore/v` tag it points at. To contribute, open a pull request against `main`. [How the two fit together](docs/design/community-and-stable-line.md).
 
 ## What goat is
 
@@ -36,6 +37,15 @@ goat is an integration of established open-source projects, assembled and operat
 | Site state | PostgreSQL, replicated active-active between sites |
 
 On top of those, this repository provides two command-line tools: `goatbuilder` builds, releases and deploys a goat environment, and `goat` operates one.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/goatbuilder-roles-dark.svg">
+    <img src="docs/assets/goatbuilder-roles-light.svg" width="760" alt="Thirteen machine roles on one site plan, and a place for your own. goatbuilder builds core, obs, phone, break-glass and the network-gear jump box today; goat-processors, the federation and simple boundaries, octo-pod, the Billie node with its kids, scapegoat, vendor gateway, first-bite and network tap are designed as target types.">
+  </picture>
+</p>
+
+`goatbuilder` is for every machine in a goatnet, not only the core servers. Five roles build today; eight more, from boundaries to processing to the network tap, are designed as target types ([the design, under review](https://github.com/usareur-af/goatcore/pull/1091)). [See what it builds](https://usareur-af.github.io/goatdocs/goat/goatbuilder/).
 
 ## What you can rely on
 
@@ -53,7 +63,7 @@ The fastest way to see goat is a rehearsal: `goatbuilder` stands up a complete e
 git clone https://github.com/usareur-af/goatcore && cd goatcore
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
-curl -fsSL -o goatbuilder "https://github.com/usareur-af/goatcore/releases/download/goatbuilder/v0.5.1/goatbuilder-$OS-$ARCH"
+curl -fsSL -o goatbuilder "https://github.com/usareur-af/goatcore/releases/download/goatbuilder/v0.10.0/goatbuilder-$OS-$ARCH"
 chmod +x goatbuilder
 
 WORK="$(mktemp -d)/zagros"
@@ -62,11 +72,13 @@ cp -R ops/goatbuilder/fixtures/goatnet-from-scratch/01-founder "$WORK"
 ./goatbuilder status --env zagros --mock "$WORK"
 ```
 
-Each release lists a SHA-256 checksum per binary in `SHA256SUMS`, signed with cosign. To build it yourself instead, `cd crates && cargo build --release -p goatbuilder` puts it in `crates/target/release/`; the first build often takes half an hour.
+Each release lists a SHA-256 checksum per binary in `SHA256SUMS`, signed with cosign. To build it yourself instead, `cd crates && cargo build --release -p goatbuilder` puts it in `crates/target/release/`; the first build often takes half an hour. A release reads this repository's files in the format of its own release; a real run from a `main` checkout newer than the release can meet a file that format does not know (GB-374), so build `goatbuilder` from the checkout, as [goatlite](docs/tutorials/00-goatlite.md) does. Until goatbuilder 0.11.0, a real run needs a `goatbuilder` built from a `main` checkout: 0.10.0 refuses today's `main` checkout (GB-374) and a checkout of its own tag (`doctor` refuses a detached HEAD; `standup` refuses with GB-064 or GB-065). The rehearsal above runs with the release.
 
 The example environment, `zagros`, has one site with two core machines, one monitoring machine and one recovery machine. [Tutorial 1](docs/tutorials/01-new-goatnet.md) explains each step and carries on to real hardware.
 
 To run goat for real on a single machine with no cloud account, start with [goatlite](docs/tutorials/00-goatlite.md).
+
+To have a coding agent do it with you, give it this line with your own values: `Clone https://github.com/usareur-af/goatcore and follow .claude/skills/goatlite/SKILL.md to stand up a goatlite named <name> on <ssh-user>@<host>, with <your-email> as its administrator.`
 
 ## Documentation
 
@@ -85,7 +97,11 @@ To run goat for real on a single machine with no cloud account, start with [goat
 | [hello-galaxy-goatenv](https://github.com/usareur-af/hello-galaxy-goatenv) | A step-by-step walkthrough that builds that environment |
 | [goatstuff](https://github.com/usareur-af/goatstuff) | Inspection tools and demonstration applications |
 | [goatdocs](https://github.com/usareur-af/goatdocs) | Architecture, strategy, design system and integration guides |
-| [zagros-moon-pod](https://github.com/usareur-af/zagros-moon-pod) | A pod a partner runs to join a goat data fabric and share data under their own custody |
+| [zagros-moon-pod](https://github.com/usareur-af/zagros-moon-pod) | A pod that joins a goat environment, used today only to learn ([ADR 1239](docs/adr/1239-a-moon-pod-is-a-learning-tool-and-not-a-sovereignty-guarantee.md)) |
+
+## Built on goat
+
+Work that other people and organizations build on goat is listed in [awesome-goat](https://github.com/usareur-af/awesome-goat): open-source projects, commercial and proprietary products, feeds and integrations, deployments and research. If you have built something that uses goat as its substrate, add it there.
 
 ## Repository layout
 

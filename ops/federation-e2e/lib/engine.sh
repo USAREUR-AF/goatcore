@@ -47,25 +47,34 @@ PARTIES="$A $B ${C:-} ${D:-}"
 HP="${FE2E_HOST_PREFIX:-fed}"; NP="${FE2E_NET_PREFIX:-fed-e2e}"; NB="${FE2E_NET_BASE:-10.77}"
 LAB="${FE2E_LAB:-fed-e2e}"
 LABEL=(--label "org.goat.fe2e.lab=$LAB")
+# A runner's docker may set proxies (~/.docker/config.json `proxies`, the CI failover cache
+# from .github/actions/apt-failover) that docker puts into every container it starts. The lab's
+# hosts and the directory reach nothing upstream during a scenario, and their own traffic (REST
+# probes, the directory, the peers) must never go through a cache: they start with none.
+NOPROXY=(-e HTTP_PROXY= -e HTTPS_PROXY= -e FTP_PROXY= -e NO_PROXY= -e http_proxy= -e https_proxy= -e ftp_proxy= -e no_proxy=)
 FE2E_CORE="${FE2E_CORE:-hand}"
 FE2E_DRIVER="${FE2E_DRIVER:-edge}"
 FE2E_PARTNER="${FE2E_PARTNER:-lab}"
 case "$FE2E_PARTNER" in lab|external) ;; *) echo "engine: FE2E_PARTNER must be lab or external, not '$FE2E_PARTNER'" >&2; exit 2 ;; esac
 case "$FE2E_CORE" in hand|role) ;; *) echo "engine: FE2E_CORE must be hand or role, not '$FE2E_CORE'" >&2; exit 2 ;; esac
 export SRC A B C D PARTIES HP NP NB LAB FE2E_CORE FE2E_DRIVER FE2E_PARTNER
+# The host firewall baseline's values (gen_sovereign, units/nodesec.sh).
+# shellcheck source=lib/hostfw.sh
+. "$HERE/lib/hostfw.sh"
 # The fleet image, by digest, and the SPIRE release the fleet pins: the `spire`
 # component's value of record in ops/pins/fleet-pins.yaml, which every checkout carries
 # (a public one declares no goatnet there, but keeps every component). Both pull
 # anonymously.
-ZENOH_IMAGE="ghcr.io/usareur-af/zenoh-pqc@sha256:372de39d2e8b64fe7157194173f1b7ac6eac2700ff04c49cce2ce3c284a6fdb2"
+ZENOH_IMAGE="ghcr.io/usareur-af/zenoh-pqc@sha256:2331b1489a8e3503184267399b6765ece02e7b4fcefcaaff722bf2edc3ba0af0"
 SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.argv[1])).get("components") or {}).get("spire") or {}).get("fleet") or "")' "$SRC/ops/pins/fleet-pins.yaml" 2>/dev/null || true)"
 [[ "$SPIRE_IMAGE" =~ ^ghcr\.io/spiffe/spire-server:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "run.sh: ops/pins/fleet-pins.yaml declares no digest-pinned SPIRE image (components.spire.fleet)" >&2; exit 2; }
 HOST_IMAGE="${FE2E_HOST_IMAGE:-fed-e2e-host}"
 # The peering directory both edges reach, and the TLS front that issues its certificate
 # from a local CA: saltlick refuses a pointer whose package_url is not https. The pinned
-# release by default; FE2E_SALTLICK_IMAGE names another (env --directory-ref builds one from
+# release by default (saltlick v0.5.0, its image index; revision 4a9c97f, one package per
+# counterparty); FE2E_SALTLICK_IMAGE names another (env --directory-ref builds one from
 # a saltlick commit).
-SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:6ec46ca98819e1523f30e85de8210db33f71040f1214171366e459f79bab7971}"
+SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:80b3c9fa850d498cf9b22e44750721996c4e6760b3aec5e47ea823f8ebbf7c31}"
 DIRECTORY_TLS_IMAGE="caddy@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb"
 DIRECTORY_IP="$NB.3.40"; export DIRECTORY_IP
 # The republisher, built from this checkout and loaded into each core host's dockerd.
@@ -119,7 +128,7 @@ td() { echo "$1.fed.test"; }
 # values two peerings cannot share on one edge host and one core host.
 partners() { local v="P_$1"; echo "${!v:-}"; }
 set_partners() { printf -v "P_$1" '%s' "$2"; export "P_$1"; } # $1 party, $2 its partners in order
-for _p in $PARTIES; do set_partners "$_p" ""; done; NODIR=""
+for _p in $PARTIES; do set_partners "$_p" ""; done; NODIR=""; PERCP=""
 pidx() { # $1 us, $2 them: the position of the peering among ours
   local i=0 t
   for t in $(partners "$1"); do [ "$t" = "$2" ] && { echo "$i"; return 0; }; i=$((i + 1)); done
@@ -141,6 +150,10 @@ pair_subnet() {
   esac
 }
 nodir() { case " $NODIR " in *" $1:$2 "*) return 0 ;; *) return 1 ;; esac; }
+# Pairs whose script-avenue drive publishes one directory package per partner
+# (FED_DIRECTORY_PER_COUNTERPARTY=1 for peering-standup.sh). goatbuilder does so by default,
+# and nothing sets the variable for it.
+percp() { case " $PERCP " in *" $1:$2 "*) return 0 ;; *) return 1 ;; esac; }
 partner_list() { # the parties in this scenario
   local s; for s in $PARTIES; do [ -n "$(partners "$s")" ] && echo "$s"; done; return 0
 }
@@ -150,15 +163,63 @@ NETS=("$NP-boundary"); HOSTS=()
 for _p in $PARTIES; do NETS+=("$NP-$_p"); HOSTS+=("$HP-$_p-core" "$HP-$_p-edge" "$HP-$_p-ops"); done
 DIRECTORY=("$NP-directory" "$NP-directory-tls")
 teardown() {
-  local net
+  local net i
   docker rm -f -v "${HOSTS[@]}" "${DIRECTORY[@]}" >/dev/null 2>&1 || true
-  for net in "${NETS[@]}"; do docker network rm "$net" >/dev/null 2>&1 || true; done
+  # A host whose own Docker is slow to stop can still hold a network when rm returns; wait for
+  # each network to go, and say which one did not, instead of failing later on "already exists".
+  for net in "${NETS[@]}"; do
+    for i in $(seq 1 30); do
+      docker network inspect "$net" >/dev/null 2>&1 || break
+      docker network rm "$net" >/dev/null 2>&1 && break
+      sleep 2
+    done
+    if docker network inspect "$net" >/dev/null 2>&1; then
+      echo "teardown: network $net is still there after 60 s; held by: $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$net" 2>/dev/null)" >&2
+      return 1
+    fi
+  done
 }
 final() { [ "$KEEP" = 1 ] || teardown; }
 
 host_exec() { local h="$1"; shift; docker exec -i "$h" "$@"; }
 
 # --- the sovereign, generated fresh ---------------------------------------------------
+# One sovereign's declarations in its clone (overlay.py): a peering entry, inventory and
+# group_vars for each partner, except those named in FE2E_LATER_<sovereign>, whose peering is
+# declared only when it starts (declare_later), as a deployment adds a second peering.
+overlay_declare() { # $1 sovereign, $2 its clone
+  local s="$1" c="$2" also=() first later t
+  first="$(partners "$s" | awk '{print $1}')"; eval "later=\${FE2E_LATER_$s:-}"
+  for t in $(partners "$s"); do
+    [ "$t" = "$first" ] && continue
+    case " $later " in *" $t "*) continue ;; esac
+    also+=(--also "$t:$(iface "$s" "$t"):$(wgport "$s" "$t"):$(spire_out "$s" "$t"):$(rp_metrics "$s" "$t")")
+  done
+  # FE2E_OVERLAY_ARGS_<sovereign>: more overlay.py arguments for one sovereign only (a unit
+  # sets --no-peering for a sovereign whose peering must come from its operator and the
+  # command, units/nohand.sh).
+  local more=""; eval "more=\${FE2E_OVERLAY_ARGS_$s:-}"
+  # shellcheck disable=SC2086,SC2046 # the optional flags are meant to split into words
+  python3 "$HERE/overlay.py" "$c" "$s" "$first" "$(octet "$s")" "$ZENOH_IMAGE" --republisher-image "$RP_IMAGE" \
+    --core-addr "$(core_ip "$s")" --spire-listen "$(edge_ip "$s")" ${also[@]+"${also[@]}"} \
+    $([ "$FE2E_DRIVER" = workspace ] && echo "--edge-addr $(edge_ip "$s")") $more
+  if [ "$FE2E_CORE" = role ]; then core_role_overlay "$s" "$c"; fi
+}
+
+# Declare a peering of $1's that FE2E_LATER_<$1> held back, now that it starts: the same
+# overlay with $2 included, committed and pulled onto the driver as any change to the
+# deployment's repository (core_declare).
+declare_later() { # $1 sovereign, $2 the partner
+  local s="$1" t="$2" c="$WORK/$1/clone" v="FE2E_LATER_$1" rest="" x
+  for x in ${!v:-}; do [ "$x" = "$t" ] || rest="$rest${rest:+ }$x"; done
+  printf -v "$v" '%s' "$rest"
+  overlay_declare "$s" "$c"
+  git -C "$c" add -A
+  git -C "$c" diff --cached --quiet || git -C "$c" commit -q -m "$s: declare the peering with $t"
+  git -C "$c" push -q origin HEAD:main
+  host_exec "$(drv_host "$s")" git -C /opt/goat pull -q --ff-only origin main
+}
+
 gen_sovereign() { # $1 sovereign: its CA, its signing key, its operator's identity
   local s="$1" d
   d="$WORK/$s"
@@ -202,20 +263,9 @@ gen_sovereign() { # $1 sovereign: its CA, its signing key, its operator's identi
   git clone -q --depth 1 --single-branch "file://$SRC" "$d/clone"
   git -C "$d/clone" checkout -q -B main
   git -C "$d/clone" config user.name "$s operator"; git -C "$d/clone" config user.email "ops@$s.test"
-  local also=() first; first="$(partners "$s" | awk '{print $1}')"
-  for t in $(partners "$s"); do
-    [ "$t" = "$first" ] && continue
-    also+=(--also "$t:$(iface "$s" "$t"):$(wgport "$s" "$t"):$(spire_out "$s" "$t"):$(rp_metrics "$s" "$t")")
-  done
-  # FE2E_OVERLAY_ARGS_<sovereign>: more overlay.py arguments for one sovereign only (a unit
-  # sets --no-peering for a sovereign whose peering must come from its operator and the
-  # command, units/nohand.sh).
-  local more=""; eval "more=\${FE2E_OVERLAY_ARGS_$s:-}"
-  # shellcheck disable=SC2086,SC2046 # the optional flags are meant to split into words
-  python3 "$HERE/overlay.py" "$d/clone" "$s" "$first" "$(octet "$s")" "$ZENOH_IMAGE" --republisher-image "$RP_IMAGE" \
-    --core-addr "$(core_ip "$s")" --spire-listen "$(edge_ip "$s")" ${also[@]+"${also[@]}"} \
-    $([ "$FE2E_DRIVER" = workspace ] && echo "--edge-addr $(edge_ip "$s")") $more
-  if [ "$FE2E_CORE" = role ]; then core_role_overlay "$s" "$d/clone"; fi
+  overlay_declare "$s" "$d/clone"
+  # Each edge with the host firewall baseline on (lib/hostfw.sh).
+  edge_fw_declare "$s" "$d/clone"
   git -C "$d/clone" add -A
   git -C "$d/clone" commit -q -m "$s: this sovereign's declarations for the peering"
   git clone -q --bare "$d/clone" "$d/origin.git"
@@ -226,7 +276,7 @@ gen_sovereign() { # $1 sovereign: its CA, its signing key, its operator's identi
 
 start_host() { # $1 name, $2 sovereign, $3 internal ip, [more docker run arguments]
   local n="$1" s="$2" ip="$3"; shift 3
-  docker run -d --name "$n" --hostname "$n" "${LABEL[@]}" --privileged --cgroupns=private \
+  docker run -d --name "$n" --hostname "$n" "${LABEL[@]}" "${NOPROXY[@]}" --privileged --cgroupns=private \
     --network "$NP-$s" --ip "$ip" "$@" \
     --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /lib/modules:/lib/modules:ro \
     -v "$WORK/$s/keys:/etc/fed-e2e:ro" -v "$WORK/$s/origin.git:/srv/goat.git:ro" \
@@ -448,6 +498,14 @@ solo_edge_args() { # $1 sovereign: docker run arguments of its edge host
 core_ca() { # $1 sovereign: the trust roots its core router loads
   if [ "$FE2E_CORE" = role ]; then echo "/etc/$1-zenoh/tls/ca-root-cert.pem"; else echo /etc/goat-core/ca.pem; fi
 }
+# The core router's configuration file as the router container sees it, which preflight's core
+# receive stores check reads with `docker exec <router> cat` (FED_CORE_CONFIG_PATH). The role's
+# container mounts it at /etc/zenoh/config.json5, preflight's default; the hand-run router reads
+# /etc/goat-core/config.json5, so without this the check read SKIP with GB-137 on every
+# hand-core scenario. $1 sovereign (unused: the path is the same for each).
+core_config() {
+  if [ "$FE2E_CORE" = role ]; then echo /etc/zenoh/config.json5; else echo /etc/goat-core/config.json5; fi
+}
 
 # The deployment's declarations for its core router, in its own repository: one inventory
 # group naming the core host, and the role's values. The image is the digest-pinned one
@@ -589,6 +647,8 @@ TOML
 # ONE invocation shape per avenue. The environment is what an operator's would be; the
 # only thing specific to a hermetic host is GOAT_AWS_MODE=none, the mode ADR 1204
 # declares for a deploy needing no cloud credential.
+# The environment must not depend on from/to: units/rotation.sh copies this function
+# (make_drive_rotate) with only the goatbuilder command line swapped.
 drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
   local s="$1" them="$2" avenue="$3" from="$4" to="$5" h; h="$(drv_host "$1")"
   local env=(
@@ -598,7 +658,10 @@ drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
     -e "FED_CA_CERT=/etc/fed-e2e/ca.pem" -e "FED_CA_KEY=/etc/fed-e2e/ca-key.pem"
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
+    -e "FED_CORE_CONFIG_PATH=$(core_config "$s")"
     -e GOAT_AWS_MODE=none -e GOAT_BIN=/usr/local/bin/goat -e HOME=/root -e GOAT_ANSIBLE_TRUNK_REMOTE=origin
+    # The checks read the tools' output, which goatbuilder shows at verbose.
+    -e "GOATBUILDER_LEVEL=${GOATBUILDER_LEVEL:-verbose}"
     # The directory on the boundary network (start_directory), trusted through its TLS
     # front's local CA.
     -e "FED_COUNTERPARTY_ID=$them" -e SSL_CERT_FILE=/etc/fed-e2e/directory-ca.pem
@@ -607,6 +670,7 @@ drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
   # it exchanges its packages by hand, so the entry the first partner composed against
   # stays the one it names.
   if nodir "$s" "$them"; then env+=(-e FED_NO_DIRECTORY=1); else env+=(-e "FED_DIRECTORY_URL=https://$DIRECTORY_IP:8443"); fi
+  if [ "$avenue" = script ] && percp "$s" "$them"; then env+=(-e FED_DIRECTORY_PER_COUNTERPARTY=1); fi
   case "$avenue" in
     goatbuilder) docker exec "${env[@]}" -w /opt/goat "$h" goatbuilder -C /opt/goat --yes federate "$them" --as "$s" --from "$from" --to "$to" ;;
     script)      docker exec "${env[@]}" -w /opt/goat "$h" ops/scripts/peering-standup.sh "$them" --as "$s" --from "$from" --to "$to" ;;
@@ -618,9 +682,9 @@ drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
 # front in its network namespace issuing a certificate for its address from a local CA.
 # Each edge trusts that CA through SSL_CERT_FILE.
 start_directory() {
-  docker run -d --name "$NP-directory" "${LABEL[@]}" --network "$NP-boundary" --ip "$DIRECTORY_IP" \
+  docker run -d --name "$NP-directory" "${LABEL[@]}" "${NOPROXY[@]}" --network "$NP-boundary" --ip "$DIRECTORY_IP" \
     -e SALTLICK_WRITE_LIMIT=0 -e SALTLICK_READ_LIMIT=0 "$SALTLICK_IMAGE" >/dev/null
-  docker run -d --name "$NP-directory-tls" "${LABEL[@]}" --network "container:$NP-directory" "$DIRECTORY_TLS_IMAGE" \
+  docker run -d --name "$NP-directory-tls" "${LABEL[@]}" "${NOPROXY[@]}" --network "container:$NP-directory" "$DIRECTORY_TLS_IMAGE" \
     caddy reverse-proxy --from "https://$DIRECTORY_IP:8443" --to 127.0.0.1:8080 >/dev/null
   local s
   for _ in $(seq 1 30); do
@@ -651,16 +715,53 @@ exchange() { # $1 the side that ran phase 5 first, $2 the other side, $3 avenue,
       docker cp -q "$(drv_host "$s"):/var/lib/goat-federation/$them/ours.spiffe-bundle" "$WORK/$s/handover-$them.bundle"
       docker cp -q "$WORK/$s/handover-$them.bundle" "$(drv_host "$them"):/var/lib/goat-federation/$s/theirs.spiffe-bundle"
     done
-  else
+  fi
+  # The keyring (each party's verifying key, exchanged over the independently authenticated
+  # channel) is in place before the directory is read again: a per-counterparty package's CA
+  # and bundle stay <file>.unconfirmed until the partner's key is in it.
+  for s in "$first" "$second"; do
+    them="$([ "$s" = "$first" ] && echo "$second" || echo "$first")"
+    printf '%s=%s\n%s=%s\n' "$s" "$(cat "$WORK/$s/keys/signing.pub")" "$them" "$(cat "$WORK/$them/keys/signing.pub")" > "$WORK/$s/keys.txt"
+    docker cp -q "$WORK/$s/keys.txt" "$(drv_host "$s"):/var/lib/goat-federation/$them/keys.txt"
+  done
+  if ! nodir "$first" "$second"; then
+    # Each side reads the directory again, now with the keyring: the first for the package
+    # the second published after it, the second to confirm what it fetched.
     rec "s$n-$first-$second-phase-5-again" --expect-in "Directory step" -- bash -c "drive '$first' '$second' '$avenue' 5 5"
+    rec "s$n-$second-$first-phase-5-again" --expect-in "Directory step" -- bash -c "drive '$second' '$first' '$avenue' 5 5"
   fi
   for s in "$first" "$second"; do
     them="$([ "$s" = "$first" ] && echo "$second" || echo "$first")"; w="/var/lib/goat-federation/$them"
     rec "s$n-$s-$them-their-files-are-in-place" -- docker exec "$(drv_host "$s")" sh -c \
       "test -s $w/theirs.canonical.json && test -s $w/theirs-ca.pem && test -s $w/theirs.spiffe-bundle"
-    printf '%s=%s\n%s=%s\n' "$s" "$(cat "$WORK/$s/keys/signing.pub")" "$them" "$(cat "$WORK/$them/keys/signing.pub")" > "$WORK/$s/keys.txt"
-    docker cp -q "$WORK/$s/keys.txt" "$(drv_host "$s"):/var/lib/goat-federation/$them/keys.txt"
+    # The partner CA as placed here, for link_state to compare against later.
+    docker exec "$(drv_host "$s")" sha256sum "$w/theirs-ca.pem" 2>/dev/null | cut -d' ' -f1 > "$WORK/ca-sha-$s-$them" || true
   done
+  nodir "$first" "$second" && return 0
+  for s in "$first" "$second"; do
+    them="$([ "$s" = "$first" ] && echo "$second" || echo "$first")"
+    # A per-counterparty slot exists where this side publishes one: goatbuilder's phase 5 by
+    # default, or the script avenue when PERCP names the pair. A side that publishes one slot
+    # records both checks as not applicable, with why, so the record shows them.
+    if [ "$(side_avenue "$s" "$first" "$avenue" "")" != goatbuilder ] && ! percp "$s" "$them"; then
+      local why="$s publishes one slot (script avenue without PERCP for $s:$them)"
+      rec "s$n-directory-slot-$s-for-$them-holds-$s-package-not-applicable" -- echo "not applicable: $why"
+      rec "s$n-$s-placed-$them-package-from-its-slot-not-applicable" -- echo "not applicable: $why"
+      continue
+    fi
+    slot_holds_ours "$n" "$s" "$them"
+    rec "s$n-$s-placed-$them-package-from-its-slot" -- docker exec "$(drv_host "$s")" sh -c \
+      "test ! -e /var/lib/goat-federation/$them/theirs.pointer.json || { echo 'held behind a pointer:'; cat /var/lib/goat-federation/$them/theirs.pointer.json; exit 1; }; echo 'no theirs.pointer.json'"
+  done
+}
+
+# The directory's slot for $3 under $2's entry holds exactly $2's package for that peering.
+slot_holds_ours() { # $1 scenario, $2 us, $3 them, [$4 step name suffix]
+  local n="$1" s="$2" them="$3" sfx="${4:-}" h; h="$(drv_host "$2")"
+  rec "s$n-directory-slot-$s-for-$them-holds-$s-package$sfx" -- docker exec "$h" sh -c \
+    "a=\$(curl -fsS --cacert /etc/fed-e2e/directory-ca.pem https://$DIRECTORY_IP:8443/v1/parties/$s/packages/$them | sha256sum | cut -d' ' -f1)
+     b=\$(sha256sum /var/lib/goat-federation/$them/ours.canonical.json | cut -d' ' -f1)
+     echo \"slot \$a, ours.canonical.json \$b\"; [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ]"
 }
 
 # Phase 10, as an operator does it: check their CA against the fingerprint in the signed
@@ -758,10 +859,10 @@ accept_as() { # $1 sovereign, $2 them, $3 avenue
 # The helpers every `rec ... bash -c` runs in a child shell.
 export_helpers() {
   export -f drive host_exec other party_pos octet core_ip edge_ip boundary_ip die partners pidx iface wgport \
-    spire_out rp_metrics probe_port ctx_of pair_subnet nodir partner_list accept_as probe_zid td round_trip round_trip_eventually \
-    core_deploy core_ca drv_host ops_ip
+    spire_out rp_metrics probe_port ctx_of pair_subnet nodir percp partner_list accept_as probe_zid td round_trip round_trip_eventually \
+    core_deploy core_ca core_config drv_host ops_ip link_state
   for _p in $PARTIES; do export "P_$_p"; done
-  export NODIR WORK GB REPO HERE SRC RECORD DIRECTORY_IP FE2E_DRIVER
+  export NODIR PERCP WORK GB REPO HERE SRC RECORD DIRECTORY_IP FE2E_DRIVER
 }
 
 # The hosts of every party in this scenario, the directory, and the isolation checks.
@@ -808,9 +909,13 @@ side_avenue() { if [ "$1" != "$2" ] && [ -n "${4:-}" ]; then echo "$4"; else ech
 
 # One peering, phases 1-14 from both sides. $1 scenario, $2 the side that listens and goes
 # first, $3 the other side, $4 avenue, [$5 the other side's avenue, default $4].
-peer_up() {
-  local n="$1" first="$2" second="$3" avenue="$4" avenue2="${5:-}" s them i
-  i="$(iface "$first" "$second")"
+peer_up() { peer_agree "$@"; peer_finish "$@"; }
+
+# peer_up's first half: phases 1-10 from both sides, up to one agreement each side holds and
+# the review. A unit that needs two peerings agreed before either is admitted (a shared edge,
+# where admitting one checks the other's agreement) calls the halves itself. Same arguments.
+peer_agree() {
+  local n="$1" first="$2" second="$3" avenue="$4" avenue2="${5:-}" s them
   prepare_edge "$first" "$second" true
   prepare_edge "$second" "$first" false
   local want5="exchange through the directory"; nodir "$first" "$second" && want5="exchange packages by hand"
@@ -830,6 +935,12 @@ peer_up() {
   rec "s$n-$first-$second-both-sides-hold-one-agreement" -- bash -c \
     "a=\$(docker exec $(drv_host "$first") sha256sum /var/lib/goat-federation/$second/agreement.json | cut -d' ' -f1); b=\$(docker exec $(drv_host "$second") sha256sum /var/lib/goat-federation/$first/agreement.json | cut -d' ' -f1); echo \"\$a \$b\"; [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ]"
   rec "s$n-$first-$second-the-agreement-selected-wireguard" --expect-in '"kind":"wireguard"' -- docker exec "$(drv_host "$first")" cat "/var/lib/goat-federation/$second/agreement.json"
+}
+
+# peer_up's second half: each side's review and admission, phases 11-14 and acceptance.
+peer_finish() {
+  local n="$1" first="$2" second="$3" avenue="$4" avenue2="${5:-}" s them i
+  i="$(iface "$first" "$second")"
   review_and_admit "$first" "$second" "$n"
   review_and_admit "$second" "$first" "$n"
 
@@ -866,7 +977,7 @@ accept_pair() { # $1 scenario, $2 a, $3 b, $4 avenue, $5 label suffix, [$6 b's a
   local n="$1" a="$2" b="$3" avenue="$4" sfx="$5" avenue2="${6:-}" s them
   for s in "$a" "$b"; do
     them="$([ "$s" = "$a" ] && echo "$b" || echo "$a")"
-    rec "s$n-acceptance-as-$s-with-$them$sfx" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" --expect-not-in "ACCEPTANCE FAILED" \
+    rec "s$n-acceptance-as-$s-with-$them$sfx" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" \
       -- bash -c "accept_as '$s' '$them' '$(side_avenue "$s" "$a" "$avenue" "$avenue2")'"
   done
 }
@@ -874,10 +985,33 @@ accept_pair() { # $1 scenario, $2 a, $3 b, $4 avenue, $5 label suffix, [$6 b's a
 round_trip() { # $1 sender, $2 receiver, $3 seconds: one try
   BASE="http://$(core_ip "$1"):8000" "$SRC/ops/federation/roundtrip/fedcheck.sh" release/all "from/$2" "$3"
 }
+# The link between two sovereigns as it stands: each edge's WireGuard handshakes, its edge
+# router's connection lines, its republisher's last lines, and the partner CA against the one
+# placed at the exchange (and any .unconfirmed file). $1 first, $2 second.
+link_state() {
+  local s them w
+  for s in "$1" "$2"; do
+    them="$(other "$s")"; w="/var/lib/goat-federation/$them"
+    echo "--- $s edge: latest handshakes"; docker exec "$HP-$s-edge" wg show "$(iface "$s" "$them")" latest-handshakes 2>&1
+    echo "--- $s edge router toward $them: connection lines"
+    docker exec "$HP-$s-edge" docker logs --tail 400 "goat-zenoh-edge-$them" 2>&1 | grep -iE 'unable to connect|tls|handshake|new session|close session|closed|lease|reconnect|connected' | tail -15 | cut -c1-300
+    echo "--- $s republisher toward $them: last lines"; docker exec "$HP-$s-core" docker logs --tail 15 "goat-fed-republisher-$them" 2>&1 | cut -c1-300
+    echo "--- $s edge: TCP sessions on the fabric ports (7448 to the partner, 7447 to its core)"
+    docker exec "$HP-$s-edge" ss -tn '( sport = :7448 or dport = :7448 or sport = :7447 or dport = :7447 )' 2>&1 | head -20
+    echo "--- $s edge: the tunnel's nft table"
+    docker exec "$HP-$s-edge" nft list table inet "goat_peering_wg_$(iface "$s" "$them" | sed 's/^wg-//')" 2>&1 | head -40
+    echo "--- $s partner CA: placed $(cat "$WORK/ca-sha-$s-$them" 2>/dev/null || echo unknown), now $(docker exec "$(drv_host "$s")" sha256sum "$w/theirs-ca.pem" 2>/dev/null | cut -d' ' -f1); unconfirmed: $(docker exec "$(drv_host "$s")" sh -c "ls $w/*.unconfirmed 2>/dev/null" | tr '\n' ' ')"
+  done
+}
+
 round_trip_eventually() { # $1 sender, $2 receiver
-  local out
+  local out s
   for _ in 1 2 3 4 5 6; do out="$(round_trip "$1" "$2" 20)" && { echo "$out"; return 0; }; sleep 10; done
-  echo "$out"; return 1
+  echo "$out"
+  # Why it did not come back: the tunnels in full, then the link as it stands.
+  for s in "$1" "$2"; do echo "--- $s edge: wg show all"; docker exec "$HP-$s-edge" wg show all 2>&1 | head -40; done
+  link_state "$1" "$2"
+  return 1
 }
 
 # The failures that make the passes mean something, for a two-party scenario.
@@ -903,6 +1037,8 @@ failures() { # $1 scenario, $2 first, $3 second
   rec "s$n-cut-the-link" -- docker exec "$HP-$second-edge" systemctl stop "goat-peering-wg@$(iface "$second" "$first")"
   rec "s$n-round-trip-fails-when-cut" --expect-exit 1 --expect-in "FAIL" -- bash -c "round_trip '$first' '$second' 15"
   rec "s$n-restore-the-link" -- docker exec "$HP-$second-edge" systemctl start "goat-peering-wg@$(iface "$second" "$first")"
+  # Evidence, not a check: the link right after the restore.
+  link_state "$first" "$second" > "$RECORD/s$n-link-after-restore.txt" 2>&1 || true
   rec "s$n-round-trip-passes-again" --expect-in "PASS" -- bash -c "round_trip_eventually '$first' '$second'"
   # F-495: the role refuses without a recorded reason, and refuses any other transport.
   for s in "$first" "$second"; do
@@ -1005,7 +1141,9 @@ guard_refusals() { # $1 scenario: the refusals that keep two peerings on one hos
 
 scenario3() { # [$1 avenue of the first peering, default goatbuilder] [$2 of the second, default script]
   local n=3 av1="${1:-goatbuilder}" av2="${2:-script}"
-  set_partners "$A" "$B $C"; set_partners "$B" "$A"; set_partners "$C" "$A"; NODIR="$A:$C $C:$A"
+  # Both peerings through the directory, each on its own slot: A–B on goatbuilder's default,
+  # A–C (the script avenue) with FED_DIRECTORY_PER_COUNTERPARTY=1.
+  set_partners "$A" "$B $C"; set_partners "$B" "$A"; set_partners "$C" "$A"; NODIR=""; PERCP="$A:$C $C:$A"
   export_helpers
   say "scenario 3: ${A} federates with ${B} and with ${C} on one edge host and one core host"
   setup_hosts "$n"
@@ -1023,6 +1161,16 @@ scenario3() { # [$1 avenue of the first peering, default goatbuilder] [$2 of the
   # peering reconnects; nothing of its own may have changed.
   rec "s3-adding-${C}-left-${B}-untouched" -- diff "$RECORD/s3-${B}-before-${C}.txt" "$RECORD/s3-${B}-after-${C}.txt"
   rec "s3-adding-${C}-left-${B}-agreement-digest" --expect-in "$(cat "$WORK/${A}-${B}-agreement.sha")" -- docker exec $HP-${A}-edge sha256sum /var/lib/goat-federation/${B}/agreement.json
+  # One package per partner: A's slots for B and for C hold different packages, each A's own
+  # for that peering; each pair composed against its own package, to one digest on both sides.
+  slot_holds_ours 3 ${A} ${B} "-after-${C}"; slot_holds_ours 3 ${A} ${C} "-after-${C}"
+  rec "s3-${A}-slots-for-${B}-and-${C}-differ" -- docker exec $HP-${A}-edge sh -c \
+    "d='curl -fsS --cacert /etc/fed-e2e/directory-ca.pem https://$DIRECTORY_IP:8443/v1/parties/${A}/packages'; x=\$(\$d/${B} | sha256sum); y=\$(\$d/${C} | sha256sum); echo \"${B}: \$x\"; echo \"${C}: \$y\"; [ \"\$x\" != \"\$y\" ]"
+  local t
+  for t in ${B} ${C}; do
+    rec "s3-${A}-${t}-one-agreement-digest-on-both-sides" -- bash -c \
+      "a=\$(docker exec $(drv_host ${A}) sha256sum /var/lib/goat-federation/$t/agreement.json | cut -d' ' -f1); b=\$(docker exec $(drv_host $t) sha256sum /var/lib/goat-federation/${A}/agreement.json | cut -d' ' -f1); echo \"${A}: \$a, $t: \$b\"; [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ]"
+  done
   accept_pair "$n" ${A} ${B} $av1 "-after-${C}"
 
   say "scenario 3: each partner receives the sets its own agreement offers, and no other"

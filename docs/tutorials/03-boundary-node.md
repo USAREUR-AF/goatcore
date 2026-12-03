@@ -33,12 +33,13 @@ runs every phase. It runs `plan`, `deploy` and `test` in order, and each is
 also a command of its own, with `status` to read where a peering stands. You
 make one decision: the partner, and the release sets it receives.
 `federation.toml` owns those sets, and the peering's declaration may only
-narrow them. You also make two confirmations at the terminal:
+narrow them. The run then asks you at the terminal, at three phases:
 
-- the keys and CA fingerprints read aloud and typed back, with the agreement
-  digest compared;
-- approval of the plan, then of what your core admits, including the reviewed
-  configuration change, before your core router restarts.
+- phase 5: you type the verifying key the partner reads aloud, and confirm that
+  they read their CA fingerprint;
+- phase 6: you confirm that the agreement digest you both read is the same;
+- phase 10: you approve the plan's hash, then what your core admits, including
+  the reviewed configuration change, before your core router restarts.
 
 Acceptance ends in result bundles both operators exchange by file and review.
 Publishing `exchanging` afterwards is a third deliberate act by both operators,
@@ -136,11 +137,12 @@ line. Read it before moving on:
   the manual review that admits the edge on your core (10), the agreed transport
   opened (11), the edge router deployed (12), the SPIRE trust domains federated
   (13), and acceptance (14).
-- Phases 5 and 10 are `MANUAL` in the plan: they hold the two confirmations. On
-  a real run at a terminal the command asks for them in the run. At phase 5 the
-  packages are exchanged through the directory, you and the counterparty read
-  your keys to each other, and you type theirs back. At phase 10 you approve
-  the plan and then what your core admits. Without a terminal the run stops at
+- Phases 5 and 10 are `MANUAL` in the plan. On a real run at a terminal the
+  command asks in the run, at phases 5, 6 and 10. At phase 5 the packages are
+  exchanged through the directory, you and the counterparty read your keys and
+  CA fingerprints to each other, you type their key and confirm their
+  fingerprint. At phase 6 you confirm the agreement digest. At phase 10 you
+  approve the plan and then what your core admits. Without a terminal the run stops at
   each, and the stop names the command that carries on.
 - Phase 11 opens the transport the **agreement** chose, read from the agreement
   itself. Here that is `ipsec-fips`, so it runs `peering-edge.yml`; `wireguard`
@@ -215,6 +217,10 @@ is the sovereign-federation runbook
 
 ## Run it on your hardware
 
+Your hardware is any machine you reach over the network: a physical board or a cloud host.
+
+For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+
 The same command, against your peering. `<peering>` is the counterparty's name;
 `<ours>` is your sovereign code.
 
@@ -233,16 +239,25 @@ ops/scripts/with-secrets \
 The run asks you at **phase 5**, after the directory step has uploaded your
 package and CA and fetched theirs. If their entry is not there yet, run the
 command again once they have run theirs; it resumes where it stopped. Read your
-verifying key and CA fingerprint to each other on one call, then type their key
-and fingerprint, and the agreement digest, when the run asks.
+verifying key and CA fingerprint to each other on one call. The run shows their
+CA fingerprint as the directory served it and asks whether they read the same
+one: type `yes`. Then type their verifying key as they read it, 44 characters.
+
+At **phase 6** the run shows the agreement digest. Read it to them and listen to
+theirs, and type `yes` when the two are the same. If they have not reached
+phase 6 yet, they have no digest to read: press Enter to stop, and run the
+command again once they have. A run again does not ask for what you have
+already confirmed.
 
 At **phase 10** the run makes the plan, shows it and asks you to approve its
 hash. Then it shows what your core will admit: the access fragment, the
 certificates, every file it places and where, and how the core restarts. Only
-you may change your own core, so it asks again before anything there changes.
-On a core deployed by the goat-zenoh role, admission takes the role's own
+you may change your own core, so it asks again before anything there changes:
+type `yes` to approve it, or `pr` to write it to a file for a pull request
+instead, as `--review-in-pr` does below. On a core deployed by the goat-zenoh role, admission takes the role's own
 inventory group, `site_id`, play and org fragment from the role's declarations,
-and needs no restart command. Then the run carries on through acceptance.
+and needs no restart command. Then the run carries on through acceptance, which
+passes only as "Done means proven, not deployed" below describes.
 
 Without a terminal, run the stages yourself:
 
@@ -283,6 +298,42 @@ uses — **carries, refuses, and round-trips**:
   digest. It belongs last because it is the only stage that fails when an earlier
   one silently half-works — a peering can be established, mutually authenticated,
   and carrying nothing, with nothing logged at either end.
+
+With a counterparty that runs its own side, run phase 14 as a bilateral
+session: both sides run `goatbuilder federate test <partner> --bilateral <attempt>`
+with the same attempt number, within `FED_SESSION_WAIT` of each other. Each side
+then proves the rows whose surface it owns, and the partner's half arrives
+signed in its result
+([federation-acceptance.md](../design/federation-acceptance.md) §6.4). The
+refusal rows need one more setting at each side: your own probe launcher, as
+`FED_PROBE_LAUNCHER_OURS` (below). Without it, the partner's refusal rows stay
+BLOCKED, name you, and the verdict is INCOMPLETE (exit 3). Your edge's log and
+your SPIRE server are read from your declarations. This is built and tested in
+the federation test environment; it has not yet run between two goatnets on
+real machines.
+
+When you run both sides yourself, each side can be given the other's surfaces,
+and phase 14 can pass. The command derives only your own side. Give it the
+partner's in the environment of the run, at each side:
+
+- `FED_THEIRS_REST`: the partner core's REST surface;
+- `FED_SSH_THEIRS`: ssh to the partner's core host, when that surface is bound
+  to the core's loopback;
+- `FED_SPIRE_THEIRS`: the command that runs the partner's `spire-server`;
+- `FED_PROBE_LAUNCHER`: a launcher that starts, stops and checks the run's
+  probe sessions, which hold the partner's identities. Its contract is
+  [federation-acceptance.md](../design/federation-acceptance.md#24-run-owned-time-limited-probes)
+  §2.4.
+
+goatcore ships a launcher for a deployment's edge hosts,
+`ops/federation/standup/probe-launcher.sh`; its header lists its settings
+(`FED_PL_SSH` or `FED_PL_LOCAL`, `FED_PL_DIR` for the identities it installs,
+`FED_PL_PINS` for its image). Given as `FED_PROBE_LAUNCHER` with the partner's
+identities, it runs on the partner's edge host, which only a party running both
+goatnets can do. Given as `FED_PROBE_LAUNCHER_OURS` with your own identities, it
+runs on your edge host and dials the partner's, which is what each side of a
+bilateral session gives. The two are refused together. Without a launcher, the
+rows that need one are BLOCKED and phase 14 ends INCOMPLETE (exit 3).
 
 The access decision itself is a reviewable record: one file per partner under
 `ops/federation/partners/` in your goatnet's own repository, changed by pull

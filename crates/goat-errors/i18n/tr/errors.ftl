@@ -413,7 +413,6 @@ gb-062-cause-1 = koşul yalnızca play çalışırken bilinen bir değeri okuyor
 gb-063-title = bir standup adımının host limiti hiçbir ana makineyi seçmiyor
 gb-063-what = Plan bu play'i --limit <pattern> ile çalıştırıyor ve desen envanterdeki hedef grubun hiçbir ana makinesiyle eşleşmiyor; play hiçbir şey üzerinde çalışmıyor ve başarı bildiriyor.
 gb-063-cause-1 = limit mgmt-<site>-01 ana makine adlandırmasını varsayıyor ve bu site ana makinelerini farklı adlandırıyor
-gb-063-cause-2 = adım yalnızca kurucu (founder) için tasarlanmış ve bu site bir joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = yayımlanan bildirimler sıra dışı veya değiştirilmiş
@@ -509,7 +508,7 @@ gb-073-cause-1 = bu makine goatnet'in mesh'inde değil (get.<site> yalnızca mes
 gb-073-cause-2 = yüzey deploy sırasında ya da bu platformun binary'sini yayımlamıyor
 gb-073-cause-3 = bağlantı takıldı; yavaş bağlantı sorun değil, 30 saniye boyunca sessiz kalan bağlantı sorun
 gb-074-title = indirilen goatbuilder, sürümü tarafından doğrulanmıyor
-gb-074-what = Herhangi bir şeye dokunmadan önce update şunları kontrol eder: yüzeyin sunduğu <asset>.sha256 sürümün SHA256SUMS dosyasıyla uyuşuyor mu, SHA256SUMS imzası release workflow'un kimliğine karşı doğrulanıyor mu (cosign PATH'teyse) ve indirilen binary'nin hash'i bu özetle eşleşiyor mu. Biri başarısız oldu, bu yüzden kurulum reddedildi; kurulu binary değişmedi.
+gb-074-what = Herhangi bir şeye dokunmadan önce update şunları kontrol eder: yüzeyin sunduğu <asset>.sha256 sürümün SHA256SUMS dosyasıyla uyuşuyor mu ve indirilen binary'nin hash'i bu özetle eşleşiyor mu. Biri başarısız oldu, bu yüzden kurulum reddedildi; kurulu binary değişmedi. SHA256SUMS imzasını binary'nin kendisi doğrular; doğrulanmayan bir imza GB-261'dir ve daha eski bir goatbuilder bunu GB-074 olarak bildirir.
 gb-074-cause-1 = yüzey deploy sırasında; binary, checksum'ı ve SHA256SUMS farklı sürümlere ait
 gb-074-cause-2 = indirme yolda değiştirilmiş ya da yarım kalmış
 gb-074-cause-3 = SHA256SUMS üzerindeki imza, goatbuilder.yaml'ın adlandırdığı deponun release workflow'undan değil

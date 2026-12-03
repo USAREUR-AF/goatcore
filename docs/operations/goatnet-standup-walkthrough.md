@@ -85,6 +85,7 @@ have to be in place. None of it touches a host; it is repo, cloud, and hardware.
 | **credentials** | Cloudflare token, GHCR PAT, `aws-vault add`, and the age-encrypted dev-CA blob (out-of-band from the trunk owner — the one thing that cannot be self-served). |
 | **terraform** (internet) | `terraform-<env>/` holds the public zone, relays, DNS. **The driver has no terraform phase** — you apply it. |
 | **config surface** | An inventory group `[<site>_hosts]` *and* the group_vars **file inventory** (~30 files, not one `vars.yml`). Scaffold: `standup-config-preflight.py <group> --scaffold <site_id>`; every value naming another env becomes a `TBD_` sentinel the preflight refuses to pass. |
+| **names and labels** | Each machine's name in the inventory group ([ADR 1282](../adr/1282-machine-names-and-labels.md): `<role>-<a\|b\|nn>-<env>-<site>-<hw>`) and its label applied at unboxing, from the site's label sheet. Bring a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Label at that step, never later. |
 | **cert manifest** | `ops/enrollment/manifests/<site>-certs.yaml` from the TEMPLATE — never another goatnet's, its URI-SANs name that goatnet. |
 | **fleet-pins row, env-door** | A row in `fleet-pins.yaml` (or it deploys unobserved) and an env-door entry in `doors.yaml` (or it is not deployable off-profile). |
 
@@ -111,7 +112,7 @@ reality.
 - `step 1 GATE` — **config preflight (fail-closed)**: `standup-config-preflight.py <group>`. Reads group_vars, contacts no host. Blocks the run on any missing file, any remaining `TBD_` sentinel, or any line naming a foreign goatnet without a reason.
 - `step 1 GATE` — **establish the env-door**: renders `doors.ini` from `doors.yaml` so the site is reachable off-profile.
 - `step 1 GATE` — **host preflight**: measures the targets, changes nothing.
-- `step 2 A` — **host baseline + LUKS** (this site's nodes only): `mgmt-host-baseline.yml` / `mgmt-host-luks.yml`.
+- `step 2 A` — **host baseline + LUKS** (this site's nodes only): `site-cache-client.yml`, `tang-server.yml`, `mgmt-host-luks.yml`, then `mgmt-host-baseline.yml`, then `mgmt-host-luks.yml` again. Each host is encrypted before the baseline installs Docker; the second LUKS run reopens and mounts a volume the baseline's reboot locked.
 
 **Done when:** the operator can log in over the mesh/door and the container data
 root is on the encrypted mount. → `operator-ssh-login-core-a`,
@@ -208,6 +209,23 @@ substrate built but Ory subscriptions never created. →
 `fed-inter-site-netbird-subscriptions-replicating`,
 `fed-ory-narrow-subscriptions-replicating`, `fed-ory-identities-replicated-to-joiner`.
 
+**Done when (the founder, after a joiner):** each subscription the founder must
+hold from a peer exists under the name the role gives it and is replicating:
+`netbird_mgmt`, and kratos and hydra for a peer that enables `ory_spock_enabled`
+as the founder does. They live on the founder's node A, so the joiner's assay
+cannot see them. `goatbuilder assay <founder-site>` reads one per peer the roles
+wire: a participating site with a primary host under `[mgmt_hosts:children]`,
+filtered by the founder's `inter_site_spock_topology` (`none`, the default:
+none; `explicit`, or any other value: `inter_site_spock_peers`; `full_mesh`:
+every such site). A peer is named by the `site_id` in its group_vars
+`vars.yml`, else its group's name; only `vars.yml` is read. With `explicit`,
+the founder's `inter_site_spock_peers` must name each joiner by that `site_id`,
+exactly as written, or the founder uses `full_mesh`. A founder with no such
+peer has N/A rows. →
+`fed-founder-netbird-subscriptions-replicating`,
+`fed-founder-kratos-subscriptions-replicating`,
+`fed-founder-hydra-subscriptions-replicating`.
+
 ---
 
 ## Phases 7–8 — reaching the internet
@@ -285,7 +303,7 @@ on them come up.
 **For the platform engineer:**
 
 - `step 12 T + GATE` — mint the NetBird service identities (creates only what is missing), then a **fail-closed gate** verifies all are present.
-- `step 12 A` — **netbird account baseline** (mesh-DNS group + policy) and **mesh CoreDNS** (internet), after which the laptop's `/etc/hosts` pin is dropped. Mesh CoreDNS runs only for a site with a mesh zone — a joiner on the founder's DNS plane skips it.
+- `step 12 A` — **netbird account baseline** (mesh-DNS group + policy) and **mesh CoreDNS** (internet), after which the laptop's `/etc/hosts` pin is dropped. A founder runs mesh CoreDNS only when it has a mesh zone. A joining site runs a replica of the goatnet's zone as its own nameserver group, behind a gate on the founder's API token ([ADR 1235](../adr/1235-per-site-mesh-dns-nameserver-groups.md)).
 - `step 12 A` — **pubsub-state Repl mirror**, the **onboarding intake front desk** (public, ADR 1062 stage 1), and the **onboard-runner** (auto-mint on approval, stage 3).
 
 **Done when:** every required service identity is present, *every declared service

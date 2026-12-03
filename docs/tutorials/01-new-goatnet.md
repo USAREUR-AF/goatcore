@@ -33,7 +33,7 @@ goatnet that serves it, and verify before you run it:
 
 ```text
 cosign verify-blob --bundle SHA256SUMS.cosign-bundle \
-  --certificate-identity-regexp '^https://github.com/usareur-af/goatcore/' \
+  --certificate-identity-regexp '^https://github\.com/USAREUR-AF/goatcore/\.github/workflows/_release-binary\.yml@refs/tags/goatbuilder/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 install -m 0755 goatbuilder-<os>-<arch> ~/.local/bin/goatbuilder
@@ -69,8 +69,8 @@ goatbuilder assay zagros --values ops/goatbuilder/fixtures/goatnet-from-scratch/
 `ops/goatbuilder/fixtures/goatnet-from-scratch/checkpoints/01-new-goatnet.txt` line for
 line, apart from the milliseconds. Read it before moving on:
 
-- The phases run in the doctrine's order: 6 the management stack, 11 the router
-  and the observability stack, 13 the service surface, 15 the rescue node.
+- The phases run in the doctrine's order: 5 the management stack, 9 the router
+  and the observability stack, 12 the service surface, 14 the rescue node.
 - Every component is **published** first with a serial number (1 to 5), then
   observed on each machine of its class until that machine's record names it.
 - The last line of `standup` says `declared → verified: 5 components on 4
@@ -110,6 +110,8 @@ procedure behind it is the standup runbook (`docs/operations/goatnet-standup.md`
 
 ## 4. Run it on your hardware
 
+For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+
 The same verbs, against your site. `<env>` is the goatnet's key in the pins;
 `<founder-site>` is the site id.
 
@@ -120,7 +122,10 @@ goatbuilder standup <env> --site <founder-site> --dry-run
 ```
 
 `--dry-run` prints every phase and the exact command it will run, and touches
-nothing. That printout is the command reference; there is no second list to
+nothing. It starts with the run's graph: every step, and which run side by side.
+A real run takes `--mode max-speed` (the default: the observability host and the
+image pull beside the phases, phase 12 in waves) or `--mode sequential` (one step
+at a time, easiest to follow). That printout is the command reference; there is no second list to
 drift. When it reads right:
 
 ```text
@@ -135,6 +140,14 @@ set up yet, `goatbuilder secrets init --env <env>` writes a local env file of
 generated values and names the few that only an outside service can issue
 (ADR 1204).
 
+A run of an hour or more depends on the store answering throughout. Before
+phase 1 the run checks that the store takes both a read and a write. A store
+with a session, such as 1Password's desktop app, can still lapse later: then
+phase 12 says so before it mints a service token. Without `--yes` it waits for
+you to restore the store; with `--yes` it stops with GB-453, and you resume
+from phase 12 once the store answers. [Secrets, a long run](../reference/goatbuilder/04-secrets.md#a-long-run-sessions-write-access-and-time)
+says what each store needs.
+
 Two phases wait for you and print exactly what to do: **8**, enrolling the
 host into its own mesh, and **11**, the first browser login on an
 internet-facing site. Do the step, then resume at the next phase (here, after
@@ -144,8 +157,17 @@ phase 8):
 goatbuilder standup <env> --site <founder-site> --from 9 --ack "<your name>" --yes
 ```
 
-A phase that fails says which phase, what state the site is in, and the resume
-command. Every phase is idempotent: fix the cause, resume from that number.
+The run first prints the path of its log, then two lines per phase: its heading
+and `ok in <time>`. A phase that runs past 30 seconds also shows how long it has
+run against its usual time, and the task Ansible is on. That is the default
+output level. Add `-q` for failures
+only, `-v` to see the full output of Ansible and the scripts, or `-vv` to see
+every command as well; the log always holds everything
+([chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows)).
+
+A phase that fails says which phase, why, the fix and the log at every level;
+the result then names what state the site is in and the resume command. Every
+phase is idempotent: fix the cause, resume from that number.
 
 **The scripts avenue.** The same run, unsupported but documented:
 `ops/scripts/goat-standup.sh <founder-site> --plan`, then without `--plan`, and

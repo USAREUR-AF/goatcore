@@ -20,6 +20,8 @@
 #   - ops/work/                         the multi-agent session bus
 #   - docs/multi-agent/                 multi-agent substrate docs
 #   - docs/adr/0013-*, docs/adr/0017-*  the ADRs that decided the pilot
+#   - docs/adr/1018-augmented-design-driven-development.md
+#                                       the ADR that names the design tool it adopted
 #   - docs/design-assets/, docs/design-system/_origin/
 #   - ops/ci/check-no-agent-references.sh + .github/workflows/agent-references.yml
 #                                       (the guard itself necessarily names the patterns)
@@ -64,6 +66,11 @@ allowed() {
     ops/work/*) return 0 ;;
     docs/multi-agent/*) return 0 ;;
     docs/adr/0013-*|docs/adr/0017-*) return 0 ;;
+    # ADR 1018 records the decision to author design specs in an AI design
+    # tool, and names that tool's site as the one the first instance used. A
+    # product site, not a session link or a trailer, and an ADR is never
+    # rewritten, so the record stays as it was decided. This one file only.
+    docs/adr/1018-augmented-design-driven-development.md) return 0 ;;
     docs/design-assets/*) return 0 ;;
     docs/design-system/_origin/*) return 0 ;;
     ops/ci/check-no-agent-references.sh) return 0 ;;
@@ -91,9 +98,16 @@ allowed() {
   esac
 }
 
-MODE="tree"; CENSUS=0; PATHS=()
+# Every argument after `--` is a path, whatever it looks like: CI passes the
+# changed paths there, and a file may be named like an option.
+MODE="tree"; CENSUS=0; PATHS=(); only_paths=0
 for a in "$@"; do
+  if [ "$only_paths" = 1 ]; then
+    PATHS+=("$a"); MODE="paths"
+    continue
+  fi
   case "$a" in
+    --)        only_paths=1 ;;
     --staged)  MODE="staged" ;;
     --census)  CENSUS=1 ;;
     *)         PATHS+=("$a"); MODE="paths" ;;

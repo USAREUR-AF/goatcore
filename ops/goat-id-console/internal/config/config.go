@@ -4,11 +4,14 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"net/mail"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/siteid"
 )
 
 // IdP describes one upstream identity universe the console manages.
@@ -77,6 +80,16 @@ type Config struct {
 	// because no AAL2 signal is wired. NOT the DevBypassAuth dev-only hack:
 	// this is a deliberate, documented deployment policy (env STEP_UP_ENFORCED).
 	StepUpEnforced bool
+	// TrustedProxyHosts are the hosts (names or addresses) whose requests may
+	// carry the X-Forwarded-* identity headers: the oauth2-proxy sidecar. A
+	// request from any other address is treated as carrying no identity.
+	// Empty trusts every caller, for tests and the dev bypass only; Load()
+	// defaults it to the sidecar's name (env TRUSTED_PROXY_HOSTS, comma list).
+	TrustedProxyHosts []string
+	// TrustNoProxy is set by Load() when TRUSTED_PROXY_HOSTS is set but names
+	// no host (for example " , "). The console then trusts no caller's
+	// identity headers, instead of reading the empty list as "trust everyone".
+	TrustNoProxy bool
 	// StepUpSSOIdP is the IdP realm the console's own oauth2-proxy SSO
 	// authenticates admins against — the only realm where the forwarded actor
 	// identity ID (the OIDC sub on X-Forwarded-User) resolves. The step-up gate
@@ -100,6 +113,17 @@ type Config struct {
 	// ORG_DB_PATH are read only by cmd/store-migrate, which imports the old
 	// files into Postgres and exports them back for a rollback.
 	OnboardDBDSN string
+
+	// Site is this console's site and the goatnet's hub, from GOAT_SITE and
+	// GOAT_HUB_SITE (design island-mode-multi-writer.md §9.1 P5). The zero
+	// value is single-site: both unset. Load refuses exactly one of them set.
+	Site siteid.Identity
+
+	// WriteClasses is the set of write classes open at every site of the
+	// goatnet, from GOAT_ISLAND_WRITE_CLASSES (design §9.2). Read only when
+	// the console has a site and is not the hub; Load refuses a value that is
+	// not a list of 1 to 5.
+	WriteClasses siteid.WriteClasses
 	// OrgDBDSN is the first-class org registry (ADR 1112,
 	// docs/design/org-hierarchy-and-dedup.md): orgs + effective-dated parent
 	// edges + aliases, in its OWN Postgres database beside the onboarding
@@ -337,6 +361,36 @@ type Config struct {
 
 	// Dev-only flags. Refuse to start if any are true outside dev.
 	DevBypassAuth bool
+	// LiveIdentityCheck makes adminGate read the signed-in admin's identity
+	// from Kratos on every request (cached briefly) and refuse an inactive or
+	// missing identity, authorizing on its current groups rather than the
+	// groups the session cookie carried at sign-in. Default true (env
+	// ADMIN_LIVE_IDENTITY_CHECK); false only for a console without a Kratos
+	// SSO realm. It also makes the machine realm tie every per-person
+	// operator key to its holder's identity and refuse it once that identity
+	// is inactive, gone, or holds no admin group. A per-person key pinned in
+	// ONBOARD_OPERATOR_API_KEYS must therefore be filed under its holder's
+	// onboarding (roster) handle: one that names no person is refused, and
+	// the console lists such keys at startup and on /healthz/operator-keys.
+	LiveIdentityCheck bool
+	// ServiceOperatorHandles are the operator-key handles that belong to a
+	// service, not a person (env ONBOARD_SERVICE_OPERATOR_HANDLES, comma
+	// separated, on top of the built-in service labels and the
+	// onboard-runner keys). A key under one of these is not tied to an
+	// identity.
+	ServiceOperatorHandles []string
+}
+
+// WriteClassOpen reports whether this console may make writes of class c
+// (docs/design/island-mode-multi-writer.md §9.2): always when it is
+// single-site or the hub; at any other site only when the class is in
+// GOAT_ISLAND_WRITE_CLASSES. The HTTP routes are gated per route
+// (handlers/write_classes.go); this is for the jobs that write on a timer.
+func (c *Config) WriteClassOpen(class int) bool {
+	if c.Site.SingleSite() || c.Site.IsHub() {
+		return true
+	}
+	return c.WriteClasses.Open(class)
 }
 
 func Load() (*Config, error) {
@@ -358,6 +412,16 @@ func Load() (*Config, error) {
 		AuditBackend:       envOr("AUDIT_BACKEND", "stderr"),
 		AuditFilePath:      envOr("AUDIT_FILE_PATH", "/var/lib/goat-id-console/audit.jsonl"),
 		DevBypassAuth:      envBool("DEV_BYPASS_AUTH"),
+		LiveIdentityCheck:  envBoolDefault("ADMIN_LIVE_IDENTITY_CHECK", true),
+		ServiceOperatorHandles: func() []string {
+			var out []string
+			for _, h := range strings.Split(os.Getenv("ONBOARD_SERVICE_OPERATOR_HANDLES"), ",") {
+				if h = strings.TrimSpace(h); h != "" {
+					out = append(out, h)
+				}
+			}
+			return out
+		}(),
 	}
 
 	freshSec, err := strconv.Atoi(envOr("AAL2_FRESH_WINDOW_SEC", "300"))
@@ -399,6 +463,16 @@ func Load() (*Config, error) {
 	}
 
 	c.OnboardDBDSN = strings.TrimSpace(os.Getenv("ONBOARD_DB_DSN"))
+	site, err := siteid.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	c.Site = site
+	classes, err := siteid.WriteClassesFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	c.WriteClasses = classes
 	c.OrgDBDSN = strings.TrimSpace(os.Getenv("ORG_DB_DSN"))
 	c.OrgMatchEnabled = envBoolDefault("ORG_MATCH_ENABLED", false)
 	c.RequireRegisteredOrg = envBoolDefault("ONBOARD_REQUIRE_REGISTERED_ORG", false)
@@ -495,7 +569,22 @@ func Load() (*Config, error) {
 	c.MTLSOnboardBundleFile = envOr("MTLS_ONBOARD_BUNDLE_FILE", "/svid/spire-bundle.pem")
 	c.MTLSOnboardAllowedClientIDs = parseCommaList(os.Getenv("MTLS_ONBOARD_ALLOWED_CLIENT_IDS"))
 
+	c.TrustedProxyHosts, c.TrustNoProxy = trustedProxyHosts()
 	return c, nil
+}
+
+// trustedProxyHosts reads TRUSTED_PROXY_HOSTS. Unset or empty gives the
+// sidecar's name. Set to something that names no host fails closed: no host
+// is trusted (the second result), and the misconfiguration is logged.
+func trustedProxyHosts() ([]string, bool) {
+	raw := envOr("TRUSTED_PROXY_HOSTS", "oauth2-proxy-id-console")
+	hosts := parseCommaList(raw)
+	if len(hosts) == 0 {
+		slog.Error("TRUSTED_PROXY_HOSTS names no host; identity headers from every caller are ignored",
+			slog.String("value", raw))
+		return nil, true
+	}
+	return hosts, false
 }
 
 func (c *Config) IdP(key string) (IdP, bool) {

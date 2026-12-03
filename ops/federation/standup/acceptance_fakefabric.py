@@ -27,8 +27,10 @@ import http.server
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
+import time
 import urllib.parse
 
 
@@ -45,6 +47,13 @@ def _match(expr, key):
         return j < len(k) and fnmatch.fnmatchcase(k[j], e[i]) and m(i + 1, j + 1)
 
     return m(0, 0)
+
+
+def stamp(t=None):
+    """A zenoh log line's timestamp, `2026-11-15T00:28:42.610781Z`, now unless given (epoch seconds)."""
+    import datetime
+    t = time.time() if t is None else t
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class Faults:
@@ -72,6 +81,23 @@ class Faults:
         self.silent_probes = set()         # probe kinds our edge records nothing for in this run
         self.existing_down = set()         # existing partners that no longer receive anything from us
         self.leak_to_existing = set()      # existing partners that receive every set we lift
+        self.refuse_put = set()            # sides whose REST surface answers every PUT with HTTP 403
+        self.drop_probes = {}              # side -> how many round-trip probes arriving there its edge
+        #                                    drops first, as downsampling drops a sample inside its interval
+        self.refuse_probe_put = set()      # sides whose core answers a PUT of a round-trip probe with 403
+        self.probe_put_codes = {}          # side -> HTTP codes its core answers successive probe PUTs
+        #                                    with (anything but 200 stages nothing); then 200
+        self.drop_samples = {}             # side -> {key regex: n}: its edge drops the first n samples
+        #                                    arriving there on a matching key, as downsampling does
+        self.hang_get_after = {}           # side -> after this many probes it accepted, its core's
+        #                                    REST GETs hang (a core under load) for 30 s
+        self.svid_from_other_ca = set()    # sides whose spire-server mints a workload SVID the OTHER
+        #                                    side's CA issued (a shared or swapped root)
+        self.own_zid = {}                  # side -> {kind: zid} its own launcher reports instead
+        self.own_dead = {}                 # side -> kinds whose own probe session's REST does not answer
+        self.trace_clock_offset = {}       # side -> seconds its edge's clock is off (negative: behind)
+        self.trace_stamp = None            # one fixed stamp for every trace line, in place of
+        #                                    the edge's clock (the two-driver tests' old stamp)
 
 
 class Core:
@@ -83,6 +109,12 @@ class Core:
 
     def get(self, expr):
         with self.lock:
+            # A value may be a function, called at the first read that matches it and
+            # kept: a test's value that depends on when the runner reads it (a stamp
+            # dated after the runner started, however slowly it started).
+            for k, v in list(self.store.items()):
+                if callable(v) and _match(expr, k):
+                    self.store[k] = v()
             return [(k, v) for k, v in sorted(self.store.items()) if _match(expr, k)]
 
 
@@ -105,6 +137,8 @@ class Fabric:
         self.diag_zid = "d" + "3" * 31
         self.agreed_zid = "a" * 32
         self.existing = {}                 # partner id -> (agreement, Core): peerings we already have
+        self.probe_log = []                # (time, side, key): every round-trip probe a core accepted
+        self.puts = []                     # (side, key, value) for every PUT on a core's REST surface
 
     # --- the agreement -------------------------------------------------------
     def offered(self, side):
@@ -159,9 +193,16 @@ class Fabric:
 
     # --- what a PUT on a core sets in motion -----------------------------------
     def put(self, side, key, value):
+        # A core has no store on the staging name `release/**` (roles/goat-zenoh declares
+        # none): a sample staged there goes to the republisher's subscription and is
+        # never read back from the core that staged it.
         core = self.cores[side]
-        with core.lock:
-            core.store[key] = value
+        if re.fullmatch(r"release/.+/fedcheck/[^/]+", key):
+            self.probe_log.append((time.monotonic(), side, key))
+        self.puts.append((side, key, value))
+        if not key.startswith("release/"):
+            with core.lock:
+                core.store[key] = value
         if key.startswith("release/") and side == self.us and self.existing:
             self.put_existing(key, value)
         if key.startswith("release/") and side not in self.faults.republisher_down:
@@ -212,6 +253,14 @@ class Fabric:
         # The store keeps a sample when its own subscription carries it, or when the
         # edge refuses that subscription but a diagnostic session's interest pulls the
         # sample across anyway (the defect the persistence check exists for).
+        if re.fullmatch(r"from/%s/(?:.+/)?fedcheck/[^/]+" % re.escape(self.other(side)), key) \
+                and self.faults.drop_probes.get(side, 0) > 0:
+            self.faults.drop_probes[side] -= 1
+            return
+        for rx, n in self.faults.drop_samples.get(side, {}).items():
+            if n > 0 and re.fullmatch(rx, key):
+                self.faults.drop_samples[side][rx] = n - 1
+                return
         store = side not in self.faults.no_storage
         interest = side not in self.faults.storage_interest_refused or any(
             _match(ke, key) for ke, clients in self.subscribers(side) if clients != [self.cores[side].zid])
@@ -264,17 +313,23 @@ class Fabric:
         if not self.faults.trace_silent:
             with open(self.trace_paths[edge], "a") as f:
                 for line in lines:
-                    f.write("2026-11-09T00:00:00Z INFO zenoh::net::routing::interceptor::access_control: %s\n" % line)
+                    f.write("%s INFO zenoh::net::routing::interceptor::access_control: %s\n"
+                            % (self.faults.trace_stamp
+                               or stamp(time.time() + self.faults.trace_clock_offset.get(edge, 0)), line))
 
     # --- serving ---------------------------------------------------------------
     def _handler(self, on_get, on_put, side=None):
         faults = self.faults
+        fabric = self
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
             def do_GET(self):
+                after = faults.hang_get_after.get(side)
+                if after is not None and sum(1 for _, s, _ in fabric.probe_log if s == side) >= after:
+                    time.sleep(30)
                 if side in faults.broken_get:
                     self.send_response(500)
                     self.send_header("Content-Length", "0")
@@ -293,7 +348,21 @@ class Fabric:
 
             def do_PUT(self):
                 n = int(self.headers.get("Content-Length") or 0)
-                on_put(self.path.lstrip("/"), self.rfile.read(n))
+                body = self.rfile.read(n)
+                codes = faults.probe_put_codes.get(side)
+                if codes and "/fedcheck/" in self.path:
+                    code = codes.pop(0)
+                    if code != 200:
+                        self.send_response(code)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                if side in faults.refuse_put or (side in faults.refuse_probe_put and "/fedcheck/" in self.path):
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                on_put(self.path.lstrip("/"), body)
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -364,6 +433,40 @@ class Fabric:
             "FED_SPIRE_THEIRS": os.path.join(d, "spire-" + self.other(side)),
         }
 
+    def own_env(self, side):
+        """What `side`'s operator holds with its own surfaces only (§6.4): its core, its
+        edge's trace, a launcher for probe sessions holding ITS OWN identities, judged by
+        the OTHER side's edge, and its own spire-server. Nothing of the partner's."""
+        d = os.path.join(self.tmp, "spire")
+        other = self.other(side)
+        state = os.path.join(self.tmp, "launched-" + side)
+        os.makedirs(state, exist_ok=True)
+        path = os.path.join(self.tmp, "launcher-own-" + side)
+        zid = {"agreed": self.agreed_zid, "forged": self.zids["forged"], "impersonate": self.zids["impersonate"]}
+        zid.update(self.faults.own_zid.get(side, {}))
+        dead = self.faults.own_dead.get(side, set())
+        closed = None                      # a REST URL nothing listens on, for a dead session
+        if dead:
+            s = socket.socket()
+            s.bind(("127.0.0.1", 0))
+            closed = "http://127.0.0.1:%d" % s.getsockname()[1]
+            s.close()
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nS='%s'\n" % state)
+            f.write('case "$1" in\n  start)\n    case "$2" in\n')
+            for k in ("agreed", "forged", "impersonate"):
+                url = closed if k in dead else self.probe_urls[other][k]
+                f.write('      %s) echo "REST=%s"; echo "ZID=%s" ;;\n' % (k, url, zid[k]))
+            f.write('    esac\n    echo "HANDLE=$2-$3"; echo "$4" > "$S/$2-$3" ;;\n')
+            f.write('  stop) rm -f "$S/$2" ;;\n  alive) test -f "$S/$2" ;;\nesac\n')
+        os.chmod(path, 0o700)
+        return {
+            "FED_OURS_REST": self.surfaces[side],
+            "FED_EDGE_LOG_OURS": "cat '%s'" % self.trace_paths[side],
+            "FED_PROBE_LAUNCHER_OURS": path,
+            "FED_SPIRE_OURS": os.path.join(d, "spire-" + side),
+        }
+
     def stop(self):
         for s in self.servers:
             s.shutdown()
@@ -377,14 +480,17 @@ class Fabric:
         def ossl(*args):
             subprocess.run(["openssl"] + list(args), check=True, capture_output=True)
 
-        for side in (self.us, self.them):
+        # The CAs and workload SVIDs are made once per fabric: start() runs once per side's
+        # run, and a server's root does not change between two runs of one session.
+        made = os.path.exists(os.path.join(d, "leaf-%s.pem" % self.them))
+        for side in () if made else (self.us, self.them):
             ossl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
                  "-keyout", os.path.join(d, side + "-ca.key"), "-out", os.path.join(d, side + "-ca.pem"),
                  "-days", "2", "-subj", "/CN=%s spire ca" % side,
                  "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         td = {p["sovereign_id"]: p["trust_domain"] for p in self.ag["parties"]}
         # One workload SVID per side, issued by that side's CA in its trust domain.
-        for side in (self.us, self.them):
+        for side in () if made else (self.us, self.them):
             ext = os.path.join(d, "leaf-%s.ext" % side)
             with open(ext, "w") as f:
                 f.write("subjectAltName=URI:%s/federation-acceptance\n" % td[side])
@@ -398,16 +504,17 @@ class Fabric:
         for side, var in ((self.us, "FED_SPIRE_OURS"), (self.them, "FED_SPIRE_THEIRS")):
             script = os.path.join(d, "spire-" + side)
             other = self.other(side)
+            minted = other if side in self.faults.svid_from_other_ca else side
             with open(script, "w") as f:
                 f.write("""#!/bin/sh
 case "$1 $2" in
   "federation refresh") exit 0 ;;
   "bundle list") cat '%(d)s/%(other)s-ca.pem' ;;
   "bundle show") cat '%(d)s/%(side)s-ca.pem' ;;
-  "x509 mint") cat '%(d)s/leaf-%(side)s.pem' '%(d)s/leaf-%(side)s.key' ;;
+  "x509 mint") cat '%(d)s/leaf-%(minted)s.pem' '%(d)s/leaf-%(minted)s.key' ;;
   *) echo "fake spire-server: $*" >&2; exit 1 ;;
 esac
-""" % {"d": d, "other": other, "side": side})
+""" % {"d": d, "other": other, "side": side, "minted": minted})
             os.chmod(script, 0o700)
             env[var] = script
         return env

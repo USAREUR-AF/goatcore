@@ -415,7 +415,6 @@ gb-062-cause-1 = betingelsen leser en verdi som først er kjent når play-et kj�
 gb-063-title = vertsbegrensningen i et standup-steg velger ingen verter
 gb-063-what = Planen kjører dette play-et med --limit <pattern>, og mønsteret matcher ingen vert i målgruppen i inventaret, så play-et kjører på ingenting og melder suksess.
 gb-063-cause-1 = limit forutsetter vertsnavnene mgmt-<site>-01, og denne site-en navngir vertene sine annerledes
-gb-063-cause-2 = steget er kun ment for grunnleggeren, og denne site-en er en joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = de publiserte deklarasjonene er i feil rekkefølge eller endret
@@ -511,7 +510,7 @@ gb-073-cause-1 = denne maskinen er ikke på goatnettets mesh (get.<site> er kun 
 gb-073-cause-2 = flaten er midt i en utrulling, eller publiserer ikke binæren for denne plattformen
 gb-073-cause-3 = lenken stoppet opp; en treg lenke går fint, en som er stille i 30 sekunder gjør ikke det
 gb-074-title = den nedlastede goatbuilder-binæren er ikke bekreftet av utgivelsen
-gb-074-what = Før noe røres, sjekker update at <asset>.sha256 fra flaten stemmer med utgivelsens SHA256SUMS, at signaturen på SHA256SUMS verifiseres mot release-arbeidsflytens identitet (når cosign er på PATH), og at den nedlastede binæren hasher til den digesten. Én av disse feilet, så installasjonen ble avvist; den installerte binæren er uendret.
+gb-074-what = Før noe røres, sjekker update at <asset>.sha256 fra flaten stemmer med utgivelsens SHA256SUMS, og at den nedlastede binæren hasher til den digesten. Én av disse feilet, så installasjonen ble avvist; den installerte binæren er uendret. Signaturen på SHA256SUMS kontrolleres i selve binæren; en signatur som ikke verifiseres, er GB-261, og en eldre goatbuilder rapporterer den som GB-074.
 gb-074-cause-1 = flaten er midt i en utrulling, og binæren, sjekksummen og SHA256SUMS er fra ulike utgivelser
 gb-074-cause-2 = nedlastingen ble endret eller avkortet underveis
 gb-074-cause-3 = signaturen på SHA256SUMS er ikke fra release-arbeidsflyten til repoet goatbuilder.yaml angir

@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 on:
+  workflow_dispatch:  # the weekly path-filtered run starts it on main
   pull_request:
-    branches: [main]
     paths:
       - 'ops/identity/sovereign-pkis.yaml'
       - 'ops/identity/sovereign_pkis.py'
@@ -27,7 +27,7 @@ on:
       - 'ops/identity/cac-test-pki/**'
       - 'ops/identity/grammar.yaml'
       - 'ops/ansible/filter_plugins/sovereign_pki.py'
-      - 'ops/ansible/filter_plugins/test_sovereign_pki.py'
+      - 'tests/ansible_filter_plugins/test_sovereign_pki.py'
       - 'ops/ansible/roles/icam-mtls-proxy/**'
       - 'ops/ci/check-sovereign-pkis.py'
       - '.github/workflows/sovereign-pki-registry.yml'
@@ -39,10 +39,14 @@ concurrency:
 jobs:
   check-sovereign-pkis:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/apt-failover
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Install deps (PyYAML, jsonnet, Jinja2; nginx with the njs module)
@@ -63,6 +67,6 @@ jobs:
           NGINX_JS_MODULE: /usr/lib/nginx/modules/ngx_http_js_module.so
         run: python3 -W error::ResourceWarning ops/identity/test_sovereign_pkis.py -v
       - name: The role's filters render what the library renders
-        run: python3 ops/ansible/filter_plugins/test_sovereign_pki.py -v
+        run: python3 tests/ansible_filter_plugins/test_sovereign_pki.py -v
       - name: The role's templates render for the default profile (Jinja, filters loaded)
         run: python3 ops/ansible/roles/icam-mtls-proxy/test_render.py -v

@@ -418,8 +418,21 @@ fn reviewed_digest(w: &World, plan: &str) -> String {
         .to_string()
 }
 
-/// Admission that places their CA under pki/, a section the plan records.
+/// Admission that places their CA under pki/, a section the plan records. The
+/// edge then mounts a file from the working directory, so the driver runs on the
+/// edge host here (ansible_connection=local): from another machine, phase 12 is
+/// refused unless the role installs the files (GB-275, federate_edge_delivery.rs).
 fn ca_in_pki(w: &World) {
+    let inv = w.repo.join("ops/ansible/inventory/peering-edges.ini");
+    let text = std::fs::read_to_string(&inv).unwrap();
+    std::fs::write(
+        &inv,
+        text.replace(
+            "edge-1 ansible_host=192.0.2.10",
+            "edge-1 ansible_host=192.0.2.10 ansible_connection=local",
+        ),
+    )
+    .unwrap();
     let gv = w
         .repo
         .join("ops/ansible/group_vars/hello-ally_edge/peering.yml");
@@ -585,6 +598,123 @@ fn without_a_terminal_the_stop_at_10_names_plan_and_deploy() {
         "{}",
         says(&out)
     );
+    // The command path first; admitting by hand and --from 11 only as the
+    // fallback, after it.
+    let notes = rows(&v, "note");
+    let command = notes.iter().position(|d| d.contains("goatbuilder federate deploy hello-ally") && d.contains("--approve-admission"));
+    let by_hand = notes.iter().position(|d| d.contains("OPERATOR STEP"));
+    assert!(command.is_some() && command < by_hand, "{}", says(&out));
+    assert!(notes[by_hand.unwrap()].contains("by hand instead") && notes[by_hand.unwrap()].contains("--from 11"), "{}", says(&out));
+}
+
+/// A plan whose host-allocation row is SKIP cannot be deployed, and the
+/// refusal (GB-188) and the run record say which SKIP and how to clear it
+/// (#742): here the inventory names no host for this peering.
+#[test]
+fn a_host_allocation_skip_names_its_case_and_route_in_the_refusal() {
+    let w = world();
+    ready(&w, true);
+    // The inventory now names only another peering's hosts.
+    std::fs::write(
+        w.repo.join("ops/ansible/inventory/peering-edges.ini"),
+        "[velmara_edge]\nedge-9 ansible_host=192.0.2.90\n\n[velmara_core]\ncore-9 ansible_host=192.0.2.91\n",
+    )
+    .unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(w.work.join("plan.json")).unwrap()).unwrap();
+    assert_eq!(saved["verdict"], "READY, 1 check(s) not verified", "{saved}");
+    let plan = saved["hash"].as_str().unwrap().to_string();
+    let (out, _) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    for want in [
+        "GB-188",
+        "host-allocation was SKIP when the plan was made: the peering inventory names no host",
+        "goatbuilder federate allocate hello-ally",
+        "inventory/peering-hello-ally_edge.ini",
+    ] {
+        assert!(all.contains(want), "{want}: {all}");
+    }
+    let runs = w.root.path().join(".goat/state/runs");
+    let newest = std::fs::read_dir(&runs)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .max()
+        .unwrap();
+    let record = std::fs::read_to_string(newest.join("run.json")).unwrap();
+    assert!(
+        record.contains("goatbuilder federate allocate hello-ally"),
+        "the run record does not say how to clear it: {record}"
+    );
+}
+
+/// `plan --accept host-allocation` (#742 part 3): another declared peering
+/// shares this peering's edge and its interface is templated, so the check is
+/// SKIP. Accepted, the plan records the exact detail, and deploy goes ahead
+/// while the SKIP reads the same; when it reads differently, deploy refuses
+/// (GB-188) and names both.
+#[test]
+fn an_accepted_host_allocation_skip_deploys_and_a_changed_one_does_not() {
+    let w = world();
+    ready(&w, true);
+    // A host-allocation that passes has nothing to accept.
+    let (out, _) = w.run(&["plan", "hello-ally", "--accept", "host-allocation"]);
+    assert!(!out.status.success() && says(&out).contains("nothing to accept"), "{}", says(&out));
+    let cfg = w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        text.replace(
+            "    edge_class: edge\n",
+            "    edge_class: edge\n  - with: velmara\n    environment: zagros\n    site: alpha\n    edge_class: edge\n",
+        ),
+    )
+    .unwrap();
+    let inv = w.repo.join("ops/ansible/inventory/peering-edges.ini");
+    let mut text = std::fs::read_to_string(&inv).unwrap();
+    text.push_str("\n[velmara_edge]\nedge-v ansible_host=192.0.2.10\n");
+    std::fs::write(&inv, text).unwrap();
+    let gv = w.repo.join("ops/ansible/group_vars/velmara_edge");
+    std::fs::create_dir_all(&gv).unwrap();
+    let templated = "peering_wg_interface: \"{{ velmara_if }}\"\n";
+    std::fs::write(gv.join("peering.yml"), templated).unwrap();
+
+    let (out, _) = w.run(&["plan", "hello-ally", "--accept", "host-allocation"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(w.work.join("plan.json")).unwrap()).unwrap();
+    let accepted = &saved["accepted"][0];
+    assert_eq!(accepted["check"], "host-allocation", "{saved}");
+    assert!(
+        accepted["detail"].as_str().unwrap().contains("wireguard interface of velmara/zagros"),
+        "{saved}"
+    );
+    let plan = saved["hash"].as_str().unwrap().to_string();
+
+    // The SKIP now reads differently: refused, naming both.
+    std::fs::write(gv.join("peering.yml"), "peering_wg_interface: [wg-a, wg-b]\n").unwrap();
+    let (out, _) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("GB-188") && all.contains("not the SKIP the plan accepted"), "{all}");
+    assert!(all.contains("is not a single value") && all.contains("is templated"), "{all}");
+
+    // As accepted: deploy goes ahead.
+    std::fs::write(gv.join("peering.yml"), templated).unwrap();
+    let digest = reviewed_digest(&w, &plan);
+    let (out, v) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan,
+        "--approve-admission",
+        &digest,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(phases_run(&v), [10, 11, 12, 13], "{}", says(&out));
 }
 
 /// Not every peering declares `hosts:`: `goatbuilder federate allocate`
@@ -828,4 +958,137 @@ fn on_a_role_core_the_router_leaf_goes_where_the_role_reads_it() {
         std::fs::read(w.work.join("pki/core-key.pem")).unwrap()
     );
     assert!(w.log().contains("play zenoh-deploy.yml"), "{}", w.log());
+}
+
+/// Item 1b of the key-rotation design: phase 10 by the command makes no
+/// change when the admission it would make is the one already placed and
+/// restarted, and every file on the core is byte for byte what it would
+/// place. A later run of phase 10 whose inputs changed and whose placement
+/// did not (a leaf the edge presents replaced, the core leaf not) then
+/// places nothing and restarts nothing.
+/// A file changed on the core, or an admission that failed to restart, is
+/// admitted again.
+#[test]
+fn an_admission_already_in_place_byte_for_byte_places_nothing_and_restarts_nothing() {
+    let w = world();
+    let plan = ready(&w, true);
+    let digest = reviewed_digest(&w, &plan);
+    let deploy = [
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan,
+        "--approve-admission",
+        &digest,
+    ];
+    let restarts = |w: &World| w.log().lines().filter(|l| *l == "restart").count();
+    w.clear_log();
+    let (out, _) = w.run(&deploy);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(restarts(&w), 1, "{}", w.log());
+    let cfg = w.root.path().join("core/config.json5");
+    let placed = std::fs::read(&cfg).unwrap();
+    let backups = |w: &World| {
+        walk(&w.work.join("admission"))
+            .iter()
+            .filter(|p| p.to_string_lossy().contains("/backup/"))
+            .count()
+    };
+    let backed_up = backups(&w);
+
+    // An input of phase 10 changes and nothing it places does: a leaf the
+    // edge presents is replaced (a leaf rotation without a core leaf), so a
+    // new plan is made and phase 10 runs again. The core is left as it is.
+    std::fs::write(w.work.join("pki/peering-outward.pem"), "a rotated leaf\n").unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan2 = plan_hash(&w);
+    assert_ne!(plan2, plan);
+    w.clear_log();
+    let (out, v) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan2,
+        "--review-in-pr",
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(phases_run(&v), [10, 11, 12, 13], "{}", says(&out));
+    assert_eq!(restarts(&w), 0, "the core restarted again: {}", w.log());
+    assert!(!w.log().contains("dry-run"), "{}", w.log());
+    assert!(
+        rows(&v, "unchanged")
+            .iter()
+            .any(|d| d.contains("nothing placed, nothing restarted")),
+        "{}",
+        says(&out)
+    );
+    assert_eq!(std::fs::read(&cfg).unwrap(), placed);
+    assert_eq!(
+        backups(&w),
+        backed_up,
+        "a backup was taken of an unchanged file"
+    );
+
+    // A file on the core changed by hand, and phase 10 run again: the
+    // admission is not in place, so it is approved and restarted again.
+    std::fs::write(&cfg, b"{}\n").unwrap();
+    std::fs::write(w.work.join("pki/peering-outward.pem"), "rotated again\n").unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan2 = plan_hash(&w);
+    w.clear_log();
+    let (_, v) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan2,
+        "--confirm",
+    ]);
+    let digest3 = admission_digest(&v);
+    let (out, _) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan2,
+        "--approve-admission",
+        &digest3,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(restarts(&w), 1, "{}", w.log());
+    assert_eq!(std::fs::read(&cfg).unwrap(), placed);
+}
+
+/// An admission whose restart failed is not in place, even with every file
+/// placed: the next run restarts.
+#[test]
+fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
+    let w = world();
+    let plan = ready(&w, true);
+    let out = w
+        .command(&["deploy", "hello-ally", "--approve-plan", &plan, "--confirm"])
+        .env("FED_CORE_RESTART", "exit 4")
+        .output()
+        .unwrap();
+    let digest = admission_digest(&serde_json::from_slice(&out.stdout).unwrap());
+    let failed = |w: &World| {
+        w.command(&[
+            "deploy",
+            "hello-ally",
+            "--approve-plan",
+            &plan,
+            "--approve-admission",
+            &digest,
+        ])
+        .env("FED_CORE_RESTART", "exit 4")
+        .output()
+        .unwrap()
+    };
+    assert!(says(&failed(&w)).contains("GB-196"));
+    let again = failed(&w);
+    assert!(
+        says(&again).contains("GB-196"),
+        "the restart is tried again: {}",
+        says(&again)
+    );
 }

@@ -16,6 +16,55 @@ Phase kinds, as every plan prints them:
 | `A` | an Ansible play |
 | `MANUAL` | a person's step; the run stops and names the resume point |
 
+## What a run shows
+
+Every verb takes the same output level
+([goatbuilder-output-levels.md](../../design/goatbuilder-output-levels.md)).
+Pick one per run; the default suits a person at a terminal.
+
+| Level | Flag | Shows on stderr | Pick it |
+|---|---|---|---|
+| quiet | `-q` | failures only; the table keeps the verdict and the problems | in a script, or when only a failure matters |
+| normal | none | the run's log, then each phase's heading and `ok in <time>`; past 30 seconds, a running line | at a terminal, by default |
+| verbose | `-v` | normal, plus the full output of Ansible and the scripts | to watch a phase work, or when a harness keeps the output |
+| debug | `-vv` | verbose, plus every command and the name and source of each setting read | to see exactly what goatbuilder runs |
+
+A normal run reads:
+
+```text
+log ~/.goat/state/runs/20261129T101500Z-standup-4242/output.log
+Phase 1 · gates
+  ok in 41s
+Phase 2 · baseline   (usually 7m50s)
+  running 4m30s of usually 7m50s · TASK [goat-baseline : install base packages]
+  ok in 7m58s
+```
+
+A phase that runs past 30 seconds gets a running line: how long it has run, its
+usual time on this machine (the median of its last five passes in the run
+records), and the task Ansible last named. On a terminal the line is redrawn in
+place and erased when the phase ends; in a pipe or a log a new one prints every
+30 seconds. Past one and a half times its usual time it says `longer than
+usual`, which is a hint, never a limit.
+
+A program follows a run with `--progress json`: stderr then carries one JSON
+object per line (`goatbuilder.progress/v1`: `run-start`, `step-start`,
+`step-running` every 30 seconds, `step-finish` with the result, and on a failure
+why, the codes and the fix, then `run-finish`), the tools' output goes to the log
+only, and the result stays on stdout, so `-o json --progress json` gives both.
+Every stderr line is then an event: goatbuilder's own notes go to the log, and
+a refusal is the `run-finish` event with its error and code. In max-speed, a
+step that runs beside others (a phase 12 wave step, an observability leg, the
+image pull) ends with its own `step-finish` when the run waits for it; the wave
+steps carry `node`, their id in the stand-up's graph, to tell them apart.
+
+The whole output, at debug, always goes to that log, `output.log` in the run's
+directory, so a quiet or normal run loses nothing. A run that writes a record
+keeps the log beside it; any other run keeps the newest 20 of its verb. A failed
+phase prints the same at every level: its outcome, the lines that say why, each
+matched error code with its fix, and the logs. `-o json` and `-o yaml` are the
+same document at every level.
+
 ## `standup`
 
 **Purpose.** Take a site from nothing to verified: the phases of
@@ -27,28 +76,40 @@ cross-goatnet surfaces last
 **Use it** to build a new goatnet's founder site, or a new joiner site of an
 existing goatnet.
 
+**Modes.** `--mode max-speed`, the default, runs the observability host and the
+image pull beside the phases and phase 12 in waves; `--mode sequential` runs one step
+at a time, the observability host and the image pull included. Each run first draws
+its graph (`--graph main`, or `--graph detailed` for every step)
+([goatbuilder-run-graph.md](../../design/goatbuilder-run-graph.md)).
+
 ## `federate`
 
 **Purpose.** Federate this goatnet with another sovereign goatnet. Today one
-run takes the peering through the fourteen phases below; it stops at the two
-`MANUAL` phases and resumes with `--from`.
+run takes the peering through the fourteen phases below; it stops at phase 5
+(`CONFIRM`) and phase 10 (`MANUAL`) and resumes with `--from`. The table is
+rendered from the phase catalog (`ops/phases/catalog.yaml`); `goatbuilder
+explain federate <phase>` prints one phase's whole entry.
+
+<!-- BEGIN generated: phase-catalog federate summary -->
 
 | Phase | Kind | What it does |
 |---|---|---|
-| 1 | GATE | peering preflight, including the peering directory |
+| 1 | GATE | preflight, fail-closed |
 | 2 | A | prepare what the package measures: the federation interface and the SPIRE bundle |
-| 3 | T | our half, read from the running system |
-| 4 | T | lint our package against the specification |
-| 5 | MANUAL | exchange packages and CA certificates through the peering directory; read the verifying key and CA fingerprint aloud and record both keys |
-| 6 | T | compose one agreement with one digest |
-| 7 | T | verify the agreement from our side |
-| 8 | T | mint the peering leaf certificates from the agreement |
-| 9 | T | render the access rules and configuration; the only writer |
-| 10 | MANUAL | review what was rendered; admit the edge on our core |
-| 11 | A | open the transport the agreement chose, or refuse when no play stands it up |
-| 12 | A | deploy the edge router, then the republisher on our core host |
-| 13 | A | federate the SPIRE trust domains |
-| 14 | GATE | acceptance, once per offered release set: it carries, it refuses, it round-trips |
+| 3 | T | `init` — our half, measured |
+| 4 | T | `lint` |
+| 5 | **CONFIRM** | exchange through the directory; read the key and CA fingerprint **aloud** |
+| 6 | T | `compose` |
+| 7 | T | `verify` |
+| 8 | T | validate or mint the peering leaves |
+| 9 | T | `apply --confirm` |
+| 10 | MANUAL | admit the edge on our core |
+| 11 | A | open the transport the AGREEMENT selected |
+| 12 | A | deploy the edge, then the outbound republisher (`peering-zenoh-edge.yml`, then `peering-republisher.yml` with `--limit <peering>_core`) |
+| 13 | A | federate the SPIRE trust domains (ADR 1157 step 2) |
+| 14 | GATE | acceptance: carries, refuses, and round-trips |
+
+<!-- END generated: phase-catalog federate summary -->
 
 Phase 1 needs `FED_DIRECTORY_URL`, `FED_COUNTERPARTY_ID` and `FED_SIGNING_KEY`
 (`FED_NO_DIRECTORY=1` only for a counterparty that can reach no directory).
@@ -59,26 +120,27 @@ goatbuilder federate allocate <partner>                       # the peering's va
 goatbuilder federate <partner> --env <goatnet>                # at a terminal: the whole procedure
 ```
 
-At a terminal the run asks for the two confirmations itself: the partner's key
-and CA fingerprint at phase 5 and the agreement digest at phase 6, then at
-phase 10 the plan and what our core admits. A run that stops resumes where it stopped.
+At a terminal the run asks at phases 5, 6 and 10: the partner's verifying key,
+typed as it is read aloud, and their CA fingerprint confirmed at phase 5; the
+agreement digest confirmed at phase 6; the plan's hash and then what our core
+admits at phase 10. A run that stops resumes where it stopped.
 `--as` says which party we are, `--edge-group` names the Ansible group of the
 edge (default `<partner>_edge`), and `--work` the working directory (default
 `$FED_WORK`, else `/var/lib/goat-federation/<partner>`). `--no-confirm` keeps
-both confirmations by hand: the run stops at 5 and 10 and resumes with
-`--from 6` and `--from 11`. **Script:** `ops/scripts/peering-standup.sh`.
+them by hand: the run stops at 5 and 10 and resumes with `--from 6` and
+`--from 11`. **Script:** `ops/scripts/peering-standup.sh`.
 Status: measured (run up-4b1adc18cc3b-20261111T102642).
 
-**The stages.** The same phases are four stages of one command, each also
-runnable alone: `goatbuilder federate plan <partner>` (phases 1 to 9:
-validate, measure, propose the per-peering values, exchange, compose, render),
-`deploy` (phases 10 to 13, after approval bound to the plan's hash), `test`
+**The stages.** `goatbuilder federate <partner>` runs phases 1 to 9 (measure,
+exchange, compose, mint, render); then come the stages, each also runnable
+alone: `goatbuilder federate plan <partner>` (phase 1's checks, and the plan of
+what is in the working directory), `deploy` (phases 10 to 13, after approval bound to the plan's hash), `test`
 (phase 14: acceptance, whose checks read PASS, FAIL, BLOCKED, SKIP or NOT
 APPLICABLE) and `status`. The offered release sets are owned by
 `federation.toml` (`[data] release`); the peering's declaration may only narrow
 them. The procedure:
 [sovereign-federation-runbook.md](../../operations/sovereign-federation-runbook.md),
-step 1. One switch has not landed: one directory package per counterparty
-stays opt-in (`FED_DIRECTORY_PER_COUNTERPARTY=1`, or `--per-counterparty` on
-`ops/federation/standup/directory.py`), so the directory holds one package per
-party by default.
+step 1. Phase 5 publishes one directory package per counterparty, so each of
+an environment's peerings keeps its own package; `FED_DIRECTORY_PER_COUNTERPARTY=0`
+returns to one package per party (the single slot and pointer), for a directory
+that has no per-counterparty slots.

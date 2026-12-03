@@ -179,15 +179,10 @@
     group: root
     mode: "0700"
 
-# The carrier key is made here and never leaves this host. It authenticates the
-# carrier, not the peering. It is never taken from a variable.
-- name: peering-forwarder | make each carrier's private key if there is none
-  ansible.builtin.shell:
-    cmd: "umask 077; wg genkey > {{ peering_forwarder_config_dir }}/{{ item.interface }}.key"
-    creates: "{{ peering_forwarder_config_dir }}/{{ item.interface }}.key"
-  loop: "{{ _pf_peerings }}"
-  loop_control:
-    label: "{{ item.interface }}"
+# The carrier key is made here and never leaves this host; a rotation of one
+# peering's carrier sets that key aside first (tasks/carrier-key.yml).
+- name: peering-forwarder | each carrier's private key
+  ansible.builtin.include_tasks: carrier-key.yml
 
 - name: peering-forwarder | IPv4 forwarding, persistent
   ansible.builtin.copy:
@@ -233,6 +228,7 @@
   notify: Restart goat peering forwarder
 
 - name: peering-forwarder | carrier environment
+  diff: false
   ansible.builtin.template:
     src: carrier.env.j2
     dest: "{{ peering_forwarder_config_dir }}/{{ item.interface }}.env"
@@ -260,28 +256,7 @@
 # --- read back --------------------------------------------------------------------
 
 - name: peering-forwarder | read each carrier back
-  ansible.builtin.command: "wg show {{ item.interface }} dump"
-  register: _pf_dump
-  changed_when: false
-  loop: "{{ _pf_peerings }}"
-  loop_control:
-    label: "{{ item.interface }}"
-
-- name: peering-forwarder | each carrier holds exactly the edge, at its carrier address
-  ansible.builtin.assert:
-    that:
-      # Line 1 is the interface, every further line is one peer.
-      - item.stdout_lines | length == 2
-      - item.item.edge_carrier_public_key in item.stdout_lines[1]
-      - (item.item.carrier_remote_ip ~ '/32') in item.stdout_lines[1]
-      - (item.stdout_lines[0].split()[2] | int) == (item.item.carrier_port | int)
-    fail_msg: >-
-      {{ item.item.interface }} does not hold what the declaration says: one peer
-      {{ item.item.edge_carrier_public_key }} allowed {{ item.item.carrier_remote_ip }}/32,
-      listening on {{ item.item.carrier_port }}. Read: {{ item.stdout_lines[1:] }}
-  loop: "{{ _pf_dump.results }}"
-  loop_control:
-    label: "{{ item.item.interface }}"
+  ansible.builtin.include_tasks: readback.yml
 
 - name: peering-forwarder | the forwarding table is loaded
   ansible.builtin.command: "nft list table inet goat_peering_forwarder"

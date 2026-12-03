@@ -168,8 +168,8 @@ enum Cmd {
         op: cmd::federate::FederateCmd,
     },
     /// Update the running `goat` binary from this goatnet's download
-    /// surface (get.<site>). Verifies the published checksum, then atomically
-    /// replaces the installed binary. Per-goatnet: uses the active context's
+    /// surface (get.<site>). Verifies the published checksum and the release
+    /// signature over SHA256SUMS, then atomically replaces the installed binary. Per-goatnet: uses the active context's
     /// surface. See `--dry-run` / `--force`.
     Update(cmd::update::UpdateArgs),
     /// Browse orgs registered in the portal.
@@ -228,6 +228,13 @@ enum Cmd {
         #[command(subcommand)]
         op: cmd::machine::MachineCmd,
     },
+    /// Carriage rules (ADR 1251): which pods may forward which sources' data.
+    Carriage {
+        #[command(subcommand)]
+        op: cmd::carriage::CarriageCmd,
+    },
+    /// A pod's local authority over the pod's own API (ADR 1251).
+    Pod(cmd::pod::PodArgs),
     /// Read the operator-action audit trail (`ops/audit/operator/**`) — the
     /// who-did-what record of backend admin actions, decrypted with your
     /// operator age identity.
@@ -251,8 +258,8 @@ enum Cmd {
     },
     /// Replay past events from the audit-tail (read, not live subscribe).
     ///
-    /// Reads the Object-Lock audit-tail via portal-minted presigned URLs —
-    /// no MinIO credentials on the laptop.
+    /// Use --metadata to confirm events through the authenticated portal
+    /// without payload bodies or direct object-store access.
     Replay(cmd::replay::ReplayArgs),
     /// Show fabric health (per-class load vs capacity + green/amber/red)
     /// and, with --me/--peer, a producer's own footprint.
@@ -481,6 +488,8 @@ async fn run(cli: Cli) -> i32 {
         Cmd::Warrant { op } => cmd::warrant::run(&ctx, op).await,
         Cmd::Access { op } => cmd::access::run(&ctx, op).await,
         Cmd::Machine { op } => cmd::machine::run(&ctx, op).await,
+        Cmd::Carriage { op } => cmd::carriage::run(&ctx, op).await,
+        Cmd::Pod(args) => cmd::pod::run(&ctx, args).await,
         Cmd::Audit { op } => cmd::audit::run(&ctx, op).await,
         Cmd::Demo(args) => cmd::demo::run(&ctx, args).await,
         Cmd::Pub(args) => cmd::pubsub::run_pub(&ctx, args).await,

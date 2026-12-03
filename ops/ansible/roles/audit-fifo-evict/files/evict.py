@@ -53,7 +53,24 @@ class MC:
                 self.config["env_file"]]
         if source is not None:
             argv += ["-v", str(source) + ":/tmp/trail.json:ro"]
-        argv += ["--entrypoint", "mc", self.config["mc_image"], "--json", *args]
+        ca_path = self.config.get("ca_path") or ""
+        config_dir = []
+        if ca_path:
+            # HTTPS storage (GHSA-9qmp): mc verifies the server against the site CA
+            # alone. Never --insecure. mc reads <config-dir>/certs/CAs, and Go also
+            # reads SSL_CERT_FILE and SSL_CERT_DIR, falling back to the system roots
+            # when they are unset or empty, so SSL_CERT_FILE names the site CA and
+            # SSL_CERT_DIR an empty directory. mc writes its own config into
+            # --config-dir, and the image runs as a non-root user, so both
+            # directories are private in-memory ones, fresh per run.
+            argv += ["-e", "MC_CONFIG_DIR=/mc-config",
+                     "-e", "SSL_CERT_FILE=/mc-config/certs/CAs/storage-ca.crt",
+                     "-e", "SSL_CERT_DIR=/mc-no-system-certs",
+                     "--tmpfs", "/mc-config:rw,mode=1777",
+                     "--tmpfs", "/mc-no-system-certs:mode=0555",
+                     "-v", ca_path + ":/mc-config/certs/CAs/storage-ca.crt:ro"]
+            config_dir = ["--config-dir", "/mc-config"]
+        argv += ["--entrypoint", "mc", self.config["mc_image"], *config_dir, "--json", *args]
         process = None
         output = bytearray()
         selector = selectors.DefaultSelector()
@@ -126,6 +143,9 @@ def validate(config):
         raise Failure("invalid trail prefix")
     if any(part in (".", "..") for part in config["trail_prefix"].split("/")):
         raise Failure("unsafe trail prefix")
+    ca_path = config.get("ca_path") or ""
+    if ca_path and (not ca_path.startswith("/") or ".." in ca_path.split("/") or ":" in ca_path):
+        raise Failure("ca_path must be an absolute path")
 
 
 def oldest_groups(rows, trail_prefix):

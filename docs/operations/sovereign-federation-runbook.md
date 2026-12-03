@@ -16,6 +16,10 @@ federation in goatbuilder: ADR 1225 (`federation-belongs-to-goatbuilder-one-comm
 
 Status: measured — the federation end-to-end test drives both sides with goatbuilder federate alone (run up-4b1adc18cc3b-20261111T102642).
 
+To measure one peering between two goatnets that already run, with the released binary (the
+goatbuilder 1.0 gate's row B9), follow [federation-between-two-standing-goatnets.md](federation-between-two-standing-goatnets.md),
+which orders the steps below and says what to keep.
+
 Step 1 describes the procedure: `goatbuilder federate <partner>`, and its stages `plan`, `deploy`,
 `test` and `status`. This page teaches only `goatbuilder federate`. The earlier method is described
 in one place, [The earlier method](#the-earlier-method).
@@ -72,7 +76,9 @@ segment: `release/REL-ALL/<rest>` crosses as `from/<you>/REL-ALL/<rest>`.
       be a machine that already runs your core fabric. It is a peer of your own mesh in node class
       `PEERING-EDGE`, which lets it reach only your core router's fabric port and mesh DNS (ADR 1219).
 - [ ] The machine you run `goatbuilder` on reaches your edge host and your core host over SSH, as
-      the ansible phases already require. Each operator runs everything on their own systems
+      the ansible phases already require. Phases 1 and 3 also read your core router with `docker`
+      over that SSH connection, so the SSH user must be able to run `docker` on the core host
+      (be in its `docker` group); a goatlite's `ssh_user` is not, until you add it. Each operator runs everything on their own systems
       only; no step needs access to the other side's.
 
 ---
@@ -82,15 +88,35 @@ segment: `release/REL-ALL/<rest>` crosses as `from/<you>/REL-ALL/<rest>`.
 `goatbuilder federate <partner>` runs four stages in order, and each is also a command of its own:
 
 ```bash
-goatbuilder federate plan <partner>      # validate and explain the change; nothing that carries traffic changes
-goatbuilder federate deploy <partner>    # carry out the approved plan through the existing roles
-goatbuilder federate test <partner>      # a bounded acceptance session with the partner
-goatbuilder federate status [<partner>]  # deployment health and the last acceptance evidence
+goatbuilder federate <partner>           # at a terminal: phases 1 to 14, asking at its prompts
+goatbuilder federate plan <partner>      # phase 1's checks and the plan of what is in <work>; changes no host
+goatbuilder federate deploy <partner>    # phases 10 to 13 of the approved plan, through the existing roles
+goatbuilder federate test <partner>      # phase 14, acceptance, alone
+goatbuilder federate status [<partner>]  # what the run journal and the last acceptance evidence say
 ```
 
-You make one decision and two confirmations; the commands do, check and record the rest. A third
-human act ends the procedure: publishing `exchanging` is a reviewable change that both operators
-approve.
+Phases 1 to 9 (the exchange, the agreement, the certificates, the rendered configuration) run
+under `goatbuilder federate <partner>`. `plan` does not run them: it runs phase 1's checks and
+writes the plan from what those phases left in the working directory. Without a terminal, the
+same procedure is:
+
+```bash
+goatbuilder federate <partner> --yes --partner-key <base64> --partner-ca-fingerprint <sha256> \
+  --agreement-digest <sha256>            # phases 1 to 9; stops at 10
+goatbuilder federate plan <partner>
+goatbuilder federate deploy <partner> --approve-plan <plan hash> --approve-admission <digest>
+goatbuilder federate test <partner>
+```
+
+A run that stops for a value it does not have yet (their key at phase 5, the agreement digest at
+phase 6, the admission digest at 10) says which, and the same command with it carries on.
+
+You make one decision and answer the run's prompts at phases 5, 6 and 10; the commands do, check
+and record the rest. At phase 5 you type the verifying key the partner reads aloud and confirm
+that they read their CA fingerprint; at phase 6 you confirm that both agreement digests are the
+same (together, confirmation 1 below); at phase 10 you approve the plan's hash and then what your
+core admits (confirmation 2). A third human act ends the procedure: publishing `exchanging` is a
+reviewable change that both operators approve.
 
 **Do not follow the phases by hand.** A peering stood up by hand on 2026-09-07 needed about a dozen
 improvised interventions, and four defects were invisible until the GENERATED artifacts were the
@@ -122,12 +148,16 @@ The decision has two parts, each with one owner:
       site: alpha
       edge_class: edge
       # offer: [REL-ALL]            # optional: only narrows what federation.toml offers
-      # transport: wireguard        # or ipsec-fips; default: what both packages accept
+      # tunnel: wireguard           # or ipsec; the agreement picks the transport from both packages
       # values: {}                  # pins for the per-peering values
   ```
 
-The verified agreement determines what may flow. Your configuration may narrow it or demand
-stronger checks; it never widens it, and there is no second hand-kept access list or lane list.
+The verified agreement determines what may flow, and which transport carries it: it picks the
+transport from both packages' measured capabilities, and phase 11 runs the play for that transport.
+There is no `transport` key on a peering. The optional `tunnel` key (`wireguard` or `ipsec`) is this
+side's local choice; a `tunnel` that disagrees with the agreement is a configuration to correct,
+never an override. Your configuration may narrow what flows or demand stronger checks; it never
+widens it, and there is no second hand-kept access list or lane list.
 `init`, `lint`, `compose`, `diff`, `verify`, `apply`, `plan`, `deploy`, `test` and `status` are
 verbs and can never be a partner name.
 
@@ -149,11 +179,14 @@ The per-peering values are **proposed** as a change to your deployment's own con
 you to review and commit like any other change. Once committed they never move on a re-run; `plan`
 validates them.
 
-To produce the agreement, `plan` runs phases 1 to 9: it prepares the federation interface with no
+To produce the agreement, `goatbuilder federate <partner>` runs phases 1 to 9 (`plan` then
+reads what they leave in the working directory): it prepares the federation interface with no
 peer on it so that it can be measured, measures your half over SSH, exchanges packages and CA
 certificates through the directory, composes and verifies the agreement, validates or mints the
 peering certificates, and renders the configuration. `apply` stays a renderer: it writes files and
 changes no host.
+
+<!-- BEGIN generated: phase-catalog federate plan -->
 
 | # | Kind | Phase | Worked when |
 |---|---|---|---|
@@ -166,6 +199,8 @@ changes no host.
 | 7 | T | `verify` | the derived names re-derive; the ingress prefix and republish target are stated |
 | 8 | T | validate or mint the peering leaves | four certificates, names derived from the agreement, SANs covering every address that will be dialled: outward, inward, core, and `republisher.pem` with CN `fed.<us>.<them>.republisher.01` |
 | 9 | T | `apply --confirm` | the partner declaration, the edge group_vars, the republisher vars (`federation-<them>-republish.yml`) and the ACL fragment, which carries the edge's subject and the republisher's `fed-rp-<them>` subject |
+
+<!-- END generated: phase-catalog federate plan -->
 
 **Confirmation 1 — read the keys aloud, and compare the agreement digest.** After the exchange,
 `plan` prints both verifying keys and both CA fingerprints in groups of four and a compatibility
@@ -196,13 +231,18 @@ access fragment your **core** will take:
 3. The edge receives into `from/<them>/**` and nothing wider; no rule names `**`, `from/**` or
    another partner's prefix.
 4. The partner CA the edge will trust has the fingerprint you read back in confirmation 1.
-5. The router's dry run of the new access configuration passed.
-6. The configuration change `plan` proposed (the per-peering values and the rendered
+5. The configuration change `plan` proposed (the per-peering values and the rendered
    configuration) has been reviewed and merged through your deployment's normal change process.
    That review is part of this confirmation, and the approval covers it.
 
 If anything the plan covers changes after you approve, the approval no longer applies: run `plan`
 again and approve the new hash.
+
+The router's dry run is not something to check before you approve: it runs after the approval.
+In order, stopping at the first failure, admission places the staged files (keeping a backup), runs
+the core router's dry run (its play with `--check --diff`, or the deployment's own command), checks
+the committed slot list against the registry, and restarts the core router. A failed dry run or slot
+check puts every placed file back and says so; nothing on the core is live before the restart.
 
 ### `deploy` — carry out the approved plan
 
@@ -211,12 +251,33 @@ anything it checks the live prerequisites again; if an input changed since the p
 asks for a new plan. It takes a lock for this peering, so two runs never act on one peering at once,
 and it never removes or changes another peering's resources.
 
+<!-- BEGIN generated: phase-catalog federate deploy -->
+
 | # | Phase | What `deploy` does | Worked when |
 |---|---|---|---|
 | 10 | admit the edge on our core | splices the approved fragment into the core's access control, gives the core its peering certificate, restarts the core router and checks it came back | the core runs on the new access configuration |
 | 11 | open the transport the AGREEMENT selected | `wireguard` runs `peering-wg.yml`, `ipsec-fips` runs `peering-edge.yml`, with the peering's values; through a forwarder, its entry too | the link is up. It never substitutes one transport for the other, and any other transport refuses |
 | 12 | deploy the edge, then the outbound republisher (`peering-zenoh-edge.yml`, then `peering-republisher.yml` with `--limit <peering>_core`) | the roles install the peering certificates on the edge and core host | the edge dials our core and accepts the partner's CN; the container `goat-fed-republisher-<them>` runs on the core host, its `/metrics` on loopback reads `goat_fed_republisher_local_subscribed 1` and `goat_fed_republisher_edge_linked 1`, and its log has one `release release/<set>/** -> wire from/<us>/<set>/**` line per offered set |
 | 13 | federate the SPIRE trust domains (ADR 1157 step 2) | runs `peering-spire.yml` | our server refreshes their trust domain across the link, or the play says the step was not done for a side with no SPIRE server |
+
+<!-- END generated: phase-catalog federate deploy -->
+
+**Where phase 10 admits.** On a core the goat-zenoh role deploys, admission takes the core
+router's inventory group, its `site_id`, the role's play, the org fragment's path and the router
+leaf's location from the role's own declarations; nothing needs to be set. For any other core,
+the deployment names them in the environment, and admission stops (GB-194), naming the missing
+ones, before anything changes:
+
+| Setting | What it names |
+|---|---|
+| `FED_CORE_ACL_ORG` | the core's org fragment (required): the partner's block is merged into it, and every other vendor and partner is kept |
+| `FED_CORE_ACL_SEED` with `FED_CORE_ACL_OUT` | when the core's configuration is assembled: the seed it is assembled from, and where the assembled configuration goes |
+| `FED_CORE_CERT`, `FED_CORE_KEY` | where phase 8's core certificate and key are placed; each only when it is set |
+| `FED_CORE_PLAY` (on `FED_CORE_GROUP`, default `<partner>_core`) | the play that deploys the core router; its `--check --diff` run is the dry run |
+| `FED_CORE_RESTART` with `FED_CORE_DRY_RUN` | instead of a play: the restart command, and the dry-run command (or `skip`) |
+| `FED_SLOT_REGISTRY_DB` or `FED_SLOT_PG_SSH` (or `FED_SLOT_CHECK=skip`) | the slot registry the committed slot list is checked against before the restart; not needed, and the check NOT APPLICABLE, when the core keeps no committed slot list |
+
+Each of these also overrides what a goat-zenoh role core would take from the role.
 
 `deploy` keeps three things apart: the intent (your reviewed configuration and the verified
 agreement), the progress (the run journal in the working directory: the phase attempts and the
@@ -236,6 +297,60 @@ directory. It never skips a phase because a file says the phase passed.
 3. Each side writes a result bundle into `<work>/evidence/acceptance/`, and the two operators
    exchange bundles **by file**. Your own observations and the results your partner reports are kept
    apart and labeled; a reported result is not something you observed.
+
+The session, step by step, with `ops/federation/standup/acceptance_session.py`
+([federation-acceptance.md §6](../design/federation-acceptance.md#6-a-bilateral-session-exchanged-by-file)):
+
+```bash
+S=ops/federation/standup/acceptance_session.py
+# one operator writes the manifest, sends it, and both read its digest aloud
+python3 $S new --agreement <work>/agreement.json --us <us> --out session.json
+python3 $S digest session.json
+# each side runs phase 14 in the session
+FED_ACCEPTANCE_SESSION=session.json goatbuilder federate test <partner>
+# each imports the partner's result.json, then combines both sides
+python3 $S import --manifest session.json --us <us> --evidence <work>/evidence/acceptance <their result.json>
+python3 $S combine --manifest session.json --us <us> --evidence <work>/evidence/acceptance
+# after both operators reviewed the combined result: the reviewed partner-file change
+python3 $S propose --manifest session.json --us <us> --evidence <work>/evidence/acceptance \
+  --partner-file <overlay>/ops/federation/partners/<them>.yaml \
+  --approved-by <us>=<name> --approved-by <them>=<name> --out <dir>
+```
+
+Without a manifest file, on a session both sides derive from the agreement
+([federation-acceptance.md §6.3](../design/federation-acceptance.md#63-phase-14-on-a-derived-session)),
+each side's signed result crosses on the fabric and is verified and combined in the run itself.
+**Both sides start phase 14 within `FED_SESSION_WAIT` (300 seconds by default) of each other,
+normally on the same call**; each run prints how long it will still wait. Ask for it with
+`goatbuilder federate test <partner> --bilateral` on both sides; without the flag, phase 14 is as
+it was. The session rests on the two sides' clocks agreeing within that wait, so with the flag
+phase 1's clock check runs first, alone, and a host whose clock is unsynchronized or over the
+budget stops the run there (GB-268), before phase 14 starts.
+
+In a session, each side proves the partner's refusals and SPIRE trust on its own systems
+([§6.4](../design/federation-acceptance.md#64-a-combined-pass-with-each-sides-own-surfaces-only)).
+Give your run your own probe launcher, `FED_PROBE_LAUNCHER_OURS`: its sessions run on your edge
+host with your own identities and dial the partner's edge, which the partner judges on its own
+trace. With `FED_SPIRE_OURS` your run also stages your bundle and one workload certificate for the
+partner to check. Only probe ids and certificates cross; never a key. Without your launcher the
+partner's refusal rows stay BLOCKED, naming you.
+
+`combine` writes `<evidence>/bilateral/<session id>.json` and `.md`, with your rows and the
+partner's side by side, and exits 0 only when the required scope of both sides passed. `propose`
+writes the partner file with its `acceptance:` block and a diff into `<dir>`, never the
+deployment's own file, and refuses unless the combined result passed
+([§7](../design/federation-acceptance.md#7-publishing-exchanging)).
+
+A sample the partner's earlier run left on your core is ignored, and the run says so, so its
+challenge is never echoed. It is told apart by the run stamp each run stages beside its samples
+(its challenge and start time in one value). A run that started more than twice
+`FED_SESSION_WAIT` before yours is an earlier run's; a partner's current run is kept as long as
+both sides start within `FED_SESSION_WAIT` of each other and their clocks agree within
+`FED_SESSION_WAIT` ([§6.3](../design/federation-acceptance.md#63-phase-14-on-a-derived-session)
+states the exact bound). Keep each host's clock synchronized (NTP). When only an earlier run's
+sample is there, the delivery row is BLOCKED and says so: run phase 14 again on both sides. The
+same holds when two of the partner's runs left stamps on different sets. A partner on a runner
+that stages no stamp is read once a whole `FED_SESSION_WAIT` has passed with no stamp from it.
 
 | Check | Required evidence |
 |---|---|
@@ -270,19 +385,29 @@ confirmed, and both operators approve the result, is `exchanging` published, and
 reviewable change through your normal configuration process. The two bundles are reviewed by
 people; nothing gates on the partner's report automatically.
 
-### `status` — health and evidence, with its age
+### `status` — the run journal and the evidence, with its age
 
 `goatbuilder federate status` lists every declared peering; `goatbuilder federate status <partner>`
-shows one: where the peering stands, read from its actual state, and what it waits for (you, the
-partner, or a fix), the agreement digest, the offer, the per-peering values, deployment health, and the last
-acceptance evidence with its age and scope. Later drift, expiry or a failed health check marks the
-evidence stale or degraded; it never changes a grant by itself.
+shows one. It reads the peering's run journal and its evidence in the working directory, and
+nothing else: it writes nothing, takes no lock and reaches no host. For each peering it shows the
+last run and how it ended (`in progress` or `killed` for a run with no end, by whether the process
+in its lock file is alive), each phase's last outcome, the confirmations given, the resources it
+holds on shared hosts, the digest of the agreement in the working directory, the last acceptance
+evidence with its verdict, age and counts by outcome word, and the command that carries the
+peering on.
+
+The evidence is `stale` only when it was produced against another agreement than the one in the
+working directory now, and `unknown` when either digest is missing. `status` does not measure the
+deployed edge's live health, does not show the offer, and does not say whether a stop waits for
+you or for the partner; the stop's own message and its fix say that.
 
 ### When a phase fails
 
 The stage stops at the failed phase, runs nothing after it, and prints the phase, the error code
 from `ops/errors/catalog.yaml` and the fix. Fix the cause and run the same command again.
 `goatbuilder explain <code>` prints the catalog entry.
+
+<!-- BEGIN generated: phase-catalog federate failures -->
 
 | Phase | It failed because | What to do |
 |---|---|---|
@@ -291,7 +416,7 @@ from `ops/errors/catalog.yaml` and the fix. Fix the cause and run the same comma
 | 3 | exit 23, a value could not be derived | the output lists each value and why; fix the measurement, never type the value |
 | 4 | exit 21, the package does not lint | the rule is named; it is a defect in the package |
 | 5 | the partner's entry is missing, or a FAIL row | wait for them, or fix the row on the side that owns it |
-| 6 | exit 20, composition refused | a key is not bound or the packages disagree; compare with `goatbuilder federate diff` |
+| 6 | exit 20, composition refused | a key is not bound, the packages disagree, or the counterparty package is not the declared partner's (GB-191); compare with `goatbuilder federate diff` |
 | 7 | the agreement does not verify from your side | the names it cannot re-derive are listed; do not continue |
 | 8 | a certificate pair is invalid or changed | inspect it ([phase 8 reruns](#phase-8-reruns-and-deliberate-certificate-replacement)); do not delete files to get past it |
 | 9 | apply refused | its message names the field |
@@ -300,6 +425,8 @@ from `ops/errors/catalog.yaml` and the fix. Fix the cause and run the same comma
 | 12 | the edge does not link to your core, or the republisher is not subscribed | read the edge log on your side; the [symptom table](#if-something-does-not-work) |
 | 13 | the SPIRE play failed | check the link from phase 11 is up |
 | 14 | a required check is not PASS | the bundle names the check and its evidence; read the router log on the **receiving** side |
+
+<!-- END generated: phase-catalog federate failures -->
 
 The six package verbs, `goatbuilder federate init|lint|compose|diff|verify|apply`, keep the exit
 codes of `goat federate`: `20` refused · `21` malformed · `22` digest mismatch · `23` underived ·
@@ -422,7 +549,24 @@ each side re-pulls the other's published bundle on a timer, so **the other side 
 certificate authority does not break the link**.
 
 **No directory.** For a counterparty that can reach no directory (`FED_NO_DIRECTORY=1`), phase 5
-names the files to hand over directly; the call is unchanged.
+names the files to hand over directly; the call is unchanged. Without the directory step nothing
+prints the keys, so each side prints its own. The signing key (`FED_SIGNING_KEY`, or
+`secrets.federation.signing_key`) is a file holding a 32-byte Ed25519 seed as 64 hex characters;
+make it once, readable by you alone:
+
+```bash
+(umask 077; openssl rand -hex 32 > signing.key)
+```
+
+Your verifying key, the one you read aloud and write into `<work>/keys.txt` as
+`<your sovereign_id>=<key>` beside the partner's line:
+
+```bash
+(printf '302e020100300506032b657004220420'; tr -d '\n' < signing.key) | xxd -r -p \
+  | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+```
+
+Your CA fingerprint is the package's `identity.ca_fingerprint` (`<work>/ours.canonical.json`).
 
 ## Step 4 — Stand up your edge router
 
@@ -483,17 +627,54 @@ file, from the deployment's age-encrypted key (`FED_CA_KEY_AGE` with
 `FED_AGE_IDENTITY`), which the script opens for this run only when the
 deployment opts in (`FED_CA_KEY_FROM_AGE=1`). Rotation
 replaces every requested pair with a new key; keep that action separate from an
-ordinary phase rerun. Previous material is retained in a private `.previous-*`
-directory under the output directory. Protect and retire it through the local key
-retention policy. This command prepares files; it does not deploy them or restart
-services. Plan and review the corresponding deployment separately.
+ordinary phase rerun. `goatbuilder federate rotate <partner> leaves` runs it as
+phase 8 and carries on through phases 9 to 14. `goatbuilder federate rotate <partner> transport` replaces
+our WireGuard peering key from phase 2. The tunnel is down from our phase 2 until
+the partner takes our new package: on the call, both sides compare its digest,
+and the partner runs `goatbuilder federate <us> --from 5 --partner-key <key>
+--partner-ca-fingerprint <fp> --accept-partner-package <digest>`. The replaced pairs are kept, at mode
+0600, only while the rotation is under way, and removed when it commits. This
+command prepares files; it does not deploy them or restart services. Plan and
+review the corresponding deployment separately.
 
 Operations on one output directory are locked. All candidates are staged and
-validated before installation, with rollback on ordinary installation errors.
-Installation across several files is not crash-atomic: after abrupt interruption,
-an outstanding `.rotation-pending` marker blocks further operations. Restore or
-complete the reviewed set, verify it, and only then remove the marker. Incomplete
-or mismatched pairs are also refused. See [Federation certificate lifecycle](../design/federation-certificate-lifecycle.md).
+validated before installation. After an abrupt interruption, run the same command
+again: a rotation that was committed (`<out>/.rotation-pending` is a directory) is
+finished from the pairs it had minted, or rolled back to the previous pairs if they
+do not validate, and nothing more is minted. A `.rotation-pending` file left by an
+earlier release still blocks further operations: restore or complete the reviewed
+set from its `.previous-*` backup, verify it, and only then remove the marker.
+Incomplete or mismatched pairs are also refused. See [Federation certificate lifecycle](../design/federation-certificate-lifecycle.md).
+
+### A two-driver peering's edge key record, and backing up the CA state folder
+
+On a peering declared `drivers: two`, phase 8 signs the edge's own certificate
+requests and keeps a record of every edge key it has signed for the peering, so
+that a key used before is refused. Two files hold it, both in your CA state
+folder `<deploy.state_dir>/<site>-ca/`, beside `ca.key.age`:
+
+- `<peering>-edge-leaf-keys.json`, the record: the public-key fingerprint of each
+  signed edge key. A peering's `edge_key_record:` may put it elsewhere, but never
+  inside the peering's working folder.
+- `<peering>-edge-leaf-keys.expected`, the marker phase 8 writes once it has
+  signed, naming where the record is, with its length and sha256 at that time. A
+  record that is emptied, edited or replaced since is refused (GB-340).
+
+Back up the CA state folder as one unit: the CA key, the record and the marker
+together. Restore it the same way. Losing the folder loses the CA key too, which
+is a CA rotation in any case. A record or marker restored on its own, from a
+different backup than the CA key, is not a supported state.
+
+A phase 8 that the marker or the run journal says should find a record, and
+finds none, is refused (GB-340) and signs nothing. Restore the record from the
+backup of the CA state folder. There is no command that starts a new record
+in its place.
+
+Known limit: when both the record and the marker are gone, together with the
+peering's working folder, the next phase 8 cannot tell that from the peering's
+first signing, and it starts a new record. If that happens, the recovery is a
+CA rotation and new edge keys, as an operator decision, not a new record. See
+[federation-two-drivers.md](../design/federation-two-drivers.md).
 
 ### The republisher, on your core host
 
@@ -666,14 +847,23 @@ Then, in this order:
    re-adds their certificate authority within minutes and quietly undoes you.
 2. Remove their CA from the edge router's configuration and re-apply.
 3. Restart the edge router.
-4. On a core configured from `roles/goat-zenoh`, review the orphan-store policy,
-   remove their entry from `zenoh_sovereign_peerings`, and apply the reviewed
-   core change. The per-partner directory `<storage path>/sovereign_from_<them>`
-   remains on disk and is listed in `.undeclared-stores`; the role never deletes
-   it. Historical copies can also remain in the shared legacy `sovereign_from`
-   store. Follow the agreed retention/deletion procedure for all copies, while
-   preserving other partners' data. With `zenoh_orphan_stores_fail: true`, an
-   approved disposition or migration is needed before the deploy can proceed.
+4. On a core configured from `roles/goat-zenoh`, their entry leaves
+   `zenoh_sovereign_peerings` and their store is dropped whole (ADR 1234,
+   [federation-backout-partner-data.md](../design/federation-backout-partner-data.md)).
+   `goatbuilder federate backout <them>` does it: it takes the entry out of
+   `group_vars/<core router group>/peerings.yml`, runs the role's play, which
+   restarts the router without `<storage path>/sovereign_from_<them>`, and then
+   runs `ops/ansible/zenoh-drop-partner-store.yml`, which deletes that directory.
+   Commit the edited `peerings.yml` through review. By hand, do the same: remove
+   the entry, apply the reviewed core change with
+   `-e goat_zenoh_drop_partner_store=<them>`, then run that play with the same
+   variable. Without it the directory stays on disk, listed in `.undeclared-stores`;
+   nothing deletes a store it was not told to drop. Earlier releases also
+   kept every partner's samples in a shared `sovereign_from` store; the role no
+   longer renders it, so on a core that had it, `<storage path>/sovereign_from`
+   stays on disk with no retention and is listed in `.undeclared-stores`. Dispose
+   of it by hand. With `zenoh_orphan_stores_fail: true`, a deploy refuses until
+   that is done.
 
 There is no certificate revocation list and no way to revoke a single certificate. Cutting the
 tunnel is the control that actually works; the rest is cleanup.
@@ -695,16 +885,18 @@ describes the steps and how each resource is matched to this one peering.
 ## Receive-storage preflight
 
 The edge role checks each configured `goat_zenoh_edge_ingress_key_exprs` value
-against the core's storage declarations when it can read that core locally.
+against the core's storage declarations. It reads the core router's configuration
+on the edge host, or on our core host, the one host in inventory group
+`<partner>_core` (`goat_zenoh_edge_core_group`).
 Every required scope must have an exact matching receive store. This accepts the
 legacy-plus-scoped configuration introduced by #235 and preserves its existing
 history. It does not remove stores, migrate data, alter ACLs or restart the core.
 
 A readable configuration with missing scopes or an unsupported format fails with
-an actionable message. An unreadable or separate core is explicitly **SKIP**, not
-verified. Inspect that core through its own approved workflow. Setting
-`goat_zenoh_edge_ingress_scope_check: false` also reports SKIP and does not inspect
-the core. Actual fresh delivery and persistence still require the acceptance
+an actionable message. A core that cannot be found or read fails the play as
+**could not run**; it is never a pass. Setting
+`goat_zenoh_edge_ingress_scope_check: false` reports SKIP and does not inspect the
+core: use it only to accept an unverified receive store deliberately. Actual fresh delivery and persistence still require the acceptance
 checks; a configured store is not evidence that traffic arrived.
 
 The implementation and its limits are described in

@@ -413,7 +413,6 @@ gb-062-cause-1 = villkoret läser ett värde som bara är känt när playen kör
 gb-063-title = en standup-stegs värdbegränsning väljer ingen värd
 gb-063-what = Planen kör den här playen med --limit <pattern>, och mönstret matchar ingen värd i målgruppen i inventariet, så playen körs på ingenting och rapporterar lyckat resultat.
 gb-063-cause-1 = begränsningen utgår från värdnamnsschemat mgmt-<site>-01 och den här siten namnger sina värdar annorlunda
-gb-063-cause-2 = steget är endast avsett för grundaren och den här siten är en joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = de publicerade deklarationerna är i fel ordning eller ändrade
@@ -509,7 +508,7 @@ gb-073-cause-1 = den här maskinen är inte med i goatnetets mesh (get.<site> ä
 gb-073-cause-2 = ytan är mitt i en deploy, eller publicerar inte binärfilen för den här plattformen
 gb-073-cause-3 = länken har stannat; en långsam länk går bra, en tyst i 30 sekunder gör det inte
 gb-074-title = den nedladdade goatbuilder-filen intygas inte av sin release
-gb-074-what = Innan något ändras kontrollerar update att <asset>.sha256 som ytan serverar stämmer med releasens SHA256SUMS, att signaturen på SHA256SUMS verifieras mot release-arbetsflödets identitet (när cosign finns i PATH) och att den nedladdade binärfilen får den kontrollsumman. Någon av dessa misslyckades, så installationen avbröts; den installerade binärfilen är oförändrad.
+gb-074-what = Innan något ändras kontrollerar update att <asset>.sha256 som ytan serverar stämmer med releasens SHA256SUMS och att den nedladdade binärfilen får den kontrollsumman. Någon av dessa misslyckades, så installationen avbröts; den installerade binärfilen är oförändrad. Signaturen på SHA256SUMS kontrolleras i själva binärfilen; en signatur som inte verifieras är GB-261, och en äldre goatbuilder rapporterar den som GB-074.
 gb-074-cause-1 = ytan är mitt i en deploy och binärfilen, dess checksumma och SHA256SUMS kommer från olika releaser
 gb-074-cause-2 = nedladdningen ändrades eller kapades på vägen
 gb-074-cause-3 = signaturen på SHA256SUMS kommer inte från release-arbetsflödet i det repo som goatbuilder.yaml anger

@@ -415,7 +415,6 @@ gb-062-cause-1 = die Bedingung liest einen Wert, der erst beim Lauf des Plays be
 gb-063-title = das Host-Limit eines Standup-Schritts wählt keinen Host aus
 gb-063-what = Der Plan führt dieses Play mit --limit <pattern> aus, und das Pattern passt auf keinen Host der Zielgruppe im Inventory. Das Play läuft also auf nichts und meldet Erfolg.
 gb-063-cause-1 = das Limit setzt die Host-Benennung mgmt-<site>-01 voraus, und dieser Site benennt seine Hosts anders
-gb-063-cause-2 = der Schritt ist nur für den Founder gedacht, und dieser Site ist ein Joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = die veröffentlichten Deklarationen sind in falscher Reihenfolge oder verändert
@@ -517,7 +516,7 @@ gb-075-cause-2 = die Platte ist voll
 
 # machine-translated additions (2026-10-30) — review per i18n-provenance.toml
 gb-074-title = der heruntergeladene goatbuilder wird vom Release nicht beglaubigt
-gb-074-what = Bevor irgendetwas angefasst wird, prüft update, ob die von der Surface ausgelieferte <asset>.sha256 mit den SHA256SUMS des Releases übereinstimmt, ob die Signatur der SHA256SUMS gegen die Identität des Release-Workflows verifiziert (wenn cosign im PATH liegt) und ob die heruntergeladene Binary diesen Digest ergibt. Eine dieser Prüfungen ist fehlgeschlagen, deshalb wurde die Installation verweigert; die installierte Binary ist unverändert.
+gb-074-what = Bevor irgendetwas angefasst wird, prüft update, ob die von der Surface ausgelieferte <asset>.sha256 mit den SHA256SUMS des Releases übereinstimmt und ob die heruntergeladene Binary diesen Digest ergibt. Eine dieser Prüfungen ist fehlgeschlagen, deshalb wurde die Installation verweigert; die installierte Binary ist unverändert. Die Signatur der SHA256SUMS prüft die Binary selbst; eine Signatur, die nicht verifiziert, ist GB-261, und ein älteres goatbuilder meldet sie als GB-074.
 gb-074-cause-1 = die Surface ist mitten im Deploy, und Binary, Prüfsumme und SHA256SUMS stammen aus verschiedenen Releases
 gb-074-cause-2 = der Download wurde unterwegs verändert oder abgeschnitten
 gb-074-cause-3 = die Signatur über SHA256SUMS stammt nicht vom Release-Workflow des Repositorys, das goatbuilder.yaml benennt

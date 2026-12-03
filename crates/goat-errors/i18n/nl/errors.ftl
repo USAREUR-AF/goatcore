@@ -415,7 +415,6 @@ gb-062-cause-1 = de voorwaarde leest een waarde die pas bekend is wanneer de pla
 gb-063-title = de hostlimiet van een standup-stap selecteert geen enkele host
 gb-063-what = Het plan draait deze play met --limit <pattern>, en het patroon komt met geen enkele host van de doelgroep in de inventory overeen, dus de play draait op niets en meldt succes.
 gb-063-cause-1 = de limiet gaat uit van de hostnaamgeving mgmt-<site>-01 en deze site noemt haar hosts anders
-gb-063-cause-2 = de stap is alleen bedoeld voor de founder en deze site is een joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = de gepubliceerde declaraties staan in de verkeerde volgorde of zijn gewijzigd
@@ -511,7 +510,7 @@ gb-073-cause-1 = deze machine zit niet op de mesh van het goatnet (get.<site> is
 gb-073-cause-2 = de locatie wordt net gedeployed, of publiceert de binary voor dit platform niet
 gb-073-cause-3 = de verbinding liep vast; een trage verbinding is prima, 30 seconden stilte niet
 gb-074-title = de gedownloade goatbuilder wordt niet gedekt door zijn release
-gb-074-what = Voordat er iets wordt aangeraakt, controleert update of de <asset>.sha256 die de locatie serveert overeenkomt met de SHA256SUMS van de release, of de handtekening van SHA256SUMS klopt met de identiteit van de release-workflow (als cosign in PATH staat), en of de gedownloade binary die digest als hash heeft. Een van deze controles faalde, dus is de installatie geweigerd; de geïnstalleerde binary is ongewijzigd.
+gb-074-what = Voordat er iets wordt aangeraakt, controleert update of de <asset>.sha256 die de locatie serveert overeenkomt met de SHA256SUMS van de release, en of de gedownloade binary die digest als hash heeft. Een van deze controles faalde, dus is de installatie geweigerd; de geïnstalleerde binary is ongewijzigd. De handtekening van SHA256SUMS controleert de binary zelf; een handtekening die niet klopt is GB-261, en een oudere goatbuilder meldt die als GB-074.
 gb-074-cause-1 = de locatie wordt net gedeployed en de binary, zijn checksum en SHA256SUMS komen uit verschillende releases
 gb-074-cause-2 = de download is onderweg gewijzigd of afgekapt
 gb-074-cause-3 = de handtekening over SHA256SUMS komt niet van de release-workflow van de repository die goatbuilder.yaml noemt

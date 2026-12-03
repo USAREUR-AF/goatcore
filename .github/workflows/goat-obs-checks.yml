@@ -30,6 +30,8 @@ on:
     paths:
       - 'ops/compose/goat-obs/**'
       - 'ops/compose/mgmt-host/monitoring/rules/compose-orphans.yml'
+      - 'ops/compose/mgmt-host/monitoring/rules/**'
+      - 'ops/compose/mgmt-host/monitoring/tests/**'
       # Host readers of the portal registry, SQLite and Postgres eras (ADR 1165
       # step A): the shared Postgres reader and the scripts that use it.
       - 'ops/scripts/portal_registry_pg.py'
@@ -54,6 +56,13 @@ on:
       - 'ops/relay/health/test_relay_metrics_ingest_allowlist.py'
       - 'ops/relay/health/test_relay_metrics_ingest.py'
       - 'ops/relay/health/test_atomic_ingest.py'
+      # The peer-names writer carries each peer's owner (peer-identity-resolution.md).
+      - 'ops/relay/health/relay-peer-names.py'
+      - 'ops/relay/health/test_relay_peer_names_owner.py'
+      - 'ops/relay/health/test_peer_names_role.py'
+      - 'ops/ansible/roles/relay-health/tasks/peer-names.yml'
+      - 'ops/identity/peerowner.py'
+      - 'ops/identity/test_peerowner.py'
       - 'ops/ci/check-grafana-dashboard-promql.sh'
       - 'ops/ci/check-textfile-exposition.sh'
       - 'ops/ci/check-blackbox-covers-registry.sh'
@@ -62,10 +71,14 @@ on:
       - 'ops/ansible/roles/obs-host/**'
       - 'ops/ansible/roles/observability/templates/alertmanager.yml.j2'
       - 'ops/ci/check-alertmanager-renders.py'
+      - 'ops/ci/check-alertmanager-inhibits-name-alerts.py'
+      - 'ops/compose/mgmt-host/monitoring/alertmanager.yml'
       - 'ops/ci/test_zenoh_admission_routing.py'
       - 'ops/ci/check-alert-severity-deliverable.py'
       - 'ops/ci/check-obs-rules-have-scrapers.sh'
       - 'ops/ci/test_obs_rule_sources.py'
+      - 'ops/ci/test_alertmanager_receiver_guard.py'
+      - 'ops/ansible/obs-alertmanager-render.yml'
       # The dashboards are an input to the PromQL parse check.
       - 'ops/compose/goat-obs/grafana/dashboards/**'
       # A goatnet's group_vars are inputs to the stream-exclusion and blackbox
@@ -101,7 +114,7 @@ jobs:
       PROM_VERSION: '2.54.1'
       PROM_SHA256: '31715ef65e8a898d0f97c8c08c03b6b9afe485ac84e1698bcfec90fc6e62924f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: install promtool (version-pinned + checksum-verified)
         run: |
@@ -134,6 +147,17 @@ jobs:
       # ./prometheus/rules, so these fixtures are never visible to the server.
       - name: promtool test rules
         working-directory: ops/compose/goat-obs/prometheus
+        run: promtool test rules tests/*.yml
+
+      # The mgmt-host compose stack's own Prometheus (docker-compose.obs.yml,
+      # the same v2.54.1) loads monitoring/rules/*.yml, which no step checked:
+      # the Spock and postgres alerts among them. Its tests sit beside, under
+      # monitoring/tests/, which the stack does not mount.
+      - name: promtool check rules (mgmt-host stack)
+        working-directory: ops/compose/mgmt-host/monitoring
+        run: promtool check rules rules/*.yml
+      - name: promtool test rules (mgmt-host stack)
+        working-directory: ops/compose/mgmt-host/monitoring
         run: promtool test rules tests/*.yml
 
       # The dashboards/ half, which nothing checked until ADR 1128. A panel
@@ -185,6 +209,10 @@ jobs:
       # run on the assembled tree of the repository that holds them.
       - name: alertmanager templates render a clean pager severity — previously run by nothing
         run: python3 ops/ci/check-alertmanager-renders.py
+      - name: every alert an Alertmanager inhibit rule names is defined by a rule
+        run: |
+          python3 ops/ci/check-alertmanager-inhibits-name-alerts.py --self-test
+          python3 ops/ci/check-alertmanager-inhibits-name-alerts.py
       - name: admission pages preserve short failures and receiver fan-out
         run: python3 ops/ci/test_zenoh_admission_routing.py
       - name: every alert rule's severity is one the pager delivers — previously run by nothing
@@ -195,8 +223,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -215,6 +243,9 @@ jobs:
       # live; its fixtures (a scratch tree per case) run here.
       - name: every alert rule's metric has a scraper — the guard proves itself on fixtures
         run: python3 ops/ci/test_obs_rule_sources.py
+
+      - name: The scoped Alertmanager render refuses to drop a receiver
+        run: python3 ops/ci/test_alertmanager_receiver_guard.py
 
       - name: identity-reconcile
         working-directory: ops/compose/goat-obs/identity-reconcile
@@ -264,3 +295,10 @@ jobs:
         run: |
           python -m py_compile relay-metrics-ingest.py
           python -W error::ResourceWarning -m unittest test_atomic_ingest -v
+
+      - name: peer owners (shared client + relay-peer-names writer)
+        run: |
+          python -m pip install --quiet jinja2 pyyaml
+          python -m py_compile ops/relay/health/relay-peer-names.py
+          python -W error::ResourceWarning ops/identity/test_peerowner.py
+          cd ops/relay/health && python -W error::ResourceWarning -m unittest test_relay_peer_names_owner test_peer_names_role -v

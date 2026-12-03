@@ -57,8 +57,9 @@ const STALE_FACTOR: u32 = 3;
 /// ~30s; fabric ~5s — this is only the floor for the footprint table.
 const DEFAULT_WINDOW_SECS: u64 = 5;
 
-/// The four env-health domains rendered in the header weather-strip, in order.
-const DOMAINS: [&str; 4] = ["mesh", "fabric", "time", "presence"];
+/// The env-health domains rendered in the header weather-strip, in order.
+/// `peer` is faults the router we own measured on peers we do not own (ADR 1232).
+const DOMAINS: [&str; 5] = ["mesh", "fabric", "time", "presence", "peer"];
 
 // --- messages from the producer task to the UI loop -------------------------
 
@@ -67,7 +68,7 @@ enum TopMsg {
     Fabric(Box<FabricHealthV1>),
     /// A per-producer footprint (`ops/fabric/footprint/<peer>`).
     Footprint(Box<ProducerFootprintV1>),
-    /// An EnvHealthV1 beat from mesh/time/presence (domain is in the envelope).
+    /// An EnvHealthV1 beat from mesh/time/presence/peer (domain is in the envelope).
     Env(Box<EnvHealthV1>),
     /// A refreshed pub/sub census (who-consumes-what), read from the router
     /// adminspace. Fail-soft: an EMPTY census means the grant is deploy-pending
@@ -97,7 +98,7 @@ async fn produce(session: zenoh::Session, router: String, tx: UnboundedSender<To
             return;
         }
     };
-    // The three EnvHealthV1 domains. One subscriber on ops/{mesh,time,presence}
+    // The EnvHealthV1 domains. One subscriber on ops/{mesh,time,presence,peer}
     // would need a brace key-expr; declare them separately for clarity.
     let mesh_sub = match session.declare_subscriber("ops/mesh/health/**").await {
         Ok(s) => s,
@@ -128,6 +129,17 @@ async fn produce(session: zenoh::Session, router: String, tx: UnboundedSender<To
                 e,
                 &router,
                 "declare a subscriber on ops/presence/health/**",
+            )));
+            return;
+        }
+    };
+    let peer_sub = match session.declare_subscriber("ops/peer/health/**").await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = tx.send(TopMsg::Error(crate::classify::classify_zenoh_err_line(
+                e,
+                &router,
+                "declare a subscriber on ops/peer/health/**",
             )));
             return;
         }
@@ -192,6 +204,12 @@ async fn produce(session: zenoh::Session, router: String, tx: UnboundedSender<To
                 Ok(sample) => decode_env_sample(&sample, "presence"),
                 Err(e) => Some(TopMsg::Error(
                     crate::classify::classify_zenoh_err_line(e, &router, "receive a presence-health sample"),
+                )),
+            },
+            r = peer_sub.recv_async() => match r {
+                Ok(sample) => decode_env_sample(&sample, "peer"),
+                Err(e) => Some(TopMsg::Error(
+                    crate::classify::classify_zenoh_err_line(e, &router, "receive a peer-health sample"),
                 )),
             },
         };
@@ -1360,6 +1378,14 @@ fn centered_rect(pct_w: u16, pct_h: u16, area: ratatui::layout::Rect) -> ratatui
 fn draw_help_overlay(f: &mut ratatui::Frame) {
     let area = centered_rect(76, 88, f.area());
     f.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" goat top — legend  (Esc/? closes) ");
+    f.render_widget(Paragraph::new(legend_lines()).block(block), area);
+}
+
+/// The legend's lines, apart from drawing so a test can read them.
+fn legend_lines() -> Vec<Line<'static>> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let dim = Style::default().add_modifier(Modifier::DIM);
     // Fixed-width term column → the meaning column lines up into a grid.
@@ -1382,12 +1408,17 @@ fn draw_help_overlay(f: &mut ratatui::Frame) {
         ])
     };
     let blank = || Line::from("");
-    let lines: Vec<Line> = vec![
+    vec![
         sec("fabric weather — one honesty-graded chip per domain"),
         row("MESH", "WireGuard link health (measured latency)"),
         row("FABRIC", "Zenoh class-load vs declared envelopes"),
         row("TIME", "internal-sync coherence + UTC confidence"),
         row("PRESENCE", "peers alive on the bus right now"),
+        row("PEER", "faults our router measured on peers we do not own"),
+        row(
+            "",
+            "amber on trust: a client refuses our certificate; candidates, not faults",
+        ),
         blank(),
         sec("honesty colors — a color means exactly what it says"),
         crow("green", "green", "healthy"),
@@ -1421,11 +1452,7 @@ fn draw_help_overlay(f: &mut ratatui::Frame) {
             "  live, read-only — goat top never writes to the fabric",
             dim,
         )),
-    ];
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" goat top — legend  (Esc/? closes) ");
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    ]
 }
 
 /// The `↵` producer drill-down: the selected producer's full footprint plus its
@@ -2272,6 +2299,8 @@ mod tests {
         assert!(out.contains("MESH UNMETERED n=0"), "absent mesh reads unmetered, never green:\n{out}");
         assert!(out.contains("TIME UNMETERED n=0"));
         assert!(out.contains("PRESENCE UNMETERED n=0"));
+        // No peer-health beat: the peer chip reads unmetered, never green.
+        assert!(out.contains("PEER UNMETERED n=0"));
         // Class-load row with the of-target form.
         assert!(out.contains("C2"));
         assert!(out.contains("40 /") && out.contains("100 msgs/s"), "class of-target shown:\n{out}");
@@ -2452,6 +2481,88 @@ mod tests {
             window_secs: 30,
             detail: Some(detail),
         }
+    }
+
+    #[test]
+    fn a_peer_beat_colors_the_peer_chip() {
+        use crate::health_wire::PeerFaultDetailV1;
+        let mut st = TopState::new(None, TopSort::Msgs, 2);
+        let now = Instant::now();
+        st.apply_env(
+            env_beat(
+                "peer",
+                "red",
+                1,
+                EnvDetail::Peer(PeerFaultDetailV1 {
+                    verdict: "peer_at_fault".to_string(),
+                    ..Default::default()
+                }),
+            ),
+            now,
+        );
+        let vm = st.view_model(&AliasRegistry::empty(), &EnvelopeRegistry::empty(), now);
+        let peer = vm
+            .chips
+            .iter()
+            .find(|c| c.domain == "peer")
+            .expect("peer chip");
+        assert_eq!((peer.state.as_str(), peer.sample_count), ("red", 1));
+        assert_eq!(
+            vm.chips.last().map(|c| c.domain.as_str()),
+            Some("peer"),
+            "last in the strip"
+        );
+        assert!(render_plain(&vm, TopSort::Msgs).contains("PEER RED n=1"));
+    }
+
+    #[test]
+    fn a_trust_reading_colors_the_peer_chip_amber_or_unmetered_never_green() {
+        use crate::health_wire::PeerFaultDetailV1;
+        for (verdict, color, want) in [
+            ("trust_refused_candidates", "amber", "PEER AMBER n=1"),
+            ("trust_refused_unattributed", "amber", "PEER AMBER n=1"),
+            ("trust_unmeasured", "unmetered", "PEER UNMETERED n=1"),
+        ] {
+            let mut st = TopState::new(None, TopSort::Msgs, 2);
+            let now = Instant::now();
+            st.apply_env(
+                env_beat(
+                    "peer",
+                    color,
+                    1,
+                    EnvDetail::Peer(PeerFaultDetailV1 {
+                        verdict: verdict.to_string(),
+                        trust_verdict: "candidates".to_string(),
+                        ..Default::default()
+                    }),
+                ),
+                now,
+            );
+            let vm = st.view_model(&AliasRegistry::empty(), &EnvelopeRegistry::empty(), now);
+            let out = render_plain(&vm, TopSort::Msgs);
+            assert!(out.contains(want), "{verdict}:\n{out}");
+            assert!(!out.contains("PEER GREEN"), "{verdict}:\n{out}");
+        }
+    }
+
+    #[test]
+    fn the_legend_names_the_trust_reading() {
+        let text: String = legend_lines()
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(
+            text.contains(
+                "amber on trust: a client refuses our certificate; candidates, not faults"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

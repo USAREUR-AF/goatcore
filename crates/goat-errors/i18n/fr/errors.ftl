@@ -415,7 +415,6 @@ gb-062-cause-1 = la condition lit une valeur connue seulement à l'exécution du
 gb-063-title = la limite d'hôte d'une étape de standup ne sélectionne aucun hôte
 gb-063-what = Le plan exécute ce play avec --limit <pattern>, et le motif ne correspond à aucun hôte du groupe cible dans l'inventaire : le play ne tourne sur rien et signale un succès.
 gb-063-cause-1 = la limite suppose le nommage d'hôtes mgmt-<site>-01 et ce site nomme ses hôtes autrement
-gb-063-cause-2 = l'étape est réservée au fondateur et ce site est un joiner
 
 # machine-translated additions (2026-10-29) — review per i18n-provenance.toml
 gb-045-title = les déclarations publiées sont dans le désordre ou ont été modifiées
@@ -517,7 +516,7 @@ gb-075-cause-2 = le disque est plein
 
 # machine-translated additions (2026-10-30) — review per i18n-provenance.toml
 gb-074-title = le goatbuilder téléchargé n'est pas garanti par sa release
-gb-074-what = Avant de toucher à quoi que ce soit, update vérifie que le <asset>.sha256 servi par la surface concorde avec le SHA256SUMS de la release, que la signature de SHA256SUMS est valide pour l'identité du workflow de release (si cosign est dans le PATH), et que le binaire téléchargé a bien cette empreinte. L'une de ces vérifications a échoué : l'installation est refusée, le binaire installé reste inchangé.
+gb-074-what = Avant de toucher à quoi que ce soit, update vérifie que le <asset>.sha256 servi par la surface concorde avec le SHA256SUMS de la release, et que le binaire téléchargé a bien cette empreinte. L'une de ces vérifications a échoué : l'installation est refusée, le binaire installé reste inchangé. La signature de SHA256SUMS est vérifiée par le binaire lui-même ; une signature qui ne se vérifie pas relève de GB-261, et un goatbuilder plus ancien la signale comme GB-074.
 gb-074-cause-1 = la surface est en plein déploiement et le binaire, sa somme de contrôle et SHA256SUMS viennent de releases différentes
 gb-074-cause-2 = le téléchargement a été altéré ou tronqué en route
 gb-074-cause-3 = la signature de SHA256SUMS ne vient pas du workflow de release du dépôt que nomme goatbuilder.yaml
