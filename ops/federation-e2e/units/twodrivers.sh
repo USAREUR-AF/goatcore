@@ -81,6 +81,8 @@ unit_main() {
   # The operator's declaration that this peering is run from two drivers: `drivers: two` on
   # its peerings: entry, in the controller's checkout, committed (a hand-off needs a clean tree).
   for s in "$A" "$B"; do td_declare_two "$s" "$(other "$s")"; done
+  # The edge driver manages its edge over SSH from its own address.
+  for s in "$A" "$B"; do td_fw_admit_edge_driver "$s"; done
   say "two drivers per sovereign: the controller hands off what only the edge reaches"
   local f0="$FAILS"
   for s in "$A" "$B"; do
@@ -93,6 +95,10 @@ unit_main() {
   # bundles are exchanged by hand (FED_NO_DIRECTORY), as for the one-driver units.
   for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" "" 5; done
   exchange "$A" "$B" goatbuilder td
+  # Phase 5 again on each side, over what the exchange placed: goatbuilder records the by-hand
+  # step as done at --from 6 only while phase 5 reads what it read when it stopped (run.rs,
+  # Run::begin), and the exchange changed that.
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 5 5; done
   # Phase 10 stops for a person on each side: review what apply rendered, admit the edge on the core.
   for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 6 10; done
   review_and_admit "$A" "$B" td
@@ -130,6 +136,23 @@ PY
 # The controller's goatbuilder, as an operator runs it there; $1 us, $2 them, then arguments.
 # The controller is the operator's machine of record: each command there runs in the environment
 # drive gives the one-driver avenue (lib/engine.sh), the same variables; the harness checks they match.
+td_fw_admit_edge_driver() { # $1 sovereign
+  # The edge's host firewall refuses (GB-213) a rule set that does not admit the managing SSH
+  # session by source: with two drivers that session comes from the edge driver (edrv_ip).
+  # Added to the management sources lib/hostfw.sh writes, through the trunk (core_declare).
+  local s="$1" rel=ops/ansible/group_vars/peering_edges/host-firewall.yml f="$WORK/$1/td-host-firewall-edge.yml"
+  [ -f "$WORK/$s/clone/$rel" ] || return 0
+  python3 - "$WORK/$s/clone/$rel" "$(edrv_ip "$s")" "$f" <<'PY' || return 1
+import sys
+src, ip, out = sys.argv[1:]
+lines = open(src).read().splitlines(keepends=True)
+i = next(n for n, l in enumerate(lines) if l.startswith("goat_host_firewall_management_sources:"))
+lines.insert(i + 1, f'  - "{ip}/32"  # the edge driver, which runs the edge plays over SSH (two drivers)\n')
+open(out, "w").write("".join(lines))
+PY
+  core_declare "$s" "$rel" "$f" "$s: the edge driver manages the edge over SSH"
+}
+
 td_ctl_exec() { # $1 us, $2 them, then the argv to run on the controller
   local s="$1" them="$2"; shift 2
   local env=(
@@ -197,8 +220,8 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
     if [ -z "$run_on" ]; then
       echo "$s: no hand-off after $((i - 1)) hand-off(s) from ${from:-1}" >> "$RECORD/td-$s-follow.txt"
       if [ -n "$stop" ]; then
-        td_ctl "$s" "$them" -o json federate status "$them" > "$RECORD/td-$s-status-$stop.json" 2>&1 || true
-        rec "td-$s-stops-at-phase-$stop" -- python3 "$TD_HANDOFF" stopped "$RECORD/td-$s-status-$stop.json" "$stop"
+        td_ctl "$s" "$them" -o json federate status "$them" > "$RECORD/td-$s-status-$stop${from:+-from-$from}.json" 2>&1 || true
+        rec "td-$s-stops-at-phase-$stop${from:+-from-$from}" -- python3 "$TD_HANDOFF" stopped "$RECORD/td-$s-status-$stop${from:+-from-$from}.json" "$stop"
       fi
       return 0
     fi

@@ -226,6 +226,19 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
   echo "$id"
 }
 
+con_ledger() { # con_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
+  # The design gives the console's onboard database the ADR 1193 ledger,
+  # goat_revocations; a database without one has no ledger, and the answer says so.
+  if [[ "$(cdb "$1" "SELECT to_regclass('goat_revocations') IS NOT NULL;")" != t ]]; then
+    echo "no ledger: id_console_onboard has no goat_revocations"; return 0
+  fi
+  cdb "$1" "SELECT count(*) FROM goat_revocations WHERE kind = '$2' AND subject_id = '$3';"
+}
+con_submit() { # con_submit <site> <token> <email>  -> "<http status> <error code>" of the public intake submit
+  con_status "$1" POST /public/onboard/submit "$(jq -cn --arg t "$2" --arg e "$3" '{token: $t, submission: {
+    name: "Harness Candidate", email: $e, organization: "Harness Org", nationality: "CAN", tier: "browse"}}')"
+}
+
 queue_entries() { # queue_entries <site> <db> <table> <value>  -> resolution-queue entries for that value (design §3.1 class 4)
   # The queue reads the value_collisions view of the store's database; a store
   # without one has no queue, and the answer says so.
@@ -248,6 +261,21 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
     --goat-bin /usr/local/bin/mint-standin --repo-root /work --runner-id "onboard-runner-site_$1" \
     --only-env "$CONSOLE_ENV" > "$SCRATCH/runner-$1.log" 2>&1
   admin_stores_apply_mints "$1" "$root/mints.tsv"
+  admin_stores_apply_revokes "$1" "$root/revokes.tsv"
+  rm -f "$root/mints.tsv" "$root/revokes.tsv"
+}
+
+admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>   each revoke's NetBird and Kratos writes
+  local s="$1" handle id code port="KRATOS_ADMIN_$1"
+  [[ -f "$2" ]] || return 0
+  while IFS= read -r handle; do
+    nb "$s" "UPDATE setup_keys SET revoked = true, updated_at = now() WHERE name = '$handle' AND NOT revoked;" >/dev/null
+    for id in $(kr "$s" "SELECT id FROM identities WHERE traits->>'name' = '$handle' AND state <> 'inactive';"); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:${!port}/admin/identities/$id" \
+        -H 'Content-Type: application/json' -d '[{"op": "replace", "path": "/state", "value": "inactive"}]')"
+      [[ "$code" == 200 ]] || { echo "admin_stores_apply_revokes: Kratos at site $s answered $code for $handle" >&2; return 1; }
+    done
+  done < "$2"
 }
 
 admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   each mint's NetBird key and Kratos identity
