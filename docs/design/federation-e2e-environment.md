@@ -11,7 +11,7 @@ The federation e2e environment runs synthetic sovereign environments on one Linu
 | Result schema `fed-e2e-result/1` and verdict | Built |
 | `env` entry point, units, scenario catalog, matrix page, watcher | Built |
 | Scenarios in the catalog marked `not_built:` | Not built; each entry names why |
-| Core router deployed by the `goat-zenoh` role | Built: `FE2E_CORE=role` (unit `pair-role`, scenarios `core-by-role`, `preflight-slot-list`); the default stays the hand-run router until the other units pass under it |
+| Core router deployed by the `goat-zenoh` role | Built: `FE2E_CORE=role` (unit `pair-role`, scenarios `core-by-role`, `preflight-slot-list`); the default stays the hand-run router until the other units pass under it. Built, not measured: `FE2E_CORE_IDENTITY=slot-pool` deploys that core in `per-uuid-slot-pool` mode, which keeps no org fragment, and the engine's own admission (`admit_by_role`) then places none |
 | Running the same scenarios on real hosts through `live-host.sh` | Designed, not built (§Real hosts) |
 | `goatbuilder-only-both-sides` and `nothing-hand-written`, the one command on a terminal (`units/onecmd.sh`, `units/nohand.sh`) | Built and measured (§The one command, and nothing hand-written) |
 | `bilateral-acceptance`, each side's acceptance holding the partner's signed result (`units/bilateral.sh`, gate row B2) | Measured: passed on `main` at 959ebead, run `959ebeadac57-20261119T230055-2154120` (§The partner's half of acceptance) |
