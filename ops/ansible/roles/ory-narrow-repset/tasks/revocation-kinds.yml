@@ -56,7 +56,8 @@
     stdin: >-
       SELECT array_to_string(ARRAY(SELECT kind FROM goat_revocation_kinds_live ORDER BY kind), ',');
       SELECT array_to_string(goat_revocation_kinds_reconcile('[{% for r in ory_spock_peer_revocation_kinds.results | default([]) %}{{
-      ((r.stdout | trim | from_json) if r.rc == 0 else {'accepts': [], 'live': []}) | combine({'site': r.item}) | to_json
+      (((r.stdout | trim | from_json) if r.rc == 0 else {'accepts': [], 'live': []}) | combine({'site': r.item}) | to_json)
+      | replace("'", "''")
       }}{{ '' if loop.last else ',' }}{% endfor %}]'::jsonb), ',');
   register: ory_spock_live_revocation_kinds
   changed_when: (ory_spock_live_revocation_kinds.stdout_lines + ['', ''])[0] != (ory_spock_live_revocation_kinds.stdout_lines + ['', ''])[1]
