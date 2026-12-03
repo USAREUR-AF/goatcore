@@ -23,6 +23,11 @@
 #                          ssh, as an operator runs it; phase 10 declares the peering in
 #                          group_vars, places the fragment where the role splices it, and
 #                          redeploys (core_deploy, admit_by_role)
+#   FE2E_CORE_IDENTITY  with FE2E_CORE=role, the role's zenoh_identity_model (default
+#                    per-vendor): per-vendor keeps an org fragment the role splices into its
+#                    seed; slot-pool (per-uuid-slot-pool) keeps none, the role rendering the
+#                    whole access control from its declarations, a partner's rules from
+#                    zenoh_sovereign_peerings
 #   FE2E_DRIVER      where each sovereign's operator runs the driver (default edge):
 #                    edge       on the edge host, inventory edge at 127.0.0.1
 #                    workspace  on a third host <prefix>-<sovereign>-ops, the operator's
@@ -57,7 +62,9 @@ FE2E_DRIVER="${FE2E_DRIVER:-edge}"
 FE2E_PARTNER="${FE2E_PARTNER:-lab}"
 case "$FE2E_PARTNER" in lab|external) ;; *) echo "engine: FE2E_PARTNER must be lab or external, not '$FE2E_PARTNER'" >&2; exit 2 ;; esac
 case "$FE2E_CORE" in hand|role) ;; *) echo "engine: FE2E_CORE must be hand or role, not '$FE2E_CORE'" >&2; exit 2 ;; esac
-export SRC A B C D PARTIES HP NP NB LAB FE2E_CORE FE2E_DRIVER FE2E_PARTNER
+FE2E_CORE_IDENTITY="${FE2E_CORE_IDENTITY:-per-vendor}"
+case "$FE2E_CORE_IDENTITY" in per-vendor|slot-pool) ;; *) echo "engine: FE2E_CORE_IDENTITY must be per-vendor or slot-pool, not '$FE2E_CORE_IDENTITY'" >&2; exit 2 ;; esac
+export SRC A B C D PARTIES HP NP NB LAB FE2E_CORE FE2E_CORE_IDENTITY FE2E_DRIVER FE2E_PARTNER
 # The host firewall baseline's values (gen_sovereign, units/nodesec.sh).
 # shellcheck source=lib/hostfw.sh
 . "$HERE/lib/hostfw.sh"
@@ -526,6 +533,14 @@ zenoh_listen_host_override: "0.0.0.0"
 # No vendor of this goatnet is seeded; the federation fragment is the only org content.
 zenoh_seed_vendors: []
 YAML
+  if [ "$FE2E_CORE_IDENTITY" = slot-pool ]; then
+    cat >> "$c/ops/ansible/group_vars/core_router/zenoh.yml" <<YAML
+# per-uuid-slot-pool: the role renders the whole access control from its declarations and
+# keeps no org fragment; a partner's rules come from zenoh_sovereign_peerings.
+zenoh_identity_model: per-uuid-slot-pool
+zenoh_slot_pool_salt: fe2e-slot-salt
+YAML
+  fi
 }
 
 # zenoh-deploy.yml from the sovereign's clone on its edge host, through the same wrapper
@@ -571,8 +586,9 @@ core_declare() { # $1 sovereign, $2 path in the repository, $3 local file, $4 co
 # Phase 10 on a role-deployed core, as its operator does it: the peering declared in the
 # core's group_vars (zenoh_sovereign_peerings, which renders the from/** landing stores;
 # its CN is the fragment's subject), the reviewed fragment placed as the role's org
-# fragment (the file the role splices into the seed's marker regions with acl-assemble),
-# the core certificate phase 8 minted placed where the role reads the router leaf, then a
+# fragment (the file the role splices into the seed's marker regions with acl-assemble;
+# none on a slot-pool core, which keeps no org fragment and renders the partner's rules
+# from that declaration alone), the core certificate phase 8 minted placed where the role reads the router leaf, then a
 # dry run and the deploy, which re-renders, re-splices and restarts the router.
 admit_by_role() { # $1 sovereign, $2 the peering being admitted, $3 its applied dir, $4 scenario number
   local s="$1" them="$2" d="$3" n="$4" e w="/var/lib/goat-federation/$2"; e="$(drv_host "$1")"
@@ -593,7 +609,7 @@ print("# Each admitted peering, from the subject of its reviewed fragment (phase
 print(yaml.safe_dump({"zenoh_sovereign_peerings": out}, sort_keys=False), end="")
 PY
   core_declare "$s" ops/ansible/group_vars/core_router/peerings.yml "$d/peerings.yml" "$s: admit the peering with $them on the core router"
-  docker cp -q "$d/fragment.json5" "$HP-$s-core:/etc/$s-zenoh/acl-org-fragment.json5"
+  [ "$FE2E_CORE_IDENTITY" = slot-pool ] || docker cp -q "$d/fragment.json5" "$HP-$s-core:/etc/$s-zenoh/acl-org-fragment.json5"
   host_exec "$e" sh -c "install -m 0644 $w/pki/core.pem /root/.goat/state/$s-leaves/router-cert.pem && install -m 0600 $w/pki/core-key.pem /root/.goat/state/$s-leaves/router-key.pem"
   rec "s$n-$s-$them-core-role-dry-run" -- bash -c "core_deploy $s --check --diff"
   rec "s$n-$s-$them-core-role-admits" --expect-in "Restart zenoh router" -- bash -c "core_deploy $s"
