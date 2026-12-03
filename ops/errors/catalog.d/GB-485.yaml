@@ -1,0 +1,12 @@
+code: GB-485
+tool: goatbuilder
+title: a copied table has a trigger the copy cannot run
+what: "The re-seed copies a table again as the role its subscription's connection string names, which is not a superuser and holds only what the copy needs. A trigger on that table fires even in replica mode (ENABLE ALWAYS), so it would run inside the copy as that role and could fail after the table is emptied. The message names each table and trigger. Nothing in that database was truncated."
+causes:
+  - "a guard installed on the table, such as the revocation or hub-authority guard, is ENABLE ALWAYS"
+fixes:
+  - "the role the node's interface names in the founder's subscription must be a superuser for this copy: change that role or the connection string, then run the re-seed again; it starts at this step"
+read: docs/design/goatbuilder-hardware-measurement.md
+exit: 1
+matches:
+  - "GB-485: "
