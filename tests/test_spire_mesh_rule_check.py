@@ -11,6 +11,8 @@ NetBird policy before a network-jump machine attests. It passes only when:
       server on the port;
   (b) that rule is tcp, the port alone, one-way, and nothing reaches toward a
       network-jump peer.
+With the switch turned off (--absent) the check passes only when no enabled rule
+lets this site's network-jump peers reach the server on the port any longer (c).
 
 Each case is a policy set as the management API returns it (GET /api/peers,
 /api/groups, /api/policies), judged by the script's own function. The token is
@@ -136,11 +138,41 @@ class Judge(unittest.TestCase):
         self.passes([policy(rule(sources=["g-jump-b"], destinations=["g-server-b"]))])
 
 
+class Absent(unittest.TestCase):
+    """(c): with the switch off, the rule is gone from the live policy."""
+
+    def absent(self, policies):
+        return check.judge_absent(PEERS, GROUPS, policies, jump_ips=[JUMP], server_ip=SERVER, port=8081)
+
+    def test_no_rule_passes(self):
+        self.assertEqual(self.absent([]), [])
+
+    def test_the_scoped_rule_left_in_place_is_refused(self):
+        problems = self.absent([policy(rule())])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("rule 'attest'", problems[0])
+        self.assertIn("spire_server_bind_on_mesh is off", problems[0])
+
+    def test_a_disabled_rule_or_policy_passes(self):
+        self.assertEqual(self.absent([policy(rule(enabled=False))]), [])
+        self.assertEqual(self.absent([policy(rule(), enabled=False)]), [])
+
+    def test_a_rule_on_another_port_or_a_drop_passes(self):
+        self.assertEqual(self.absent([policy(rule(ports=["22"]))]), [])
+        self.assertEqual(self.absent([policy(rule(action="drop"))]), [])
+
+    def test_a_program_wide_or_bidirectional_reach_is_refused(self):
+        wide = rule(name="wide", sources=[{"id": "g-jump-all"}], destinations=[{"id": "g-infra"}])
+        self.assertTrue(self.absent([policy(wide)]))
+        back = rule(name="back", sources=[{"id": "g-server-b"}], destinations=[{"id": "g-jump-b"}], bidirectional=True)
+        self.assertTrue(self.absent([policy(back)]))
+
+
 class Main(unittest.TestCase):
     """The token is taken from the environment variable named, never argv, never printed."""
     TOKEN = "TOKEN-SENTINEL-7a1c"
 
-    def run_main(self, env, fetched):
+    def run_main(self, env, fetched, extra=()):
         calls = []
 
         def fake_get(url, token, site=""):
@@ -153,7 +185,7 @@ class Main(unittest.TestCase):
         check.os.environ.update(env)
         out, err = io.StringIO(), io.StringIO()
         argv = ["spire-mesh-rule-check.py", "zagros-b", "--url", "https://mgmt.zagros.example.org",
-                "--token-env", "ZAGROS_NB_API_TOKEN", "--jump-ip", JUMP, "--server-ip", SERVER]
+                "--token-env", "ZAGROS_NB_API_TOKEN", "--jump-ip", JUMP, "--server-ip", SERVER, *extra]
         try:
             sys.argv = argv
             with redirect_stdout(out), redirect_stderr(err):
@@ -178,6 +210,17 @@ class Main(unittest.TestCase):
         fetched = {"peers": PEERS, "groups": GROUPS, "policies": [policy(rule())]}
         rc, text, _, _ = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched)
         self.assertEqual(rc, 0, text)
+
+    def test_absent_passes_with_no_rule_and_refuses_the_rule_left_in_place(self):
+        env = {"ZAGROS_NB_API_TOKEN": self.TOKEN}
+        rc, text, _, _ = self.run_main(env, {"peers": PEERS, "groups": GROUPS, "policies": []}, ["--absent"])
+        self.assertEqual(rc, 0, text)
+        rc, text, _, _ = self.run_main(env, {"peers": PEERS, "groups": GROUPS, "policies": [policy(rule())]},
+                                       ["--absent"])
+        self.assertEqual(rc, 1, text)
+        self.assertIn("GB-491", text)
+        self.assertIn("rule 'attest'", text)
+        self.assertNotIn(self.TOKEN, text)
 
     def test_an_empty_token_is_undecided_and_reads_nothing(self):
         rc, text, calls, _ = self.run_main({}, {})
