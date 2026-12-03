@@ -1139,6 +1139,16 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
     Ok(declared_var(repo, t, site, node, key, true)?.is_some_and(|(v, _)| !v.trim().is_empty()))
 }
 
+/// How many entries the list `key` holds for the machine, and where it is
+/// declared, read as [`resolves`] reads a value: `None` when it is not declared
+/// or is not a list.
+pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(usize, String)>> {
+    Ok(declared(repo, t, site, node, key, false, true)?.and_then(|(v, at)| match v {
+        Found::Entries(n) => Some((n, at)),
+        Found::Text(_) | Found::Keys(_) => None,
+    }))
+}
+
 /// [`declared_family`]'s reading for any variable. `templated` keeps a
 /// templated value (as set); otherwise it is not a value to check.
 fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
@@ -1358,7 +1368,7 @@ mod tests {
 
     #[test]
     fn the_shipped_types_load_with_and_without_a_checkout_that_has_them() {
-        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary"];
+        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary", "vendor-gateway"];
         assert_eq!(load(&repo()).unwrap().names(), want);
         let empty = tempfile::tempdir().unwrap();
         let t = load(empty.path()).unwrap();
