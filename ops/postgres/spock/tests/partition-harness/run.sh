@@ -291,25 +291,24 @@ done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
 echo "  replicating: ${DBS[*]}"
-# Each site's own configuration names the hub (ADR 1205 D8), as the server
-# setting goat.hub_site, written as ory-narrow-repset writes it from
-# goatnet_hub_site; never a replicated row. Set after the subscriptions, so
-# the scenarios also show that running apply workers read it after a reload.
+# Each site's own configuration names the hub (ADR 1205 D8), never a
+# replicated row: the table goat_hub_site, which the Kratos guards read, and
+# the server setting goat.hub_site, both written as ory-narrow-repset writes
+# them from goatnet_hub_site. Set after the subscriptions, so the scenarios
+# also show that running apply workers read them (the setting after a reload).
 # The hub epoch (goatnet_hub_epoch, 128 bits of random hex, new at every hub
 # move) the same way: the portal registry's re-stamps of a slot's enrolment
 # record carry it (schema version 10). One value per run, at both sites.
 HUB_EPOCH="$(openssl rand -hex 16)"
 for s in a b; do
+  q "$s" kratos "DELETE FROM goat_hub_site; INSERT INTO goat_hub_site (name) VALUES ('site_a');" >/dev/null
   printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" \
     "SET goat.hub_epoch = '';" "ALTER SYSTEM SET goat.hub_epoch = '$HUB_EPOCH';" "SELECT pg_reload_conf();" \
     | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
+  [[ "$(q "$s" kratos "SELECT goat_hub_name();")" == site_a ]] \
+    || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
-sleep 1
-for s in a b; do
-  [[ "$(q "$s" kratos "SELECT current_setting('goat.hub_site', true);")" == site_a ]] \
-    || { echo "::error::$PFX-$s does not read goat.hub_site"; exit 1; }
-done
-echo "  goat.hub_site = site_a at both sites"
+echo "  goat_hub_site = site_a at both sites"
 # The portal registry reads the hub only from the record the installer keeps
 # in its database (ops/goat-zenoh-portal/installer/hub.sql), written here as
 # the goat-zenoh-portal-store role writes it (tasks/hub-record.yml).
@@ -366,9 +365,14 @@ hapi() { # hapi <METHOD> <path> [json]   (Hydra runs at the hub only)
   curl -fsS -X "$1" "http://127.0.0.1:$HYDRA_ADMIN$2" -H 'Content-Type: application/json' ${3:+-d "$3"}
 }
 kratos_create() { # kratos_create <site> <email> <name> [metadata_public json]  -> prints the identity id; the creating site owns it (ADR 1205 D5)
-  kapi "$1" POST /admin/identities "$(jq -cn --arg e "$2" --arg n "$3" --arg o "site_$1" --argjson m "${4:-null}" \
-    '{schema_id:"default", traits:{email:$e, name:$n}, metadata_admin:{owner_site:$o},
-      credentials:{password:{config:{password:"harness-Passw0rd-not-secret"}}}} + (if $m then {metadata_public:$m} else {} end)')" | jq -r .id
+  local id own
+  id=$(kapi "$1" POST /admin/identities "$(jq -cn --arg e "$2" --arg n "$3" --argjson m "${4:-null}" \
+    '{schema_id:"default", traits:{email:$e, name:$n},
+      credentials:{password:{config:{password:"harness-Passw0rd-not-secret"}}}} + (if $m then {metadata_public:$m} else {} end)')" | jq -r .id)
+  # The store stamps the creating site (goat_owner_stamp); a create without it is a broken harness.
+  own=$(kr "$1" "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$id';")
+  [[ "$own" == "site_$1" ]] || { echo "kratos_create: identity $id at site_$1 has owner_site '$own'" >&2; return 1; }
+  echo "$id"
 }
 kname() { kr "$1" "SELECT traits->>'name' FROM identities WHERE id='$2';"; }
 pa_admin() { # pa_admin <site> <identity id>  -> yes|no: metadata_public.groups holds PLATFORM-ADMIN
