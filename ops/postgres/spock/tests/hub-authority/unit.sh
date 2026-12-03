@@ -169,6 +169,8 @@ check "each stripped copy grant is logged, reason not_hub" \
 qd copytest "CREATE ROLE copy_login LOGIN; GRANT SELECT, INSERT ON identities TO copy_login;
              GRANT EXECUTE ON FUNCTION pg_replication_origin_session_setup(text) TO copy_login;"
 marker sub_a_to_b copy_login
+check "copy_login connects and sets up the origin session" \
+  "$(docker exec -i "$C" psql -U copy_login -d copytest -tAXq -c "SELECT pg_replication_origin_session_setup('unit_copy'); SELECT session_user;" 2>&1 | tail -n1)" copy_login
 nsu="$(docker exec -i "$C" psql -U copy_login -d copytest -tAXq -c "SET goat.hub_site = 'zagros_a'; SET application_name = 'sub_a_to_b_copy';
        SELECT pg_replication_origin_session_setup('unit_copy');
        INSERT INTO identities (metadata_public) VALUES ('{\"groups\":[\"PLATFORM-ADMIN\"]}') RETURNING id;" 2>/dev/null | grep -E '^[0-9a-f-]{36}$' || true)"
