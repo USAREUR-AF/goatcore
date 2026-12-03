@@ -63,6 +63,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -126,6 +131,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
@@ -174,6 +184,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -610,6 +630,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -683,6 +708,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -741,6 +771,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -850,7 +890,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -1192,6 +1232,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -1255,6 +1300,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -1313,6 +1363,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -1764,6 +1824,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -1825,6 +1890,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -1895,6 +1965,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -2276,7 +2356,7 @@
     {
       "name": "probe-ran",
       "ok": true,
-      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_NODE_PASS ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN"
+      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_NODE_PASS ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN ZAGROS_B_SPIRE_DB_PASS"
     },
     {
       "name": "probe-ran",
@@ -2302,6 +2382,11 @@
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_NB_API_TOKEN"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_B_SPIRE_DB_PASS"
     },
     {
       "name": "graph",
@@ -2337,6 +2422,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  quiet apt on the node (the baseline stalls on the dpkg..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "  5  the node's disk encryption"
     },
     {
       "name": "graph",
@@ -2481,6 +2571,26 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -2527,6 +2637,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -2587,6 +2702,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -2871,6 +2996,46 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_B_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ZAGROS_B_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain <site_id>.<site_dns_zone> (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [data router] the site's own Zenoh router (zenoh-deploy.yml), limited to the node: the site's fabric runs on its own router, not the founder's; its slots render unassigned until the site has a portal (gate row I4) ==="
     },
     {
@@ -2941,7 +3106,7 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: zagros-b has no obs host of its own. Grafana is left off: its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site (gate rows I1, I4). Needs ZAGROS_B_POSTGRES_EXPORTER_PASS ==="
+      "detail": "=== Phase 13 [A] [obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: zagros-b has no obs host of its own. Grafana is left off: its OAuth2 client is written at the goatnet's hub, and the goatnet names no hub (goatnet_hub_site) that a group of the inventory is. Needs ZAGROS_B_POSTGRES_EXPORTER_PASS ==="
     },
     {
       "name": "cmd",
@@ -3260,6 +3425,12 @@
       "fix": "read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
     },
     {
+      "name": "input",
+      "ok": true,
+      "detail": "ZAGROS_B_SPIRE_DB_PASS (secret) not set now  environment $ZAGROS_B_SPIRE_DB_PASS (read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
+      "fix": "read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
+    },
+    {
       "name": "footer",
       "ok": true,
       "detail": "PLAN complete. Remove --dry-run to execute (needs --address). Phase 1 checks that the node answers over SSH at --address, and the run goes on to phase 15 with no operator step; a node that does not answer stops the run at phase 1 with GB-314: resume with --from 1. docs/tutorials/02-first-federated-node.md walks through it."
@@ -3339,6 +3510,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -3412,6 +3588,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -3470,6 +3651,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -3579,7 +3770,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
     },
     {
       "name": "phase",
@@ -3946,6 +4137,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -4009,6 +4205,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -4067,6 +4268,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -4543,6 +4754,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -4604,6 +4820,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -4674,6 +4895,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -5080,7 +5311,7 @@
     {
       "name": "probe-ran",
       "ok": true,
-      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_C_NODE_PASS ZAGROS_C_PG_PASS ZAGROS_C_NB_ENCKEY ZAGROS_C_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN"
+      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_C_NODE_PASS ZAGROS_C_PG_PASS ZAGROS_C_NB_ENCKEY ZAGROS_C_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN ZAGROS_C_SPIRE_DB_PASS"
     },
     {
       "name": "probe-ran",
@@ -5106,6 +5337,11 @@
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_NB_API_TOKEN"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_C_SPIRE_DB_PASS"
     },
     {
       "name": "graph",
@@ -5141,6 +5377,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  quiet apt on the node (the baseline stalls on the dpkg..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "  5  the node's disk encryption"
     },
     {
       "name": "graph",
@@ -5260,6 +5501,26 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_C_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-c's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -5306,6 +5567,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -5366,6 +5632,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -5596,6 +5872,46 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=zagros_c_hosts -l node-x -e leaf_src_dir=/s/zagros-c-leaves -e '{\"leaf_only\": [\"fabric-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-c node-x --unread zagros-c,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_C_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ZAGROS_C_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain <site_id>.<site_dns_zone> (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_c_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_C_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_C_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-c's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-c'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -5989,6 +6305,12 @@
       "fix": "read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
     },
     {
+      "name": "input",
+      "ok": true,
+      "detail": "ZAGROS_C_SPIRE_DB_PASS (secret) not set now  environment $ZAGROS_C_SPIRE_DB_PASS (read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
+      "fix": "read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
+    },
+    {
       "name": "footer",
       "ok": true,
       "detail": "PLAN complete. Remove --dry-run to execute (needs --address). Phase 1 checks that the node answers over SSH at --address, and the run goes on to phase 15 with no operator step; a node that does not answer stops the run at phase 1 with GB-314: resume with --from 1. docs/tutorials/02-first-federated-node.md walks through it."
@@ -6068,6 +6390,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -6141,6 +6468,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -6199,6 +6531,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -6308,7 +6650,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
     },
     {
       "name": "phase",
@@ -6675,6 +7017,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -6738,6 +7085,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -6796,6 +7148,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -7272,6 +7634,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -7333,6 +7700,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -7403,6 +7775,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -7864,6 +8246,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -7927,6 +8314,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "door",
       "ok": true,
       "detail": "=== Before phase 1: open the env door to zagros — every play below goes through it (mgmt-hosts.ini + doors-groupvars.ini, never the mesh inventory too) ==="
@@ -7985,6 +8377,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -8421,6 +8823,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -8494,6 +8901,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "door",
       "ok": true,
       "detail": "=== Before phase 1: open the env door to zagros — every play below goes through it (mgmt-hosts.ini + doors-groupvars.ini, never the mesh inventory too) ==="
@@ -8562,6 +8974,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -8671,7 +9093,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -9013,6 +9435,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -9074,6 +9501,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "door",
@@ -9144,6 +9576,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -9595,6 +10037,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -9656,6 +10103,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "door",
@@ -9736,6 +10188,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -10117,7 +10579,7 @@
     {
       "name": "probe-ran",
       "ok": true,
-      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN"
+      "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL ZAGROS_NB_API_TOKEN ZAGROS_B_SPIRE_DB_PASS"
     },
     {
       "name": "probe-ran",
@@ -10138,6 +10600,11 @@
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_NB_API_TOKEN"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py hint ZAGROS_B_SPIRE_DB_PASS"
     },
     {
       "name": "graph",
@@ -10178,6 +10645,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  quiet apt on the node (the baseline stalls on the dpkg..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "  5  the node's disk encryption"
     },
     {
       "name": "graph",
@@ -10322,6 +10794,26 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -10368,6 +10860,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "usb",
@@ -10448,6 +10945,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh -F '<home>/.goat/state/join-node-zagros-b-node-x-usb.ssh' operator@node-x 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -10732,6 +11239,46 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_B_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ZAGROS_B_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain <site_id>.<site_dns_zone> (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [data router] the site's own Zenoh router (zenoh-deploy.yml), limited to the node: the site's fabric runs on its own router, not the founder's; its slots render unassigned until the site has a portal (gate row I4) ==="
     },
     {
@@ -10802,7 +11349,7 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: zagros-b has no obs host of its own. Grafana is left off: its OAuth2 client would be written to the site's Hydra, an identity-store write at a second site (gate rows I1, I4). Needs ZAGROS_B_POSTGRES_EXPORTER_PASS ==="
+      "detail": "=== Phase 13 [A] [obs, single-host] Prometheus, Alertmanager and the obs exporters on the core node (obs.yml), limited to the node: zagros-b has no obs host of its own. Grafana is left off: its OAuth2 client is written at the goatnet's hub, and the goatnet names no hub (goatnet_hub_site) that a group of the inventory is. Needs ZAGROS_B_POSTGRES_EXPORTER_PASS ==="
     },
     {
       "name": "cmd",
@@ -11120,6 +11667,12 @@
       "fix": "read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
     },
     {
+      "name": "input",
+      "ok": true,
+      "detail": "ZAGROS_B_SPIRE_DB_PASS (secret) not set now  environment $ZAGROS_B_SPIRE_DB_PASS (read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
+      "fix": "read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
+    },
+    {
       "name": "footer",
       "ok": true,
       "detail": "PLAN complete. Remove --dry-run to execute (takes no --address: the phone is found over USB). Phase 1 checks that the phone answers over USB, and the run goes on to phase 15 with no operator step; a node that does not answer stops the run at phase 1 with GB-314: resume with --from 1. docs/tutorials/02-first-federated-node.md walks through it."
@@ -11204,6 +11757,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -11267,6 +11825,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class simple-boundary: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -11325,6 +11888,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -11761,6 +12334,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -11824,6 +12402,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class simple-boundary: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -11882,6 +12465,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -12278,7 +12871,7 @@
     {
       "name": "probe-ran",
       "ok": true,
-      "detail": "python3 <repo>/ops/secrets/posture.py available GAMMA_NODE_PASS GAMMA_PG_PASS GAMMA_NB_ENCKEY GAMMA_BKP_KEY OWNER_EMAIL ALPHA_NB_API_TOKEN"
+      "detail": "python3 <repo>/ops/secrets/posture.py available GAMMA_NODE_PASS GAMMA_PG_PASS GAMMA_NB_ENCKEY GAMMA_BKP_KEY OWNER_EMAIL ALPHA_NB_API_TOKEN GAMMA_SPIRE_DB_PASS"
     },
     {
       "name": "probe-ran",
@@ -12304,6 +12897,11 @@
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py hint ALPHA_NB_API_TOKEN"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py hint GAMMA_SPIRE_DB_PASS"
     },
     {
       "name": "graph",
@@ -12339,6 +12937,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  quiet apt on the node (the baseline stalls on the dpkg..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "  5  the node's disk encryption"
     },
     {
       "name": "graph",
@@ -12458,6 +13061,41 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's SPIRE datastore password (GAMMA_SPI..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha-core-1 runs alpha's SPIRE server (alpha...."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE server (alpha-core-1) federates ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] gamma's and alpha's SPIRE servers each hold th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -12514,6 +13152,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "phase",
@@ -12574,6 +13217,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -12808,6 +13461,76 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py gamma node-x --founder-td alpha.zagros.example.org -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (GAMMA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 GAMMA_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain gamma.zagros.example.org (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=gamma_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"GAMMA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"GAMMA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha-core-1 runs alpha's SPIRE server (alpha.zagros.example.org), before that server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_ca_as_held_by=node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ALPHA_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] alpha's SPIRE server (alpha-core-1) federates with gamma's (gamma.zagros.example.org) and takes its bundle from node-x over the control path (ADR 1164 D2): recognition only. Deploys alpha's server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ALPHA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ALPHA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] gamma's and alpha's SPIRE servers each hold the other's bundle and reach the other's bundle endpoint ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=gamma_hosts -l node-x -e spire_expected_trust_domain=gamma.zagros.example.org -e spire_expected_federated_bundle=alpha.zagros.example.org -e spire_check_bundle_endpoint_url=https://100.127.0.1:8444 && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_expected_federated_bundle=gamma.zagros.example.org -e spire_check_bundle_endpoint_url='https://{{ hostvars['\\''gamma-core-1'\\''].mesh_ip_a }}:8444'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [data router] the site's own Zenoh router (zenoh-deploy.yml), limited to the node: the site's fabric runs on its own router, not the founder's; its slots render unassigned until the site has a portal (gate row I4) ==="
     },
     {
@@ -12934,16 +13657,6 @@
       "name": "not-run",
       "ok": true,
       "detail": "netbird-dashboard — declared, not yet built at this site: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there (gate row I1, I4)"
-    },
-    {
-      "name": "not-run",
-      "ok": true,
-      "detail": "spire — declared, not yet built at this site: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built (ADR 1164)"
-    },
-    {
-      "name": "not-run",
-      "ok": true,
-      "detail": "spire-agent — declared, not yet built at this site: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built, and its agents need that server (ADR 1164)"
     },
     {
       "name": "not-run",
@@ -13252,6 +13965,12 @@
       "fix": "read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
     },
     {
+      "name": "input",
+      "ok": true,
+      "detail": "GAMMA_SPIRE_DB_PASS (secret) not set now  environment $GAMMA_SPIRE_DB_PASS (read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
+      "fix": "read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
+    },
+    {
       "name": "footer",
       "ok": true,
       "detail": "PLAN complete. Remove --dry-run to execute (needs --address). Phase 1 checks that the node answers over SSH at --address, and the run goes on to phase 15 with no operator step; a node that does not answer stops the run at phase 1 with GB-314: resume with --from 1. docs/tutorials/02-first-federated-node.md walks through it."
@@ -13266,7 +13985,7 @@
     {
       "name": "probe-ran",
       "ok": true,
-      "detail": "python3 <repo>/ops/secrets/posture.py available DELTA_PG_PASS DELTA_NB_ENCKEY DELTA_BKP_KEY OWNER_EMAIL ALPHA_NB_API_TOKEN"
+      "detail": "python3 <repo>/ops/secrets/posture.py available DELTA_PG_PASS DELTA_NB_ENCKEY DELTA_BKP_KEY OWNER_EMAIL ALPHA_NB_API_TOKEN DELTA_SPIRE_DB_PASS"
     },
     {
       "name": "probe-ran",
@@ -13287,6 +14006,11 @@
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py hint ALPHA_NB_API_TOKEN"
+    },
+    {
+      "name": "probe-ran",
+      "ok": true,
+      "detail": "python3 <repo>/ops/secrets/posture.py hint DELTA_SPIRE_DB_PASS"
     },
     {
       "name": "graph",
@@ -13327,6 +14051,11 @@
       "name": "graph",
       "ok": true,
       "detail": "  4  quiet apt on the node (the baseline stalls on the dpkg..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "  5  the node's disk encryption"
     },
     {
       "name": "graph",
@@ -13446,6 +14175,26 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's SPIRE datastore password (DELTA_SPI..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] delta's and alpha's SPIRE servers are not fede..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [data router] the site's own Zenoh router (zenoh-deplo..."
     },
     {
@@ -13502,6 +14251,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
     },
     {
       "name": "usb",
@@ -13582,6 +14336,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh -F '<home>/.goat/state/join-node-delta-node-x-usb.ssh' operator@node-x 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -13816,6 +14580,46 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py delta node-x --founder-td alpha.zagros.example.org --unread delta -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (DELTA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 DELTA_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain <site_id>.<site_dns_zone> (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=delta_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"DELTA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"DELTA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] delta's and alpha's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] delta'\\''s and alpha'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2)'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [data router] the site's own Zenoh router (zenoh-deploy.yml), limited to the node: the site's fabric runs on its own router, not the founder's; its slots render unassigned until the site has a portal (gate row I4) ==="
     },
     {
@@ -13942,16 +14746,6 @@
       "name": "not-run",
       "ok": true,
       "detail": "netbird-dashboard — declared, not yet built at this site: an admin surface cannot be turned on at a second site before its store is at the multi-writer schema and its write class is switched on there (gate row I1, I4)"
-    },
-    {
-      "name": "not-run",
-      "ok": true,
-      "detail": "spire — declared, not yet built at this site: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built (ADR 1164)"
-    },
-    {
-      "name": "not-run",
-      "ok": true,
-      "detail": "spire-agent — declared, not yet built at this site: a site's own SPIRE server and trust domain (ADR 1164) is designed, not built, and its agents need that server (ADR 1164)"
     },
     {
       "name": "not-run",
@@ -14257,6 +15051,12 @@
       "ok": true,
       "detail": "ALPHA_NB_API_TOKEN (secret) not set now  environment $ALPHA_NB_API_TOKEN (read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
       "fix": "read by phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group; supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "DELTA_SPIRE_DB_PASS (secret) not set now  environment $DELTA_SPIRE_DB_PASS (read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?))",
+      "fix": "read by phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py); supply those variables in the environment (ops/secrets/posture.py could not run: is python3 installed?)"
     },
     {
       "name": "footer",
@@ -14613,7 +15413,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
     },
     {
       "name": "leg",
@@ -14623,7 +15423,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini utility-host-bootstrap.yml -e target=zagros_obs_hosts"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini utility-host-bootstrap.yml -e target=zagros_obs_hosts"
     },
     {
       "name": "note",
@@ -15664,7 +16464,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
     },
     {
       "name": "leg",
@@ -15674,7 +16474,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini utility-host-bootstrap.yml -e target=zagros_obs_hosts"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini utility-host-bootstrap.yml -e target=zagros_obs_hosts"
     },
     {
       "name": "note",
@@ -16510,7 +17310,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros"
     },
     {
       "name": "phase",
@@ -17156,7 +17956,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_hosts -e site_id=zagros && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_hosts -e site_id=zagros"
     },
     {
       "name": "phase",
@@ -18117,7 +18917,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_hosts -e site_id=zagros-b && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_hosts -e site_id=zagros-b"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_hosts -e site_id=zagros-b && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_hosts -e site_id=zagros-b && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_hosts -e site_id=zagros-b"
     },
     {
       "name": "phase",
@@ -19153,7 +19953,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_d_hosts -e site_id=zagros-d && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_d_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_d_hosts -e site_id=zagros-d"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_d_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_d_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_d_hosts -e site_id=zagros-d && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_d_hosts -e site_id=zagros-d && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_d_hosts -e site_id=zagros-d"
     },
     {
       "name": "phase",

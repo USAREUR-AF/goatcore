@@ -38,10 +38,11 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       rpi: ${{ steps.classify.outputs.rpi }}
+      go: ${{ steps.classify.outputs.go }}
     steps:
       # A pull_request checkout is the test merge commit; its first parent is
       # the base, so depth 2 is enough to diff the pull request's own changes.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - id: classify
@@ -50,13 +51,20 @@ jobs:
         run: |
           code=false
           rpi=false
+          go=false
+          # The go job's inputs: every Go module, plus the paths outside them
+          # that Go code reads (ops/ci/go-job-inputs.txt, kept complete by
+          # ops/ci/check-go-job-inputs.py).
+          go_inputs="$(git ls-files '*go.mod' | sed -n 's|/go.mod$||p') $(grep -v '^#' ops/ci/go-job-inputs.txt)"
           if [ "$EVENT" != pull_request ]; then
             code=true
             rpi=true
+            go=true
           elif ! files=$(git diff --name-only HEAD^1 HEAD); then
             echo "cannot diff against the base: running everything"
             code=true
             rpi=true
+            go=true
           else
             while IFS= read -r f; do
               [ -z "$f" ] && continue
@@ -72,12 +80,17 @@ jobs:
               case "$f" in
                 ops/rpi-base-image/*|ops/ci/test-rpi-flash-linux.sh|ops/ci/test-rpi-tang-linux.sh|tests/test_rpi_flash.py|tests/test_rpi_verify_image.py|.github/workflows/ci.yml) rpi=true ;;
               esac
+              for d in $go_inputs; do
+                case "$f" in "$d"|"$d"/*) go=true ;; esac
+              done
             done <<< "$files"
           fi
           echo "code=$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "rpi=$rpi"
           echo "rpi=$rpi" >> "$GITHUB_OUTPUT"
+          echo "go=$go"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
 
   rust:
     needs: changes
@@ -85,13 +98,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      # A pinned toolchain: rustfmt's output is toolchain-dependent, so a floating
-      # `stable` can turn the format check red on an unchanged tree.
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust every workflow pins (ADR 0707): a floating `stable` can turn this
+      # job red on an unchanged tree, and the release builds use the same one.
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             .
@@ -110,16 +123,17 @@ jobs:
 
   go:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Runs when the pull request touches Go: a module or a path its code reads.
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
       # signal-server's gen/ packages are protoc output, generated at build time
@@ -160,9 +174,9 @@ jobs:
       packages: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
@@ -317,7 +331,7 @@ jobs:
         run: |
           set -uo pipefail
           dep() { what="$1"; shift; "$@" || { rc=$?; echo "::error title=deps::$what failed (exit $rc)"; exit "$rc"; }; }
-          dep "pip install" python3 -m pip install -q pyyaml jsonschema pytest ansible-core yamllint
+          dep "pip install" python3 -m pip install -q pyyaml jsonschema pytest pytest-xdist ansible-core yamllint
           dep "apt-get update" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
           dep "apt-get install" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y shellcheck ripgrep dosfstools mtools parted xz-utils openssh-server
           dep "ansible collections" ops/ci/ansible-collections.sh install
@@ -333,7 +347,9 @@ jobs:
         run: |
           set -o pipefail
           export PYTHONPATH="$PWD/ops/consistency/python"
-          python3 -m pytest -q --ignore=ops/ci/test_membership_reconcile.py --ignore=ops/consistency/python/tests/test_corpus.py --ignore=ops/consistency/python/tests/test_lite_sidecar.py ops/ci ops/consistency/python ops/goatbuilder tests 2>&1 | tail -40
+          # -n auto: one worker per runner core. A test that fails only here shares a
+          # port, a path or a file with another test.
+          python3 -m pytest -q -n auto --ignore=ops/ci/test_membership_reconcile.py --ignore=ops/consistency/python/tests/test_corpus.py --ignore=ops/consistency/python/tests/test_lite_sidecar.py ops/ci ops/consistency/python ops/goatbuilder tests 2>&1 | tail -40
 
   # The federation standup tests, apart from python-and-ansible: they were 78%
   # of its pytest time (measured 2026-11-19 on main: 1085 of 1399 test-seconds,
@@ -359,8 +375,8 @@ jobs:
     name: federation-standup-python (${{ matrix.shard }})
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
@@ -397,9 +413,9 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
@@ -409,6 +425,8 @@ jobs:
         run: python3 ops/ci/test_peering_build_failures.py
       - name: the fixture images build from the ubuntu release the apt cache holds, by digest
         run: python3 ops/ci/test_peering_fixture_base_pinned.py
+      - name: the fixture images are pulled by digest while their Dockerfiles are unchanged
+        run: python3 ops/ci/test_peering_fixtures.py
       - name: the partner file's forwarder block is validated
         run: python3 -m pytest -q ops/ci/test_validate_partners_forwarder.py
       - name: the partner file's acceptance block is validated
@@ -419,6 +437,8 @@ jobs:
           python3 ops/ci/check-peering-forwarder-holds-nothing.py --self-test
       - name: a peering through a forwarder, edge behind NAT, in containers
         timeout-minutes: 10
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           sudo modprobe wireguard
           bash ops/ci/test-peering-forwarder-e2e.sh
@@ -427,6 +447,8 @@ jobs:
         run: bash ops/ci/test-peering-carrier-keys.sh
       - name: the forwarder play, run on a systemd host, converges and refuses
         timeout-minutes: 10
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: bash ops/ci/test-peering-forwarder-role.sh
       - name: the forwarder's carrier read-back lists only public keys, addresses and ports (stand-in wg)
         timeout-minutes: 5
@@ -448,9 +470,9 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
@@ -465,6 +487,8 @@ jobs:
         run: bash ops/ansible/roles/goat-host-firewall/tests/netns-behavior.sh
       - name: the role over SSH converges, refuses, keeps a second peering and rolls back
         timeout-minutes: 12
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: bash ops/ci/test-host-firewall-role.sh
 
   bats-bash32:
@@ -482,12 +506,12 @@ jobs:
       packages: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
 
       - name: Cache GNU Bash 3.2.57
         id: bash32
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/goat-ci-bash32
           key: bash-3.2.57-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ops/ci/build-bash32.sh') }}
@@ -496,7 +520,7 @@ jobs:
         if: steps.bash32.outputs.cache-hit != 'true'
         run: bash ops/ci/build-bash32.sh "$RUNNER_TEMP/goat-ci-bash32"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -513,7 +537,7 @@ jobs:
           echo "BASH_UNDER_TEST=$RUNNER_TEMP/goat-ci-bash32/bin/bash" >> "$GITHUB_ENV"
           echo "HOST_BASH_UNDER_TEST=/bin/bash" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.11'
 
@@ -574,9 +598,9 @@ jobs:
           - ops/wg-cp0-mesh-reach
           - ops/zenoh/loadgen
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # A patched Go release for the standard-library scan.
           go-version: '1.26.11'
@@ -609,7 +633,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: no lockfile pairs published zenoh-link-tls with rustls >= 0.23.46
         run: python3 ops/ci/check-zenoh-link-tls-rustls.py
       - name: every patched zenoh-link-tls copy is identical and carries the stream change
@@ -619,7 +643,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - name: no keys, equipment addresses or live values in the tree
@@ -645,8 +669,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: deps
@@ -668,6 +692,12 @@ jobs:
         run: bash ops/ci/check-no-default-allow.sh --self-test
       - name: check-machine-names --self-test
         run: python3 ops/ci/check-machine-names.py --self-test
+      - name: check-go-job-inputs --self-test
+        run: python3 ops/ci/check-go-job-inputs.py --self-test
+      - name: every path Go code reads is an input of the go job
+        run: python3 ops/ci/check-go-job-inputs.py
+      - name: check-table-header-alignment finds a misaligned header (tests)
+        run: python3 ops/ci/test_check_table_header_alignment.py
       - name: tree guards (each runs; every failure is named)
         run: |
           set +e  # the step shell is bash -e; run every guard and name each failure

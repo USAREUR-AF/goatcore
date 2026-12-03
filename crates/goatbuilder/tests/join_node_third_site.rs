@@ -55,6 +55,13 @@ const SETUP_KEY: &str = "SETUPKEY-SENTINEL-0001";
 const NODE_PASS: &str = "NODEPASS-SENTINEL-0002";
 const MINTED_KEY: &str = "MINTEDKEY-SENTINEL-0003";
 const PG_PASS: &str = "PGPASS-SENTINEL-0004";
+const SPIRE_DB_PASS: &str = "SPIREDBPASS-SENTINEL-0005";
+const FOUNDER_SPIRE_DB_PASS: &str = "SPIREDBPASS-SENTINEL-0006";
+// The founder's Postgres password, which the founder's SPIRE redeploy (D2) passes to its play.
+const FOUNDER_PG_PASS: &str = "PGPASS-SENTINEL-0007";
+
+/// The platform-admin roster the host baseline seeds (GB-477 refuses an empty one).
+const ADMIN_ROSTER: &str = "ssh-ed25519 stand-in-key admin@example.org";
 
 struct Site {
     _tmp: tempfile::TempDir,
@@ -129,6 +136,10 @@ const STORAGE_SECRETS: [(&str, &str); 4] = [
     ("GAMMA_AUDIT_SUBSCRIBER_S3_SECRET_KEY", "S3SECRET-SENTINEL-0008"),
 ];
 
+/// The other secrets phase 13 passes through lookup("env") (GB-478 refuses one
+/// that would be empty).
+const PLAY_SECRETS: [(&str, &str); 2] = [("GAMMA_NB_ENCKEY", "NBENCKEY-SENTINEL-0009"), ("GAMMA_BKP_KEY", "BKPKEY-SENTINEL-0010")];
+
 /// `password_only`: the node takes no key yet, so phase 2 seeds it with the
 /// first-login password.
 fn site_with(password_only: bool, node_pass: &str) -> Site {
@@ -160,9 +171,11 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         // Phase 3's clock check and the federation clock code it shares.
         "ops/scripts/join-node-clock-check.py",
         "ops/federation/standup/preflight_live.py",
+        "ops/federation/standup/ca_key_source.py",
         "ops/scripts/signal-federation-check.py",
         "ops/scripts/standup-mesh-record.py",
         "ops/scripts/inventory-hosts.py",
+        "ops/scripts/spire-federation-effective-check.py",
         "ops/scripts/with-secrets",
         "ops/scripts/seed-ssh-key.sh",
         // Phase 1: the node answers.
@@ -236,6 +249,11 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         &checkout.join("ops/scripts/ansible-preflight.sh"),
         "#!/bin/sh\nexit 0\n",
     );
+    // The fresh-source check a real run starts before its first play: the checkout is current, at this trunk commit.
+    executable(
+        &checkout.join("ops/scripts/fresh-source.sh"),
+        "#!/bin/sh\necho 0123456789abcdef0123456789abcdef01234567\n",
+    );
     // Phase 15's acceptance on the new node.
     executable(
         &checkout.join("ops/validation/generate-values.py"),
@@ -244,6 +262,10 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         ),
     );
     executable(&checkout.join("ops/validation/run-acceptance.py"), &format!("import sys\nopen('{l}', 'a').write('acceptance ' + ' '.join(sys.argv[1:]) + '\\n')\nprint('every applicable row PASS')\n"));
+    // ansible-inventory answers the joining node's resolved values for phase
+    // 13's federation gate: none beyond the founder's.
+    executable(&root.join("bin/ansible-inventory"), "#!/bin/sh\nprintf '{}\\n'\n");
+
     // ssh reaches the node. It records its arguments, and what is piped to it
     // separately. A password-only node refuses key auth until the key is
     // pushed, and sudo -n until the sudoers entry is written.
@@ -297,6 +319,11 @@ fn join_node(s: &Site, from: Option<&str>) -> (Output, serde_json::Value) {
 }
 
 fn join_node_with(s: &Site, from: Option<&str>, extra: &[&str]) -> (Output, serde_json::Value) {
+    join_node_env(s, from, extra, &[])
+}
+
+/// As [`join_node_with`], with more credentials in the run's environment.
+fn join_node_env(s: &Site, from: Option<&str>, extra: &[&str], env: &[(&str, &str)]) -> (Output, serde_json::Value) {
     let mut args = vec![
         "-C".to_string(),
         s.checkout.display().to_string(),
@@ -344,10 +371,16 @@ fn join_node_with(s: &Site, from: Option<&str>, extra: &[&str]) -> (Output, serd
         .env("GAMMA_NB_SETUP_KEY", SETUP_KEY)
         .env("GAMMA_NODE_PASS", &s.node_pass)
         .env("GAMMA_PG_PASS", PG_PASS)
+        .env("GAMMA_SPIRE_DB_PASS", SPIRE_DB_PASS)
+        .env("PLATFORM_ADMIN_SSH_PUBKEYS", ADMIN_ROSTER)
+        .env("ALPHA_SPIRE_DB_PASS", FOUNDER_SPIRE_DB_PASS)
+        .env("ALPHA_PG_PASS", FOUNDER_PG_PASS)
         .env("ZAGROS_SIGNAL_FEDERATION_TOKEN", "token-stand-in")
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
+        .envs(PLAY_SECRETS)
         .env("GOAT_NO_FUN", "1")
         .envs(STORAGE_SECRETS)
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let v = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
@@ -385,7 +418,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
@@ -726,6 +759,88 @@ fn an_unresolved_reference_is_refused_before_it_reaches_the_node() {
     assert!(!argv.contains("op://"), "{argv}");
 }
 
+/// Gate row I3, ADR 1164: a joining site's core node runs its own SPIRE
+/// server and agent under its own trust domain, so a site cut off from the
+/// others still issues its workloads' identities. Phase 13 runs
+/// spire-deploy.yml for the site's core group, limited to the node, with the
+/// site's own datastore password, after the Spock wiring (its database is on
+/// the site's Postgres) and before the data router, which trusts the
+/// server's CA. With the router role's defaults in the checkout, gamma's
+/// group_vars are held to wiring that CA into gamma's own router (GB-465).
+#[test]
+fn a_joiners_core_node_runs_its_own_spire_server_before_its_router() {
+    let s = site();
+    with_role_defaults(&s);
+    let vars = s.checkout.join("ops/ansible/group_vars/gamma_hosts/vars.yml");
+    let text = std::fs::read_to_string(&vars).unwrap() + "zenoh_stack: gamma-zenoh\n";
+    std::fs::write(&vars, text).unwrap();
+    let (out, _) = join_node(&s, Some("2"));
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let at = |play: &str| {
+        plays
+            .iter()
+            .position(|l| l.contains(play))
+            .unwrap_or_else(|| panic!("{play} did not run: {plays:#?}"))
+    };
+    let (rewire, spire, router) = (
+        plays
+            .iter()
+            .rposition(|l| l.contains("spock-mesh-wire.yml --limit gamma-core-1"))
+            .expect("the joiner's Spock wiring ran"),
+        at("spire-deploy.yml"),
+        at("zenoh-deploy.yml"),
+    );
+    assert!(rewire < spire && spire < router, "{plays:#?}");
+    let line = plays[spire];
+    for want in [
+        "spire-deploy.yml -e target=gamma_hosts -l gamma-core-1",
+        "-e spire_enabled=true",
+        "GAMMA_SPIRE_DB_PASS",
+    ] {
+        assert!(line.contains(want), "{want:?} in {line}");
+    }
+    assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml -e target=gamma_hosts")).count(), 1, "{plays:#?}");
+    // ADR 1164 D2: then alpha's server is deployed again, on alpha-core-1
+    // alone, so it federates with gamma's; then the router.
+    let founder = plays
+        .iter()
+        .position(|l| l.contains("spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true"))
+        .unwrap_or_else(|| panic!("alpha's server was not redeployed: {plays:#?}"));
+    assert!(spire < founder && founder < router, "{plays:#?}");
+    // A read-only check that alpha-core-1 already runs alpha's server comes
+    // first; after, each server is checked to hold the other's bundle.
+    let checks: Vec<usize> = (0..plays.len()).filter(|&i| plays[i].contains("spire-server-check.yml")).collect();
+    assert_eq!(checks.len(), 3, "{plays:#?}");
+    assert!(checks[0] < founder && founder < checks[1] && checks[2] < router, "{plays:#?}");
+    assert!(plays[checks[0]].contains("-e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_ca_as_held_by=gamma-core-1"), "{}", plays[checks[0]]);
+    // alpha's deploy carries alpha's own datastore password, by name only.
+    assert!(plays[founder].contains("lookup(\"env\", \"ALPHA_SPIRE_DB_PASS\")"), "{}", plays[founder]);
+    // Each server reaches the bundle endpoint the other site declares.
+    assert!(plays[checks[1]].contains("-e spire_check_bundle_endpoint_url=https://100.127.0.1:8444"), "{}", plays[checks[1]]);
+    assert_eq!(plays.iter().filter(|l| l.contains("spire-deploy.yml")).count(), 2, "{plays:#?}");
+
+    // gamma's spire.yml names another router: refused before any phase.
+    let spire_yml = s.checkout.join("ops/ansible/group_vars/gamma_hosts/spire.yml");
+    let declared = std::fs::read_to_string(&spire_yml).unwrap();
+    std::fs::write(&spire_yml, declared.replace("gamma-zenoh", "alpha-zenoh")).unwrap();
+    let (out, v) = join_node_with(&s, None, &["--dry-run"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(phases(&v).is_empty(), "no phase runs: {all}");
+    assert!(all.contains("GB-465") && all.contains("/etc/gamma-zenoh/tls/ca-root-cert.pem") && all.contains("gamma-zenoh-router"), "{all}");
+
+    // alpha's group_vars no longer federate with gamma: refused (GB-467).
+    std::fs::write(&spire_yml, declared).unwrap();
+    std::fs::remove_file(s.checkout.join("ops/ansible/group_vars/alpha_hosts/spire.yml")).unwrap();
+    let (out, v) = join_node_with(&s, None, &["--dry-run"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(phases(&v).is_empty(), "no phase runs: {all}");
+    assert!(all.contains("GB-467") && all.contains("group_vars/alpha_hosts/spire.yml") && all.contains("bootstrap_from: gamma-core-1"), "{all}");
+}
+
 /// Gate row I3, the data router: a joining site's core node runs its own
 /// Zenoh router, so the site's data fabric does not depend on reaching the
 /// founder's. Phase 13 runs zenoh-deploy.yml for the site's core group,
@@ -901,8 +1016,13 @@ fn a_joiners_core_node_runs_its_declared_minio_and_audit_subscriber() {
         .env("GAMMA_NB_SETUP_KEY", SETUP_KEY)
         .env("GAMMA_NODE_PASS", &s.node_pass)
         .env("GAMMA_PG_PASS", PG_PASS)
+        .env("GAMMA_SPIRE_DB_PASS", SPIRE_DB_PASS)
+        .env("ALPHA_SPIRE_DB_PASS", FOUNDER_SPIRE_DB_PASS)
+        .env("ALPHA_PG_PASS", FOUNDER_PG_PASS)
+        .env("PLATFORM_ADMIN_SSH_PUBKEYS", ADMIN_ROSTER)
         .env("ZAGROS_SIGNAL_FEDERATION_TOKEN", "token-stand-in")
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
+        .envs(PLAY_SECRETS)
         .env("GOAT_NO_FUN", "1")
         .envs(STORAGE_SECRETS.iter().filter(|(k, _)| *k != "GAMMA_MINIO_ROOT_PASSWORD").copied())
         .output()
@@ -1216,8 +1336,8 @@ fn a_password_only_node_answers_at_phase_1() {
 
 /// The joiner's end state, as phase 15 hands it to the rows: the four admin
 /// surfaces are declared and not yet built at a second site (gate rows I1,
-/// I4), nor is the site's own SPIRE server and agent (ADR 1164), and the
-/// real runner's plan against that model reads their rows as gaps (SKIPPED
+/// I4); the site's own SPIRE server and agent are built (ADR 1164), so they
+/// are no gap; and the real runner's plan against that model reads their rows as gaps (SKIPPED
 /// in a run, with the gap's words) and exits 0.
 fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
     let run = log
@@ -1237,7 +1357,7 @@ fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
         .collect();
     assert_eq!(
         gaps,
-        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal", "spire", "spire-agent"]
+        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal"]
             .into_iter()
             .collect(),
         "{doc}"
@@ -1330,6 +1450,9 @@ fn every_service_gamma_declares_is_built_or_named() {
         ("audit-subscriber", "audit-subscriber-deploy.yml"),
         // Declared at every site since the catalog says so (#968).
         ("zenoh-router", "zenoh-deploy.yml"),
+        // The site's own SPIRE server and agent (ADR 1164).
+        ("spire", "spire-deploy.yml"),
+        ("spire-agent", "spire-deploy.yml"),
         ("admit-audit", "bootstrap"),
     ];
     let line = |svc: &str| {
@@ -1390,4 +1513,148 @@ fn phase_3_takes_gammas_shared_secrets_from_alpha_before_the_node_changes() {
     assert_eq!(secrets.len(), 1, "{log}");
     let baseline = lines.iter().position(|l| l.starts_with("play ") && l.contains("mgmt-host-baseline.yml")).expect("phase 5 ran");
     assert!(secrets[0] < baseline, "{log}");
+}
+
+/// Gate row I3's proof on the fixture: gamma declares everything a joining
+/// site can (its obs stack on its one host, the read-only NetBird dashboard,
+/// and, with a write class open, the admin surfaces). This test's copy only:
+/// its gate G3 record passes class 1, so join-node opens it (GB-475).
+fn declare_everything_at_gamma(checkout: &Path) {
+    let a = checkout.join("ops/ansible");
+    std::fs::write(a.join("group_vars/all.yml"), "goatnet_hub_site: alpha\nisland_write_classes: [1]\n").unwrap();
+    std::fs::create_dir_all(a.join("files")).unwrap();
+    let passed = serde_json::json!({ "passed": { "1": true, "2": false, "3": false, "4": false, "5": false } });
+    std::fs::write(a.join("files/island-write-class-g3.json"), passed.to_string()).unwrap();
+    let gv = a.join("group_vars/gamma_hosts/vars.yml");
+    let text = std::fs::read_to_string(&gv).unwrap().replace("auth_audience: netbird\n", "auth_audience: gamma-mgmt\n");
+    std::fs::write(&gv, format!("{text}obs_colocated_site_zones:\n  gamma: zagros.example.org\nnetbird_dashboard_read_only: true\n")).unwrap();
+    std::fs::create_dir_all(a.join("host_vars")).unwrap();
+    std::fs::write(a.join("host_vars/gamma-core-1.yml"), "goatnet_site: gamma\n").unwrap();
+    let r = repo_root();
+    for play in [
+        "obs.yml",
+        "grafana-oidc-client-at-hub.yml",
+        "dashboard-oidc-client-at-hub.yml",
+        "dashboard-deploy.yml",
+        "portal-deploy.yml",
+        "id-admin-console-deploy.yml",
+        "onboard-runner-deploy.yml",
+    ] {
+        std::fs::copy(r.join("ops/ansible").join(play), a.join(play)).unwrap();
+    }
+}
+
+/// The credentials gamma's obs stack and admin surfaces read, and the
+/// stand-in value each run holds.
+const EVERYTHING_SECRETS: [(&str, &str); 3] = [
+    ("GAMMA_GRAFANA_ADMIN_PASS", "GRAFANAADMIN-SENTINEL-0009"),
+    ("GAMMA_GRAFANA_OIDC_CLIENT_SECRET", "GRAFANAOIDC-SENTINEL-0010-0123456789ab"),
+    ("GAMMA_POSTGRES_EXPORTER_PASS", "PGEXPORTER-SENTINEL-0011"),
+];
+
+/// Gate row I3, declared = deployed on the fixture: gamma declares everything
+/// a joining site can (its obs stack on its one host, the read-only NetBird
+/// dashboard, and, with island write class 1 open, the admin surfaces), and a
+/// run from phase 1 builds every service the end-state model marks present
+/// on gamma-core-1 by a play it ran, with no operator step. Each client the
+/// site's surfaces need is written at the hub (alpha) first. gamma's own SPIRE
+/// server and agent (ADR 1164) are among them.
+#[test]
+fn gamma_declares_everything_and_the_run_builds_all_of_it() {
+    let s = site();
+    declare_everything_at_gamma(&s.checkout);
+    let (out, v) = join_node_env(&s, None, &[], &EVERYTHING_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(resume_at(&v), None, "an operator step: {}", says(&out));
+    let mut seen = phases(&v);
+    seen.dedup();
+    assert_eq!(seen, (1..=15).collect::<Vec<u64>>(), "{}", says(&out));
+    let model = Command::new("python3")
+        .arg(s.checkout.join("ops/goatbuilder/endstate/endstate.py"))
+        .args(["model", "gamma", "--root"])
+        .arg(&s.checkout)
+        .output()
+        .unwrap();
+    assert!(model.status.success(), "{}", says(&model));
+    let model: serde_json::Value = serde_json::from_slice(&model.stdout).unwrap();
+    let declared: Vec<&str> = model["services"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, sv)| sv["present"] == true && sv["hosts"].as_array().is_some_and(|h| h.iter().any(|n| n == "gamma-core-1")))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let named: Vec<&str> = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["name"] == "not-run")
+        .filter_map(|c| c["detail"].as_str())
+        .collect();
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let at = |play: &str, target: &str| plays.iter().position(|l| l.contains(play) && l.contains(target));
+    let built = [
+        ("traefik", "lan-traefik-routes.yml"),
+        ("netbird-mgmt", "bootstrap"),
+        ("signal-server", "bootstrap"),
+        ("pgbackrest", "bootstrap"),
+        ("ory", "ory-deploy.yml"),
+        ("kratos-selfservice-ui", "ory-deploy.yml"),
+        ("mesh-coredns", "goat-coredns.yml"),
+        ("fabric-health", "fabric-health-deploy.yml"),
+        ("mesh-health", "mesh-health-deploy.yml"),
+        ("peer-health", "peer-health-deploy.yml"),
+        ("node-net-health", "node-net-health-deploy.yml"),
+        ("ntp-health-pub", "ntp-health-pub-deploy.yml"),
+        ("minio", "minio-bootstrap.yml"),
+        ("audit-subscriber", "audit-subscriber-deploy.yml"),
+        ("zenoh-router", "zenoh-deploy.yml"),
+        ("spire", "spire-deploy.yml"),
+        ("spire-agent", "spire-deploy.yml"),
+        ("admit-audit", "bootstrap"),
+        ("prometheus", "obs.yml"),
+        ("alertmanager", "obs.yml"),
+        ("grafana", "obs.yml"),
+        ("obs-exporters", "obs.yml"),
+        ("netbird-dashboard", "dashboard-deploy.yml"),
+        ("portal", "portal-deploy.yml"),
+        ("id-admin-console", "id-admin-console-deploy.yml"),
+        ("onboard-runner", "onboard-runner-deploy.yml"),
+    ];
+    let line = |svc: &str| named.iter().find(|d| d.starts_with(&format!("{svc} \u{2014} "))).copied();
+    let mut open: Vec<&str> = Vec::new();
+    for svc in &declared {
+        if let Some(d) = line(svc) {
+            assert!(d.contains("(ADR 1164)"), "{svc} is declared and named for a reason other than ADR 1164: {d}");
+            open.push(svc);
+            continue;
+        }
+        let (_, play) = built
+            .iter()
+            .find(|(b, _)| b == svc)
+            .unwrap_or_else(|| panic!("{svc} is declared at gamma-core-1, and no play of this test builds it: {named:#?}"));
+        assert!(
+            *play == "bootstrap" || at(play, "gamma-core-1").is_some(),
+            "{svc}: {play} did not run on gamma-core-1:\n{log}"
+        );
+    }
+    for svc in ["prometheus", "grafana", "netbird-dashboard", "portal", "id-admin-console", "onboard-runner"] {
+        assert!(declared.contains(&svc), "gamma declares {svc}: {declared:?}");
+    }
+    // The site's clients are written at the hub, before the plays that use them.
+    for (hub_play, site_play) in [
+        ("grafana-oidc-client-at-hub.yml", "obs.yml"),
+        ("dashboard-oidc-client-at-hub.yml", "dashboard-deploy.yml"),
+    ] {
+        let hub = plays
+            .iter()
+            .position(|l| l.contains(hub_play) && l.contains("joining_site_group=gamma_hosts") && !l.contains("check_only=true"))
+            .unwrap_or_else(|| panic!("{hub_play} did not write gamma's client at the hub:\n{log}"));
+        let site = at(site_play, "gamma-core-1").unwrap();
+        assert!(hub < site, "{hub_play} runs before {site_play}:\n{log}");
+    }
+    assert_no_secret_in_any_record(&s, &says(&out));
+    open.sort();
+    assert!(open.is_empty(), "declared at gamma-core-1 and not built: {open:?}");
 }
