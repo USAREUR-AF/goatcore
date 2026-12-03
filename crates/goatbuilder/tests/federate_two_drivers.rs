@@ -2616,6 +2616,10 @@ fn the_edge_driver_runs_an_ipsec_phase_11_and_the_controller_imports_it() {
     assert!(out.status.success(), "the import: {}", says(&out));
     assert_eq!(v["exit"], 0, "{}", says(&out));
     assert!(rows(&v, "partner-ca").iter().any(|d| d.contains(IPSEC_PARTNER_CA_SHA256)), "{}", says(&out));
+    // Nothing here holds the partner's IPsec CA, so its row says it was not
+    // checked, and a program reads it as skipped, never as passed.
+    let ca_rows: Vec<&serde_json::Value> = v["checks"].as_array().unwrap().iter().filter(|c| c["name"] == "partner-ca").collect();
+    assert!(!ca_rows.is_empty() && ca_rows.iter().all(|c| c["skipped"] == true && c["detail"].as_str().unwrap().starts_with("not checked")), "{ca_rows:?}");
     assert!(rows(&v, "next").iter().any(|d| d.contains("--from 12")), "{}", says(&out));
     let st = w.state();
     assert_eq!(st["phases"]["11"]["outcome"], "passed", "{st}");
