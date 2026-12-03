@@ -167,13 +167,31 @@ def redact(text):
     return re.sub(r"(://[^/@\s:]*):[^@\s]*@", r"\1:<removed>@", text)
 
 
+# A database that postgres does not own belongs to a login: that login sets the
+# database's search_path and owns its public schema. Every session in such a
+# database starts with this line, so names resolve only from pg_catalog and every
+# other name in the SQL carries its schema.
+CATALOG_PATH = "SET search_path = pg_catalog, pg_temp;\n"
+
+
 class Side:
     """One Postgres, reached by a command that runs psql and reads SQL on stdin."""
 
     def __init__(self, name, prefix):
         self.name, self.prefix = name, shlex.split(prefix)
+        self.owners = {}
+
+    def path_line(self, db):
+        """CATALOG_PATH for a database postgres does not own, else nothing."""
+        if db not in self.owners:
+            rows = self._q("postgres", CATALOG_PATH + f"SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = {lit(db)};")
+            self.owners[db] = rows[0][0] if rows and rows[0] else ""
+        return "" if self.owners[db] == "postgres" else CATALOG_PATH
 
     def q(self, db, sql):
+        return self._q(db, self.path_line(db) + sql)
+
+    def _q(self, db, sql):
         # -z separates fields with a zero byte: no argument that a shell on the
         # way (ssh) would split or interpret.
         r = subprocess.run(self.prefix + ["-d", db, "-tAXqz", "-v", "ON_ERROR_STOP=1"],
@@ -189,7 +207,8 @@ class Side:
         """A script that may have statements refused (ON_ERROR_ROLLBACK): its
         error lines, without passwords. A side that cannot be reached is not
         a refused statement: psql's exit 2 raises."""
-        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=script, capture_output=True, text=True, timeout=600)
+        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=self.path_line(db) + script,
+                           capture_output=True, text=True, timeout=600)
         if r.returncode == 2:
             err = redact(" ".join(r.stderr.split()))[-600:]
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err}")

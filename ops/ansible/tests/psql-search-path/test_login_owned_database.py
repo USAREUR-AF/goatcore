@@ -374,8 +374,11 @@ esac
 sub="$1"; shift
 args=("$sub")
 named=0
+skip=0
 for a in "$@"; do
-  if [ "$named" = 0 ] && [ "${{a#-}}" = "$a" ]; then
+  if [ "$skip" = 1 ]; then skip=0; args+=("$a"); continue; fi
+  case "$a" in -e|-u|-w|--env|--user|--env-file|--workdir|--format) [ "$named" = 0 ] && skip=1 ;; esac
+  if [ "$named" = 0 ] && [ "$skip" = 0 ] && [ "${{a#-}}" = "$a" ]; then
     named=1
     case "$a" in postgres-a|postgres|postgres-b) a={PG} ;; *) exit 1 ;; esac
   fi
