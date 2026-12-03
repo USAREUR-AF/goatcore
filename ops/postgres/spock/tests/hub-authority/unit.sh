@@ -221,6 +221,28 @@ mk "$X" ""
 check "hub, no owner_site: owner_site written as another site" \
   "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';")" "refused: zagros_a: moving owner_site to zagros_b"
 
+echo "== goat_owner_assert (goat_identity_resave's check, M2)"
+node zagros_b_kratos
+mk "$X" zagros_a
+check "non-owner: refused"  "$(try "SELECT goat_owner_assert('$X', 'a resave');")" "refused: zagros_a: a resave"
+mk "$X" zagros_b
+check "owner: allowed"      "$(try "SELECT goat_owner_assert('$X', 'a resave');")" allowed
+
+echo "== a role without access to schema spock, and an empty search_path (M4)"
+q "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'unit_app') THEN CREATE ROLE unit_app; END IF; END \$\$;
+   GRANT USAGE ON SCHEMA public TO unit_app;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON identities, identity_credentials TO unit_app;
+   REVOKE ALL ON SCHEMA spock FROM PUBLIC, unit_app;" >/dev/null
+mk "$X" zagros_b
+check "unit_app at the owner: traits"  "$(try "SET ROLE unit_app; UPDATE identities SET traits = '{\"name\":\"r\"}' WHERE id = '$X';")" allowed
+mk "$X" zagros_a
+check "unit_app at a non-owner: traits" "$(try "SET ROLE unit_app; UPDATE identities SET traits = '{\"name\":\"r\"}' WHERE id = '$X';")" "refused: zagros_a: a change of traits"
+check "unit_app: a create is stamped"  "$(q "SET ROLE unit_app; DELETE FROM identities WHERE id = '$N';
+   INSERT INTO identities (id, traits) VALUES ('$N', '{}'); SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$N';" 2>&1 | tail -1)" zagros_b
+check "empty search_path at a non-owner: traits" "$(try "SET search_path = ''; UPDATE public.identities SET traits = '{\"name\":\"s\"}' WHERE id = '$X';")" "refused: zagros_a: a change of traits"
+check "empty search_path at a non-owner: a credential type removed" \
+  "$(try "SET search_path = ''; BEGIN; DELETE FROM public.identity_credentials WHERE identity_id = '$X' AND identity_credential_type_id = 2; COMMIT;")" "refused: zagros_a: removing a credential"
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1

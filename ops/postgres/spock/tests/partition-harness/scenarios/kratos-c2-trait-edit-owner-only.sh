@@ -16,7 +16,8 @@
 # sites. A login at B for A's identity still succeeds, and so do the writes a
 # non-owner keeps: the person's own password change at B and a deactivation
 # at B (a revocation), on an identity Kratos created without metadata, whose
-# metadata columns it saves back as jsonb null.
+# metadata columns it saves back as jsonb null. goat_identity_resave (the
+# identity_resave directive's function) is refused at B.
 
 EMAIL="k2-$RUN@harness.test"
 EXPECT=""
@@ -65,6 +66,9 @@ check() {
   err=$(kr b "UPDATE identities SET traits = jsonb_set(traits, '{name}', '\"K2 by SQL at B\"') WHERE id = '$id';" 2>&1 || true)
   if [[ "$err" == *"owned by site_a"* ]]; then ok "b: the store's refusal names the owner (site_a)"
   else fail "b: the store's answer does not name the owner: ${err:0:200}"; fi
+  err=$(kr b "SELECT goat_identity_resave('$id');" 2>&1 || true)
+  if [[ "$err" == *"owned by site_a"* ]]; then ok "b: goat_identity_resave is refused at the non-owner, naming the owner"
+  else fail "b: goat_identity_resave at the non-owner: ${err:0:200}"; fi
   tok=$(login_token b)
   if [[ -n "$tok" ]]; then ok "b: a login for A's identity still succeeds"; else fail "b: a login for A's identity failed"; fi
   sf=$(kpub b -H "X-Session-Token: $tok" http://127.0.0.1:4433/self-service/settings/api | jq -r .id)
