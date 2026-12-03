@@ -1365,7 +1365,6 @@ def twodriver_end_state_checks():
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
 
 
-
 catalog_checks()
 backout_edge_check()
 srctree_checks()
