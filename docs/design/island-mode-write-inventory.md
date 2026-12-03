@@ -513,8 +513,8 @@ reach every site unchanged:
 
 | Trigger | At a site that is not the owner |
 |---|---|
-| `goat_owner_stamp`, before insert | (any site) a new identity with no `metadata_admin.owner_site` gets the creating site's name (D5) |
-| `goat_owner_only`, before update | refused, naming the owner: a change of `traits` or `metadata_admin`; a change of `metadata_public` other than its groups; an added group, except `PLATFORM-ADMIN` added or removed at the hub (D10). Allowed: a group removed (a revocation, class 3), and every other column Kratos writes (`state`, `available_aal`, `updated_at`) |
+| `goat_owner_stamp`, before insert | (any site) a new identity gets the creating site's name as `metadata_admin.owner_site`, whatever the insert named (D5) |
+| `goat_owner_only`, before update | refused, naming the owner: a change of `traits` or `metadata_admin`; a change of `metadata_public` other than its groups; an added group, except `PLATFORM-ADMIN` added or removed at the hub (D10). Allowed: a group removed (a revocation, class 3), and every other column Kratos writes (`state`, `available_aal`, `updated_at`). SQL NULL, JSON `null` and `{}` are the same metadata (Kratos saves an absent column back as `null`), and groups compare only when every element is a string. At the owner: `owner_site` moves only through `goat_transfer_owner` (the hub's `transfer_owner` directive, D5); an update that drops or empties it keeps it, one naming another site is refused |
 | `goat_owner_creds`, deferred to commit, after a credential delete | refused, naming the owner: a transaction that leaves the identity without a credential type it had (a second-factor reset). Allowed: Kratos's save, which deletes every credential row and inserts them again (a password change, a rehash at login, a lookup secret marked used), and the identity's own deletion |
 
 The owner is `metadata_admin.owner_site`; an identity with none is the hub's. Measured on the
