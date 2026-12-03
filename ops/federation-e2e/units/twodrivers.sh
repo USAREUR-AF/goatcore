@@ -112,10 +112,28 @@ PY
 }
 
 # The controller's goatbuilder, as an operator runs it there; $1 us, $2 them, then arguments.
+# The controller is the operator's machine of record: each command there runs in the environment
+# drive gives the one-driver avenue (lib/engine.sh), the same variables; the harness checks they match.
+td_ctl_exec() { # $1 us, $2 them, then the argv to run on the controller
+  local s="$1" them="$2"; shift 2
+  local env=(
+    -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
+    -e "FED_WORK=/var/lib/goat-federation/$them"
+    -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
+    -e "FED_CA_CERT=/etc/fed-e2e/ca.pem" -e "FED_CA_KEY=/etc/fed-e2e/ca-key.pem"
+    -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
+    -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
+    -e "FED_CORE_CONFIG_PATH=$(core_config "$s")"
+    -e GOAT_AWS_MODE=none -e GOAT_BIN=/usr/local/bin/goat -e HOME=/root -e GOAT_ANSIBLE_TRUNK_REMOTE=origin
+    -e "GOATBUILDER_LEVEL=${GOATBUILDER_LEVEL:-verbose}"
+    -e "FED_COUNTERPARTY_ID=$them" -e SSL_CERT_FILE=/etc/fed-e2e/directory-ca.pem
+  )
+  if nodir "$s" "$them"; then env+=(-e FED_NO_DIRECTORY=1); else env+=(-e "FED_DIRECTORY_URL=https://$DIRECTORY_IP:8443"); fi
+  docker exec "${env[@]}" -w /opt/goat "$HP-$s-ops" "$@"
+}
 td_ctl() {
   local s="$1" them="$2"; shift 2
-  docker exec -e "FED_WORK=/var/lib/goat-federation/$them" -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat \
-    "$HP-$s-ops" goatbuilder -C /opt/goat --yes "$@"
+  td_ctl_exec "$s" "$them" goatbuilder -C /opt/goat --yes "$@"
 }
 # The edge driver's, the same way.
 td_edge() {
@@ -197,10 +215,10 @@ td_follow() { # $1 us, $2 them
     il="$(python3 "$TD_HANDOFF" run-line "$imp")" && tl="$(python3 "$TD_HANDOFF" run-line "$thn")" \
       || { rec "td-$s-handoff-$i-import-then-read" -- false; return 0; }
     rec "td-$s-handoff-$i-imported" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-ops $il"
+      "td_ctl_exec '$s' '$them' $il"
     out="$RECORD/td-$s-ctl-$i.json"
     rec "td-$s-handoff-$i-then" -- bash -c \
-      "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -e GOAT_AWS_MODE=none -w /opt/goat $HP-$s-ops $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+      "td_ctl_exec '$s' '$them' $tl -o json > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   done
   rec "td-$s-hand-offs-ended" -- bash -c "echo 'more than 20 hand-offs on $s'; exit 1"
 }
@@ -224,4 +242,4 @@ td_end_state() {
   [ -e "$RECORD/td-kill-tried" ] || rec "td-edge-half-killed-and-resumed" -- bash -c \
     "echo 'phase ${TD_KILL_PHASE:-11}: $A never handed its edge half off, so nothing was killed'; exit 1"
 }
-export -f td_ctl td_edge td_sync_checkout
+export -f td_ctl_exec td_ctl td_edge td_sync_checkout

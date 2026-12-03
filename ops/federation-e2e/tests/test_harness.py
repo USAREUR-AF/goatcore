@@ -1220,7 +1220,9 @@ def twodriver_end_state_checks():
     eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
     dm = re.search(r"^drive\(\) \{.*?^\}$", eng, re.S | re.M)
     tm = re.search(r"^td_ctl_exec\(\) \{.*?^\}$", u1, re.S | re.M)
-    names = lambda body: set(re.findall(r"-e \"?([A-Z_][A-Z0-9_]*)[=\"]", body))
+    # (drive's lines for the script avenue only are not the controller's: this unit drives goatbuilder)
+    names = lambda body: set(re.findall(r"-e \"?([A-Z_][A-Z0-9_]*)[=\"]",
+                                        "\n".join(x for x in body.splitlines() if '= script ]' not in x)))
     check(dm is not None and tm is not None and names(dm.group(0)) == names(tm.group(0)),
           f"twodrivers.sh: td_ctl_exec's environment is not drive's: {sorted(names(dm.group(0)) ^ names(tm.group(0))) if dm and tm else 'no td_ctl_exec'}")
     for step in ("imported", "then"):
