@@ -19,12 +19,12 @@ another commit or from other carried files than the stop's, an import
 while the checkout is no longer at the stop's commit, or a result whose
 partner, inbound forward, listen address or SPIRE setting differs from
 what was rendered and declared for the edge, each read as the edge's play
-reads it (rendered, host_vars, group_vars, all, the role's default)
-(GB-277), and `goatbuilder federate <peering> --from 13` runs
-`peering_spire_half=core`, the tasks on our SPIRE server host alone, told
-that address. It uses an imported result only for the stop it was
-imported for: each new stop needs a new edge run and import, and after
-the rendered files or the commit changed, once phase 13 passed or failed,
-or when the imported file is gone or changed, it makes a new hand-off and
-runs no play. With one driver, `peering_spire_half` defaults to `both`
-and phase 13 runs as before.
+reads it (rendered, host_vars, the edge group's group_vars, its parent
+groups', all, the role's default) (GB-277), and `goatbuilder federate
+<peering> --from 13` runs `peering_spire_half=core`, the tasks on our
+SPIRE server host alone, told that address. It uses an imported result
+only for the stop it was imported for: each new stop needs a new edge run
+and import, and after the rendered files or the commit changed, once
+phase 13 passed or failed, or when the imported file is gone or changed,
+it makes a new hand-off and runs no play. With one driver,
+`peering_spire_half` defaults to `both` and phase 13 runs as before.

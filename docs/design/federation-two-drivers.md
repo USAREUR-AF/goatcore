@@ -451,8 +451,9 @@ alone, and `both`, the default, runs everything as with one driver.
   still that carried set. It then holds the result to what the controller rendered and declared
   for the edge (`phase_13_rendered`), each value read as the edge's play reads it, highest first
   (`as_played`): what phase 9 rendered (the play loads it with include_vars), the host_vars of the
-  edge group's hosts, the edge group's group_vars, group_vars/all, then the goat-peering-spire
-  role's default; parent groups other than `all` are not read. Held so: SPIRE on at the edge when
+  edge group's hosts, the edge group's group_vars, the group_vars of its parent groups in the
+  peering inventory (`[<parent>:children]`; the play runs on `peering_edges`), group_vars/all,
+  then the goat-peering-spire role's default. Held so: SPIRE on at the edge when
   `peering_spire_enabled` is true; the partner it names (`peering_spire_partner_id`, else
   `goat_peering_partner_sovereign`); the inbound forward on our link address
   (`peering_spire_local_link_ip`, else `goat_peering_local_link_ip`) and
@@ -477,7 +478,8 @@ alone, and `both`, the default, runs everything as with one driver.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
 `phase_13_edge_result`, `phase_13_bound`, `phase_13_rendered`, `as_played`, `phase_13_current`;
-`federate/run.rs`, `bind_handoff`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`;
+`federate/plan.rs`, `parent_groups`; `federate/run.rs`, `bind_handoff`; `federate/mod.rs`;
+`roles/goat-peering-spire/tasks/main.yml`;
 tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,
 `the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks`,
@@ -490,7 +492,8 @@ tests
 `a_new_phase_13_stop_never_runs_on_an_earlier_stops_import`,
 `a_phase_13_import_that_is_gone_or_changed_gives_a_new_hand_off`,
 `phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge`,
-`phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit` and
+`phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit`,
+`phase_13s_import_reads_the_edge_groups_parent_groups` and
 `phase_13s_import_refuses_an_ipv6_listen_address` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in plays;
 `tests/test_peering_spire_halves.py` runs the real play's two halves, each against a host it must

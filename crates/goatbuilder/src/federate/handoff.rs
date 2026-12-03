@@ -866,9 +866,10 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
 
 /// `key` as the edge's play reads it, highest first: what phase 9 rendered
 /// (`carry`, which the play loads with include_vars), the host_vars of the
-/// edge group's hosts, the edge group's group_vars, then group_vars/all; with
-/// the value and where it was read. Parent groups other than `all` are not
-/// read. Hosts or files that set it differently are refused.
+/// edge group's hosts, the edge group's group_vars, the group_vars of its
+/// parent groups in the peering inventory (the play runs on `peering_edges`),
+/// then group_vars/all; with the value and where it was read. Hosts, or
+/// files of one level, that set it differently are refused.
 fn as_played(work: &Path, repo: &Path, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
     let one = |files: Vec<(PathBuf, String)>| -> Result<Option<(String, String)>, String> {
         let mut found: Option<(String, String)> = None;
@@ -899,7 +900,8 @@ fn as_played(work: &Path, repo: &Path, edge_group: &str, carry: &[Carry], key: &
         out.into_iter().map(|f| { let shown = f.strip_prefix(repo).unwrap_or(&f).display().to_string(); (f, shown) }).collect()
     };
     let hosts: Vec<(PathBuf, String)> = super::plan::inventory_hosts(repo, edge_group).iter().flat_map(|(h, _)| yaml_in("host_vars", h)).collect();
-    for files in [hosts, yaml_in("group_vars", edge_group), yaml_in("group_vars", "all")] {
+    let parents: Vec<(PathBuf, String)> = super::plan::parent_groups(repo, edge_group).iter().flat_map(|g| yaml_in("group_vars", g)).collect();
+    for files in [hosts, yaml_in("group_vars", edge_group), parents, yaml_in("group_vars", "all")] {
         if let Some(v) = one(files)? {
             return Ok(Some(v));
         }
