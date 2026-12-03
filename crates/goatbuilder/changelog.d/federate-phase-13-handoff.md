@@ -14,9 +14,12 @@ with `--expect`, reads them under its own `<work>` only, and refuses a
 file in the rendered folder that was not carried (GB-278). On the
 controller, `goatbuilder federate import <peering> 13 <file> --sha256
 <code>` refuses a result for another peering, a forward that is not
-active, a listen address that is not an IP address, or a result made at
-another commit or from other carried files than the stop's (GB-277), and
-`goatbuilder federate <peering> --from 13` runs `peering_spire_half=core`,
+active, a listen address that is not an IP address, a result made at
+another commit or from other carried files than the stop's, or one whose
+partner, inbound forward or (where the edge group declares one) listen
+address differs from what was rendered and declared for the edge
+(GB-277), and `goatbuilder federate <peering> --from 13` runs
+`peering_spire_half=core`,
 the tasks on our SPIRE server host alone, told that address. It uses an
 imported result only for the stop it was imported for: after the rendered
 files or the commit changed, or once phase 13 passed, it makes a new

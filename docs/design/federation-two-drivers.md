@@ -446,8 +446,14 @@ alone, and `both`, the default, runs everything as with one driver.
   schema, the peering, the edge side, and either SPIRE off, or both forwards active, the listen
   address an IP address and the outbound forward listening on it. Under the peering's lock it
   holds the result to the stop: the commit and carried digest the stop journaled, and what phase 9
-  rendered for the edge group still that carried set. Anything else is GB-277, and nothing is
-  placed or recorded. Phase 13 does not pass at the import.
+  rendered for the edge group still that carried set; and it holds the result to what the
+  controller rendered and declared for the edge (`phase_13_rendered`): the partner it names
+  (`peering_spire_partner_id` as the edge group declares it, else the rendered
+  `goat_peering_partner_sovereign`), the inbound forward on our link address and bundle port
+  (declared, else the rendered `goat_peering_local_link_ip` and the role's default port), and,
+  when the edge group declares `peering_spire_outbound_listen`, that address, since the core half
+  is given the edge's and an extra variable outranks the declared one. Anything else is GB-277,
+  and nothing is placed or recorded. Phase 13 does not pass at the import.
 - **`then`** (`--from 13`) hashes the imported file again, reads it again, and uses it only for
   the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
   the stop's commit, and the result still held to the stop as at the import
@@ -463,7 +469,7 @@ alone, and `both`, the default, runs everything as with one driver.
   stops. Phase 13 passes when the core half does.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
-`phase_13_edge_result`, `phase_13_bound`, `phase_13_current`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
+`phase_13_edge_result`, `phase_13_bound`, `phase_13_rendered`, `phase_13_current`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,
 `the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks`,
 `a_phase_13_edge_result_that_does_not_hold_is_not_imported`,
