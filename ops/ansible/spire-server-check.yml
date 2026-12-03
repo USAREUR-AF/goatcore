@@ -3,9 +3,9 @@
 #
 # Read-only: the named host runs the SPIRE server of the trust domain given
 # (ADR 1164). join-node runs it before it deploys a founder's SPIRE server again
-# for federation, so that deploy, which passes spire_enabled=true, reaches only
-# the host whose running server already holds that trust domain's CA, never a
-# standby, an agent-only node or another host, where it would mint a second CA.
+# for federation, so that deploy, which passes spire_enabled=true, reaches only a
+# host whose running spire-server names that trust domain in its server.conf and
+# its CA, never an agent-only node or a host with no server running.
 #
 #   ansible-playbook spire-server-check.yml -e target=<group> -l <host> \
 #     -e spire_expected_trust_domain=<trust domain> \
@@ -90,10 +90,10 @@
                   sys.exit("the running server's CA names " + ", ".join(sans or ["nothing"]) + ", not " + want)
       changed_when: false
 
-    # With spire_ca_as_held_by: the CA this host's server runs is the one the
-    # named host's server already holds for this trust domain (its own deploy
-    # took it from here). A second CA minted for the same trust domain on a
-    # standby has the right name and none of the fingerprints.
+    # With spire_ca_as_held_by: the CA this host's server runs is one the named
+    # host's server holds for this trust domain (its own deploy took it from
+    # here), so a later run finds this host still serving that CA. A check
+    # against a copy of the CA held on another host is designed, not built.
     - name: spire-server-check | the CA fingerprints this host's server runs
       ansible.builtin.shell:
         cmd: >-

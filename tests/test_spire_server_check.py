@@ -3,8 +3,8 @@ SPIRE server, with the CA a sibling site's server holds for it.
 
 join-node runs this read-only play before it deploys a founder's SPIRE server again
 for federation (ADR 1164 D2); that deploy passes spire_enabled=true, so the play is
-what keeps it off a standby, an agent-only node or another host, where it would mint
-a second CA. Afterwards it proves each server holds the other's bundle.
+what keeps it off an agent-only node or a host with no server of that trust domain
+running. Afterwards it proves each server holds the other's bundle.
 
 Each case runs the play with ansible-playbook on two local inventory hosts (the
 server being checked, and the sibling whose held bundle it is compared with), with a
@@ -18,7 +18,7 @@ Checked:
   - the container not running: refused;
   - server.conf names another trust domain: refused;
   - the running CA names another trust domain: refused;
-  - the running CA is not the one the sibling holds (a second CA, same name): refused;
+  - the running CA is not one the sibling holds for that trust domain: refused;
   - the federated bundle expected is not held: refused.
 
 Run: python3 -m pytest tests/test_spire_server_check.py
