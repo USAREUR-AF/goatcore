@@ -19,6 +19,12 @@
 #   - The community-onboarding packet is on the host at
 #     portal_onboarding_packet_path (rsync'd from the repo).
 
+# Gate G3 per write class (GB-475), in every play that runs this role and
+# whatever --tags selects: ops/ansible/tasks/assert-island-write-class-g3.yml.
+- name: "island write classes | gate G3"
+  ansible.builtin.import_tasks: ../../../tasks/assert-island-write-class-g3.yml
+  tags: [always]
+
 - name: Refuse replay enablement pending owner governance
   ansible.builtin.assert:
     that:
@@ -52,6 +58,28 @@
     fail_msg: "Replay requires a separate bucket and read identity."
   when: portal_replay_enabled | bool
   no_log: true
+
+- name: Require the goatnet's hub when this host declares its site
+  ansible.builtin.assert:
+    that:
+      - (portal_site | trim | length) == 0 or (portal_hub_site | trim | length) > 0
+    fail_msg: >-
+      goatnet_site is {{ portal_site | trim }} for {{ inventory_hostname }} and goatnet_hub_site
+      is not set: declare the goatnet's hub in its group_vars, or remove goatnet_site to
+      run single-site (docs/design/island-mode-multi-writer.md §9.1 P5).
+    quiet: true
+
+- name: Require the goatnet's slot ranges when this host declares its site
+  ansible.builtin.assert:
+    that:
+      - (portal_site | trim | length) == 0 or (portal_slot_ranges | trim | length) > 0
+    fail_msg: >-
+      goatnet_site is {{ portal_site | trim }} for {{ inventory_hostname }} and goatnet_slot_ranges
+      is not set: declare each site's share of the slot pool (site:lo-hi,...) in the goatnet's
+      group_vars, the same list at every site (docs/design/island-mode-multi-writer.md §3). A goatnet
+      of one site: remove goatnet_site to run single-site, or declare its one range
+      (<site>:0-<pool size - 1>).
+    quiet: true
 
 - name: Require string operator-key settings
   ansible.builtin.assert:
@@ -376,6 +404,7 @@
   when: not (portal_cert_sign_fake | bool)
 
 - name: Stage encrypted CA key from controller (real-mint mode)
+  diff: false
   ansible.builtin.copy:
     src: "{{ portal_ca_key_src }}"
     dest: "{{ portal_ca_bundle_dir }}/ca.key.age"
@@ -383,6 +412,7 @@
   when: not (portal_cert_sign_fake | bool)
 
 - name: Stage operator age identity from controller (real-mint mode)
+  diff: false
   ansible.builtin.copy:
     src: "{{ portal_age_identity_src }}"
     dest: "{{ portal_age_identity_path }}"
@@ -641,6 +671,12 @@
       ansible.builtin.set_fact:
         portal_ca_root_cert_flag_effective: "{{ _chosen | first }}"
 
+# Pod carriage signer (ADR 1251 §7.1): writes the key and certificate the
+# deployer's environment supplies, or says carriage stays unconfigured. Before
+# the compose and .env renders, which read _portal_carriage_configured.
+- name: Carriage | signer key and certificate
+  ansible.builtin.include_tasks: carriage-signer.yml
+
 - name: Render docker-compose for portal
   ansible.builtin.template:
     src: docker-compose.yml.j2
@@ -707,6 +743,7 @@
     quiet: true
 
 - name: Render .env for portal
+  diff: false
   ansible.builtin.template:
     src: portal.env.j2
     dest: "{{ portal_data_dir }}/.env"

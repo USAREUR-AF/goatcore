@@ -93,6 +93,7 @@
   ansible.builtin.import_tasks: rows-render.yml
 
 - name: Render isitup.env (oauth2-proxy config; mode 0600)
+  diff: false
   ansible.builtin.template:
     src: isitup.env.j2
     dest: "{{ isitup_envfile }}"
@@ -215,7 +216,7 @@
 
 - name: cron is installed (the entry below is a crontab entry; a minimal image has no cron)
   ansible.builtin.apt:
-    name: cron
+    name: "{{ isitup_packages }}"
     state: present
     cache_valid_time: 3600
 

@@ -57,10 +57,12 @@ pub(crate) fn short(r: &str) -> String {
 /// `verify`: every host's newest ledger row against the declared ref, reading only.
 /// The same code path as `deploy --verify-only`, so the two never disagree.
 pub fn verify(repo: &Path, component: &str, env: &str, group: Option<&str>, dry_run: bool) -> Result<Report> {
-    let mut r = push::deploy(repo, &push::Options { component, goatnet: env, only_group: group, dry_run, verify_only: true, ack: "" })?;
+    let mut r = push::deploy(repo, &push::Options { component, goatnet: env, only_group: group, node: None, dry_run, verify_only: true, ack: "", ladder: Default::default() })?;
     r.verb = "verify";
     // Reading the ledgers templates nothing: the secrets row belongs to a deploy.
     r.checks.retain(|c| !c.name.ends_with("/secrets"));
+    // Always present on verify: a run that graded nothing says so with an empty list.
+    r.machines.get_or_insert_with(Vec::new);
     Ok(r)
 }
 
@@ -77,8 +79,9 @@ pub fn verify_mock(f: &Fixture, component: &str, env: &str) -> Result<Report> {
 /// host → ledger component → newest row (raw JSON text).
 type Tails = BTreeMap<String, BTreeMap<String, String>>;
 
-/// One member group as read: its ledgers, its unreachable hosts, its hosts' own facts.
-type GroupRead = (Tails, Vec<String>, BTreeMap<String, HostFacts>);
+/// One member group as read: its ledgers, its unknown hosts (unreachable or with
+/// a read that FAILED), those of them whose read FAILED, and its hosts' own facts.
+type GroupRead = (Tails, Vec<String>, std::collections::BTreeSet<String>, BTreeMap<String, HostFacts>);
 
 /// What a host says about itself beside its ledgers, read in the same call:
 /// the goat CLI it runs and, where it serves goat-get, the release tags it serves
@@ -134,6 +137,9 @@ fn parse_hosts(text: &str, group: &str) -> GroupRead {
     let mut tails: Tails = BTreeMap::new();
     let mut facts: BTreeMap<String, HostFacts> = BTreeMap::new();
     let mut unreachable = Vec::new();
+    // The host answered and its read FAILED: unknown like an unreachable host, and
+    // `unreadable` in the machines list, as `verify` has it (gate D).
+    let mut failed = std::collections::BTreeSet::new();
     let mut host: Option<String> = None;
     // host → (image id, container); host → image id → registry digests
     let mut images: BTreeMap<String, Vec<(String, Container)>> = BTreeMap::new();
@@ -142,6 +148,9 @@ fn parse_hosts(text: &str, group: &str) -> GroupRead {
         if let Some(c) = head.captures(line) {
             let h = c[1].to_string();
             if c[2].starts_with("UNREACHABLE") || c[2].starts_with("FAILED") {
+                if c[2].starts_with("FAILED") {
+                    failed.insert(h.clone());
+                }
                 unreachable.push(h);
                 host = None;
             } else {
@@ -196,7 +205,7 @@ fn parse_hosts(text: &str, group: &str) -> GroupRead {
             cs.push(c);
         }
     }
-    (tails, unreachable, facts)
+    (tails, unreachable, failed, facts)
 }
 
 /// One `ansible` call per member group returns every ledger's newest row on every
@@ -227,12 +236,16 @@ fn ledger_null(repo: &Path, component: &str) -> bool {
     pins.get("components").and_then(|c| c.get(component)).and_then(|c| c.get("ledger_component")).map(|v| v.is_null()).unwrap_or(false)
 }
 
-/// The router_role a single-homed component runs on (`single_homed_role` in
-/// fleet-pins.yaml, ADR 1084 §D3); empty when it runs on every host of a group.
+/// Where in a group a component runs (push::placement): the router_role a
+/// single-homed component runs on (`single_homed_role` in fleet-pins.yaml, ADR
+/// 1084 §D3), `host:<var>` for a one-host component (`one_host_var`), or empty
+/// when it runs on every host of a group.
 fn single_homed_role(repo: &Path, component: &str) -> String {
     let Ok(text) = std::fs::read_to_string(repo.join("ops/pins/fleet-pins.yaml")) else { return String::new() };
-    let Ok(pins) = serde_yaml::from_str::<serde_yaml::Value>(&text) else { return String::new() };
-    pins.get("components").and_then(|c| c.get(component)).and_then(|c| c.get("single_homed_role")).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    let Ok(pins) = serde_yaml::from_str::<serde_json::Value>(&text) else { return String::new() };
+    let c = pins.get("components").and_then(|c| c.get(component));
+    let f = |k: &str| c.and_then(|c| c.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    push::placement(&f("one_host_var"), &f("single_homed_role"))
 }
 
 /// One row of `diff`: what main declares against what one host runs.
@@ -246,6 +259,10 @@ pub struct Drift {
     pub state: String, // same | drift | served-drift | served-unknown | no-ledger | unreachable | other-image | no-coverage
     pub row_ts: String,
     pub action: String,
+    /// An `unreachable` row whose host answered with a read that FAILED: the
+    /// same row and words, and `unreadable` in the machines list (gate D).
+    #[serde(skip)]
+    pub read_failed: bool,
 }
 
 /// Declared against running for one component or every component of an environment.
@@ -290,7 +307,7 @@ fn read_rows(repo: &Path, env: &str, only: Option<&str>) -> Result<(Vec<Drift>, 
             let Some(want) = push::want(repo, g, &r.var) else { continue };
             let declared = push::render_ref(&want);
             if ledger_null(repo, c) {
-                rows.push(Drift { component: c.clone(), group: g.clone(), host: "*".into(), declared, running: String::new(), state: "no-coverage".into(), row_ts: String::new(), action: String::new() });
+                rows.push(Drift { component: c.clone(), group: g.clone(), host: "*".into(), declared, running: String::new(), state: "no-coverage".into(), row_ts: String::new(), action: String::new(), read_failed: false });
                 continue;
             }
             if !by_group.contains_key(g) {
@@ -298,7 +315,7 @@ fn read_rows(repo: &Path, env: &str, only: Option<&str>) -> Result<(Vec<Drift>, 
             }
             let role = single_homed_role(repo, c);
             let skip = not_writer.entry((g.clone(), role.clone())).or_insert_with(|| push::skip_hosts(repo, &t, g, &role)).clone();
-            let (tails, unreachable, _) = &by_group[g];
+            let (tails, unreachable, failed, _) = &by_group[g];
             if tails.is_empty() && unreachable.is_empty() {
                 // Ansible answered for no host at all. A group whose inventory still
                 // holds TBD_ placeholders was never provisioned: say so, by name, rather
@@ -308,10 +325,10 @@ fn read_rows(repo: &Path, env: &str, only: Option<&str>) -> Result<(Vec<Drift>, 
                     Some(p) => ("not-provisioned", p),
                     None => ("unreachable", String::new()),
                 };
-                rows.push(Drift { component: c.clone(), group: g.clone(), host: format!("<{g}>"), declared: declared.clone(), running, state: state.into(), row_ts: String::new(), action: String::new() });
+                rows.push(Drift { component: c.clone(), group: g.clone(), host: format!("<{g}>"), declared: declared.clone(), running, state: state.into(), row_ts: String::new(), action: String::new(), read_failed: false });
             }
             for h in unreachable.iter().filter(|h| !skip.contains(h)) {
-                rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running: String::new(), state: "unreachable".into(), row_ts: String::new(), action: String::new() });
+                rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running: String::new(), state: "unreachable".into(), row_ts: String::new(), action: String::new(), read_failed: failed.contains(h) });
             }
             for (h, ledgers) in tails.iter().filter(|(h, _)| !skip.contains(h)) {
                 let (running, ts, action, state) = match ledgers.get(&r.ledger).and_then(|row| serde_json::from_str::<serde_json::Value>(row).ok()) {
@@ -348,11 +365,11 @@ fn read_rows(repo: &Path, env: &str, only: Option<&str>) -> Result<(Vec<Drift>, 
                         (running, ts, action, state)
                     }
                 };
-                rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running, state, row_ts: ts, action });
+                rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running, state, row_ts: ts, action, read_failed: false });
             }
         }
     }
-    let facts = by_group.into_values().flat_map(|(_, _, f)| f).collect();
+    let facts = by_group.into_values().flat_map(|(_, _, _, f)| f).collect();
     Ok((rows, t, facts))
 }
 
@@ -404,7 +421,7 @@ fn read_expected(repo: &Path, env: &str, only: Option<&str>) -> Result<(Vec<Drif
         rows.retain(|d| !(d.component == c && d.group == g && d.host == placeholder));
         let answered: std::collections::BTreeSet<String> = rows.iter().filter(|d| d.component == c && d.group == g).map(|d| d.host.clone()).collect();
         for h in hosts.iter().filter(|h| !answered.contains(*h)) {
-            rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running: String::new(), state: "no-answer".into(), row_ts: String::new(), action: String::new() });
+            rows.push(Drift { component: c.clone(), group: g.clone(), host: h.clone(), declared: declared.clone(), running: String::new(), state: "no-answer".into(), row_ts: String::new(), action: String::new(), read_failed: false });
         }
     }
     // Keep the read's order: component, then group, then host as read.
@@ -452,6 +469,45 @@ pub fn placeholder_group(repo: &Path, group: &str) -> Option<String> {
     Some(format!("inventory placeholder: {file}: {host} {token}"))
 }
 
+/// The states that mean "not known to match": an unreadable or absent ledger.
+const UNKNOWN: [&str; 5] = ["no-ledger", "unreachable", "no-answer", "other-image", "served-unknown"];
+
+/// The site a member group names (`<site>_hosts`, `-` written `_`).
+fn site_of(group: &str) -> String {
+    group.strip_suffix("_hosts").unwrap_or(group).replace('_', "-")
+}
+
+/// Why the end-state model says `component` is not built at its site yet:
+/// the service of that name is present and carries a `gap` (its gate rows, or
+/// the decision it waits on). `None` when the model has no such gap, so an
+/// unknown stays unknown.
+fn modelled_gap(model: &serde_json::Map<String, serde_json::Value>, component: &str) -> Option<String> {
+    let s = model.get(component)?;
+    if s.get("present") != Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    let gap = s.get("gap")?.as_object()?;
+    let text = |k: &str| gap.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let why = text("why");
+    let closes = [text("row"), text("decision")].into_iter().filter(|t| !t.is_empty()).map(|t| if t.starts_with("ADR") { t } else { format!("gate row {t}") }).collect::<Vec<_>>().join(", ");
+    Some(if closes.is_empty() { why } else { format!("{why} ({closes})") })
+}
+
+/// A row with no known ledger answer whose component the end-state model marks
+/// a gap at the row's site becomes `gap`, with the model's reason in `running`:
+/// declared, and not built there yet. Every other row is left as read.
+fn mark_gaps(rows: &mut [Drift], model_of: &mut dyn FnMut(&str) -> Option<serde_json::Map<String, serde_json::Value>>) {
+    let mut models: std::collections::BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>> = Default::default();
+    for d in rows.iter_mut().filter(|d| UNKNOWN.contains(&d.state.as_str())) {
+        let site = site_of(&d.group);
+        let model = models.entry(site.clone()).or_insert_with(|| model_of(&site));
+        if let Some(why) = model.as_ref().and_then(|m| modelled_gap(m, &d.component)) {
+            d.state = "gap".into();
+            d.running = why;
+        }
+    }
+}
+
 fn diff_checks(env: &str, rows: &[Drift]) -> Vec<Check> {
     rows.iter()
         .map(|d| {
@@ -467,6 +523,7 @@ fn diff_checks(env: &str, rows: &[Drift]) -> Vec<Check> {
                 "no-ledger" => not_ok(&name, format!("unknown: no ledger on the host; main declares {}", short(&d.declared))),
                 "unreachable" => not_ok(&name, format!("unknown: host unreachable; main declares {}", short(&d.declared))),
                 "not-provisioned" => ok(&name, format!("not provisioned ({}); main declares {}", d.running, short(&d.declared))),
+                "gap" => ok(&name, format!("GAP: declared, not yet built at this site: {}; main declares {}", d.running, short(&d.declared))),
                 "other-image" => not_ok(&name, format!("unknown: the shared ledger's newest row records another image ({}); main declares {}", short(&d.running), short(&d.declared))),
                 "served-drift" => not_ok(&name, format!("DRIFT: image same ({}), but {} (row {} {})", short(&d.declared), d.running, d.action, d.row_ts)),
                 "served-unknown" => not_ok(&name, format!("unknown: image same ({}), but {}", short(&d.declared), d.running)),
@@ -483,14 +540,19 @@ fn unfinished_fix(d: &Drift) -> String {
 
 /// `diff`: what is different from main right now. Exit 3 on any drift or unknown host.
 pub fn diff(repo: &Path, env: &str, only: Option<&str>) -> Result<Report> {
-    let (rows, transport, problems) = read_expected(repo, env, only)?;
+    let (mut rows, transport, problems) = read_expected(repo, env, only)?;
+    // What the end-state model says a site does not run yet is a gap, not an
+    // unknown: the plan, the grade and this verb read one source.
+    mark_gaps(&mut rows, &mut |site| crate::joinnode::model_services(repo, site).ok());
     let mut checks = vec![ok(&format!("{}/transport", env.replace('_', "-")), format!("read via {transport}"))];
     checks.extend(problems);
     checks.extend(diff_checks(env, &rows));
     let drift = rows.iter().filter(|d| matches!(d.state.as_str(), "drift" | "served-drift") || (d.state == "same" && !finished(d))).count();
-    let unknown = rows.iter().filter(|d| matches!(d.state.as_str(), "no-ledger" | "unreachable" | "no-answer" | "other-image" | "served-unknown")).count();
+    let unknown = rows.iter().filter(|d| UNKNOWN.contains(&d.state.as_str())).count();
+    let gaps = rows.iter().filter(|d| d.state == "gap").count();
     let same = rows.iter().filter(|d| finished(d)).count();
-    let summary = format!("{same} same, {drift} drift, {unknown} unknown across {} component(s)", rows.iter().map(|d| &d.component).collect::<std::collections::BTreeSet<_>>().len());
+    let gap_note = if gaps > 0 { format!(", {gaps} gap") } else { String::new() };
+    let summary = format!("{same} same, {drift} drift, {unknown} unknown{gap_note} across {} component(s)", rows.iter().map(|d| &d.component).collect::<std::collections::BTreeSet<_>>().len());
     if rows.is_empty() {
         // An empty comparison is not agreement.
         checks.push(not_ok(&format!("{}/diff", env.replace('_', "-")), format!("{summary}: nothing was read")));
@@ -545,7 +607,42 @@ fn status_check(n: &str, d: &Drift) -> Check {
         (Some(Verdict::Unknown), "no-answer") => not_ok(&name, format!("unknown: {}: no answer from this host (the inventory names it)", d.host)),
         (Some(Verdict::Unknown), _) => not_ok(&name, format!("unknown: {}: host unreachable", d.host)),
         (None, "not-provisioned") => ok(&name, format!("not provisioned ({}); main declares {decl}", d.running)),
+        (None, "gap") => ok(&name, format!("GAP: declared, not yet built at this site: {}; main declares {decl}", d.running)),
         (None, _) => ok(&name, format!("no ledger coverage (ledger_component: null); main declares {decl}")),
+    }
+}
+
+/// The push converger's `machines` (gate D): every host the environment's reads
+/// grade, the way `status` reads them, sorted and once each.
+pub(crate) fn machines(repo: &Path, env: &str) -> Result<Vec<String>> {
+    let (rows, _, _) = read_expected(repo, env, None)?;
+    let mut hosts: Vec<String> = rows.iter().filter(|d| grade(d).is_some()).map(|d| d.host.clone()).collect();
+    hosts.sort();
+    hosts.dedup();
+    Ok(hosts)
+}
+
+/// The push converger's `read_record` (gate D): one machine's newest ledger row
+/// for a component, read and graded as `status` reads it. `Ok(None)` when the
+/// machine has no record; `Err` when it was not read (C7: unknown).
+pub(crate) fn record(repo: &Path, env: &str, machine: &str, component: &str) -> Result<Option<crate::converger::Record>> {
+    let (rows, _, _) = read_expected(repo, env, Some(component))?;
+    let Some(d) = rows.iter().find(|d| d.host == machine && d.component == component) else { return Ok(None) };
+    match (grade(d), d.state.as_str()) {
+        (Some(Verdict::Unknown), _) => Err(goat_errors::coded(
+            "GB-360",
+            format!("{machine}: {}", if d.read_failed { "its read FAILED" } else if d.state == "no-answer" { "no answer from this host" } else { "host unreachable" }),
+        )
+        .into()),
+        (_, "no-ledger") => Ok(None),
+        _ => Ok(Some(crate::converger::Record {
+            ts: d.row_ts.clone(),
+            component: component.to_string(),
+            reference: d.running.clone(),
+            action: d.action.clone(),
+            serial: 0,
+            actor: String::new(),
+        })),
     }
 }
 
@@ -554,14 +651,66 @@ fn status_check(n: &str, d: &Drift) -> Check {
 /// so the three never disagree about a machine (gate row C3). Reads only: no
 /// play runs and no file is written. Exit 3 while any machine is pending or unknown.
 pub fn status(repo: &Path, env: &str, only: Option<&str>) -> Result<Report> {
-    let (rows, _transport, mut checks) = read_expected(repo, env, only)?;
+    let (mut rows, _transport, mut checks) = read_expected(repo, env, only)?;
+    // As `diff` reads it: a component the end-state model marks a gap at its
+    // site is a gap, so the two verbs agree about the machine.
+    mark_gaps(&mut rows, &mut |site| crate::joinnode::model_services(repo, site).ok());
     let n = env.replace('_', "-");
     if rows.is_empty() {
         // An empty read is not convergence.
         checks.push(not_ok(&format!("{n}/status"), "nothing was read".into()));
     }
     checks.extend(rows.iter().map(|d| status_check(&n, d)));
-    Ok(Report::new("status", checks, EXIT_NOT_CONVERGED))
+    checks.extend(tap_rows(repo, env, &n));
+    let mut r = Report::new("status", checks, EXIT_NOT_CONVERGED);
+    r.machines = Some(rows.iter().filter_map(|d| machine_of(&n, d)).collect());
+    Ok(r)
+}
+
+/// A row for each machine of the environment's groups that declares a network
+/// tap: its mode, and `inline, fail-closed` when the link depends on it. Read
+/// from the checkout; a tap is not a component, so it counts in no verdict
+/// unless its declaration is not valid.
+fn tap_rows(repo: &Path, env: &str, n: &str) -> Vec<Check> {
+    let Ok(table) = crate::pins::load_table(&repo.join("ops/pins/fleet-pins.yaml")) else { return Vec::new() };
+    let members: Vec<String> = table.goatnets.get(env).and_then(|g| g.get("members")).and_then(|m| m.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    // A checkout with no host_vars declares no tap: the inventory is not read.
+    if members.is_empty() || !repo.join("ops/ansible/host_vars").is_dir() {
+        return Vec::new();
+    }
+    let groups: Vec<&str> = members.iter().map(String::as_str).collect();
+    let mut hosts = crate::standup::inventory_hosts(repo, &groups, false);
+    hosts.sort();
+    hosts.dedup();
+    hosts
+        .iter()
+        .filter_map(|h| {
+            let name = format!("{n}/{h}/tap");
+            match crate::tap::declared(repo, h) {
+                Ok(None) => None,
+                Ok(Some((tap, at))) => Some(Check { name, ok: true, detail: format!("{} ({at})", tap.line()), fix: None }),
+                Err(e) => Some(not_ok(&name, format!("{e:#}"))),
+            }
+        })
+        .collect()
+}
+
+/// The `machines` entry of one `status` row (gate D): the state [`grade`]
+/// gives and its reason, from the closed set; `None` where `grade` names no
+/// machine, so the row is never counted.
+fn machine_of(n: &str, d: &Drift) -> Option<crate::Machine> {
+    let (state, reason) = match (grade(d)?, d.state.as_str()) {
+        (Verdict::Converged, _) => ("converged", "declared"),
+        (Verdict::Pending, "same") => ("pending", "unfinished"),
+        (Verdict::Pending, "drift") => ("pending", "other-ref"),
+        (Verdict::Pending, "no-ledger") => ("pending", "no-record"),
+        (Verdict::Pending, "other-image") => ("pending", "other-image"),
+        (Verdict::Pending, _) => ("pending", "served-off"),
+        (Verdict::Unknown, "no-answer") => ("unknown", "no-answer"),
+        (Verdict::Unknown, _) if d.read_failed => ("unknown", "unreadable"),
+        (Verdict::Unknown, _) => ("unknown", "unreachable"),
+    };
+    Some(crate::Machine::new(n, &d.host, &d.component, state, reason, &format!("{n}/{}/{}", d.host, d.component)))
 }
 
 pub fn diff_mock(f: &Fixture, env: &str, only: Option<&str>) -> Result<Report> {
@@ -692,7 +841,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 
 /// The facts a plan pins: if any of these moves before `apply`, the plan is stale.
 fn deploy_facts(repo: &Path, component: &str, env: &str, group: Option<&str>) -> Result<serde_json::Value> {
-    let p = push::plan(repo, &push::Options { component, goatnet: env, only_group: group, dry_run: true, verify_only: false, ack: "" })?;
+    let p = push::plan(repo, &push::Options { component, goatnet: env, only_group: group, node: None, dry_run: true, verify_only: false, ack: "", ladder: Default::default() })?;
     Ok(json!({
         "members": p.resolved.members, "play": p.resolved.play.file_name().map(|x| x.to_string_lossy().to_string()),
         "target_flag": p.resolved.target_flag, "ledger": p.resolved.ledger,
@@ -784,11 +933,20 @@ pub fn apply(repo: &Path, mock: Option<&Path>, file: &Path) -> Result<Report> {
         ));
     }
     let mut r = match (verb, mock) {
-        ("deploy", Some(dir)) => {
-            let mut f = Fixture::open(dir)?;
-            verbs::deploy(&mut f, env.as_deref().unwrap_or(""), Some(&component), doc["written_by"].as_str().unwrap_or(""), false)?
+        ("deploy", _) => {
+            let req = crate::converger::Converge {
+                env: env.as_deref().unwrap_or(""),
+                component: Some(&component),
+                group: group.as_deref(),
+                node: None,
+                actor: doc["written_by"].as_str().unwrap_or(""),
+                dry_run: false,
+                verify_only: false,
+                frozen: false,
+                ladder: Default::default(),
+            };
+            crate::converger::select(repo, mock)?.deploy(&req)?
         }
-        ("deploy", None) => push::deploy(repo, &push::Options { component: &component, goatnet: env.as_deref().unwrap_or(""), only_group: group.as_deref(), dry_run: false, verify_only: false, ack: doc["written_by"].as_str().unwrap_or("") })?,
         _ => crate::rollback::roll(repo, &component, n, false, site.as_deref())?,
     };
     r.checks.insert(0, ok("apply/plan", format!("{} matches the tree; running {verb} {component}", file.display())));
@@ -917,9 +1075,9 @@ pub fn adopt_mock(f: &Fixture, env: &str, yes: bool) -> Result<Report> {
             match f.converger.read_record(env, &m, c) {
                 Ok(Some(r)) => {
                     let state = if r.reference == declared { "same" } else { "drift" };
-                    rows.push(Drift { component: c.clone(), group: env.into(), host: m, declared: declared.clone(), running: r.reference, state: state.into(), row_ts: r.ts, action: r.action });
+                    rows.push(Drift { component: c.clone(), group: env.into(), host: m, declared: declared.clone(), running: r.reference, state: state.into(), row_ts: r.ts, action: r.action, read_failed: false });
                 }
-                _ => rows.push(Drift { component: c.clone(), group: env.into(), host: m, declared: declared.clone(), running: String::new(), state: "no-ledger".into(), row_ts: String::new(), action: String::new() }),
+                _ => rows.push(Drift { component: c.clone(), group: env.into(), host: m, declared: declared.clone(), running: String::new(), state: "no-ledger".into(), row_ts: String::new(), action: String::new(), read_failed: false }),
             }
         }
     }
@@ -947,6 +1105,58 @@ pub fn adopt_mock(f: &Fixture, env: &str, yes: bool) -> Result<Report> {
 mod tests {
     use super::*;
     use crate::EXIT_OK;
+
+    fn row(component: &str, group: &str, host: &str, state: &str) -> Drift {
+        Drift { component: component.into(), group: group.into(), host: host.into(), declared: "img@sha256:0123456789ab".into(), running: String::new(), state: state.into(), row_ts: String::new(), action: String::new(), read_failed: false }
+    }
+
+    /// A component the end-state model marks a gap at a joining site (the
+    /// admin surfaces, gate rows I1 and I4) is reported as GAP with the model's
+    /// reason, never as same; an unknown at a site where the model says the
+    /// service is present, with no gap, stays unknown and still fails; drift is
+    /// never touched.
+    #[test]
+    fn a_sites_modelled_gap_is_a_gap_and_an_unknown_present_service_still_fails() {
+        let joiner: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{
+            "portal": {"present": true, "gap": {"row": "I1, I4", "why": "an admin surface cannot be turned on at a second site yet"}},
+            "id-console": {"present": true, "gap": {"row": "", "why": "its write class is not open at a second site", "decision": "ADR 1165"}},
+            "goat-zenoh": {"present": true}
+        }"#).unwrap();
+        let founder: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"portal": {"present": true}}"#).unwrap();
+        let mut rows = vec![
+            row("portal", "beta_hosts", "beta-core-1", "no-ledger"),
+            row("id-console", "beta_hosts", "beta-core-1", "no-answer"),
+            row("goat-zenoh", "beta_hosts", "beta-core-1", "no-ledger"),
+            row("portal", "zagros_hosts", "mgmt-zagros-01", "no-ledger"),
+            row("portal", "beta_hosts", "beta-core-2", "drift"),
+        ];
+        let mut asked = Vec::new();
+        mark_gaps(&mut rows, &mut |site| {
+            asked.push(site.to_string());
+            Some(if site == "beta" { joiner.clone() } else { founder.clone() })
+        });
+        assert_eq!(asked, vec!["beta", "zagros"], "each site's model is read once");
+        let states: Vec<&str> = rows.iter().map(|d| d.state.as_str()).collect();
+        assert_eq!(states, vec!["gap", "gap", "no-ledger", "no-ledger", "drift"]);
+        assert!(rows[0].running.contains("(gate row I1, I4)"), "{}", rows[0].running);
+        assert!(rows[1].running.contains("(ADR 1165)"), "{}", rows[1].running);
+        let checks = diff_checks("zagros", &rows);
+        assert!(checks[0].ok && checks[0].detail.starts_with("GAP: declared, not yet built at this site"), "{}", checks[0].detail);
+        assert!(!checks[0].detail.contains("same"));
+        assert!(!checks[2].ok && checks[2].detail.starts_with("unknown:"), "a present service with no ledger still fails");
+        assert!(!checks[3].ok, "the founder's unknown still fails");
+        let st = status_check("zagros", &rows[0]);
+        assert!(st.ok && st.detail.starts_with("GAP: declared, not yet built at this site"), "status agrees with diff: {}", st.detail);
+        assert!(grade(&rows[0]).is_none(), "a gap is no machine verdict: the converger's reads never take it");
+        assert!(!status_check("zagros", &rows[2]).ok, "status still fails a present service with no ledger");
+        // Only gaps left: nothing in the check list fails.
+        let only_gaps = vec![row("portal", "beta_hosts", "beta-core-1", "gap")];
+        assert!(diff_checks("zagros", &only_gaps).iter().all(|c| c.ok));
+        // A model that cannot be read changes nothing.
+        let mut unread = vec![row("portal", "beta_hosts", "beta-core-1", "no-ledger")];
+        mark_gaps(&mut unread, &mut |_| None);
+        assert_eq!(unread[0].state, "no-ledger");
+    }
 
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -1055,7 +1265,7 @@ mod tests {
 
     #[test]
     fn proposals_refuse_to_choose_between_disagreeing_hosts() {
-        let d = |h: &str, r: &str| Drift { component: "c".into(), group: "g".into(), host: h.into(), declared: "x@sha256:aaaa".into(), running: r.into(), state: "drift".into(), row_ts: String::new(), action: "deploy".into() };
+        let d = |h: &str, r: &str| Drift { component: "c".into(), group: "g".into(), host: h.into(), declared: "x@sha256:aaaa".into(), running: r.into(), state: "drift".into(), row_ts: String::new(), action: "deploy".into(), read_failed: false };
         let (p, c) = proposals("env", &[d("a", "x@sha256:bbbb"), d("b", "x@sha256:cccc")], None);
         assert!(p.is_empty());
         assert_eq!(c.len(), 1);
@@ -1084,7 +1294,7 @@ GBIMG sha256:img1 ghcr.io/o/herd@sha256:22\n\
 GBIMG sha256:img2\n\
 GBEND\n\
 mgmt-b | UNREACHABLE! => {}\n";
-        let (tails, unreachable, facts) = parse_hosts(text, "g_hosts");
+        let (tails, unreachable, _, facts) = parse_hosts(text, "g_hosts");
         assert_eq!(unreachable, vec!["mgmt-b".to_string()]);
         assert_eq!(tails["mgmt-a"].len(), 2);
         let h = &facts["mgmt-a"];
@@ -1101,7 +1311,7 @@ mgmt-b | UNREACHABLE! => {}\n";
 
     #[test]
     fn a_host_where_docker_cannot_be_read_has_no_container_list() {
-        let (_, _, facts) = parse_hosts("mgmt-a | CHANGED | rc=0 >>\nGBEND\n", "g");
+        let (_, _, _, facts) = parse_hosts("mgmt-a | CHANGED | rc=0 >>\nGBEND\n", "g");
         assert_eq!(facts["mgmt-a"].containers, None);
     }
 
@@ -1407,5 +1617,32 @@ sys.exit(rc)
         let s = status(w.path(), "zagros", None).unwrap();
         assert_eq!(s.exit, crate::EXIT_OK, "{:?}", s.checks);
         assert_eq!(s.checks.iter().filter(|c| c.detail.starts_with("converged on ")).count(), 14);
+    }
+
+    /// The push converger's own calls on the stand-in (gate D): its machines are
+    /// the hosts `status` grades, its records are `status`'s rows, a publication
+    /// of anything but the checkout's pin is refused, and none of them runs a play.
+    #[test]
+    fn the_push_converger_reads_what_status_reads_and_runs_no_play() {
+        use crate::converger::{Converger, Push};
+        let w = world();
+        let repo = w.path();
+        let mut push = Push::new(repo);
+        assert_eq!(push.machines("zagros"), ["core-a", "core-b", "core-c", "core-d", "core-e", "core-f", "core-g"]);
+        let rec = |m: &str| push.read_record("zagros", m, "portal");
+        assert_eq!(rec("core-a").unwrap().unwrap().reference, PORTAL);
+        assert_eq!(rec("core-b").unwrap().unwrap().reference, PORTAL_OLD);
+        assert_eq!(rec("core-d").unwrap().unwrap().action, "pending");
+        assert!(rec("core-e").unwrap().is_none(), "no ledger is no record");
+        for m in ["core-c", "core-f", "core-g"] {
+            assert!(rec(m).is_err(), "{m} was not read: unknown, never a record");
+        }
+        // Publishing is the merge: the checkout's pin is accepted, with no intent
+        // a serial of 0, and anything else is refused.
+        assert_eq!(push.publish("zagros", "portal", PORTAL, "tester").unwrap(), 0);
+        let e = push.publish("zagros", "portal", PORTAL_OLD, "tester").unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-046"), "{e:#}");
+        let calls = std::fs::read_to_string(repo.join("calls.log")).unwrap_or_default();
+        assert!(!calls.contains("ansible-playbook") && !calls.contains("ansible-preflight"), "a read ran a play:\n{calls}");
     }
 }

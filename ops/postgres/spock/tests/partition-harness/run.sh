@@ -8,7 +8,10 @@
 # management, Kratos and Hydra schemas at the fleet's pinned versions, joined
 # by Spock subscriptions both ways over the repsets the roles declare
 # (spock-mesh-peering: netbird_mgmt; ory-narrow-repset: ory_narrow), with the
-# ADR 1193 revocation guard installed as those roles install it.
+# ADR 1193 revocation guard installed as those roles install it. The admin
+# stores ride along (admin-stores.sh): the portal registry at the portal's
+# schema, and the id console with an onboard-runner at each site, their
+# databases replicated over repsets no role declares yet.
 #
 # Each scenario in scenarios/<name>.sh (named exactly as inventory §10):
 #   seed        optional, at A before the cut, replicated to B
@@ -32,11 +35,19 @@
 #   Needs a psql client on the host PATH: drift-watch runs it for the baseline and
 #   every scenario's check (CI's runner has one; a run without it stops at the baseline).
 #   KEEP=1 leaves the containers up.
+#   HARNESS_MODE=delay (gate row I6) runs each scenario inside a replication
+#   delay instead of across a cut: both subscriptions stay on, each site's
+#   changes reach the other HARNESS_DELAY_SECONDS (default 15) late
+#   (../lib/replication-delay.sh), write_a and write_b run inside that window,
+#   then the delay is cleared and replication catches up. A scenario whose
+#   writes take longer than the delay fails: they were not inside it. The
+#   default, HARNESS_MODE=cut, is the cut above.
 #   Two runs on one machine need their own names and ports (a run removes only
 #   containers under its own prefix): HARNESS_PFX (default ph), HARNESS_NET
 #   (partition-harness-net), and the host ports HARNESS_PORT_PG_A (55432),
 #   HARNESS_PORT_PG_B (55433), HARNESS_PORT_KRATOS_A (54434),
-#   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445).
+#   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445),
+#   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081).
 #   A host port held by a client connection (open, or in TIME-WAIT) is waited
 #   for, up to TS_PORT_WAIT seconds (default 120); see ts_run_published in
 #   ../lib/two-site.sh.
@@ -54,6 +65,17 @@ TS_PORT_a="${HARNESS_PORT_PG_A:-55432}"
 TS_PORT_b="${HARNESS_PORT_PG_B:-55433}"
 # shellcheck source=../lib/two-site.sh
 source ../lib/two-site.sh
+# shellcheck source=../lib/replication-delay.sh
+source ../lib/replication-delay.sh
+MODE="${HARNESS_MODE:-cut}"
+DELAY="${HARNESS_DELAY_SECONDS:-15}"
+case "$MODE" in
+  cut) ;;
+  delay)
+    case "$DELAY" in ''|*[!0-9]*|0) echo "HARNESS_DELAY_SECONDS='$DELAY' is not a whole number of seconds above 0" >&2; exit 2 ;; esac ;;
+  *) echo "HARNESS_MODE='$MODE' is not cut or delay" >&2; exit 2 ;;
+esac
+echo "  mode: $MODE$([[ "$MODE" == delay ]] && echo " (${DELAY}s)")"
 
 PY=(python3 "$HERE/harness.py")
 DBS=(netbird kratos hydra)
@@ -68,6 +90,8 @@ SHARED_NID="$(python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]
 PRESEED_TS="$(python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))["ory_shared_preseed_ts"])' "$REPO/ops/ansible/roles/ory/defaults/main.yml")"
 
 EXTRA=("$PFX-nb-a" "$PFX-nb-b" "$PFX-kratos-a" "$PFX-kratos-b" "$PFX-hydra-a")
+# shellcheck source=admin-stores.sh
+source "$HERE/admin-stores.sh"
 cleanup() {
   [[ "${KEEP:-0}" == 1 ]] && { echo "KEEP=1, leaving containers up"; return; }
   ts_down "${EXTRA[@]}"
@@ -83,6 +107,7 @@ echo "         $HYDRA_IMAGE"
 docker pull -q "$NB_IMAGE" >/dev/null &
 docker pull -q "$KRATOS_IMAGE" >/dev/null &
 docker pull -q "$HYDRA_IMAGE" >/dev/null &
+admin_stores_build &
 
 echo "== bring up two sites"
 ts_up
@@ -112,6 +137,10 @@ chmod 644 "$WORK/management.json"
 NB_TABLES=()
 # goat_* tables are goat's ledgers, not NetBird's or Ory's: insert-only, never reset.
 goat_table() { [[ "$1" == goat_* ]]; }
+# Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
+# ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
+# and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
+insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters ]]; }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
 for s in a b; do
@@ -163,7 +192,7 @@ identity:
     - { id: default, url: "file:///etc/config/identity-schema.json" }
 selfservice:
   default_browser_return_url: "http://127.0.0.1:4433/"
-  methods: { password: { enabled: true } }
+  methods: { password: { enabled: true }, link: { enabled: true } }
   flows:
     settings:     { ui_url: "http://127.0.0.1:4433/settings" }
     login:        { ui_url: "http://127.0.0.1:4433/login" }
@@ -200,6 +229,9 @@ for s in a b; do
 done
 echo "  migrated; shared nid $SHARED_NID pre-seeded"
 
+echo "== admin stores: the portal registry and the id console, each site"
+admin_stores_schema
+
 # ---------------------------------------------------------------- spock
 echo "== Spock: nodes, repsets from the role defaults, revocation guard, subscriptions"
 wire() { # wire <db> <repset> [sql file ...]   (the files the roles install before curating the repset)
@@ -226,14 +258,32 @@ wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
 wire hydra   ory_narrow
+# Staged revocation kinds go live at a site while every peer's guard accepts
+# them, as spock-mesh-peering and ory-narrow-repset reconcile them after
+# installing the guard.
+for s in a b; do
+  peer=b; [[ "$s" == b ]] && peer=a
+  live=$(q "$s" netbird "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" netbird "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{netbird.hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}" ]] \
+    || { echo "::error::site $s: staged revocation kinds not live: $live"; exit 1; }
+  live=$(q "$s" kratos "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" kratos "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{kratos.identity.group,kratos.sessions}" ]] \
+    || { echo "::error::site $s: staged kratos revocation kinds not live: $live"; exit 1; }
+done
+admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
 echo "  replicating: ${DBS[*]}"
 # Each site's own configuration names the hub (ADR 1205 D8), as the server
 # setting goat.hub_site, written as ory-narrow-repset writes it from
 # goatnet_hub_site; never a replicated row. Set after the subscriptions, so
 # the scenarios also show that running apply workers read it after a reload.
+# The hub epoch (goatnet_hub_epoch, 128 bits of random hex, new at every hub
+# move) the same way: the portal registry's re-stamps of a slot's enrolment
+# record carry it (schema version 10). One value per run, at both sites.
+HUB_EPOCH="$(openssl rand -hex 16)"
 for s in a b; do
-  printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" "SELECT pg_reload_conf();" \
+  printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" \
+    "SET goat.hub_epoch = '';" "ALTER SYSTEM SET goat.hub_epoch = '$HUB_EPOCH';" "SELECT pg_reload_conf();" \
     | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
 done
 sleep 1
@@ -361,6 +411,11 @@ dump_logs() { # dump_logs <file>
 export HARNESS_PG_PW="$PW"
 "${PY[@]}" drift-env "$WORK/drift.env" "$TS_PORT_a" "$TS_PORT_b" HARNESS_PG_PW
 DRIFT_SH="$REPO/ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh"
+drift_lost() { # drift_lost <peer> <db> <table>  -> rows drift-watch reports last-write-wins replaced there
+  SPOCK_DRIFT_ENV_FILE="$WORK/drift.env" bash "$DRIFT_SH" >/dev/null 2>"$WORK/drift.err" || true
+  { grep -E "^spock_ace_lww_lost_rows\{[^}]*peer=\"$1\",db=\"$2\",table=\"$3\"\} " "$WORK/drift.prom" || true; } \
+    | awk '{s += $NF} END {print s + 0}'
+}
 drift_check() { # drift_check <label>  -> fail() per drifting table, with the differing rows
   local rc=0 line db tab
   SPOCK_DRIFT_ENV_FILE="$WORK/drift.env" bash "$DRIFT_SH" >/dev/null 2>"$WORK/drift.err" || rc=$?
@@ -398,7 +453,9 @@ nb a "INSERT INTO accounts (id, created_by, created_at, domain, domain_category,
                             network_identifier, network_net, network_serial)
       VALUES ('$ACCT', 'harness', now(), 'harness.test', 'private', true, 'harness-net',
               '{\"IP\":\"100.64.0.0\",\"Mask\":\"//8AAA==\"}', 0);"
+admin_stores_seed
 sync_all
+admin_stores_check_proxy
 FAILF="$WORK/baseline.fail"; : > "$FAILF"
 echo "== baseline (before any scenario)"
 drift_check baseline
@@ -409,16 +466,17 @@ fi
 
 # Scenarios leave rows behind, and one that diverges would make every later
 # one fail on its drift. After each scenario, both sites go back to the rows
-# they held at baseline. The revocation ledger is insert-only and keeps every
-# row; no scenario reuses an id.
+# they held at baseline, the tables a store keeps at each site included
+# (harness.py reset-tables). The revocation ledgers and the operator-key filer
+# table are insert-only and keep every row; no scenario reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do
     q "$s" "$db" "CREATE SCHEMA harness_baseline;"
     while read -r t; do
-      goat_table "$t" && continue
+      insert_only_table "$t" && continue
       q "$s" "$db" "CREATE TABLE harness_baseline.\"$t\" AS SELECT * FROM public.\"$t\";"
-    done < <("${PY[@]}" tables "$db")
+    done < <("${PY[@]}" reset-tables "$db")
   done; done
 }
 reset_to_baseline() {
@@ -426,10 +484,10 @@ reset_to_baseline() {
   for s in a b; do for db in "${DBS[@]}"; do
     sql="SET session_replication_role = replica;"
     while read -r t; do
-      goat_table "$t" && continue
+      insert_only_table "$t" && continue
       sql+=" DELETE FROM public.\"$t\" x WHERE NOT EXISTS (SELECT 1 FROM harness_baseline.\"$t\" b WHERE b::text = x::text);"
       sql+=" INSERT INTO public.\"$t\" SELECT * FROM harness_baseline.\"$t\" b WHERE NOT EXISTS (SELECT 1 FROM public.\"$t\" x WHERE x::text = b::text);"
-    done < <("${PY[@]}" tables "$db")
+    done < <("${PY[@]}" reset-tables "$db")
     q "$s" "$db" "$sql" >/dev/null
   done; done
   sync_all
@@ -454,10 +512,18 @@ run_scenario() { # run_scenario <file>
     source "$f"
     printf '%s\n' "${EXPECT:-}" > "$SCRATCH/expect"
     if declare -F seed >/dev/null; then seed; sync_all; fi
-    ts_cut "${DBS[@]}"
+    if [[ "$MODE" == delay ]]; then rd_delay "$DELAY" "${DBS[@]}"; t0=$(date +%s); else ts_cut "${DBS[@]}"; fi
     if declare -F write_a >/dev/null; then write_a; fi
     if declare -F write_b >/dev/null; then write_b; fi
-    ts_heal "${DBS[@]}"
+    if [[ "$MODE" == delay ]]; then
+      took=$(( $(date +%s) - t0 ))
+      if (( took >= DELAY )); then
+        fail "the writes took ${took}s, not inside the ${DELAY}s delay: raise HARNESS_DELAY_SECONDS"
+      fi
+      rd_clear "${DBS[@]}"
+    else
+      ts_heal "${DBS[@]}"
+    fi
     ts_wait_replicating "${DBS[@]}"
     sync_all
     if declare -F after_heal >/dev/null; then after_heal; sync_all; fi
@@ -468,6 +534,7 @@ run_scenario() { # run_scenario <file>
   set -e
   if [[ "$rc" != 0 ]]; then
     fail "harness error: the scenario's steps exited $rc"
+    if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
     ts_heal "${DBS[@]}" 2>/dev/null || true
     ts_wait_replicating "${DBS[@]}" || true
     sync_all || true

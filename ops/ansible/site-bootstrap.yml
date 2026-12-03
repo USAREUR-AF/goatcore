@@ -25,23 +25,24 @@
 #                           Per ADR 0827 §"Mgmt-stack scope expansion"
 #                           decision (a).
 #
-# Operator contract (unchanged from prior site-bootstrap.yml shim — same
-# command line still works):
+# Operator contract. Each secret is read from the operator's environment by
+# the play (lookup("env", ...) inside single quotes), so no value is on the
+# command line; the -e name="$VALUE" form still works but puts the value there:
 #
 #   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
 #     ansible-playbook -i inventory/hosts.ini -i inventory/mgmt-hosts.ini \
 #       site-bootstrap.yml \
 #       -e site_id=<site> \
-#       -e postgres_superuser_password="$SITE_PG_PASS" \
-#       -e netbird_encryption_key="$SITE_NB_ENCKEY" \
-#       -e pgbackrest_cipher_pass="$SITE_BKP_KEY" \
+#       -e 'postgres_superuser_password={{ lookup("env", "SITE_PG_PASS") }}' \
+#       -e 'netbird_encryption_key={{ lookup("env", "SITE_NB_ENCKEY") }}' \
+#       -e 'pgbackrest_cipher_pass={{ lookup("env", "SITE_BKP_KEY") }}' \
 #       -e bootstrap_owner_email="ops@example.net"
 #
 #   For postgres-spock-only sites, the secret surface is smaller:
 #
 #     site-bootstrap.yml \
 #       -e site_id=<site> \
-#       -e postgres_superuser_password="$SITE_PG_PASS"
+#       -e 'postgres_superuser_password={{ lookup("env", "SITE_PG_PASS") }}'
 #
 # Each phase is idempotent on its own; safe to re-run.
 #
@@ -286,10 +287,9 @@
   gather_facts: true
   become: true
   pre_tasks:
-    # Turnkey: the ntp-health-agent / ntp-admit-sidecar roles copy a prebuilt
-    # Go binary from ops/time-hygiene/bin/<goos>-<goarch>/, which is gitignored
-    # build output — a fresh checkout doesn't have it and the role fails loud
-    # build output — a fresh checkout doesn't have it and the role fails loud.
+    # Turnkey: the ntp-health-agent role copies a prebuilt Go binary from
+    # ops/time-hygiene/bin/<goos>-<goarch>/, which is gitignored build output —
+    # a fresh checkout doesn't have it and the role fails loud when it is
     # absent. `creates` skips when already built; the Makefile cross-compiles
     # both arches. Needs Go on the controller (the operator's machine).
     - name: Build ops/time-hygiene binaries on the controller if absent
@@ -305,21 +305,46 @@
     - ntp-health-agent
 
 # ============================================================================
-# Phase 1B — NTP admit-fail-safe sidecar
+# Phase 1B — remove the retired ntp-admit-sidecar
 #
-# Sits in front of management-a and blocks peer-admit when NTP verdict is
-# unhealthy. Only meaningful when management-a is running (full profile).
+# Management ingress carries no clock gate: Traefik routes management to
+# management-a over the Docker network. A clock check on new-peer registration
+# belongs inside the management server, where a setup-key registration can be
+# told apart from a re-login (designed, not built; universal-ntp-hygiene.md §6).
+# A host that still carries the sidecar's systemd unit has it stopped,
+# disabled and removed here; on a host without it every task is skipped.
 # ============================================================================
-- name: "site-bootstrap: NTP admit-fail-safe sidecar"
+- name: "site-bootstrap: remove the retired ntp-admit-sidecar"
   tags: [stack]
   hosts: "{{ (site_id | replace('-', '_')) ~ '_hosts' }}"
   gather_facts: false
   become: true
   tasks:
-    - name: Apply ntp-admit-sidecar role (when has_mgmt_api)
-      ansible.builtin.import_role:
-        name: ntp-admit-sidecar
-      when: has_mgmt_api | default(false) | bool
+    - name: Look for the ntp-admit-sidecar unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/ntp-admit-sidecar.service
+      register: ntp_admit_sidecar_unit
+
+    - name: Remove the ntp-admit-sidecar from a host that has it
+      when: ntp_admit_sidecar_unit.stat.exists
+      block:
+        - name: Stop and disable ntp-admit-sidecar
+          ansible.builtin.systemd_service:
+            name: ntp-admit-sidecar
+            state: stopped
+            enabled: false
+
+        - name: Remove the ntp-admit-sidecar unit file and binary
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/ntp-admit-sidecar.service
+            - /usr/local/bin/ntp-admit-sidecar
+
+        - name: Reload systemd after removing the ntp-admit-sidecar unit
+          ansible.builtin.systemd_service:
+            daemon_reload: true
 
 # ============================================================================
 # Phase 1C — a joiner's cluster encoding follows its founder's
@@ -404,8 +429,12 @@
               {{ _local_encoding.stdout | trim }}; the founder {{ _founder_host }}
               is {{ postgres_initdb_encoding }}. Spock cannot replicate between
               them, and initdb never re-runs on an existing PGDATA. On a joiner
-              that holds no data yet: stop the stack, remove the pgdata-a volume,
-              and re-run this play so Postgres initialises as {{ postgres_initdb_encoding }}.
+              that holds no data yet: first pause the stack's watcher, or it
+              starts the old Postgres again (echo postgres-reinit | sudo tee
+              /run/mgmt-host-compose-watch.paused); then stop the stack, remove
+              the pgdata-a volume, and re-run this play so Postgres initialises
+              as {{ postgres_initdb_encoding }}. The play clears the pause once
+              the cluster has that encoding.
             quiet: true
 
 # ============================================================================
@@ -458,8 +487,9 @@
               - postgres_superuser_password is defined
               - postgres_superuser_password | length > 0
             fail_msg: >-
-              Pass -e postgres_superuser_password="${{ site_id_upper }}_PG_PASS"
-              (sourced from .envrc.local; do NOT hardcode or check in).
+              Pass -e 'postgres_superuser_password={{ "{{" }} lookup("env",
+              "{{ site_id_upper }}_PG_PASS") {{ "}}" }}' (the variable sourced from
+              .envrc.local; do NOT hardcode or check in).
           vars:
             site_id_upper: "{{ site_id | upper | replace('-', '_') }}"
 
@@ -486,6 +516,9 @@
             mode: "0644"
 
         - name: render minimal .env for postgres-spock-only
+          diff: false
+          # The content carries the superuser password.
+          no_log: true
           ansible.builtin.copy:
             dest: "{{ compose_dir }}/.env"
             mode: "0600"
@@ -548,42 +581,71 @@
         # F-044 preflight — same shape as mgmt-host.yml. Catches the pgEdge-
         # baked-data-dir case (POSTGRES_PASSWORD env silently ignored) at
         # compose-up time instead of at first Spock subscription attempt.
-        - name: F-044 preflight — postgres password auth round-trip
+        - name: F-044 preflight — the password from a 0600 env file
           block:
-            - name: F-044 — psql connect via TCP with env-derived password
-              ansible.builtin.command:
-                argv:
-                  - docker
-                  - exec
-                  - postgres-a
-                  - sh
-                  - -c
-                  - "PGPASSWORD={{ postgres_superuser_password | quote }} psql -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1'"
-              register: pg_pwcheck
-              changed_when: false
-              # A freshly-basebackup'd streaming standby refuses connections with
-              # "the database system is in recovery mode" until it reaches a
-              # consistent state — not an auth failure, not F-044. Retry so a
-              # healthy standby passes on its own (mirrors the mgmt-host.yml fix,
-              # F-538).
-              retries: 12
-              delay: 5
-              until: pg_pwcheck.rc == 0
-          rescue:
-            - name: F-044 — a standby still in recovery is not an auth failure (tolerate)
-              ansible.builtin.debug:
-                msg: >-
-                  postgres-a reports "in recovery mode" — a streaming standby that
-                  has not yet reached consistency. Not F-044; convergence is
-                  verified by the postgres-streaming-replication role.
-              when: "'in recovery mode' in (pg_pwcheck.stderr | default(''))"
-            - name: F-044 — postgres password mismatch; fail loud with operator path
-              when: "'in recovery mode' not in (pg_pwcheck.stderr | default(''))"
-              ansible.builtin.fail:
-                msg: |
-                  POSTGRES PASSWORD AUTH FAILED — F-044 likely cause.
-                  See docs/findings/F-044-pgedge-postgres-baked-data-dir.md
-                  for the fix path.
+            - name: F-044 preflight — create the postgres env file (0600)
+              ansible.builtin.tempfile:
+                state: file
+                suffix: .pgenv
+              register: pg_env
+
+            - name: F-044 preflight — write the superuser password to the postgres env file
+              ansible.builtin.copy:
+                dest: "{{ pg_env.path }}"
+                content: "PGPASSWORD={{ postgres_superuser_password }}\n"
+                mode: "0600"
+              no_log: true
+
+            - name: F-044 preflight — postgres password auth round-trip
+              block:
+                - name: F-044 — psql connect via TCP with env-derived password
+                  ansible.builtin.command:
+                    argv:
+                      - docker
+                      - exec
+                      - --env-file
+                      - "{{ pg_env.path }}"
+                      - postgres-a
+                      - psql
+                      - -h
+                      - 127.0.0.1
+                      - -U
+                      - postgres
+                      - -d
+                      - postgres
+                      - -tAc
+                      - "SELECT 1"
+                  register: pg_pwcheck
+                  changed_when: false
+                  # A freshly-basebackup'd streaming standby refuses connections with
+                  # "the database system is in recovery mode" until it reaches a
+                  # consistent state — not an auth failure, not F-044. Retry so a
+                  # healthy standby passes on its own (mirrors the mgmt-host.yml fix,
+                  # F-538).
+                  retries: 12
+                  delay: 5
+                  until: pg_pwcheck.rc == 0
+              rescue:
+                - name: F-044 — a standby still in recovery is not an auth failure (tolerate)
+                  ansible.builtin.debug:
+                    msg: >-
+                      postgres-a reports "in recovery mode" — a streaming standby that
+                      has not yet reached consistency. Not F-044; convergence is
+                      verified by the postgres-streaming-replication role.
+                  when: "'in recovery mode' in (pg_pwcheck.stderr | default(''))"
+                - name: F-044 — postgres password mismatch; fail loud with operator path
+                  when: "'in recovery mode' not in (pg_pwcheck.stderr | default(''))"
+                  ansible.builtin.fail:
+                    msg: |
+                      POSTGRES PASSWORD AUTH FAILED — F-044 likely cause.
+                      See docs/findings/F-044-pgedge-postgres-baked-data-dir.md
+                      for the fix path.
+          always:
+            - name: F-044 preflight — remove the postgres env file
+              ansible.builtin.file:
+                path: "{{ pg_env.path }}"
+                state: absent
+              when: pg_env.path is defined
 
         - name: confirm signal-a / management-a / traefik are NOT running
           # If any of these come back non-empty, someone has expanded the
@@ -628,13 +690,33 @@
           {{ inventory_hostname }}'s cluster is {{ _joiner_encoding.stdout | trim }};
           the founder's is {{ postgres_initdb_encoding }}. The PGDATA existed
           before this run, so initdb did not run with the founder's encoding.
-          On a joiner that holds no data yet: stop the stack, remove the
-          pgdata-a volume, and re-run.
+          On a joiner that holds no data yet: first pause the stack's watcher,
+          or it starts the old Postgres again (echo postgres-reinit | sudo tee
+          /run/mgmt-host-compose-watch.paused); then stop the stack, remove the
+          pgdata-a volume, and re-run. The play clears the pause once the
+          cluster has the founder's encoding.
         quiet: true
       when:
         - not (goatnet_founder | default(true) | bool)
         - postgres_initdb_encoding is defined
         # The Spock node; a B standby's cluster is a copy of A's.
+        - (router_role | default('A')) == 'A'
+
+    # The operator paused mgmt-host-compose-watch for the re-initialisation
+    # (the refusals above say how), so the old postgres-a stayed down. The
+    # cluster now has the founder's encoding: clear that pause, and only a
+    # pause whose reason is postgres-reinit, so another procedure's is kept.
+    - name: "encoding | clear the watcher's postgres-reinit pause"
+      ansible.builtin.shell: |
+        f=/run/mgmt-host-compose-watch.paused
+        if [ "$(tr -d '[:space:]' < "$f" 2>/dev/null)" = postgres-reinit ]; then
+          rm -f "$f" && echo "cleared $f"
+        fi
+      register: _reinit_pause
+      changed_when: "'cleared' in _reinit_pause.stdout"
+      when:
+        - not (goatnet_founder | default(true) | bool)
+        - postgres_initdb_encoding is defined
         - (router_role | default('A')) == 'A'
 
 # ============================================================================
@@ -854,8 +936,12 @@
               CLI output (key plaintext is in here):
               {{ create_key.stdout }}
               -----------------------------------------------------------
+              {% if setup_key_custody is defined %}
+              {{ setup_key_custody }}
+              {% else %}
               Copy to 1Password as
                 "goat / {{ site_id }} / bootstrap key / <today>"
+              {% endif %}
               Revoke within 24 h via:
                 mgmt-host-bootstrap rotate-setup-key --id <sk_...>
               -----------------------------------------------------------

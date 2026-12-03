@@ -40,22 +40,36 @@ pub struct Options<'a> {
 /// The Python that runs the script: `$GOATBUILDER_PYTHON`, else `python3` when it
 /// has PyYAML, else Ansible's own interpreter (which always does, #2120).
 pub(crate) fn python() -> String {
+    python_probed().0
+}
+
+/// [`python`], with the command line of every probe it started, in order: a
+/// dry run that chose a Python prints how it chose (C11).
+pub(crate) fn python_probed() -> (String, Vec<String>) {
     if let Ok(p) = std::env::var("GOATBUILDER_PYTHON") {
-        return p;
+        return (p, Vec::new());
     }
-    let has_yaml = |p: &str| Cmd::new(p).args(["-c", "import yaml"]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    if has_yaml("python3") {
-        return "python3".into();
+    let mut ran = Vec::new();
+    let has_yaml = |p: &str, ran: &mut Vec<String>| {
+        let mut c = Cmd::new(p);
+        c.args(["-c", "import yaml"]).stderr(Stdio::null());
+        ran.push(c.line());
+        c.status().map(|s| s.success()).unwrap_or(false)
+    };
+    if has_yaml("python3", &mut ran) {
+        return ("python3".into(), ran);
     }
-    let ansible = Cmd::new("sh").args(["-c", "head -1 \"$(command -v ansible-playbook)\" 2>/dev/null"]).output();
-    if let Ok(o) = ansible {
+    let mut head = Cmd::new("sh");
+    head.args(["-c", "head -1 \"$(command -v ansible-playbook)\" 2>/dev/null"]);
+    ran.push(head.line());
+    if let Ok(o) = head.output() {
         let line = String::from_utf8_lossy(&o.stdout).trim().trim_start_matches("#!").trim().to_string();
         let interp = line.split_whitespace().last().unwrap_or("").to_string();
-        if !interp.is_empty() && has_yaml(&interp) {
-            return interp;
+        if !interp.is_empty() && has_yaml(&interp, &mut ran) {
+            return (interp, ran);
         }
     }
-    "python3".into()
+    ("python3".into(), ran)
 }
 
 /// The command both avenues run.
@@ -88,7 +102,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         ) {
             // The assay's own words can be a python traceback's worth of path:
             // wrapped, like everything else a person reads.
-            eprintln!("{}", crate::tutor::fill(&format!("goatbuilder: the assay did not run, so the functional grade reads unknown: {e}"), "", "  ").trim_end());
+            crate::progress::human(crate::tutor::fill(&format!("goatbuilder: the assay did not run, so the functional grade reads unknown: {e}"), "", "  ").trim_end());
         }
         if rows.is_file() {
             assay_rows = Some(rows);
@@ -112,7 +126,9 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let page = o.stream && std::io::IsTerminal::is_terminal(&std::io::stdout());
     let status = if page {
         cmd.stdout(Stdio::null()).status()
-    } else if o.stream {
+    } else if o.stream || crate::progress::json() {
+        // Under --progress json stderr is the events: the runner keeps the
+        // output in the run's log instead.
         cmd.status()
     } else {
         cmd.stdout(Stdio::from(std::io::stderr())).status()

@@ -335,17 +335,41 @@ def gap_text(gap):
     return f"{GAP_PREFIX}{gap['why']} ({gap_closes(gap)})"
 
 
-def gap_at(spec, decls, joiner):
+def island_classes_open(v):
+    """The write classes the goatnet opens at every site (`island_write_classes`,
+    design island-mode-multi-writer.md §9.2), as the site's merged vars carry the
+    list; empty when none is open or the value is not a list."""
+    c = v.get("island_write_classes")
+    return [x for x in c if str(x).strip()] if isinstance(c, list) else []
+
+
+def gap_at(spec, decls, joiner, v=None):
     """The catalog's gap for this row at this site, or None: a joining site whose
-    own flag does not turn the service on."""
+    own flag does not turn the service on. A gap that names `opens:
+    island_write_classes` (an admin surface) also closes when the goatnet opens a
+    write class: the admin-write guard then installs the surface at every site
+    that declares its name, and join-node builds it. A gap that names
+    `closes_with: <key>` closes at a site whose group_vars set that key true
+    (`closed_by`)."""
     g = spec.get("gap")
     if not g or not joiner:
         return None
     if any(d["kind"] == "var" and d["says"] is True for d in decls):
         return None
+    if g.get("opens") == "island_write_classes" and island_classes_open(v or {}):
+        return None
+    if closed_by(g, v):
+        return None
     if g.get("decision") and not g.get("row"):
         return {"row": "", "why": str(g["why"]), "decision": str(g["decision"])}
     return {"row": str(g["row"]), "why": str(g["why"])}
+
+
+def closed_by(g, v):
+    """Whether a gap's site switch (`closes_with`) is true in the site's
+    group_vars. The switch is not a presence vote: it only closes the gap."""
+    key = (g or {}).get("closes_with")
+    return bool(key) and truthy((v or {}).get(key)) is True
 
 
 def declaration_reason(d):
@@ -406,9 +430,14 @@ def model(site, root=REPO):
     claimed_surfaces = set()
     for name, spec in (cat.get("services") or {}).items():
         present, contradiction, decls = presence(root, name, spec.get("present") or {}, v, group, pins)
-        gap = None if contradiction else gap_at(spec, decls, truthy(v.get("goatnet_founder", True)) is False)
+        joiner = truthy(v.get("goatnet_founder", True)) is False
+        gap = None if contradiction else gap_at(spec, decls, joiner, v)
         if gap:
             present = True
+        # A joiner whose site switch closed the gap runs what the gap names.
+        g = spec.get("gap") or {}
+        if joiner and not gap and closed_by(g, v):
+            spec = dict(spec, **{k: g[k] for k in ("containers", "surfaces", "oidc_clients") if k in g})
         cls = spec.get("class", "mgmt")
         row = {
             "present": present,
@@ -425,7 +454,7 @@ def model(site, root=REPO):
             "ledger": spec.get("ledger"),
             "want": None,
             "surfaces": [],
-            "oidc_clients": list(spec.get("oidc_clients") or []),
+            "oidc_clients": [render(c, v) for c in (spec.get("oidc_clients") or [])],
             "spiffe": list(spec.get("spiffe") or []),
             "assay": list(spec.get("assay") or []),
             "assay_exclude": list(spec.get("assay_exclude") or []),
@@ -839,6 +868,21 @@ def _ledger_grade(row, want):
     return _grade(PASS, f"ledger: deploy {ref.split('@')[-1][:19] or ref[:40]}")
 
 
+def _assay_active(s, by_token, assay_rows):
+    """`active` for a service with no container: its acceptance rows decide."""
+    if not s["assay"]:
+        return _grade(UNKNOWN, "no container of its own and no acceptance row to say it runs")
+    if assay_rows is None:
+        return _grade(UNKNOWN, f"no container of its own; assay not run, rows requiring {', '.join(s['assay'])} decide it (--assay)")
+    rows = list({r["id"]: r for t in s["assay"] for r in by_token.get(t, []) if r["id"] not in s.get("assay_exclude", [])}.values())
+    st = [r.get("status") for r in rows]
+    if FAIL in st:
+        return _grade(FAIL, "no container of its own; failing acceptance row(s): " + ", ".join(r["id"] for r in rows if r.get("status") == FAIL))
+    if PASS in st and all(x in (PASS, NA, "SKIPPED") for x in st):
+        return _grade(PASS, f"no container of its own; {st.count(PASS)} acceptance row(s) pass")
+    return _grade(UNKNOWN, f"no container of its own; no acceptance row for {', '.join(s['assay'])} passed or failed")
+
+
 def grade(m, facts, assay_rows=None, strict=False):
     hosts = facts.get("hosts") or {}
     unreachable = {h for h, f in hosts.items() if "unreachable" in f}
@@ -884,7 +928,12 @@ def grade(m, facts, assay_rows=None, strict=False):
         present_pats += s["containers"] + s["oneshot"]
         on = [h for h in s["hosts"] if h in hosts and h not in unreachable]
         # active
-        if not on:
+        if not s["containers"] and not s["oneshot"]:
+            # No container of its own (pgBackRest runs inside the database
+            # container): only its acceptance rows can say it is up. An empty
+            # pattern list is never read as "everything it needs is running".
+            res["active"] = _assay_active(s, by_token, assay_rows)
+        elif not on:
             res["active"] = _grade(UNKNOWN, "no host of its class could be read")
         else:
             missing, down = [], []
@@ -942,7 +991,7 @@ def grade(m, facts, assay_rows=None, strict=False):
             res["healthy"] = _grade(FAIL, "; ".join(bad))
         elif hs or probes:
             res["healthy"] = _grade(PASS, ", ".join([f"{n} healthy" for n, _ in hs] + [f"{k} {c}" for k, c, _ in probes]))
-        elif res.get("active", {}).get("status") == FAIL:
+        elif res.get("active", {}).get("status") == FAIL and s["containers"]:
             res["healthy"] = _grade(FAIL, "not running")
         else:
             res["healthy"] = _grade(UNOBSERVED, "no health signal: no docker healthcheck and no isitup row with a health path")
@@ -1145,6 +1194,12 @@ def check(root=REPO):
         g = spec.get("gap")
         if g is not None and not (isinstance(g, dict) and (g.get("row") or g.get("decision")) and g.get("why")):
             errs.append(f"catalog: {name}'s gap needs a row (the gate row that closes it) or a decision (the ADR it waits on), and a why")
+        if isinstance(g, dict) and g.get("opens") not in (None, "island_write_classes"):
+            errs.append(f"catalog: {name}'s gap opens with `{g.get('opens')}`; the one switch a gap can open with is `island_write_classes`")
+        if isinstance(g, dict) and "closes_with" in g and not (isinstance(g["closes_with"], str) and re.fullmatch(r"[a-z][a-z0-9_]*", g["closes_with"])):
+            errs.append(f"catalog: {name}'s gap closes_with `{g['closes_with']}`, which is not a group_vars key")
+        if isinstance(g, dict) and ({"containers", "surfaces", "oidc_clients"} & set(g)) and "closes_with" not in g:
+            errs.append(f"catalog: {name}'s gap names what a site runs once it closes, and no closes_with switch closes it")
         if p.get("pin") and p["pin"] not in comps:
             errs.append(f"catalog: {name} names pin `{p['pin']}`, which is not a component in ops/pins/fleet-pins.yaml")
         if spec.get("class", "mgmt") not in ("mgmt", "obs"):
