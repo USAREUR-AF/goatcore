@@ -4,6 +4,11 @@
 A demotion caps the user's role at every site; only this step lifts the cap.
 It writes no role: after it, the grant (`goat admin platform-admin grant`, the
 dashboard, or the netbird-admin-reconcile timer) sets the role as usual.
+
+--set-owner repairs an account left with no owner (a transfer that crossed
+the new owner's demotion at another site): it lifts the user's caps and makes
+the user owner, and is refused while the account has an owner. Restart NetBird
+management at this site afterwards, as goat-netbird-owner-promote.yml does.
 """
 import argparse
 import json
@@ -18,6 +23,8 @@ def main():
     parser.add_argument("--actor", required=True)
     parser.add_argument("--reason", required=True)
     parser.add_argument("--config", default="/etc/goat/reinstatement-netbird.json")
+    parser.add_argument("--set-owner", action="store_true",
+                        help="also make the user owner of an account that has none")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9@._:|-]{1,256}", args.user):
         parser.error("user must be a NetBird user id")
@@ -32,20 +39,23 @@ def main():
     command = ["docker", "exec", "-i", "-u", "postgres", container, "psql", "-X",
                "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-tAXq",
                "--set=user=" + args.user, "--set=actor=" + args.actor, "--set=reason=" + args.reason]
-    result = subprocess.run(command, input="""
+    step = "goat_netbird_set_owner" if args.set_owner else "goat_reinstate_netbird_role"
+    result = subprocess.run(command, input=f"""
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT json_build_object('user', :'user', 'actor', :'actor', 'reinstated',
-  goat_reinstate_netbird_role(:'user', :'actor' || ' reason=' || :'reason'));
+  {step}(:'user', :'actor' || ' reason=' || :'reason'), 'owner', {'true' if args.set_owner else 'false'});
 COMMIT;
 """, text=True, capture_output=True, timeout=30)
     if result.returncode:
-        raise SystemExit("reinstatement refused; inspect the privileged database audit/log")
+        errors = [line for line in result.stderr.splitlines() if "ERROR:" in line]
+        raise SystemExit("refused: " + (errors[-1].split("ERROR:", 1)[1].strip() if errors
+                                        else "inspect the privileged database audit/log"))
     receipt = json.loads(result.stdout.strip())
     if receipt.get("user") != args.user or receipt.get("actor") != args.actor:
         raise SystemExit("reinstatement receipt mismatch")
     print(json.dumps(receipt))
-    if not receipt.get("reinstated"):
+    if not receipt.get("reinstated") and not args.set_owner:
         raise SystemExit("no standing role cap for this user here; nothing was reinstated")
 
 

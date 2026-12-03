@@ -321,19 +321,29 @@ def main():
         check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','na-user')", "a demotion the guard lowered was not recorded at the role asked for")
         replica("UPDATE users SET role='network_admin' WHERE id='na-user';")
         assert role("na-user") == "user"
+        # A cap lowers an account's only owner too, so the demotion holds; the
+        # account is reported and repaired only by goat_netbird_set_owner.
         sql("fixture_nb_role", "SELECT goat_revoke('netbird.user.role','solo-owner','fixture');")
         replica("UPDATE users SET role='owner' WHERE id='solo-owner';")
-        assert role("solo-owner") == "owner", "a cap lowered an account's only owner"
-        assert sql("fixture_nb_role", "SELECT finding FROM goat_netbird_role_report() WHERE user_id='solo-owner';") \
-            == "held above its role cap (owner)", "an only owner held above its cap was not reported"
-        sql("fixture_nb_role", "UPDATE users SET role='owner' WHERE id='solo-owner';")
-        assert role("solo-owner") == "owner", "an only owner's own save was refused or lowered"
-        sql("fixture_nb_role", "SELECT goat_reinstate_netbird_role('solo-new','fixture'); UPDATE users SET role='owner' WHERE id='solo-new'; UPDATE users SET role='admin' WHERE id='solo-owner';")
+        assert role("solo-owner") == "user", "a cap did not lower an account's only owner"
+        assert sql("fixture_nb_role", "SELECT finding FROM goat_netbird_role_report() WHERE account_id='solo';") == "0 owners", \
+            "an account without an owner was not reported"
         sql("fixture_nb_role", "UPDATE users SET role='owner' WHERE id='solo-owner';", fail=True)
-        replica("UPDATE users SET role='owner' WHERE id='solo-owner';")
-        assert role("solo-owner") == "user", "a capped former owner kept the owner role once the account had another owner"
+        assert sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo-new','fixture');") == "0"
+        assert role("solo-new") == "owner" and role("solo-owner") == "user"
+        assert sql("fixture_nb_role", "SELECT count(*) FROM goat_netbird_role_report() WHERE account_id='solo';") == "0"
+        sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo-owner','fixture');", fail=True)
+        check("fixture_nb_role", "goat_revoked('netbird.user.role','solo-owner')", "a refused set-owner cancelled a cap")
+        sql("fixture_nb_role", "INSERT INTO users(account_id, id, role) VALUES ('solo2','solo2-owner','owner');")
+        replica("""INSERT INTO goat_revocations(kind,subject_id,action,actor,site)
+                   VALUES ('netbird.user.role','solo2-owner','revoke','site-b-operator','site-b');""")
+        assert role("solo2-owner") == "user", "a cap arriving from another site did not lower an only owner"
+        assert sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo2-owner','fixture');") == "1"
+        assert role("solo2-owner") == "owner"
+        check("fixture_nb_role", "NOT goat_revoked('netbird.user.role','solo2-owner')", "set-owner did not lift the cap")
         print("PASS the owner role is ordered like any other; a local transfer to a capped user is refused; "
-              "an undefined role is held down; a lowered write records the role asked for; an only owner is never lowered", flush=True)
+              "an undefined role is held down; a lowered write records the role asked for; "
+              "a cap lowers an only owner, the account is reported, and only set-owner repairs it", flush=True)
         sql("fixture_nb_role", """SELECT goat_revocations_merge(jsonb_build_array(jsonb_build_object(
             'id', gen_random_uuid(), 'kind', 'netbird.user.role.auditor', 'subject_id', 'merge-user', 'action', 'revoke',
             'at', now(), 'actor', 'site-b', 'site', 'site-b', 'cancels', null)));""")
@@ -421,7 +431,7 @@ def main():
                            "--user","helper-user","--actor","fixture-operator","--reason","grant approved"]
                 result = subprocess.run(command,text=True,capture_output=True,timeout=40)
                 assert result.returncode==0,result.stdout+result.stderr
-                assert json.loads(result.stdout)=={"user":"helper-user","actor":"fixture-operator","reinstated":1}
+                assert json.loads(result.stdout)=={"user":"helper-user","actor":"fixture-operator","reinstated":1,"owner":False}
                 assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="user","the helper wrote a role"
                 sql("fixture_nb_role","UPDATE users SET role='admin' WHERE id='helper-user';")
                 assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="admin","a grant after the helper was held down"
@@ -429,8 +439,19 @@ def main():
                 result=subprocess.run(command,text=True,capture_output=True,timeout=40)
                 assert result.returncode!=0 and "nothing was reinstated" in result.stderr,"a user with no cap reported as reinstated"
                 assert sql("fixture_nb_role","SELECT count(*) FROM goat_revocations;")==before,"a refused reinstatement appended a decision"
+                sql("fixture_nb_role", "INSERT INTO users(account_id, id, role) VALUES ('solo3','helper-owner','admin');")
+                sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='helper-owner';")
+                owner_command = command[:command.index("--user")] + ["--user","helper-owner","--actor","fixture-operator",
+                                                                    "--reason","account left without an owner","--set-owner"]
+                result = subprocess.run(owner_command,text=True,capture_output=True,timeout=40)
+                assert result.returncode==0,result.stdout+result.stderr
+                assert json.loads(result.stdout)=={"user":"helper-owner","actor":"fixture-operator","reinstated":1,"owner":True}
+                assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-owner';")=="owner"
+                result = subprocess.run(owner_command,text=True,capture_output=True,timeout=40)
+                assert result.returncode!=0 and "has an owner" in result.stderr,result.stdout+result.stderr
             print("PASS privileged reinstatement is attributed, activation separate and deleted recovery refused",flush=True)
-            print("PASS privileged NetBird role reinstatement lifts the cap, writes no role, and names a user with no cap",flush=True)
+            print("PASS privileged NetBird role reinstatement lifts the cap, writes no role, and names a user with no cap; "
+                  "set-owner repairs an account with no owner and is refused while it has one",flush=True)
 
         sql("fixture_bad", f"""
             CREATE TABLE identities(id uuid PRIMARY KEY,state text NOT NULL,state_changed_at timestamptz);

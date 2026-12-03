@@ -288,23 +288,33 @@ LANGUAGE sql STABLE AS $$
   SELECT count(*) = 2 FROM pg_attribute
    WHERE attrelid = 'public.users'::regclass AND attname IN ('role', 'account_id') AND NOT attisdropped
 $$;
--- A cap never lowers an account's only owner: an account with no owner is
--- broken in NetBird. That arises when a transfer of ownership at one site
--- crosses a cap made at another; the owner stays, and is lowered once the
--- account has another owner (the next write of the row, or
--- goat_revocation_sweep()). So a cap does not stop an account's only owner:
--- blocking does (kind netbird.user). goat_netbird_role_report() lists every
--- user held above a standing cap and every account without exactly one
--- owner (a transfer to a user crossing that user's demotion leaves none: the
--- demotion stands). NetBird refuses a transfer while an account has no owner,
--- so that repair is SQL at one site: goat_reinstate_netbird_role for the user
--- who is to own the account, then UPDATE users SET role = 'owner'.
-CREATE OR REPLACE FUNCTION goat_netbird_sole_owner(p_id text, p_account text, p_role text) RETURNS boolean
-LANGUAGE plpgsql STABLE AS $$
+-- A cap lowers an owner like any other role, so a demotion always holds. A
+-- transfer of ownership to a user at one site that crosses that user's
+-- demotion at another leaves the account with no owner at every site.
+-- goat_netbird_role_report() lists every account without exactly one owner
+-- (spock-drift-watch publishes it per peer, with an alert) and every user
+-- held above a standing cap. NetBird refuses a transfer while an account has
+-- no owner, so the repair is goat_netbird_set_owner, run at one site by the
+-- privileged step goat-reinstate-netbird-role --set-owner: a person's
+-- decision, since it cancels the user's caps.
+CREATE OR REPLACE FUNCTION goat_netbird_set_owner(p_user text, p_actor text) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE acct text; n integer;
 BEGIN
-  IF p_role IS DISTINCT FROM 'owner' THEN RETURN false; END IF;
-  RETURN NOT EXISTS (SELECT 1 FROM public.users o
-                      WHERE o.account_id = p_account AND o.role = 'owner' AND o.id <> p_id);
+  IF NOT goat_netbird_users_have_roles() THEN
+    RAISE EXCEPTION 'users has no role and account_id columns here';
+  END IF;
+  EXECUTE 'SELECT account_id FROM public.users WHERE id = $1 FOR UPDATE' INTO acct USING p_user;
+  IF acct IS NULL THEN
+    RAISE EXCEPTION 'no NetBird user % here', p_user;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_set_owner'), hashtext(acct));
+  IF EXISTS (SELECT 1 FROM public.users o WHERE o.account_id = acct AND o.role = 'owner') THEN
+    RAISE EXCEPTION 'account % has an owner; NetBird moves ownership by a transfer', acct;
+  END IF;
+  n := goat_reinstate_netbird_role(p_user, p_actor);
+  EXECUTE 'UPDATE public.users SET role = ''owner'' WHERE id = $1' USING p_user;
+  RETURN n;
 END $$;
 
 CREATE OR REPLACE FUNCTION goat_netbird_role_report() RETURNS TABLE (account_id text, user_id text, finding text)
@@ -352,8 +362,7 @@ BEGIN
         -- Correcting the row to the cap is not a new decision: capture skips it.
         PERFORM set_config('goat.revocation_applying', 'on', true);
         EXECUTE 'UPDATE public.users u SET role = goat_netbird_role_meet(u.role, $2)
-                  WHERE u.id = $1 AND NOT goat_netbird_role_le(u.role, $2)
-                    AND NOT goat_netbird_sole_owner(u.id, u.account_id, u.role)'
+                  WHERE u.id = $1 AND NOT goat_netbird_role_le(u.role, $2)'
           USING p_subject, goat_netbird_role_cap(p_kind);
         GET DIAGNOSTICS n = ROW_COUNT;
         PERFORM set_config('goat.revocation_applying', 'off', true);
@@ -471,8 +480,8 @@ ALTER TABLE public.peers ENABLE ALWAYS TRIGGER goat_guard;
 -- Role caps, where users has a role and an account_id column. Two triggers on
 -- users, and no trigger re-grants: only goat_reinstate_netbird_role does.
 --   goat_guard_role    BEFORE, ALWAYS: a user's row is written with the
---                      greatest role under every standing cap, except an
---                      account's only owner. A local update making a capped
+--                      greatest role under every standing cap, an owner's
+--                      included. A local update making a capped
 --                      user owner is refused: NetBird saves a transfer in
 --                      one transaction, so it fails whole (a login's
 --                      whole-row save racing that transfer fails too). A
@@ -500,11 +509,7 @@ BEGIN
     IF capped IS NOT DISTINCT FROM asked THEN RETURN NEW; END IF;
     IF TG_OP = 'UPDATE' AND asked = 'owner' AND OLD.role IS DISTINCT FROM 'owner'
        AND current_setting('session_replication_role') <> 'replica' THEN
-      RAISE EXCEPTION 'NetBird user % holds a revocation cap on its role; reinstate it (goat_reinstate_netbird_role) before making it owner', NEW.id;
-    END IF;
-    IF goat_netbird_sole_owner(NEW.id, NEW.account_id, asked) THEN
-      RAISE WARNING 'NetBird user % is its account''s only owner: its role cap waits for another owner', NEW.id;
-      RETURN NEW;
+      RAISE EXCEPTION 'NetBird user % holds a revocation cap on its role; reinstate it (goat-reinstate-netbird-role, or goat_netbird_set_owner for an account with no owner) before making it owner', NEW.id;
     END IF;
     NEW.role := capped;
     IF TG_OP = 'UPDATE' AND asked IS DISTINCT FROM OLD.role
@@ -540,6 +545,8 @@ BEGIN
   CREATE TRIGGER goat_capture_role AFTER UPDATE OF role ON public.users
     FOR EACH ROW EXECUTE FUNCTION goat_capture_users_role();
 END $$;
+-- An earlier copy of this file exempted an account's only owner from caps.
+DROP FUNCTION IF EXISTS goat_netbird_sole_owner(text, text, text);
 
 -- Existing revoked rows predate capture triggers. Each baseline event's id is
 -- goat_revocation_baseline_id(kind, subject), so the same historical fact
