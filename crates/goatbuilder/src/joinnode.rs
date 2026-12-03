@@ -3412,6 +3412,41 @@ mod tests {
         assert!(p10.cmd.contains("[\"ZG-INFRA\"]") && !p10.cmd.contains("mesh_enroll_groups_from_peer"), "{}", p10.cmd);
     }
 
+    /// An obs node's phase 13 baseline leg runs only what phase 5 of the same
+    /// run did not: phase 5 has already run the site cache client, the disk
+    /// encryption, the baseline and the encryption again on this node, with
+    /// the same values, and nothing between them reboots it. The rest (the
+    /// tang server) still runs; a run that starts after phase 5 runs the whole
+    /// leg, as before.
+    #[test]
+    fn an_obs_nodes_baseline_leg_runs_only_what_phase_5_did_not() {
+        let t = joiner_checkout();
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {name: in, sources: [PLATFORM-ADMIN], destinations: [INFRA], protocol: all, action: accept, bidirectional: false}\n").unwrap();
+        std::fs::write(acl.join("utility-host-bootstrap.yml"), "---\n").unwrap();
+        fn leg(ph: &[Phase]) -> &Phase {
+            ph.iter().find(|p| p.n == 13 && p.label.contains("baseline + LUKS")).expect("the obs baseline leg")
+        }
+        let plays = |cmd: &str| -> Vec<String> { cmd.split_whitespace().filter(|w| w.ends_with(".yml")).map(String::from).collect() };
+        let o = opts("zagros", "obs", "zagros");
+        let ph = plan(t.path(), &o).unwrap();
+        let ran5: Vec<String> = ph.iter().filter(|p| p.n == 5 && p.kind == "A").flat_map(|p| plays(&p.cmd)).collect();
+        assert!(ran5.iter().any(|p| p == "mgmt-host-baseline.yml"), "{ran5:?}");
+        let from6 = plan(t.path(), &Options { from: 6, ..o }).unwrap();
+        let full = leg(&from6);
+        let whole = plays(&full.cmd);
+        assert!(whole.iter().any(|p| p == "mgmt-host-baseline.yml") && whole.iter().any(|p| p == "tang-server.yml"), "from 6, the whole leg: {}", full.cmd);
+        let once = leg(&ph);
+        let left = plays(&once.cmd);
+        assert!(left.iter().any(|p| p == "tang-server.yml"), "what phase 5 did not run still runs: {}", once.cmd);
+        for p in &ran5 {
+            assert!(!left.contains(p), "{p} ran in phase 5 of this run and runs again: {}", once.cmd);
+        }
+        assert_eq!(left.len() + whole.iter().filter(|p| ran5.contains(p)).count(), whole.len(), "only phase 5's plays are dropped: {} / {}", once.cmd, full.cmd);
+        assert!(once.label.contains("phase 5"), "the row says why: {}", once.label);
+    }
+
     /// A federation-boundary node is placed in PEERING-EDGE by the membership
     /// declaration, never minted (ADR 1219; ADR 1275 Decision 4), where before
     /// it was refused at phases 1 and 10 (GB-430), at a joining site and at the
