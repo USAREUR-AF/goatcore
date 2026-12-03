@@ -170,37 +170,68 @@ pub(crate) fn row(repo: &Path, inv: &[String], node: &str) -> Check {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "gateway-1 | CHANGED | rc=0 >>\n\
+    const SHA: &str = "68e7850889f4e0d9e5f330f5d01ce5b76b3b405053248bd75b173d439992c3ec";
+
+    fn good() -> String {
+        format!(
+            "gateway-1 | CHANGED | rc=0 >>\n\
 GBVG declared picogrid-ecn\n\
+GBVG rejected 0\n\
+GBVG picogrid-ecn link yes\n\
 GBVG picogrid-ecn current /opt/vendor-bridges/picogrid-ecn/0.1.0\n\
-GBVG picogrid-ecn release /opt/goat/releases/vendor-bridge-picogrid-ecn/0123abcd/vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz\n\
+GBVG picogrid-ecn home /opt/goat/releases/vendor-bridge-picogrid-ecn\n\
+GBVG picogrid-ecn release /opt/goat/releases/vendor-bridge-picogrid-ecn/{SHA}/vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz\n\
+GBVG picogrid-ecn release-file yes\n\
 GBVG picogrid-ecn file picogrid-ecn.yml root:vendor-bridges 640\n\
 GBVG picogrid-ecn file fabric.json5 root:vendor-bridges 640\n\
 GBVG picogrid-ecn file picogrid-ecn.env root:vendor-bridges 640\n\
-GBVG picogrid-ecn unit LoadState=loaded ActiveState=active SubState=running NRestarts=0 User=vendor-bridges \n";
+GBVG picogrid-ecn unit LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled NRestarts=0 User=vendor-bridges \n"
+        )
+    }
+
+    fn off(facts: &str) -> Vec<String> {
+        judge(facts).unwrap_or_else(|e| panic!("{e}: {facts}")).off
+    }
 
     #[test]
-    fn a_bridge_installed_and_running_as_configured_passes() {
-        let j = judge(GOOD).unwrap();
+    fn a_bridge_installed_from_its_release_and_running_as_configured_passes() {
+        let j = judge(&good()).unwrap();
         assert_eq!(j.off, Vec::<String>::new());
         assert_eq!(j.bridges, vec![Bridge { name: "picogrid-ecn".into(), version: "0.1.0".into(), restarts: "0".into() }]);
     }
 
     #[test]
+    fn an_installed_version_other_than_the_release_in_place_fails() {
+        // The release-file role moved the release; install.sh then failed, and the
+        // version before still runs.
+        let o = off(&good().replace("picogrid-ecn_0.1.0_linux", "picogrid-ecn_0.2.0_linux"));
+        assert!(o.len() == 1 && o[0].contains("the installed version 0.1.0 is not the release in place, 0.2.0"), "{o:?}");
+    }
+
+    #[test]
     fn each_part_off_on_its_own_is_named() {
+        let g = good();
         for (from, to, says) in [
+            ("link yes", "link no", "/opt/vendor-bridges/picogrid-ecn/current is not a link"),
             ("current /opt/vendor-bridges/picogrid-ecn/0.1.0", "current", "no version of picogrid-ecn is installed"),
-            ("release /opt/goat/releases/vendor-bridge-picogrid-ecn/0123abcd/vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz", "release", "the release picogrid-ecn is installed from is not in place"),
+            ("current /opt/vendor-bridges/picogrid-ecn/0.1.0", "current /srv/picogrid-ecn/0.1.0", "is not /opt/vendor-bridges/picogrid-ecn/<version>"),
+            ("current /opt/vendor-bridges/picogrid-ecn/0.1.0", "current /opt/vendor-bridges/picogrid-ecn/current", "is not /opt/vendor-bridges/picogrid-ecn/<version>"),
+            (&format!("release /opt/goat/releases/vendor-bridge-picogrid-ecn/{SHA}/vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz"), "release", "the release picogrid-ecn is installed from is not in place"),
+            (&format!("{SHA}/vendor-bridges-picogrid-ecn_0.1.0"), "0123abcd/vendor-bridges-picogrid-ecn_0.1.0", "is not a verified archive of picogrid-ecn"),
+            ("vendor-bridges-picogrid-ecn_0.1.0_linux_amd64", "vendor-bridges-other_0.1.0_linux_amd64", "is not a verified archive of picogrid-ecn"),
+            ("home /opt/goat/releases/vendor-bridge-picogrid-ecn", "home", "the release picogrid-ecn is installed from is not in place"),
+            ("release-file yes", "release-file no", "the release picogrid-ecn is installed from is not in place"),
             ("file picogrid-ecn.yml root:vendor-bridges 640", "file picogrid-ecn.yml root:root 644", "/etc/vendor-bridges/picogrid-ecn.yml is root:root 644, not root:vendor-bridges 640"),
             ("file fabric.json5 root:vendor-bridges 640", "file fabric.json5 missing", "/etc/vendor-bridges/fabric.json5 is missing"),
             ("file picogrid-ecn.env root:vendor-bridges 640", "file picogrid-ecn.env root:vendor-bridges 644", "picogrid-ecn.env is root:vendor-bridges 644"),
             ("ActiveState=active SubState=running", "ActiveState=inactive SubState=dead", "vendor-bridges-picogrid-ecn.service is inactive/dead, not active/running"),
             ("ActiveState=active SubState=running", "ActiveState=activating SubState=auto-restart", "is activating/auto-restart"),
             ("LoadState=loaded ActiveState=active", "LoadState=not-found ActiveState=inactive", "vendor-bridges-picogrid-ecn.service is not-found"),
+            ("UnitFileState=enabled", "UnitFileState=disabled", "vendor-bridges-picogrid-ecn.service is disabled, not enabled: it does not start again after a reboot"),
             ("User=vendor-bridges", "User=", "runs as root, not vendor-bridges"),
         ] {
-            assert!(GOOD.contains(from), "{from}");
-            let j = judge(&GOOD.replace(from, to)).unwrap();
+            assert!(g.contains(from), "{from}");
+            let j = judge(&g.replace(from, to)).unwrap();
             assert!(j.off.len() == 1 && j.off[0].contains(says), "{from} -> {to}: {:?}", j.off);
             assert!(j.bridges.is_empty(), "{from}");
         }
@@ -208,50 +239,72 @@ GBVG picogrid-ecn unit LoadState=loaded ActiveState=active SubState=running NRes
 
     #[test]
     fn no_bridge_configured_fails_with_the_code_that_names_it() {
-        let j = judge("gateway-1 | CHANGED | rc=0 >>\nGBVG declared\n").unwrap();
-        assert!(j.off.len() == 1 && j.off[0].contains("names no bridge") && j.off[0].contains("GB-469"), "{:?}", j.off);
+        let o = off("gateway-1 | CHANGED | rc=0 >>\nGBVG declared\nGBVG rejected 0\n");
+        assert!(o.len() == 1 && o[0].contains("names no bridge") && o[0].contains("GB-469"), "{o:?}");
     }
 
     #[test]
     fn every_configured_bridge_is_judged() {
-        let second = GOOD.lines().filter(|l| l.starts_with("GBVG picogrid-ecn ")).map(|l| l.replace("picogrid-ecn", "other-bridge").replace("ActiveState=active SubState=running", "ActiveState=failed SubState=failed")).collect::<Vec<_>>().join("\n");
-        let facts = format!("{}\n{second}\n", GOOD.replace("declared picogrid-ecn", "declared picogrid-ecn other-bridge"));
-        let j = judge(&facts).unwrap();
+        let g = good();
+        let second = g
+            .lines()
+            .filter(|l| l.starts_with("GBVG picogrid-ecn "))
+            .map(|l| l.replace("picogrid-ecn", "other-bridge").replace("ActiveState=active SubState=running", "ActiveState=failed SubState=failed"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let j = judge(&format!("{}\n{second}\n", g.replace("declared picogrid-ecn", "declared picogrid-ecn other-bridge"))).unwrap();
         assert_eq!(j.bridges.len(), 1);
         assert!(j.off.len() == 1 && j.off[0].contains("vendor-bridges-other-bridge.service is failed/failed"), "{:?}", j.off);
     }
 
     #[test]
-    fn a_name_that_is_not_a_bridge_is_refused_and_not_read() {
-        for bad in ["Pico", "-x", "a/b", "a.b"] {
-            let j = judge(&format!("x | CHANGED | rc=0 >>\nGBVG declared {bad}\n")).unwrap();
-            assert!(j.off.len() == 1 && j.off[0].contains("not a bridge's name"), "{bad}: {:?}", j.off);
+    fn names_the_play_refuses_are_left_out_before_the_shell_and_counted() {
+        let o = off("x | CHANGED | rc=0 >>\nGBVG declared\nGBVG rejected 2\n");
+        assert!(o.iter().any(|m| m.contains("vendor_bridges names 2 keys that are not a bridge's name")), "{o:?}");
+        // A name the shell printed that the filter should have left out is refused too.
+        for bad in ["Pico", "-x", "a/b", "a.b", "a-", "a--b"] {
+            assert!(!is_bridge_name(bad), "{bad}");
+            let o = off(&format!("x | CHANGED | rc=0 >>\nGBVG declared {bad}\nGBVG rejected 0\n"));
+            assert!(o.len() == 1 && o[0].contains("not a bridge's name"), "{bad}: {o:?}");
+        }
+        for good_name in ["picogrid-ecn", "a", "a1-b2-c3"] {
+            assert!(is_bridge_name(good_name), "{good_name}");
         }
     }
 
     #[test]
     fn a_fact_that_was_not_read_is_unknown_and_never_a_pass() {
+        let g = good();
         for gone in [
             "GBVG declared",
+            "GBVG rejected",
+            "GBVG picogrid-ecn link",
             "GBVG picogrid-ecn current",
-            "GBVG picogrid-ecn release",
+            "GBVG picogrid-ecn home",
+            "GBVG picogrid-ecn release ",
+            "GBVG picogrid-ecn release-file",
             "GBVG picogrid-ecn file picogrid-ecn.yml",
             "GBVG picogrid-ecn file fabric.json5",
             "GBVG picogrid-ecn file picogrid-ecn.env",
             "GBVG picogrid-ecn unit",
         ] {
-            let facts: String = GOOD.lines().filter(|l| !l.starts_with(gone)).map(|l| format!("{l}\n")).collect();
+            let facts: String = g.lines().filter(|l| !l.starts_with(gone)).map(|l| format!("{l}\n")).collect();
             assert!(judge(&facts).is_err(), "{gone}");
         }
-        assert!(judge(&GOOD.replace("LoadState=loaded ActiveState=active SubState=running NRestarts=0 User=vendor-bridges ", "")).is_err());
+        assert!(judge(&g.replace("LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled NRestarts=0 User=vendor-bridges ", "")).is_err());
     }
 
     #[test]
-    fn the_read_takes_the_bridges_from_the_inventory_and_changes_nothing() {
+    fn the_read_filters_the_names_with_the_plays_rule_prints_them_as_data_and_changes_nothing() {
         let cmd = read_cmd();
-        // The names reach the shell quoted, never as shell text, and are not globbed.
-        assert!(cmd.starts_with("set -f; B={{ (vendor_bridges | default({})) | list | join(' ') | quote }}; "), "{cmd}");
-        assert_eq!(cmd.matches("{{").count(), 1, "nothing else is templated");
+        let rule = "'^[a-z0-9]+(-[a-z0-9]+)*$'";
+        // The names reach the shell filtered by the play's rule and quoted.
+        assert!(cmd.starts_with(&format!("set -f; B={{{{ (vendor_bridges | default({{}})) | list | map('string') | select('match', {rule}) | join(' ') | quote }}}}; ")), "{cmd}");
+        assert!(cmd.contains(&format!("{{{{ (vendor_bridges | default({{}})) | list | map('string') | reject('match', {rule}) | list | length }}}}")), "{cmd}");
+        assert_eq!(cmd.matches("{{").count(), 2, "nothing else is templated");
+        // Every line is printed with printf, never echo, which reads backslashes.
+        assert!(!cmd.contains("echo"), "{cmd}");
+        assert!(cmd.contains("UnitFileState"), "{cmd}");
         for verb in ["rm ", "sed -i", "systemctl restart", "systemctl start", "systemctl stop", "tee ", " > /", "chmod", "chown"] {
             assert!(!cmd.contains(verb), "{verb}");
         }
