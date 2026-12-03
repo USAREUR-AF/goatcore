@@ -778,6 +778,19 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // Two drivers: a run that would reach a phase after 2 needing the edge is
     // refused here, before a deploy's lock, live recheck or admission acts.
     refuse_two_drivers(&cfg, o, |n| s.runs(n, o.from, o.to))?;
+    // A rotation of a two-driver peering: its runs reach the edge after phase
+    // 11 (the leaves, made on the edge, need new requests from it), which is
+    // not built. Refused before it acts, as before phase 11's hand-off was.
+    if s.rotate_leaves || s.rotate_carrier.is_some() || s.rotate_transport.is_some() {
+        let two = cfg
+            .peerings
+            .iter()
+            .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
+            .is_some_and(|p| handoff::two(p.drivers.as_deref()));
+        if two {
+            return Err(goat_errors::coded(handoff::NOT_BUILT, format!("rotating a key of a two-driver peering (drivers: two) is not built: its run reaches the edge after phase 11, and a leaf the edge made needs a new request from the edge driver (docs/design/federation-two-drivers.md). Refused before this run acted: nothing ran. Run the rotation with one driver for now: remove drivers: two from {}'s peerings: entry, from a machine that reaches both the edge host and the core host", o.with)).into());
+        }
+    }
     // THE PROFILE DIRECTORY, resolved once for this run, so preflight and every
     // `goat` call below agree (a run under sudo reads the invoking user's HOME).
     // Kept in the run's environment (runenv), never the process's.
@@ -990,6 +1003,12 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         checks.push(row("handoff", format!("phase 3's edge half, imported at {bound}: its core half runs here")));
                         half = Some((env.clone(), words));
                     }
+                    // Phase 14 after the hand-off: decided from the edge's
+                    // lines for the ids this machine fired; nothing fires again.
+                    Ok(_) if ph.n == 14 => {
+                        checks.push(row("handoff", format!("phase 14's edge lines, imported at {bound}: the checks that read our edge's trace are decided here from them; no probe fires again")));
+                        core_cmd = Some(handoff::phase_14_core(&ph.cmd, Some(&Path::new(&work).join(&file))));
+                    }
                     // Phase 2's core half: its play with the core half named,
                     // the SPIRE bundle export, which never reaches the edge.
                     Ok(_) if ph.n == 2 => match handoff::phase_2_half(&ph.cmd, o.with, "core", None) {
@@ -1116,6 +1135,23 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         break;
                     }
                 },
+                // Phase 11: the transport play, writing what the interface
+                // holds; the partner's package is the one carried here.
+                _ if ph.n == 11 => match handoff::phase_11_half(&ph.cmd, o.with, Some((&e.result, &Path::new(&work).join("theirs.canonical.json")))) {
+                    Some(c) => edge_cmd = Some(c),
+                    None => {
+                        let refusal = handoff::phase_11_not_built(&ph.cmd);
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
+                // Phase 14: our edge router's lines for the ids carried here.
+                _ if ph.n == 14 => edge_cmd = Some(handoff::phase_14_half(repo, o.with, &edge_group, Path::new(&work), &e.result)),
                 _ => edge_cmd = Some(format!("{} --side edge --result '{}'", ph.cmd, e.result.display())),
             }
         }
@@ -1129,6 +1165,29 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             exit = EXIT_REFUSED;
             break;
         }
+        // Phase 14 binds by id: the controller's half fires first, deferred,
+        // and the stop after it carries the ids it fired. The checkout is
+        // checked before anything fires, as at every hand-off.
+        let mut deferred_14: Option<String> = None;
+        if core_cmd.is_none() && s.edge.is_none() && two_drivers && ph.n == 14 {
+            // An ids file left by an earlier run is removed before this one fires, so
+            // only the ids this run writes are ever carried.
+            match handoff::clean_commit(repo).and_then(|c| handoff::clear_phase_14_ids(Path::new(&work)).map(|()| c)) {
+                Ok(commit) => {
+                    core_cmd = Some(handoff::phase_14_core(&ph.cmd, None));
+                    deferred_14 = Some(commit);
+                }
+                Err(refusal) => {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
+        }
         if core_cmd.is_none() && edge_cmd.is_none() && half.is_none() && two_drivers && matches!(handoff::side_of(ph.n), handoff::Side::Edge | handoff::Side::Both) {
             if !handoff::hands_off(ph.n) {
                 let refusal = handoff::later_phase_not_built(ph.n);
@@ -1140,14 +1199,47 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 exit = EXIT_REFUSED;
                 break;
             }
+            // Phase 11 carries what its play reads from <work>, and is built
+            // for the wireguard play only.
+            let mut carry = Vec::new();
+            if ph.n == 11 {
+                let refusal = if handoff::phase_11_half(&ph.cmd, o.with, None).is_none() {
+                    Some(handoff::phase_11_not_built(&ph.cmd))
+                } else {
+                    match handoff::phase_11_carry(Path::new(&work), &edge_group, &handoff::counterparty(Path::new(&work))) {
+                        Ok(c) => {
+                            carry = c;
+                            None
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                };
+                if let Some(refusal) = refusal {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
             match handoff::clean_commit(repo) {
                 Ok(commit) => {
                     let us = o.r#as.map(String::from).or_else(|| our_id(&work));
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref());
+                    let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
+                    if let Some(env) = o.env {
+                        scope.extend(["--env".to_string(), env.to_string()]);
+                    }
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
                     checks.extend(stop.rows);
                     handed = Some(stop.object);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
+                        if ph.n == 11 {
+                            let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+                            r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
                     }
                     stopped = true;
                 }
@@ -1359,6 +1451,36 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 if status.success() { 0 } else { status.code().unwrap_or(1) }
             }
         };
+        if let Some(commit) = deferred_14.filter(|_| rc == handoff::PHASE_14_PENDING) {
+            match handoff::phase_14_carry(Path::new(&work)) {
+                Ok(carry) => {
+                    checks.push(row("handoff", "phase 14's half here fired every probe; the checks that read our edge's trace wait on the edge driver's lines for the ids it fired".into()));
+                    let us = o.r#as.map(String::from).or_else(|| our_id(&work));
+                    let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
+                    if let Some(env) = o.env {
+                        scope.extend(["--env".to_string(), env.to_string()]);
+                    }
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    checks.extend(stop.rows);
+                    handed = Some(stop.object);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
+                        let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+                        r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                    }
+                    stopped = true;
+                }
+                Err(refusal) => {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                }
+            }
+            break;
+        }
         if rc != 0 {
             checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase {} (\"{}\") FAILED — exit {rc} (GB-183). No later phase has run; the peering is left partway through phase {}. `goat federate` exit codes are specific: 20 composition refused, 21 lint refused, 22 diff refused, 23 a value could not be derived. Phase 14 (acceptance) exits 3 when a required check was BLOCKED or skipped: nothing was proven by it (X-ACCEPT-001); exit 2 when the agreement or the evidence bundle could not be read or written. docs/operations/sovereign-federation-runbook.md names this phase's \"worked when\"; Steps 7 and 8 are the acceptance criteria.", ph.n, ph.label, ph.n), fix: Some(match &s.again {
                 Some(again) => format!("fix the cause, then run the stage again (its checks and plays all run again): {again}"),
@@ -1503,7 +1625,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
 /// `env` recorded for its duration (phase 3's DOCKER_HOST). Returns its exit code:
 /// 0, a verb's own 20 to 24, 2 for a refused command line, a coded refusal's
 /// catalog code (GB-100: 2), 101 for a panic, or 1 for any other fault, which
-/// is printed.
+/// is printed. The verb's report goes to stderr, as phase 3's halves' do:
+/// stdout carries the run's own report, one JSON document under `-o json`.
 fn run_verb_in_process(dir: &Path, env: &[(String, String)], words: &[String]) -> i32 {
     // The verb runs in this process. goatbuilder's verbs read their values
     // through runenv, which is this thread's, so the verb's own values go there
@@ -1518,7 +1641,7 @@ fn run_verb_in_process(dir: &Path, env: &[(String, String)], words: &[String]) -
         runenv::set(k, v.clone());
     }
     let here = std::env::current_dir().ok();
-    let rc = guarded(|| std::env::set_current_dir(dir).map_err(anyhow::Error::from).and_then(|_| verbs::run_argv(words)));
+    let rc = guarded(|| std::env::set_current_dir(dir).map_err(anyhow::Error::from).and_then(|_| verbs::run_argv_to(words, &mut std::io::stderr())));
     if let Some(h) = here {
         let _ = std::env::set_current_dir(h);
     }
@@ -2063,7 +2186,7 @@ mod tests {
     fn an_in_process_panic_or_parse_error_becomes_an_exit_code() {
         assert_eq!(guarded(|| panic!("a verb panicked")), 101);
         assert_eq!(guarded(|| Ok(23)), 23);
-        assert_eq!(guarded(|| verbs::run_argv(&["lint".into(), "--no-such-flag".into()])), 2);
+        assert_eq!(guarded(|| verbs::run_argv_to(&["lint".into(), "--no-such-flag".into()], &mut std::io::sink())), 2);
         assert_eq!(guarded(|| Err(anyhow::anyhow!("a fault"))), 1);
     }
 
