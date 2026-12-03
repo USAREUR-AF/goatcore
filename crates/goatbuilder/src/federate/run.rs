@@ -564,6 +564,12 @@ impl Run {
             rec.handoff_commit = commit.to_string();
             rec.handoff_carried = carried.to_string();
         }
+        // Phase 13's core half runs on an import of this stop's result only:
+        // an earlier stop's import, even at the same commit and carried set,
+        // is not one (the edge's address and forwards are live state).
+        if n == 13 {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
+        }
         self.save();
     }
 

@@ -997,11 +997,13 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // for; otherwise a new hand-off is made below, bound to what is
             // here now.
             if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
-                if let Ok(doc) = handoff::check_imported(Path::new(&work), 13, file, bound) {
-                    if let Err(why) = handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group) {
-                        checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
-                        imported = None;
-                    }
+                let why = match handoff::check_imported(Path::new(&work), 13, file, bound) {
+                    Ok(doc) => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+                    Err(c) => Some(c.detail),
+                };
+                if let Some(why) = why {
+                    checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                    imported = None;
                 }
             }
             if let Some((file, bound)) = imported {

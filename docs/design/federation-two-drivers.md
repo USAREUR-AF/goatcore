@@ -445,21 +445,27 @@ alone, and `both`, the default, runs everything as with one driver.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
   schema, the peering, the edge side, and either SPIRE off, or both forwards active, the listen
   address an IPv4 address (the role writes it unbracketed into the forwards and our bundle
-  endpoint URL, so an IPv6 one is refused) and the outbound forward listening on it. Under the peering's lock it
-  holds the result to the stop: the commit and carried digest the stop journaled, and what phase 9
-  rendered for the edge group still that carried set; and it holds the result to what the
-  controller rendered and declared for the edge (`phase_13_rendered`): the partner it names
-  (`peering_spire_partner_id` as the edge group declares it, else the rendered
-  `goat_peering_partner_sovereign`), the inbound forward on our link address and bundle port
-  (declared, else the rendered `goat_peering_local_link_ip` and the role's default port), and,
-  when the edge group declares `peering_spire_outbound_listen`, that address, since the core half
-  is given the edge's and an extra variable outranks the declared one. Anything else is GB-277,
-  and nothing is placed or recorded. Phase 13 does not pass at the import.
+  endpoint URL, so an IPv6 one is refused) and the outbound forward listening on it. Under the
+  peering's lock it holds the result to the stop: the commit and carried digest the stop
+  journaled, the checkout here still at that commit, and what phase 9 rendered for the edge group
+  still that carried set. It then holds the result to what the controller rendered and declared
+  for the edge (`phase_13_rendered`), each value read as the edge's play reads it, highest first
+  (`as_played`): what phase 9 rendered (the play loads it with include_vars), the host_vars of the
+  edge group's hosts, the edge group's group_vars, group_vars/all, then the goat-peering-spire
+  role's default; parent groups other than `all` are not read. Held so: SPIRE on at the edge when
+  `peering_spire_enabled` is true; the partner it names (`peering_spire_partner_id`, else
+  `goat_peering_partner_sovereign`); the inbound forward on our link address
+  (`peering_spire_local_link_ip`, else `goat_peering_local_link_ip`) and
+  `peering_spire_bundle_port`; and, when `peering_spire_outbound_listen` is set, that address,
+  since the core half is given the edge's and an extra variable outranks it. Anything else is
+  GB-277, and nothing is placed or recorded. Phase 13 does not pass at the import.
 - **`then`** (`--from 13`) hashes the imported file again, reads it again, and uses it only for
   the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
-  the stop's commit, and the result still held to the stop as at the import
-  (`phase_13_current`). Otherwise it runs no play, says why the import is not used, and makes a
-  new hand-off bound to what is here now. Then it runs the play with
+  the stop's commit, and the result still held to the stop as at the import (`phase_13_current`).
+  Each new stop at phase 13 drops the earlier import, so even at the same commit and carried set
+  it needs a new edge run and import (the edge's address and forwards are live state). An import
+  that is gone, changed or no longer held: it runs no play, says why the import is not used, and
+  makes a new hand-off bound to what is here now. Then it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
   no facts in the core half, and every task it runs is delegated to our SPIRE server host or runs
   on the controller, so it never reaches the edge host: the partner's bundle imported unless ours
@@ -470,14 +476,22 @@ alone, and `both`, the default, runs everything as with one driver.
   stops. Phase 13 passes when the core half does.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
-`phase_13_edge_result`, `phase_13_bound`, `phase_13_rendered`, `phase_13_current`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
+`phase_13_edge_result`, `phase_13_bound`, `phase_13_rendered`, `as_played`, `phase_13_current`;
+`federate/run.rs`, `bind_handoff`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`;
+tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,
 `the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks`,
 `a_phase_13_edge_result_that_does_not_hold_is_not_imported`,
 `a_phase_13_edge_with_spire_off_imports_and_the_core_half_names_no_address`,
 `phase_13_with_nothing_rendered_hands_off_nothing`,
-`the_edge_drivers_phase_13_runs_only_on_what_it_was_carried` and
-`phase_13s_result_is_bound_to_the_commit_and_files_of_its_stop` in
+`the_edge_drivers_phase_13_runs_only_on_what_it_was_carried`,
+`phase_13s_result_is_bound_to_the_commit_and_files_of_its_stop`,
+`an_imported_phase_13_result_is_used_only_for_the_stop_it_was_imported_for`,
+`a_new_phase_13_stop_never_runs_on_an_earlier_stops_import`,
+`a_phase_13_import_that_is_gone_or_changed_gives_a_new_hand_off`,
+`phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge`,
+`phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit` and
+`phase_13s_import_refuses_an_ipv6_listen_address` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in plays;
 `tests/test_peering_spire_halves.py` runs the real play's two halves, each against a host it must
 not reach, with stand-in `docker` and `systemctl`, the edge half in check mode). Not measured: the

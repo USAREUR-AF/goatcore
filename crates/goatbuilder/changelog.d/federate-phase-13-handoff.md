@@ -15,13 +15,16 @@ file in the rendered folder that was not carried (GB-278). On the
 controller, `goatbuilder federate import <peering> 13 <file> --sha256
 <code>` refuses a result for another peering, a forward that is not
 active, a listen address that is not an IPv4 address, a result made at
-another commit or from other carried files than the stop's, or one whose
-partner, inbound forward or (where the edge group declares one) listen
-address differs from what was rendered and declared for the edge
+another commit or from other carried files than the stop's, an import
+while the checkout is no longer at the stop's commit, or a result whose
+partner, inbound forward, listen address or SPIRE setting differs from
+what was rendered and declared for the edge, each read as the edge's play
+reads it (rendered, host_vars, group_vars, all, the role's default)
 (GB-277), and `goatbuilder federate <peering> --from 13` runs
-`peering_spire_half=core`,
-the tasks on our SPIRE server host alone, told that address. It uses an
-imported result only for the stop it was imported for: after the rendered
-files or the commit changed, or once phase 13 passed, it makes a new
-hand-off and runs no play. With one driver, `peering_spire_half` defaults
-to `both` and phase 13 runs as before.
+`peering_spire_half=core`, the tasks on our SPIRE server host alone, told
+that address. It uses an imported result only for the stop it was
+imported for: each new stop needs a new edge run and import, and after
+the rendered files or the commit changed, once phase 13 passed or failed,
+or when the imported file is gone or changed, it makes a new hand-off and
+runs no play. With one driver, `peering_spire_half` defaults to `both`
+and phase 13 runs as before.
