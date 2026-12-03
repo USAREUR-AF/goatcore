@@ -282,7 +282,7 @@ linked to its authoritative upstream source.
 | 1028 | [Topic interface visibility: advisory contract metadata, not access control](1028-topic-interface-visibility.md) | Proposed | goat core | — |
 | 1029 | [Mesh-front the cloud compliance dashboard (ALB cold-start → mesh-only)](1029-compliance-dashboard-mesh-fronting.md) | Proposed | |
 | 1030 | [Uniform control-plane reach: wg-cp0 hosted on the tactical edge node, relay forwards-or-drops](1030-wg-cp0-uniform-control-plane-reach.md) | Proposed | goat core + goat-client | F-121 |
-| 1031 | [Credential revocation: mesh-first, inventory-driven, principal-scoped offboarding](1031-credential-revocation-mesh-first-offboarding.md) | Proposed | goat core + goat-cli | — |
+| 1031 | [Credential revocation: mesh-first, inventory-driven, principal-scoped offboarding](1031-credential-revocation-mesh-first-offboarding.md) | Accepted — built: `operator-onboard.yml action=revoke` + receipt, `goat admin onboard --revoke` | goat core + goat-cli | — |
 | 1032 | [Zenoh `volatile/` class: a non-persisted namespace for high-throughput telemetry and bounded large-file transfer](1032-zenoh-volatile-non-persisted-namespace-class.md) | Proposed | |
 | 1033 | [Zenoh QoS + prioritization: a reserved mission-critical slice, enforced by identity, with network health as a first-class surface](1033-zenoh-qos-prioritization-reserved-mission-slice.md) | Proposed | |
 | 1034 | [Fabric health surface: participant-visible network health + per-producer footprint, published on-bus](1034-fabric-health-surface.md) | Proposed | goat core + goat-cli | — |
