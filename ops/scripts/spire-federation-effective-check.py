@@ -11,6 +11,8 @@ phase 13 runs this check as a gate before the site's own spire-deploy.yml, on
           (every entry when the founder's trust domain could not be read), or a
           list of federated edges, live or retired, that is not empty. A
           templated value is counted: it cannot be shown to be empty.
+  GB-467  the founder's entry carries bundle_b64, or names no bootstrap_from:
+          its bundle is read on the founder's own server.
   GB-468  a site's trust domain could not be read (--unread), and federation is
           switched on (spire_federation_enabled, as Ansible's bool reads it, or
           templated).
@@ -32,7 +34,8 @@ import subprocess
 import sys
 
 EDGES = ("spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges_retired")
-TRUE = {"true", "yes", "on", "1"}
+# ansible-core's BOOLEANS_TRUE, as its bool filter reads a string.
+TRUE = {"y", "yes", "on", "1", "true", "t", "1.0"}
 
 
 def templated(v) -> bool:
@@ -52,7 +55,7 @@ def on(v) -> bool:
 
 def switched_on(v) -> bool:
     """spire_federation_enabled as Ansible's bool reads it; a template counts."""
-    if v is True or v == 1:
+    if v is True or (not isinstance(v, bool) and isinstance(v, (int, float)) and v == 1):
         return True
     return isinstance(v, str) and (v.strip().lower() in TRUE or templated(v))
 
@@ -71,6 +74,15 @@ def judge(hv: dict, founder_td: str | None, unread: list[str]) -> list[tuple[str
                                       "set spire_trust_domain plainly in the founder's group_vars, or its site_id and site_dns_zone"))
             elif td != founder_td:
                 out.append(("GB-482", f"a spire_federates_with entry for {td or 'no trust_domain'}"))
+            else:
+                # The founder's bundle is read on its own server (bootstrap_from),
+                # never set from a bundle written in the vars.
+                if "bundle_b64" in e:
+                    out.append(("GB-467", f"the spire_federates_with entry for {td} carries bundle_b64; its bundle is "
+                                          "read from bootstrap_from, the founder's own server"))
+                if not (isinstance(e.get("bootstrap_from"), str) and e["bootstrap_from"].strip()):
+                    out.append(("GB-467", f"the spire_federates_with entry for {td} names no bootstrap_from, the "
+                                          "founder's SPIRE server host its bundle is read from"))
     elif on(entries):
         out.append(("GB-482", "spire_federates_with"))
     for k in EDGES:

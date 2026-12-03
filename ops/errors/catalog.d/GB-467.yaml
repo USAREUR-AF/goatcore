@@ -7,6 +7,7 @@ causes:
   - "an entry's bootstrap_from is not a plain inventory host name (a pattern, a group or an @ file is refused), or is not one of the other site's inventory hosts"
   - "an entry's bundle_endpoint_url does not name the port the other site publishes its bundle endpoint on (spire_federation_bundle_host_port, 8444 by default)"
   - "two spire_federates_with entries name the same trust domain"
+  - "the founder's entry, as Ansible resolves it for the joining node (host_vars, the inventory line, any group), carries bundle_b64 or names no bootstrap_from: refused by join-node's phase 13 gate and by the spire role at a joining site"
   - "a sibling site's entry also carries bundle_b64: its bundle is read from bootstrap_from, so an entry names one source"
   - "spire_federation_bundle_host_bind is left on loopback, where the other site's server cannot reach the bundle endpoint"
 fixes:

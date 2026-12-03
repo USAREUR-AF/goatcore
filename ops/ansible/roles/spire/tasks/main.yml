@@ -13,6 +13,9 @@
 - name: spire | each federation entry names one source for its bundle
   ansible.builtin.import_tasks: federation-entries.yml
 
+- name: spire | a joining site federates with its founder alone
+  ansible.builtin.import_tasks: joining-site-federation.yml
+
 - name: spire | refuse to run on a node not designated as the SPIRE server
   ansible.builtin.assert:
     that:
@@ -294,7 +297,7 @@
   # The CI guard checks the DECLARATION in group_vars; this checks the value that
   # actually reached this host, which may have come from -e, host_vars or an
   # inventory the guard never reads.
-  when: spire_federation_enabled | default(false)
+  when: spire_federation_enabled | default(false) | bool
   ansible.builtin.assert:
     that:
       - item.trust_file is defined and (item.trust_file | length) > 0
@@ -316,7 +319,7 @@
   # it and keeps the one-time `bundle set` bootstrap re-importing its bundle —
   # so the authority stays live in the SPIRE datastore and one edit to the edges
   # list puts it straight back on an edge. Retire it in both places.
-  when: spire_federation_enabled | default(false)
+  when: spire_federation_enabled | default(false) | bool
   ansible.builtin.assert:
     that:
       - (item.trust_domain | default('') | regex_replace('^spiffe://', ''))
@@ -340,7 +343,7 @@
   #     restarting the edge router each time.
   #   - a retired trust_file that is the CORE router's: the retired pass writes
   #     our own bundle ALONE, which would strip every other CA the core carries.
-  when: spire_federation_enabled | default(false)
+  when: spire_federation_enabled | default(false) | bool
   ansible.builtin.assert:
     that:
       - item.trust_file is defined and (item.trust_file | length) > 0
@@ -362,7 +365,7 @@
   # with a retirement declared it means the partner authority stays on that edge,
   # and a deploy that says nothing is how that becomes permanent.
   when:
-    - spire_federation_enabled | default(false)
+    - spire_federation_enabled | default(false) | bool
     - not (spire_trust_sync_prune_enabled | default(true))
     - (spire_trust_sync_federated_edges_retired | default([]) | length) > 0
   ansible.builtin.debug:
@@ -455,7 +458,7 @@
   # it must not stop a deploy that has already done the part that matters. rc and
   # stderr are reported so the operator sees which of the two happened.
   when:
-    - spire_federation_enabled | default(false)
+    - spire_federation_enabled | default(false) | bool
     - item.trust_domain is defined
     - (item.trust_domain | regex_replace('^spiffe://', '') | length) > 0
   loop: "{{ spire_trust_sync_federated_edges_retired | default([]) }}"
@@ -471,7 +474,7 @@
 
 - name: spire | report the retired-bundle delete outcome
   when:
-    - spire_federation_enabled | default(false)
+    - spire_federation_enabled | default(false) | bool
     - spire_bundle_delete is defined
     - spire_bundle_delete.results is defined
   # Skipped loop items carry no rc; only report the ones that actually ran.

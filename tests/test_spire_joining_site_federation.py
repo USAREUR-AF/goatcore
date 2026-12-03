@@ -120,7 +120,8 @@ class SwitchReadAsBool(unittest.TestCase):
         reads = []
         for f in sorted(list((ROLE / "tasks").glob("*.yml")) + list((ROLE / "templates").glob("*.j2"))):
             for n, line in enumerate(f.read_text().splitlines(), 1):
-                if re.search(r"spire_federation_enabled\s*\|\s*default\(false\)", line):
+                # A fail_msg that prints the raw value ("is {{ ... }}") decides nothing.
+                if re.search(r"spire_federation_enabled\s*\|\s*default\(false\)", line) and "is {{" not in line:
                     reads.append((f.name, n, line))
         self.assertTrue(reads)
         loose = [r for r in reads if not re.search(r"spire_federation_enabled\s*\|\s*default\(false\)\s*\|\s*bool", r[2])]
