@@ -506,6 +506,26 @@ fn no_other_goatcore_type_declares_first_bite() {
     }
 }
 
+/// The public `zagros` taxonomy lists FIRST-BITE, and its rule intents give it
+/// no rule (ADR 1284 decision 4): the class's reach is each deployment's own
+/// intents, so a site that has not written them refuses the join (GB-431).
+#[test]
+fn the_public_zagros_taxonomy_lists_first_bite_with_no_rules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |f: &str, key: &str| -> serde_yaml::Value {
+        let d: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(root.join("ops/ansible").join(f)).unwrap()).unwrap();
+        d[key]["zagros"].clone()
+    };
+    let groups = read("netbird_acl_taxonomy.yml", "netbird_acl_taxonomy")["groups"].as_sequence().cloned().unwrap_or_default();
+    assert_eq!(groups.iter().filter(|g| g["suffix"].as_str() == Some("FIRST-BITE")).count(), 1, "zagros lists FIRST-BITE once");
+    let rules = read("netbird_acl_matrix.yml", "netbird_acl_matrix")["rules"].as_sequence().cloned().unwrap_or_default();
+    assert!(!rules.is_empty(), "the zagros matrix has its substrate rules");
+    for r in &rules {
+        let named = ["sources", "destinations"].iter().flat_map(|k| r[*k].as_sequence().cloned().unwrap_or_default()).any(|g| g.as_str().map(|s| s == "FIRST-BITE" || s.ends_with(":FIRST-BITE")).unwrap_or(false));
+        assert!(!named, "a zagros rule names FIRST-BITE: {r:?}");
+    }
+}
+
 /// Without a usable declared address, a run that reaches phase 11 is refused
 /// at its first phase, before the node changes (GB-432); each case its own.
 #[test]
