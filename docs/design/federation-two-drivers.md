@@ -299,7 +299,10 @@ sha256, its confirm code and the line `goatbuilder federate init --over-ssh
 - **`command`** (`--side edge --from 3 --to 3`) runs the edge half,
   `init --over-ssh xab --side edge --half-out <work>/handoff/3/edge-half.json`,
   with the init flags the plan gives. The file, its schema and its confirm code
-  are the edge half's own.
+  are the edge half's own. The edge driver holds no declaration (phase 3
+  carries nothing): the half is measured for the interface the edge group
+  declares in the checkout at the stop's commit (`peering_wg_interface`, else
+  the goat-peering-wg role's default), as phase 2's import reads it.
 - **`import`** runs the core half's file checks, nothing more:
   - the file's sha256 begins with the code;
   - its schema and peering are an edge half's for this peering;
@@ -328,6 +331,7 @@ Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `import_edge_half`;
 `federate/mod.rs`, the phase loop's halves; tests
 `phase_3_stops_with_the_edge_half_hand_off_object`,
 `the_edge_driver_measures_phase_3s_edge_half_and_the_controller_joins_it`,
+`the_edge_driver_measures_phase_3s_edge_half_with_no_declaration_of_its_own`,
 `a_phase_3_edge_half_that_does_not_hold_is_not_imported` and
 `a_two_driver_phase_3_measured_here_is_refused` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in `ssh` and
@@ -638,5 +642,9 @@ status with phase 14 passed, no hand-off waiting, and an acceptance with verdict
 failed, blocked or skipped, on the agreement in the working folder (`handoff.py at14`); and on the
 first side the edge half of phase 11 is started in a process group of its own, killed by that
 group's id once its play runs, checked to have printed no way back, and run again with the same
-command on the same machine, which must finish (`edgekill.sh`, `td_kill_resume`). The harness
-checks these readers without Docker (`ops/federation-e2e/tests/test_harness.py`).
+command on the same machine, which must finish (`edgekill.sh`, `td_kill_resume`). Phases 5 and
+10 stop for a person and hand nothing off: each side is followed to the phase-5 stop, the
+packages are exchanged by hand as for the one-driver scenarios, each side is followed from 6 to
+the phase-10 stop, both cores are reviewed and admitted, and each side is followed from 11; each
+stop is read from the same status, with that phase stopped, every phase before it passed and no
+hand-off waiting (`handoff.py stopped`). The harness checks these readers without Docker (`ops/federation-e2e/tests/test_harness.py`).
