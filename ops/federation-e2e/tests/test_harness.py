@@ -1229,6 +1229,14 @@ def twodriver_end_state_checks():
         ln = [x for x in u1.splitlines() if f'"td-$s-handoff-$i-{step}"' in x]
         nxt = u1.splitlines()[u1.splitlines().index(ln[0]) + 1] if ln else ""
         check("td_ctl_exec" in nxt, f"twodrivers.sh: the controller's {step} step does not run in td_ctl_exec")
+    # The controller holds the operator's goat context (profile, CA roots, declaration) and its
+    # working directory, which prepare_edge places on the workspace, as peer_agree does for the
+    # one-driver units; the side that listens first is A.
+    um = re.search(r"^unit_main\(\) \{.*?^\}$", u1, re.S | re.M)
+    body = um.group(0) if um else ""
+    pa, pb = body.find('prepare_edge "$A" "$B" true'), body.find('prepare_edge "$B" "$A" false')
+    dl = body.find("td_declare_two")
+    check(pa >= 0 and pb >= 0 and dl > max(pa, pb), "twodrivers.sh: the controllers get no goat context (prepare_edge) before the run")
     # The unit records the end state from these judges, and no step is a fixed failure.
     u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
     for needle in ('"$TD_HANDOFF" journal', '"$TD_HANDOFF" at14', '"$TD_HANDOFF" stop-text', "td_kill_resume", "lib/edgekill.sh"):
