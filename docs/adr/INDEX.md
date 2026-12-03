@@ -180,7 +180,7 @@ linked to its authoritative upstream source.
 | 0707 | [Rust toolchain pinning + cargo-audit deferred-list policy](0707-rust-toolchain-pinning.md) | Accepted | goat core | — |
 | 0708 | [Build zenoh router + plugins + DDS bridge from source under our supply-chain pipeline](0708-build-zenoh-from-source.md) | Accepted | |
 | 0709 | [Block 33 netbird-relay rewrite architecture](0709-block-33-relay-rewrite-architecture.md) | Accepted | |
-| 0711 | [tokio-uring migration for io_uring SQPOLL + multishot recv (Block 33C.1 lever L5)](0711-tokio-uring-migration-io-uring-sqpoll.md) | Proposed | goat core | — |
+| 0711 | [tokio-uring migration for io_uring SQPOLL + multishot recv (Block 33C.1 lever L5)](0711-tokio-uring-migration-io-uring-sqpoll.md) | Proposed — built in part (opt-in io_uring runtime) | goat core | — |
 | 0712 | [`[relay-engineering]` Production relay instance class — c7i.2xlarge for the 8-shard goat-relay architecture](0712-production-relay-instance-class-c7i-2xlarge.md) | Proposed | goat core | — |
 
 ## 0800-series — operations and security operations
