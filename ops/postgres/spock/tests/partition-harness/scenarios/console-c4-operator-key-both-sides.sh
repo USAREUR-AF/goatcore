@@ -15,7 +15,9 @@ WHO="c26-opkey-$RUN"
 # The collision itself, at each site: the other site's row breaks the partial
 # unique index on arrival (the queue's input, design §3.1 class 4).
 EXPECT="a id_console_onboard exception operator_keys INSERT:unique 1
-b id_console_onboard exception operator_keys INSERT:unique 1"
+a id_console_onboard exception operator_key_requesters INSERT:other 1
+b id_console_onboard exception operator_keys INSERT:unique 1
+b id_console_onboard exception operator_key_requesters INSERT:other 1"
 
 seed() { con_admit a "$WHO" "$WHO@example.org" > /dev/null; }
 write_a() { con_opkey_request a "$WHO" | awk '{print $1, $2}' > "$SCRATCH/a"; }
