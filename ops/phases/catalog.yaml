@@ -1656,7 +1656,7 @@ phases:
     which trusts that server's CA,
     so the site's fabric runs on its own router and not the founder's.
     The plan is refused when the site's group_vars do not wire the server's CA into the site's own router (GB-465),
-    when the site carries SPIRE federation settings (GB-482),
+    when the site carries SPIRE federation beyond its founder's trust domain (GB-482),
     when another host of the site's group is its router_role A host, or the node's own role is not A (GB-483),
     and when the server's host port is the NetBird management container's (GB-484).
     A joiner that declares signal federation off gets its front door next,
