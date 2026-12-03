@@ -199,3 +199,23 @@ groups:
             grant-keyd rule above is silently disarmed. Check the raw endpoint
             from the obs stack:
               docker exec <site>-obs-prometheus wget -qO- http://grant-keyd:9464/metrics | head
+
+      # More than one writer: grant-keyd is single-homed, one key service
+      # publishing keys/** per goatnet (single_homed_role in
+      # ops/pins/fleet-pins.yaml); every other site's runs in standby
+      # (grant_keyd_standby 1). Counts the key services this Prometheus scrapes,
+      # which are the ones on its own site.
+      - alert: GrantKeydMoreThanOneWriter
+        expr: count(grant_keyd_standby == 0) > 1
+        for: 5m
+        labels:
+          severity: critical
+          component: identity
+        annotations:
+          summary: "CRITICAL: {{ $value }} grant-keyd instances publish keys/** (one writer per goatnet)"
+          description: |
+            More than one grant-keyd scraped here reports grant_keyd_standby 0,
+            so more than one publishes key bundles on keys/**. Each signs its own
+            generations, and recipients can receive bundles from either. Set
+            grant_keyd_standby: true in the group_vars of every site but the
+            goatnet's writer, then run grant-keyd-deploy.yml for those sites.
