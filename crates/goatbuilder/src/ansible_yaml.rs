@@ -93,25 +93,28 @@ pub fn read(repo: &Path, rel: &str) -> Result<Option<Value>, String> {
 }
 
 /// A group's vars as Ansible's `host_group_vars` plugin loads them from
-/// `repo/ops/ansible/group_vars`: the file `<group>` (no extension, `.yml`,
-/// `.yaml` or `.json`) and every such file under the directory `<group>/`, at
-/// any depth, in sorted order, each read as [`parse`] reads it; a later file's
-/// top-level key replaces an earlier one's. Hidden files and names ending `~`
-/// are skipped. Nothing declared is an empty mapping; a file or directory that
-/// cannot be read, a file that is not YAML, or one that is not a mapping is an
-/// error that names it.
+/// `repo/ops/ansible/group_vars`: the first of `<group>`, `<group>.yml`,
+/// `<group>.yaml` and `<group>.json` that exists, and nothing after it. A
+/// directory is read whole: every file in it with no extension or a `.yml`,
+/// `.yaml` or `.json` one, and every subdirectory whose name has no
+/// extension, at any depth, in sorted order. Each file is read as [`parse`]
+/// reads it; a later file's top-level key replaces an earlier one's. Hidden
+/// names and names ending `~` are skipped. Nothing declared is an empty
+/// mapping; a file or directory that cannot be read, a file that is not YAML,
+/// or one that is not a mapping is an error that names it.
 pub fn group_vars(repo: &Path, group: &str) -> Result<Mapping, String> {
     let base = repo.join("ops/ansible/group_vars");
     let mut files = Vec::new();
     for ext in ["", ".yml", ".yaml", ".json"] {
         let f = base.join(format!("{group}{ext}"));
-        if f.is_file() {
-            files.push(f);
+        if f.is_dir() {
+            vars_files(&f, &mut files)?;
+            break;
         }
-    }
-    let dir = base.join(group);
-    if dir.is_dir() {
-        vars_files(&dir, &mut files)?;
+        if f.exists() {
+            files.push(f);
+            break;
+        }
     }
     let mut out = Mapping::new();
     for f in files {
@@ -142,9 +145,12 @@ fn vars_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Strin
         if name.starts_with('.') || name.ends_with('~') {
             continue;
         }
+        let ext = p.extension().and_then(|x| x.to_str());
         if p.is_dir() {
-            vars_files(&p, out)?;
-        } else if matches!(p.extension().and_then(|x| x.to_str()), None | Some("yml" | "yaml" | "json")) {
+            if ext.is_none() {
+                vars_files(&p, out)?;
+            }
+        } else if matches!(ext, None | Some("yml" | "yaml" | "json")) {
             out.push(p);
         }
     }
@@ -156,27 +162,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_groups_vars_are_its_file_and_every_file_under_its_directory_in_order() {
+    fn a_groups_vars_are_its_directory_when_it_has_one_and_never_also_its_file() {
         let t = tempfile::tempdir().unwrap();
         let gv = t.path().join("ops/ansible/group_vars");
         std::fs::create_dir_all(gv.join("site_hosts/nested")).unwrap();
+        std::fs::create_dir_all(gv.join("site_hosts/sub.d")).unwrap();
         std::fs::write(gv.join("site_hosts.yml"), "a: file\nb: file\n").unwrap();
         std::fs::write(gv.join("site_hosts/vars.yml"), "b: vars\nc: one\nc: repeated\n").unwrap();
         std::fs::write(gv.join("site_hosts/z.json"), "{\"d\": true}").unwrap();
         std::fs::write(gv.join("site_hosts/nested/later"), "e: deep\n").unwrap();
+        std::fs::write(gv.join("site_hosts/sub.d/x.yml"), "f: dotted\n").unwrap();
         std::fs::write(gv.join("site_hosts/.hidden.yml"), "a: hidden\n").unwrap();
         std::fs::write(gv.join("site_hosts/vars.yml~"), "a: backup\n").unwrap();
         std::fs::write(gv.join("site_hosts/notes.txt"), "a: text\n").unwrap();
         let m = group_vars(t.path(), "site_hosts").unwrap();
-        assert_eq!(m.get("a").and_then(Value::as_str), Some("file"));
+        assert_eq!(m.get("a"), None, "site_hosts.yml is not read beside site_hosts/");
         assert_eq!(m.get("b").and_then(Value::as_str), Some("vars"));
         assert_eq!(m.get("c").and_then(Value::as_str), Some("repeated"));
         assert_eq!(m.get("d").and_then(Value::as_bool), Some(true));
         assert_eq!(m.get("e").and_then(Value::as_str), Some("deep"));
+        assert_eq!(m.get("f"), None, "a subdirectory with an extension is not read");
         assert!(group_vars(t.path(), "absent_hosts").unwrap().is_empty());
         std::fs::write(gv.join("site_hosts/broken.yml"), "a: [\n").unwrap();
         let err = group_vars(t.path(), "site_hosts").unwrap_err();
         assert!(err.contains("broken.yml is not readable YAML"), "{err}");
+    }
+
+    #[test]
+    fn a_groups_vars_file_is_the_first_of_no_extension_yml_yaml_json() {
+        let t = tempfile::tempdir().unwrap();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(gv.join("site_hosts.json"), "{\"a\": \"json\", \"j\": 1}").unwrap();
+        std::fs::write(gv.join("site_hosts.yaml"), "a: yaml\ny: 1\n").unwrap();
+        let m = group_vars(t.path(), "site_hosts").unwrap();
+        assert_eq!(m.get("a").and_then(Value::as_str), Some("yaml"));
+        assert_eq!(m.get("j"), None, "only the first file found is read");
+        std::fs::write(gv.join("site_hosts.yml"), "a: yml\n").unwrap();
+        let m = group_vars(t.path(), "site_hosts").unwrap();
+        assert_eq!(m.get("a").and_then(Value::as_str), Some("yml"));
+        assert_eq!(m.get("y"), None);
+        std::fs::write(gv.join("site_hosts"), "a: bare\n").unwrap();
+        let m = group_vars(t.path(), "site_hosts").unwrap();
+        assert_eq!(m.get("a").and_then(Value::as_str), Some("bare"));
     }
 
     #[test]
