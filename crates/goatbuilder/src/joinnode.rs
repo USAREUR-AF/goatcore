@@ -3351,7 +3351,7 @@ mod tests {
         std::fs::write(hv.join("node-x.yml"), body).unwrap();
     }
 
-    const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
+    const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, expected_vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
 
     /// Gate rows I3 and C1: a node that declares LUKS entries is encrypted in
     /// phase 5, before the baseline installs Docker, so Docker's data-root is
@@ -3414,6 +3414,32 @@ mod tests {
         assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "declares its entries");
         host_vars(&t, "platform_family: host-class\nluks_volumes_mgmt_host: []\n");
         assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "the declared exclusion");
+        // A run resumed after phase 3 is refused at its first phase, before the
+        // baseline puts Docker on unencrypted storage, as GB-460 and the others are.
+        host_vars(&t, "platform_family: host-class\n");
+        for from in [4, 5] {
+            let ph = plan(t.path(), &Options { from, ..opts("zagros-b", "core", "zagros") }).unwrap();
+            assert!(ph[0].cmd.contains("GB-481") && ph[0].n == from && ph[0].kind == "GATE", "--from {from}: {} {}", ph[0].n, ph[0].cmd);
+        }
+        // A run that ends before phase 5 never reaches the encryption, and is not refused.
+        let ph = plan(t.path(), &Options { from: 1, to: 2, ..opts("zagros-b", "core", "zagros") }).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-481")), "--to 2");
+        // The refusal names the keys and where they are documented.
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).unwrap();
+        assert!(gate.cmd.contains("roles/luks-unlock/defaults/main.yml"), "{}", gate.cmd);
+    }
+
+    /// A LUKS list given as a template (`luks_encrypted_lvs: "{{ site_lvs }}"`)
+    /// is declared: Ansible resolves it, so phase 5 runs the LUKS step and
+    /// GB-481 does not refuse the node.
+    #[test]
+    fn a_templated_luks_list_counts_as_declared() {
+        let t = joiner_checkout();
+        host_vars(&t, "platform_family: host-class\nluks_encrypted_lvs: \"{{ site_lvs }}\"\n");
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().any(|p| p.n == 5 && p.cmd.contains(" mgmt-host-luks.yml ")), "the LUKS step runs");
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-481")));
     }
 
     /// Gate row I3, a joining site's secrets: phase 3 of a joiner's core node

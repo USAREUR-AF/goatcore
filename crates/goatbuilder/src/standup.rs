@@ -2670,6 +2670,25 @@ mod tests {
         assert!(d.why.contains("founder-side federation state"), "{}", d.why);
     }
 
+    /// Phase 2 encrypts each host before the baseline installs Docker, so
+    /// Docker's data-root is created on the mounted encrypted LV: apt reaches the
+    /// site cache first, then Tang, LUKS, and the baseline (#1823). The label,
+    /// which the teardown declarations key on, is unchanged.
+    #[test]
+    fn phase_2_encrypts_before_the_baseline_installs_docker() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for joiner in [true, false] {
+            let p2 = plan(&repo_root(), &test_site(joiner), &o, "RESUME").into_iter().find_map(|e| match e {
+                Event::Phase(p) if p.n == 2 && p.kind == "A" => Some(p),
+                _ => None,
+            }).expect("phase 2 applies");
+            assert_eq!(p2.label, "host baseline + LUKS (this site's nodes only)");
+            let at: Vec<usize> = ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml"]
+                .iter().map(|play| p2.cmd.find(&format!(" {play} -e target=")).unwrap_or_else(|| panic!("{play} in {}", p2.cmd))).collect();
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "site cache, Tang, LUKS, then the baseline: {}", p2.cmd);
+        }
+    }
+
     #[test]
     fn teardown_declarations_match_labels_and_name_their_dirs_as_the_script_does() {
         let decls = load_teardown(&repo_root()).unwrap();
