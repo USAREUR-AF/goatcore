@@ -436,6 +436,11 @@ BEGIN
   END IF;
   GRANT USAGE ON SCHEMA public TO goat_owner_transfer;
   GRANT SELECT, UPDATE ON public.identities TO goat_owner_transfer;
+  -- The revocation guard's identities triggers run as the current user and
+  -- read goat_revocations; ory-narrow-repset installs this file after it.
+  IF to_regclass('public.goat_revocations') IS NOT NULL THEN
+    GRANT SELECT ON public.goat_revocations TO goat_owner_transfer;
+  END IF;
   CREATE OR REPLACE FUNCTION goat_transfer_owner(p_identity uuid, p_site text) RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
   BEGIN
