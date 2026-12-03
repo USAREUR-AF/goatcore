@@ -228,14 +228,20 @@ SESSION_FLOOR = 160004
 # pg_catalog; otherwise it refuses (GB-495) before reading. Rows are read only as
 # pg_catalog.format('%s', ...) or row_to_json, which use the columns' own output
 # functions; with every type in pg_catalog no cast is defined by the table's owner.
-READ_CHECK = """CREATE FUNCTION pg_temp.reseed_check(t regclass, want oid, owner name) RETURNS void
+# The check holds the row of the table's schema in pg_namespace (FOR SHARE), so
+# the schema cannot be renamed until the read's transaction ends, and only then
+# looks the name up: with the table's own lock held, the name means the checked
+# table for every statement after it in that transaction.
+READ_CHECK = """CREATE FUNCTION pg_temp.reseed_check(rel text, want oid, owner name) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
-DECLARE r record; bad text;
+DECLARE r record; bad text; t regclass;
 BEGIN
+  PERFORM 1 FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid WHERE c.oid = want FOR SHARE OF n;
+  t := to_regclass(rel);
   SELECT c.oid, c.relkind::text AS kind, pg_get_userbyid(c.relowner) AS who INTO r FROM pg_class c WHERE c.oid = t;
   IF r.oid IS DISTINCT FROM want OR r.kind IS DISTINCT FROM 'r' OR r.who IS DISTINCT FROM owner THEN
     RAISE EXCEPTION 'GB-495: % is not the plain table owned by % that the rebuild looked up (relkind %, owner %)',
-      t, owner, r.kind, r.who;
+      rel, owner, r.kind, r.who;
   END IF;
   WITH RECURSIVE ty(oid, col) AS (
       SELECT a.atttypid, a.attname::text FROM pg_attribute a WHERE a.attrelid = t AND a.attnum > 0 AND NOT a.attisdropped
@@ -308,7 +314,7 @@ class Side:
         oid, owner = self.rel(db, t)
         return self.q(db, READ_CHECK + prelude + f"""BEGIN;
 LOCK TABLE ONLY {t} IN ACCESS SHARE MODE;
-SELECT pg_temp.reseed_check({lit(t)}::regclass, {lit(oid)}::oid, {lit(owner)});
+SELECT pg_temp.reseed_check({lit(t)}, {lit(oid)}::oid, {lit(owner)});
 {sql}
 COMMIT;
 """)
