@@ -112,7 +112,8 @@
           - -c
           - >-
             SELECT (SELECT count(*) FROM accounts),
-                   (SELECT count(*) FROM users WHERE role = 'owner'),
+                   (SELECT count(*) FROM users
+                     WHERE role = 'owner' AND account_id IN (SELECT id FROM accounts)),
                    (SELECT count(*) FROM accounts WHERE settings_jwt_groups_enabled)
       register: netbird_read_only_store
       changed_when: false
@@ -124,15 +125,17 @@
       ansible.builtin.assert:
         that:
           - _n | length == 3
-          - _n[0] >= 1
+          # Exactly one account: with two, NetBird leaves single-account
+          # mode and a new person gets an account of their own.
+          - _n[0] == 1
           - _n[1] >= 1
           - _n[2] == 0
         fail_msg: >-
           The read-only dashboard is not deployed at {{ inventory_hostname }}:
-          its NetBird store holds {{ _n[0] | default('?') }} account(s) and
-          {{ _n[1] | default('?') }} owner(s), and {{ _n[2] | default('?') }}
-          account(s) with JWT group sync on. It needs at least one account and
-          one owner, replicated from the goatnet's hub, and group sync off:
+          its NetBird store holds {{ _n[0] | default('?') }} account(s),
+          {{ _n[1] | default('?') }} owner(s) in them, and {{ _n[2] | default('?') }}
+          account(s) with JWT group sync on. It needs exactly one account with
+          its owner, replicated from the goatnet's hub, and group sync off:
           otherwise the first person to sign in here would create an account
           or write groups away from the hub. Let replication catch up, or turn
           group sync off at the hub, then run this play again.

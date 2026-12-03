@@ -200,7 +200,8 @@ class ReadOnlyStoreGate(unittest.TestCase):
         self.assertNotRegex(calls, r"(?i)\b(update|insert|delete)\b", "the gate only reads")
 
     def test_no_account_no_owner_or_group_sync_on_is_refused(self):
-        for answer in ("0,0,0", "1,0,0", "1,1,1", ""):
+        # No account; no owner; group sync on; two accounts; no answer.
+        for answer in ("0,0,0", "1,0,0", "1,1,1", "2,1,0", ""):
             with self.subTest(answer=answer):
                 rc, out, _ = self.run_gate(answer)
                 self.assertNotEqual(rc, 0, out)
@@ -210,6 +211,29 @@ class ReadOnlyStoreGate(unittest.TestCase):
         rc, out, calls = self.run_gate("0,0,0", read_only=False)
         self.assertEqual(rc, 0, out)
         self.assertEqual(calls, "")
+
+
+
+class LabPlaysPastTraefik(unittest.TestCase):
+    """Plays that expose management straight on a host port, past Traefik,
+    refuse a read-only site before they start the sidecar."""
+    PLAYS = {"cgnat-validation.yml": "cgnat-validation: expose mgmt API via socat",
+             "goat-relay-tier4b.yml": "tier-4b: expose mgmt API via socat sidecar"}
+
+    def test_each_sidecar_play_refuses_a_read_only_site_first(self):
+        for f, name in self.PLAYS.items():
+            with self.subTest(play=f):
+                play, = [p for p in yaml.safe_load((ANSIBLE / f).read_text()) if p.get("name") == name]
+                first = play["tasks"][0]
+                self.assertIn("ansible.builtin.assert", first)
+                self.assertEqual(first["ansible.builtin.assert"]["that"],
+                                 ["not (netbird_dashboard_read_only | default(false) | bool)"])
+                self.assertIn("socat", yaml.safe_dump(play["tasks"][1:]))
+
+    def test_no_other_play_runs_a_socat_sidecar_to_management(self):
+        found = sorted(p.name for p in ANSIBLE.glob("*.yml")
+                       if "socat" in p.read_text() and "management-a" in p.read_text())
+        self.assertEqual(found, sorted(self.PLAYS), "a new play forwards to management past Traefik")
 
 
 if __name__ == "__main__":

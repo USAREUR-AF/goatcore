@@ -84,8 +84,9 @@ use is what that session does.
   goatnet whose sites each write ([island-mode-multi-writer.md](island-mode-multi-writer.md)
   §9.2), the dashboard has no write-class gate of its own, and groups,
   policies, DNS settings and roles are written only at the hub, whatever
-  `island_write_classes` holds. The rule is that no write reaches the site's
-  management, from any person or token:
+  `island_write_classes` holds. The rule is that no REST write reaches the
+  site's management through Traefik, and that a read there creates no account
+  and writes no groups:
   - Every Traefik router that reaches management at the site, on both surfaces
     (the internet one, `mgmt-dynamic.yml.j2`, and the LAN one,
     `lan-mgmt-dynamic.yml.j2`), has a twin at a higher priority on the same
@@ -93,19 +94,29 @@ use is what that session does.
     other than GET, HEAD or OPTIONS. gRPC, outside `/api`, still reaches
     management for peer login and sync. `mgmt-read` forwards only reads, and
     its name is the one the dashboard calls (`netbird_dashboard_mgmt_read_url`,
-    read by both templates). **Built**.
+    read by both templates). The two lab plays that expose management on a
+    host port past Traefik (`cgnat-validation.yml`, `goat-relay-tier4b.yml`)
+    refuse a host that declares the flag. **Built**.
   - `dashboard-deploy.yml` deploys the read-only dashboard only once the site's
-    NetBird store already holds the goatnet's account and its owner, replicated
-    from the hub, with JWT group sync off on the account, so a sign-in at the
-    site adds no account and writes no groups. It reads the store and changes
-    nothing; group sync is an account setting that replicates, changed at the
-    hub. It makes no first-admin promotion (a role change, made at the hub).
-    **Built**.
+    NetBird store holds exactly one account, replicated from the hub, with its
+    owner and with JWT group sync off, so a sign-in at the site adds no account
+    and writes no groups. It reads the store and changes nothing; group sync
+    is an account setting that replicates, changed at the hub. It makes no
+    first-admin promotion (a role change, made at the hub). **Built**.
+  - What a read at the site still writes, in NetBird management itself: each
+    authenticated request sets the person's `users.last_login` and records a
+    login event; a request made with a personal access token marks the token
+    used; a person the store does not yet hold gets a `users` row in the
+    account. `users` and `personal_access_tokens` replicate to every site; the
+    login event goes to the events store, which does not.
+  - **Not built**: the site refuses management reads and gRPC logins until the
+    goatnet's account has replicated from the hub (the routes cannot read the
+    store; a gRPC login is outside them).
   - NetBird management's own read-only mode, set at every site that is not the
-    hub: the HTTP API refuses every write for every caller, and a read by a
-    caller the store does not know is refused rather than creating anything.
-    This is a change to the NetBird fork. **Designed**, not built; until it is,
-    the routes and the deploy gate above are the whole of the rule.
+    hub: the HTTP API refuses every write for every caller, a read writes
+    nothing, and a caller the store does not hold is refused. It covers the two
+    items above. This is a change to
+    the NetBird fork. **Designed**, not built.
 
   The role refuses the flag together with `netbird_dashboard_split_enabled`.
   The dashboard's audience (`netbird_dashboard_oidc_audience`, default the
