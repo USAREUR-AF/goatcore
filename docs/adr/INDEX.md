@@ -280,7 +280,7 @@ linked to its authoritative upstream source.
 | 1026 | [Establish a Data-Access Common Operating Picture](1026-data-access-common-operating-picture.md) | Proposed | goat core | — |
 | 1027 | [Partner release-set governance: releasability markings over groups of partners](1027-partner-release-set-governance.md) | Proposed | |
 | 1028 | [Topic interface visibility: advisory contract metadata, not access control](1028-topic-interface-visibility.md) | Proposed | goat core | — |
-| 1029 | [Mesh-front the cloud compliance dashboard (ALB cold-start → mesh-only)](1029-compliance-dashboard-mesh-fronting.md) | Proposed | |
+| 1029 | [Mesh-front the cloud compliance dashboard (ALB cold-start → mesh-only)](1029-compliance-dashboard-mesh-fronting.md) | Accepted — built: Stage 2 `compliance-proxy` role + playbook | |
 | 1030 | [Uniform control-plane reach: wg-cp0 hosted on the tactical edge node, relay forwards-or-drops](1030-wg-cp0-uniform-control-plane-reach.md) | Proposed | goat core + goat-client | F-121 |
 | 1031 | [Credential revocation: mesh-first, inventory-driven, principal-scoped offboarding](1031-credential-revocation-mesh-first-offboarding.md) | Proposed | goat core + goat-cli | — |
 | 1032 | [Zenoh `volatile/` class: a non-persisted namespace for high-throughput telemetry and bounded large-file transfer](1032-zenoh-volatile-non-persisted-namespace-class.md) | Proposed | |
