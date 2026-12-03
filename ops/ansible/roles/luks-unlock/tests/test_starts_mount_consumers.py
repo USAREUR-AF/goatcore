@@ -5,14 +5,18 @@ RequiresMountsFor dependency at boot. When the LUKS play runs again after the
 baseline's reboot, it reopens and mounts the volume, and must then start them, so
 the phase ends with them active.
 
-- A service installed on the host and not active is started (a change).
-- A service already active is left alone (no change).
-- A service not installed yet (the LUKS run before the baseline installs Docker)
-  is skipped, saying so (no change).
+Each service is judged by its LoadState (`systemctl show -p LoadState`):
+- loaded and not active: started (a change); a start that fails fails the run.
+- loaded and active: left alone (no change).
+- not-found, which is what a unit with only the role's RequiresMountsFor
+  drop-in and no unit file reports (the LUKS run before the baseline installs
+  Docker): skipped, saying so (no change).
+- masked, or any other state: refused, naming the unit and its state; it is
+  not started.
 
 The test runs the role's tasks/start-mount-consumers.yml on localhost only
-(connection local, no privilege) with systemctl and mountpoint as stand-ins on
-PATH that log every call. It also checks that main.yml runs those tasks after it
+(connection local, no privilege) with systemctl as a stand-in on PATH that
+answers LoadState, is-active and start, and logs every call. It also checks that main.yml runs those tasks after it
 mounts each volume, with systemd's units reloaded first.
 
 Skipped, and saying so, when ansible-playbook is not on PATH.
@@ -33,9 +37,13 @@ TASKS = HERE.parent / "tasks"
 START = TASKS / "start-mount-consumers.yml"
 
 
+LOAD = {"active": "loaded", "inactive": "loaded", "fails": "loaded", "absent": "not-found", "masked": "masked"}
+
+
 def run(units):
-    """units: {unit: 'active' | 'inactive' | 'absent'}, all required by one
-    volume mounted at a temporary directory. Returns (rc, output, calls)."""
+    """units: {unit: 'active' | 'inactive' | 'fails' | 'absent' | 'masked'}, all
+    required by one volume mounted at a temporary directory. 'fails' is loaded,
+    not active, and its start fails. Returns (rc, output, calls)."""
     with tempfile.TemporaryDirectory() as tmp:
         mp = Path(tmp) / "docker-data"
         mp.mkdir()
@@ -43,19 +51,19 @@ def run(units):
         b = Path(tmp) / "bin"
         b.mkdir()
         log = Path(tmp) / "calls.log"
-        cases = "".join(f'  *" {u}") state={s};;\n' for u, s in units.items())
+        cases = "".join(f'  *" {u}") state={s}; load={LOAD[s]};;\n' for u, s in units.items())
+        # Only what the tasks may ask: LoadState, is-active, start. Anything
+        # else fails, so the tasks cannot lean on another subcommand's answer.
         (b / "systemctl").write_text(
             '#!/bin/bash\necho "systemctl $*" >> "$STUB_LOG"\n'
             f'case " $*" in\n{cases}esac\n'
-            'case "$1" in\n'
-            '  cat) [ "$state" != absent ];;\n'
-            '  is-active) [ "$state" = active ];;\n'
-            '  start) exit 0;;\n'
-            '  *) exit 0;;\n'
+            'case "$*" in\n'
+            '  "show -p LoadState --value "*) echo "$load";;\n'
+            '  "is-active -q "*) [ "$state" = active ];;\n'
+            '  "start "*) [ "$state" != fails ];;\n'
+            '  *) echo "unexpected: systemctl $*" >&2; exit 64;;\n'
             'esac\n')
-        (b / "mountpoint").write_text('#!/bin/bash\necho "mountpoint $*" >> "$STUB_LOG"\nexit 0\n')
-        for f in b.iterdir():
-            f.chmod(0o755)
+        (b / "systemctl").chmod(0o755)
         play = [{"hosts": "localhost", "gather_facts": False, "vars": {"luks_volumes": vols},
                  "tasks": yaml.safe_load(START.read_text())}]
         (Path(tmp) / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
@@ -83,6 +91,12 @@ class StartsMountConsumers(unittest.TestCase):
         between = main[mount + 1:start]
         self.assertTrue(any(t.get("ansible.builtin.meta") == "flush_handlers" for t in between),
                         "the RequiresMountsFor drop-ins are loaded (reload systemd) before a service starts")
+        # flush_handlers also fires the handlers of any role before this one in
+        # its play: the caller says luks-unlock stays first.
+        play = yaml.safe_load((HERE.parents[2] / "mgmt-host-luks.yml").read_text())
+        roles = [[r["role"] if isinstance(r, dict) else r for r in p.get("roles", [])] for p in play if p.get("roles")]
+        self.assertTrue(roles and all(r[0] == "luks-unlock" for r in roles if "luks-unlock" in r), roles)
+        self.assertIn("stays first", (HERE.parents[2] / "mgmt-host-luks.yml").read_text())
 
     def test_an_inactive_installed_service_is_started(self):
         rc, out, calls = run({"docker.service": "inactive", "containerd.service": "inactive"})
@@ -95,14 +109,28 @@ class StartsMountConsumers(unittest.TestCase):
     def test_an_active_service_is_left_alone(self):
         rc, out, calls = run({"docker.service": "active"})
         self.assertEqual(rc, 0, out)
+        self.assertIn("systemctl is-active -q docker.service", calls)
         self.assertNotIn("systemctl start", calls)
         self.assertEqual(recap_changed(out), 0, out)
+
+    def test_a_masked_service_is_refused_and_not_started(self):
+        rc, out, calls = run({"docker.service": "masked"})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("systemctl start", calls)
+        self.assertIn("docker.service", out)
+        self.assertIn("masked", out)
+
+    def test_a_start_that_fails_fails_the_run(self):
+        rc, out, calls = run({"docker.service": "fails"})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("systemctl start docker.service", calls)
 
     def test_a_service_not_installed_yet_is_skipped_saying_so(self):
         rc, out, calls = run({"docker.service": "absent"})
         self.assertEqual(rc, 0, out)
         self.assertNotIn("systemctl start", calls)
         self.assertIn("docker.service is not installed", out)
+        self.assertIn("systemctl show -p LoadState --value docker.service", calls)
         self.assertEqual(recap_changed(out), 0, out)
 
 
