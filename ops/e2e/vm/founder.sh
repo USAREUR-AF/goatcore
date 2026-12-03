@@ -936,9 +936,9 @@ vendor_bridges:
       destinations:
         - {name: cot-local, adapter: cot, transport: udp, address: "127.0.0.1:6969"}
     fabric: '{ mode: "client", connect: { endpoints: ["tcp/10.88.0.2:17447"] } }'
-    keys: [zagros/tracks/wx/**]
+    keys: [$NET/tracks/wx/**]
 EOF
-    DECLS+=("the vendor gateway $VG: the vendor-gateway class at $NET in goatbuilder.yaml, its line under [$VGG] in inventory/mgmt-hosts.ini, and group_vars/$VGG with its site (site_id), the NetBird client the run pins ($NB_VERSION), the host-class family and vendor_bridges.picogrid-ecn: a CoT destination on the machine, the fabric router stand-in as its Zenoh client endpoint and the key expression zagros/tracks/wx/**")
+    DECLS+=("the vendor gateway $VG: the vendor-gateway class at $NET in goatbuilder.yaml, its line under [$VGG] in inventory/mgmt-hosts.ini, and group_vars/$VGG with its site (site_id), the NetBird client the run pins ($NB_VERSION), the host-class family and vendor_bridges.picogrid-ecn: a CoT destination on the machine, the fabric router stand-in as its Zenoh client endpoint and the key expression $NET/tracks/wx/**")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[vendor-bridge-picogrid-ecn\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [vendor-bridge-picogrid-ecn]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[vendor-bridge-picogrid-ecn\]' ops/pins/lite-pins.yaml" || STOPPED="listing vendor-bridge-picogrid-ecn for $NET"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '      - $VGG' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $VGG/}}' ops/pins/lite-pins.yaml; } && grep -qx '      - $VGG' ops/pins/lite-pins.yaml" || STOPPED="making $VGG a member of $NET"
     [ -n "$STOPPED" ] || on_laptop "cat > ~/vg-sign-intent.py" <<'PY' || STOPPED="the intent signer for $NET"
@@ -968,11 +968,12 @@ PY
       cat "$R/vg-running.txt"
       grep -qx '/opt/vendor-bridges/picogrid-ecn/0.1.0' "$R/vg-running.txt" && grep -q '^USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:' "$R/vg-running.txt" && grep -qx active "$R/vg-running.txt"
     }
-    # One weather-station position record, published on the fabric by a client of the
+    # One weather-station position record, published under the goatnet's own name (the
+    # key expression its group declares) on the fabric by a client of the
     # same router (the archive's own Zenoh library, as the bridge's user, writing no
     # bytecode), and the CoT event the bridge sends for it.
     vg_track() {
-      on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$VG_ADDR 'sudo -u vendor-bridges /usr/bin/python3 -I -B - /opt/vendor-bridges/picogrid-ecn/current/lib tcp/10.88.0.2:17447 6969'" <<'PY'
+      on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$VG_ADDR 'sudo -u vendor-bridges /usr/bin/python3 -I -B - /opt/vendor-bridges/picogrid-ecn/current/lib tcp/10.88.0.2:17447 6969 $NET'" <<'PY'
 import json, socket, sys, time
 sys.path.insert(0, sys.argv[1])
 import zenoh
@@ -988,7 +989,7 @@ for _ in range(12):
     record = {"subsystem": "WX", "message_type": "Position", "dictionary": "weather-station",
               "timestamp": {"secs_since_epoch": int(now), "nanos_since_epoch": 0},
               "message": {"station_id": "WS-7", "latitude": -40.5, "longitude": -30.25, "altitude": 0.0}}
-    session.put("zagros/tracks/wx/WS-7", json.dumps(record))
+    session.put(sys.argv[4] + "/tracks/wx/WS-7", json.dumps(record))
     try:
         event, _ = listener.recvfrom(65535)
     except socket.timeout:

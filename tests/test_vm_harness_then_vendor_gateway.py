@@ -246,10 +246,12 @@ class ThenVendorGateway(unittest.TestCase):
         fn = b[start:b.index("\n    }\n", start)]
         body = fn[fn.index("\n", fn.index("<<'PY'")) + 1:fn.index("\nPY")]
         compile(body, "vg-track", "exec")
-        self.assertIn('session.put("zagros/tracks/wx/WS-7"', body)
+        self.assertIn('session.put(sys.argv[4] + "/tracks/wx/WS-7"', body)
         v = yaml.safe_load((self.declared() / "ops/ansible/group_vars/zagros_vendor_gateway_hosts/vars.yml").read_text())
-        self.assertIn("zagros/tracks/wx/**", v["vendor_bridges"]["picogrid-ecn"]["keys"])
-        self.assertIn("tcp/10.88.0.2:17447 6969", fn)
+        # The goatnet's own name: the leg ran here with NET=zagros.
+        self.assertEqual(v["vendor_bridges"]["picogrid-ecn"]["keys"], ["zagros/tracks/wx/**"])
+        self.assertIn("keys: [$NET/tracks/wx/**]", b)
+        self.assertIn("tcp/10.88.0.2:17447 6969 $NET'", fn)
         line = next(l for l in b.splitlines() if "host_step vg-track" in l)
         self.assertIn('uid=\\"WS-7\\"', b[b.index("vg_track_seen() {"):])
         self.assertIn("vg_track_seen", line)
