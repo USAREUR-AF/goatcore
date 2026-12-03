@@ -3,6 +3,7 @@ package storemigrate
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
@@ -31,5 +32,19 @@ func TestImport_pendingOperatorKeyFromSQLiteCannotBeDecided(t *testing.T) {
 	_, err = s.ApproveOperatorKey(ctx, "opk-pre", "onboard-runner", []string{"onboard-runner"})
 	if !errors.Is(err, onboardstore.ErrOperatorKeyLegacyRequest) {
 		t.Fatalf("approve of an imported pending request: err = %v, want ErrOperatorKeyLegacyRequest", err)
+	}
+}
+
+// The filer table replicates between sites (onboardstore.ReplicatedTables) but
+// is never copied by an import or a checkpoint: a request carried over from a
+// SQLite checkpoint must keep no filer, as above (GHSA-2w7v).
+func TestOnboardCopyList_leavesOutTheReplicatedFilerTable(t *testing.T) {
+	for _, tbl := range onboardstore.ReplicatedTables {
+		if slices.Contains(Onboard.Tables, tbl) {
+			t.Fatalf("storemigrate copies %s; a checkpoint import would carry its rows", tbl)
+		}
+		if _, ok := Onboard.ExportOrder[tbl]; ok {
+			t.Fatalf("storemigrate has an export order for %s", tbl)
+		}
 	}
 }
