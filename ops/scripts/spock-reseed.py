@@ -1506,7 +1506,7 @@ def self_test():
         stale = os.path.join(d, "s.json")
         with open(f"{stale}.{os.getpid()}.tmp", "w") as f:
             f.write("{}")
-        os.chmod(f"{stale}.{os.getpid()}.tmp", 0o640)
+        os.chmod(f"{stale}.{os.getpid()}.tmp", 0o700)
         write_private(stale, {"x": 1})
         assert os.stat(stale).st_mode & 0o777 == 0o600
         # The journal is written 0600 too.
