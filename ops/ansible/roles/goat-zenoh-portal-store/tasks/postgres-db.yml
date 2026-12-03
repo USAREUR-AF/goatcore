@@ -198,6 +198,7 @@
           - "{{ portal_pg_env.path }}"
           - "{{ portal_db_container }}"
           - psql
+          - -X
           - -U
           - postgres
           - -d

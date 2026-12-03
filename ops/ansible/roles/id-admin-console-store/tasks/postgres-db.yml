@@ -186,6 +186,7 @@
           - "{{ idac_pg_env.path }}"
           - "{{ id_admin_console_db_container }}"
           - psql
+          - -X
           - -U
           - postgres
           - -d

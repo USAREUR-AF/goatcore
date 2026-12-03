@@ -58,7 +58,9 @@ while IFS='|' read -r id actor action target outcome errmsg digest; do
     # Marked ONLY here. A row that failed to emit stays unforwarded and is
     # retried on the next tick — at-least-once, because a duplicated audit
     # record is recoverable and a dropped one is not.
-    psql -c "UPDATE public.\"AuditLog\" SET \"forwardedAt\" = now() WHERE id = '${id}';" >/dev/null
+    # The id goes to psql as a variable (:'id' quotes it), never into the SQL text.
+    printf '%s\n' "UPDATE public.\"AuditLog\" SET \"forwardedAt\" = now() WHERE id = :'id';" \
+      | psql -v ON_ERROR_STOP=1 -v "id=${id}" >/dev/null
     sent=$((sent + 1))
   else
     failed=$((failed + 1))
