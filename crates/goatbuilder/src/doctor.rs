@@ -85,6 +85,10 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         None
     };
 
+    // 1c. The machine-type and family files, read as the standup reads them:
+    // a checkout newer than this goatbuilder can change their format (GB-374).
+    checks.push(targets_check(repo));
+
     // 2. Tools on the path. The AWS rows are skipped, as declared, when nothing
     // in the run reaches AWS (goatlite.md §5 row 1): GOAT_AWS_MODE=none, or every
     // declared environment is reached directly and no door is ssm.
@@ -202,7 +206,7 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
     // asks for it (--browser-tests).
     checks.push(if lite_cfg.is_some() { live_rows_skipped() } else { live_rows_check(repo, browser_tests) });
     if lite_cfg.is_some() {
-        checks.push(image_token_row(std::env::var("GHCR_READ_TOKEN").ok().filter(|v| !v.is_empty()).is_some() || crate::secrets::available(repo).contains("GHCR_READ_TOKEN")));
+        checks.push(image_token_row(std::env::var("GHCR_READ_TOKEN").ok().filter(|v| !v.is_empty()).is_some() || crate::secrets::available(repo, &["GHCR_READ_TOKEN".to_string()]).contains("GHCR_READ_TOKEN")));
     }
 
     // 2d. The sessions and tools a release leans on and only discovers
@@ -220,8 +224,11 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
     }
 
     // 3. The checkout: on main/master, and current with origin (C3); or an
-    // assembled tree, which its .goat-assembled marker names.
-    checks.push(checkout_check(repo, frozen));
+    // assembled tree, which its .goat-assembled marker names. Under --offline
+    // (main sets GOAT_DEPLOY_OFFLINE) nothing is fetched: the checkout is judged
+    // against the cached origin, as the fresh-source check of the next run is.
+    let offline = std::env::var("GOAT_DEPLOY_OFFLINE").is_ok_and(|v| v == "1");
+    checks.push(checkout_check(repo, frozen, offline));
 
     // 3b. The declared secrets posture and whether its store can serve (ADR 1204).
     let secrets = crate::secrets::doctor_rows(repo, credentials);
@@ -291,9 +298,10 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         //    named before any host is touched (the class the first external
         //    deployer hit: one assert on the host per run).
         // What this machine can supply does not change between components, and
-        // reading it means a posture call and a walk of .envrc.local.d: once.
-        let mut have = crate::secrets::available(repo);
-        have.extend(names_on_this_machine(repo));
+        // reading it means a posture call and a walk of .envrc.local.d: once,
+        // for the names some component needs and no others (a run keeps the
+        // probe's answer in its record).
+        let mut wanted = Vec::new();
         for env in cfg
             .environments
             .iter()
@@ -301,17 +309,23 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
             .filter(|e| e.converger != "pull-agent" && !e.groups.is_empty())
         {
             for (name, comp) in &cfg.components {
-                if let Some(c) = secrets_check(repo, env, name, comp, &have) {
-                    checks.push(c);
+                if let Some(needed) = component_secrets(repo, env, name, comp) {
+                    wanted.push((env, name, needed));
                 }
             }
+        }
+        let names: Vec<String> = wanted.iter().flat_map(|(_, _, n)| n.values().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let mut have = crate::secrets::available(repo, &names);
+        have.extend(names_on_this_machine(repo));
+        for (env, name, needed) in &wanted {
+            checks.push(secrets_row(repo, env, name, needed, &have));
         }
     }
 
     Ok(Report::new("doctor", checks, EXIT_REFUSED))
 }
 
-fn checkout_check(repo: &Path, frozen: bool) -> Check {
+fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
     // An assembled tree (goatcore at the overlay's goatcore.ref with the overlay
     // copied over it) is on a detached HEAD by construction, and only its marker
     // says so. Without the marker a detached HEAD is the F-586 case below.
@@ -327,15 +341,33 @@ fn checkout_check(repo: &Path, frozen: bool) -> Check {
         }
     }
     let branch = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    // A detached HEAD exactly at this build's release tag is the release this
+    // goatbuilder is; the run's fresh-source check judges it against the tag on
+    // the trunk remote (C3).
+    let tag = crate::fresh::release_tag();
+    if branch.is_empty() && crate::fresh::at_release_tag(repo) {
+        if !crate::fresh::script_takes_release_tag(repo) {
+            return ok("checkout", format!("on the release tag {tag}, the release of this goatbuilder, but this checkout's ops/scripts/fresh-source.sh predates the release-tag option, so a run is judged against the trunk remote's main, not the tag (C3)"));
+        }
+        return ok("checkout", format!("on the release tag {tag}, the release of this goatbuilder: a run is judged against the tag, not origin/main (C3)"));
+    }
     if branch != "main" && branch != "master" {
         return refused(
             "checkout",
-            format!("{} is on '{}': releases run from a main checkout (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
+            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
             "git checkout main && git pull --ff-only origin main",
         );
     }
-    // A fetch is a read; it changes no file in the working tree.
-    let _ = git(repo, &["fetch", "--quiet", "origin", &branch]);
+    // A fetch is a read; it changes no file in the working tree, but it moves
+    // origin/<branch>, which an --offline run's fresh-source check then judges the
+    // checkout against (GB-064). So an --offline doctor fetches nothing.
+    if offline {
+        if git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{branch}")]).is_err() {
+            return ok("checkout", format!("on {branch}; offline: not fetched, and there is no cached origin/{branch} to judge it against"));
+        }
+    } else {
+        let _ = git(repo, &["fetch", "--quiet", "origin", &branch]);
+    }
     let behind = git(
         repo,
         &["rev-list", "--count", &format!("HEAD..origin/{branch}")],
@@ -357,7 +389,11 @@ fn checkout_check(repo: &Path, frozen: bool) -> Check {
     }
     ok(
         "checkout",
-        format!("on {branch}, current with origin/{branch}"),
+        if offline {
+            format!("on {branch}, current with the cached origin/{branch} (offline: not fetched)")
+        } else {
+            format!("on {branch}, current with origin/{branch}")
+        },
     )
 }
 
@@ -517,16 +553,20 @@ fn distinct(mut v: Vec<&str>) -> Vec<&str> {
 /// the variables the component's play and role actually reference. `None` when
 /// the component has no playbook here or needs nothing; otherwise one check,
 /// refused with every unset name and the one command that resolves them.
-fn secrets_check(repo: &Path, env: &config::Environment, name: &str, comp: &Component, have: &std::collections::HashSet<String>) -> Option<Check> {
+/// What `name`'s deploy templates from the environment in `env`; None when it
+/// has no deploy play or templates nothing.
+fn component_secrets(repo: &Path, env: &config::Environment, name: &str, comp: &Component) -> Option<std::collections::BTreeMap<String, String>> {
     let ansible = repo.join("ops/ansible");
     let ledger = comp.ledger.as_deref().unwrap_or(name);
     let start = [ansible.join(format!("{ledger}-deploy.yml")), ansible.join(format!("{name}-deploy.yml"))]
         .into_iter()
         .find(|p| p.is_file())?;
     let needed = secrets_needed(repo, &env.groups, name, ledger, &start);
-    if needed.is_empty() {
-        return None;
-    }
+    (!needed.is_empty()).then_some(needed)
+}
+
+/// The row for one component's secrets in one environment.
+fn secrets_row(repo: &Path, env: &config::Environment, name: &str, needed: &std::collections::BTreeMap<String, String>, have: &std::collections::HashSet<String>) -> Check {
     // Secrets load for one command at a time, so "not in this environment" is the
     // normal state. The question here is whether this machine can supply them,
     // which the caller read once for the whole run.
@@ -537,13 +577,13 @@ fn secrets_check(repo: &Path, env: &config::Environment, name: &str, comp: &Comp
     let missing = distinct(needed.values().filter(|e| !satisfied(have, e)).map(|e| e.as_str()).collect());
     let check_name = format!("secrets:{}:{name}", env.name);
     if missing.is_empty() {
-        Some(ok(&check_name, format!("{} variable(s) on this machine under the secrets posture: {}", all.len(), all.join(", "))))
+        ok(&check_name, format!("{} variable(s) on this machine under the secrets posture: {}", all.len(), all.join(", ")))
     } else {
-        Some(refused(
+        refused(
             &check_name,
             format!("{} of {} not on this machine: {}", missing.len(), all.len(), missing.join(", ")),
             &crate::secrets::hint(repo, &missing.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
-        ))
+        )
     }
 }
 
@@ -1466,12 +1506,14 @@ fn release_row_skipped(name: &str, what: &str) -> Check {
     ok(name, format!("skipped: declared: a goatlite cuts no release, so this machine does not need {what}"))
 }
 
-/// Under the lite preset phase 3 of the standup writes the secrets file
-/// (`goatbuilder secrets init`), so before the first standup its absence is
-/// the expected state, named with the phase that produces it, not a refusal.
+/// Under the lite preset phase 1 of the standup creates the secrets file (its
+/// "create the local secrets store" step, `posture.py init --if-env-file`),
+/// and phase 3 adds the per-instance values to it, so before the first
+/// standup its absence is the expected state, named with the phase that
+/// creates it, not a refusal.
 fn lite_secrets_row(c: Check) -> Check {
     if c.name == "secrets:env-file" && !c.ok && c.detail.contains("does not exist") {
-        return ok(&c.name, format!("{}: produced by phase 3 of the standup", c.detail));
+        return ok(&c.name, format!("{}: created by phase 1 of the standup", c.detail));
     }
     c
 }
@@ -2253,6 +2295,306 @@ mod fix_layout_tests {
     }
 }
 
+/// Which models of the type's families prepare the encryption it requires,
+/// and which do not, from each model's entry (design section 3.1).
+fn models_delivering(targets: &crate::targets::Targets, t: &crate::targets::TargetType, scope: &str) -> String {
+    let (mut yes, mut no) = (Vec::new(), Vec::new());
+    for f in &t.families {
+        for (m, s) in targets.models(f).map(|m| m.scopes()).unwrap_or_default() {
+            if s == scope {
+                yes.push(m);
+            } else {
+                no.push(format!("{m} ({s})"));
+            }
+        }
+    }
+    let none = |v: &Vec<String>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    format!("Of its families' models, these prepare an encrypted {scope}: {}; these do not: {}", none(&yes), none(&no))
+}
+
+/// `doctor --target <type> --site <site>`: the site's machines of one target
+/// type, held to the type's file (ADR 1257; docs/design/goatbuilder-build-targets.md
+/// section 3.5). The base check: the type, the platform family each machine
+/// declares, and that the type's plays are in this tree. It reads the checkout
+/// only and reaches no host. With `live` it also reads each machine of a type
+/// that declares a tap (tap_machine.rs); any other end state is a row that says
+/// it is not checked yet.
+pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live: bool) -> Result<Report> {
+    let targets = crate::targets::load(repo)?;
+    let t = targets.require(type_name)?;
+    let converged = targets.converged(t)?;
+    let group = t.group(site);
+    let mut checks = vec![ok(
+        "target",
+        format!(
+            "{type_name} at {site}: inventory group [{group}], families {}{}",
+            t.families.join(", "),
+            if converged.name != t.name { format!(", converges as {}", converged.name) } else { String::new() }
+        ),
+    )];
+    let machines: Vec<String> = match node {
+        Some(n) => vec![n.to_string()],
+        None => crate::standup::inventory_hosts(repo, &[&group], false),
+    };
+    if machines.is_empty() {
+        checks.push(ok("machines", format!("not checked: no machine in inventory group [{group}] yet")));
+    }
+    for m in &machines {
+        // This machine's NetBird client, where it would make every ssh to the
+        // machine open a bare connection first: a warning (joinnode.rs).
+        checks.extend(crate::joinnode::operator_ssh_warning(m, &[]));
+        let name = format!("family {m}");
+        checks.push(match targets.declared_family(repo, t, site, m) {
+            Ok(None) => ok(&name, format!("not checked: {m} declares no platform_family (host_vars, its inventory line, or its group's vars)")),
+            Ok(Some((family, at))) => match targets.check_family(repo, t, site, m) {
+                Ok(()) => ok(&name, format!("{m} is {family} ({at}), which {type_name} accepts")),
+                Err(e) => refused(&name, format!("{e:#}"), "build this role on a machine of a family the type accepts, or correct platform_family"),
+            },
+            Err(e) => refused(&name, format!("{e:#}"), "correct the vars file the message names"),
+        });
+    }
+    let is_tap = t.declares.iter().any(|d| d == crate::tap::KEY);
+    // The machines whose root --live read: the encryption row is not made for them.
+    let mut read_roots: std::collections::BTreeSet<String> = Default::default();
+    for i in &t.inputs {
+        for m in &machines {
+            let name = format!("input {m} {}", i.var);
+            checks.push(match crate::targets::input(repo, t, site, m, i) {
+                Ok((line, at)) => ok(&name, format!("{line} ({at})")),
+                Err(e) => refused(&name, format!("{e:#}"), "set it in the site's group_vars, as the message says"),
+            });
+        }
+    }
+    if is_tap {
+        for m in &machines {
+            let name = format!("tap {m}");
+            checks.push(match targets.declarations(repo, t, site, m) {
+                Ok(lines) => ok(&name, lines.into_iter().map(|(line, at)| format!("{line} ({at})")).collect::<Vec<_>>().join("; ")),
+                Err(e) => refused(&name, format!("{e:#}"), "declare the tap's mode, ports and management interface in the machine's host_vars (docs/design/goatbuilder-build-targets.md section 3.8)"),
+            });
+        }
+    }
+    if !is_tap && t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
+        for m in &machines {
+            let name = format!("sensors {m}");
+            checks.push(match targets.declarations(repo, t, site, m) {
+                Ok(lines) => ok(&name, lines.into_iter().map(|(line, at)| format!("{line} ({at})")).collect::<Vec<_>>().join("; ")),
+                Err(e) => refused(&name, format!("{e:#}"), "declare the machine's sensors in billie_sensors in its host_vars (docs/design/goatbuilder-build-targets.md section 3.4)"),
+            });
+        }
+    }
+    // The machines that declare the small-computer family, which the type accepts.
+    let small: Vec<&String> = machines
+        .iter()
+        .filter(|m| matches!(targets.declared_family(repo, t, site, m), Ok(Some((f, _))) if f == crate::small_computer::FAMILY) && targets.check_family(repo, t, site, m).is_ok())
+        .collect();
+    // A tap's transport is required, as before; a small computer's, when it
+    // cannot be decided, is a row and not the end of the report.
+    let transport = match (live, is_tap, small.is_empty()) {
+        (true, true, _) => Some(crate::push::transport(repo, site, std::slice::from_ref(&group), false)?),
+        (true, false, false) => match crate::push::transport(repo, site, std::slice::from_ref(&group), false) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                checks.push(refused("live", format!("unknown: the machines were not read: {e:#}"), "correct what the message names, then run this again"));
+                None
+            }
+        },
+        _ => None,
+    };
+    let inv = transport.as_ref().map(crate::push::inventory_args).unwrap_or_default();
+    if live && is_tap {
+        for m in &machines {
+            // A machine whose declaration is refused above has nothing to be held to.
+            if let Ok((tap, _)) = crate::tap::required(repo, type_name, m) {
+                let rows = crate::tap_machine::rows(repo, &inv, m, &tap);
+                if !rows.iter().any(|c| c.name == format!("tap {m} machine")) {
+                    read_roots.insert(m.clone());
+                }
+                checks.extend(rows);
+            }
+        }
+        checks.push(ok("tap recording's bound", "not checked: how much the recording ring keeps is its own configuration, which nothing declares".to_string()));
+    }
+    let updates = t.checks.iter().any(|c| c == crate::updates_machine::KEY);
+    if live && updates {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        for m in &machines {
+            checks.push(crate::updates_machine::row(repo, &inv, m));
+        }
+    } else if updates {
+        checks.push(ok("automatic security updates", format!("not checked: {type_name} requires them; --live reads each machine")));
+    }
+    let boundary = t.checks.iter().any(|c| c == crate::simple_bn_machine::KEY);
+    if live && boundary {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        for m in &machines {
+            checks.push(crate::simple_bn_machine::row(repo, &inv, m));
+        }
+    } else if boundary {
+        checks.push(ok("simple boundary", format!("not checked: --live reads on each machine of {type_name} its sender, its monitor and its tunnel")));
+    }
+    let first_bite = t.checks.iter().any(|c| c == crate::first_bite_machine::KEY);
+    if live && first_bite {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        for m in &machines {
+            checks.push(crate::first_bite_machine::row(repo, &inv, m));
+        }
+    } else if first_bite {
+        checks.push(ok("first-bite", format!("not checked: --live reads on each machine of {type_name} its installed release, its settings against the declared interface and dictionary, and its service")));
+    }
+    let bridges = t.checks.iter().any(|c| c == crate::vendor_bridges_machine::KEY);
+    if live && bridges {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        let hosts = crate::standup::inventory_hosts(repo, &[&group], false);
+        for m in &machines {
+            // Nothing runs as root on a name that is not one host of the group.
+            if let Err(why) = crate::billie_machine::one_host(m, &group, &hosts) {
+                checks.push(Check { name: format!("vendor-bridges {m}"), ok: false, detail: format!("refused: {why}"), fix: Some(format!("name one machine of inventory group [{group}] with --node, or leave --node out")) });
+                continue;
+            }
+            checks.push(crate::vendor_bridges_machine::row(repo, &inv, m));
+        }
+    } else if bridges {
+        checks.push(ok("vendor-bridges", format!("not checked: --live reads on each machine of {type_name}, for each bridge its vendor_bridges names, the installed version, the release it came from, its configuration files and its service")));
+    }
+    let billie = t.checks.iter().any(|c| c == crate::billie_machine::KEY);
+    if live && billie {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        // The platform's pin, as join-node reads it: with none, nothing is installed.
+        let unpinned = match crate::release_deploy::pinned_anywhere(repo, "billie-platform", &group) {
+            Ok(crate::release_deploy::Pinned::No(why)) => Some(why),
+            _ => None,
+        };
+        let hosts = crate::standup::inventory_hosts(repo, &[&group], false);
+        for m in &machines {
+            // Nothing runs as root on a name that is not one host of the group.
+            if let Err(why) = crate::billie_machine::one_host(m, &group, &hosts) {
+                checks.push(Check { name: format!("billie {m}"), ok: false, detail: format!("refused: {why}"), fix: Some(format!("name one machine of inventory group [{group}] with --node, or leave --node out")) });
+                continue;
+            }
+            let declared = crate::sensors::declared(repo, m).map(|(s, _)| s.into_iter().map(|s| s.kid).collect()).map_err(|e| format!("{e:#}"));
+            checks.extend(crate::billie_machine::rows(repo, &inv, m, declared, unpinned.as_deref()));
+        }
+    } else if billie {
+        checks.push(ok("billie", format!("not checked: --live reads on each machine of {type_name} which kids run against its declared sensors, and runs billie verify")));
+    }
+    if transport.is_some() && !small.is_empty() {
+        let model = crate::small_computer::model(targets.models(crate::small_computer::FAMILY));
+        for m in &small {
+            let (rows, read) = crate::small_computer::rows(repo, &inv, m, &model);
+            if read {
+                read_roots.insert(m.to_string());
+            }
+            checks.extend(rows);
+        }
+    }
+    if live && !is_tap && !updates && !boundary && !first_bite && !billie && !bridges && small.is_empty() {
+        checks.push(ok("live", format!("not checked: {type_name} declares nothing this reads on a machine, and no machine of it declares the {} family", crate::small_computer::FAMILY)));
+    }
+    let unread = machines.is_empty() || machines.iter().any(|m| !read_roots.contains(m));
+    if let Some(scope) = t.encryption.as_ref().filter(|_| unread) {
+        // Not read, so not known: an UNKNOWN is never a pass (output rule 2).
+        // --live reads the root on each tap and each small computer, and then
+        // this row is not made.
+        checks.push(Check {
+            name: "encryption".into(),
+            ok: false,
+            detail: format!("UNKNOWN — {type_name} requires an encrypted {scope}, and doctor --target reads the checkout, not the machine's disks, so whether each machine has it is not known. {}", models_delivering(&targets, t, scope)),
+            fix: None,
+        });
+    }
+    // Only the steps this site runs, as join-node picks them: a joining site skips
+    // the steps a type keeps for a founder (obs's utility leg), so their plays are
+    // never asked of it.
+    let joiner = crate::joinnode::site_is_joiner(repo, site);
+    // Each play once: a step may run one play twice (obs's baseline leg runs
+    // mgmt-host-luks.yml before and after the baseline).
+    let mut plays: Vec<&crate::targets::Play> = Vec::new();
+    for p in converged.phases.iter().filter(|e| e.applies(joiner)).flat_map(|e| &e.plays) {
+        if !plays.iter().any(|q| q.play == p.play && q.from == p.from) {
+            plays.push(p);
+        }
+    }
+    let whose = if joiner { format!(" ({site} joins a goatnet: the plays a joining site runs)") } else { String::new() };
+    checks.push(match crate::targets::missing_play_refusal(repo, &t.name, plays.iter().copied(), "") {
+        Some(e) => refused("plays", format!("{e:#}"), "run from a tree that has the play, as the message says"),
+        None => {
+            let from_source = plays.iter().filter(|p| p.is_from_source()).count();
+            match &converged.source {
+                Some(s) if from_source > 0 => ok("plays", format!("{} of the type's plays are in this tree; {from_source} are in {} at {}, which a run fetches with this person's access and holds the copy to (doctor does not fetch)", plays.len() - from_source, s.repository, s.shown())),
+                _ => ok("plays", format!("all {} of the type's plays are in this tree{whose}", plays.len())),
+            }
+        }
+    });
+    for c in converged.phases.iter().filter_map(|e| e.component.as_deref()) {
+        let name = format!("component {c}");
+        // A type's components are pinned for the goatnet's groups: its env is
+        // the one that has this group as a member.
+        checks.push(match crate::release_deploy::pinned_anywhere(repo, c, &group) {
+            Ok(crate::release_deploy::Pinned::Yes { pin, .. }) => ok(&name, format!("pinned at {pin}; join-node fetches and verifies it, and doctor does not")),
+            Ok(crate::release_deploy::Pinned::No(why)) => ok(&name, format!("not checked: not installed: {why}")),
+            Err(e) => refused(&name, format!("{e:#}"), "correct the component in ops/pins/fleet-pins.yaml, then: goatbuilder pins"),
+        });
+    }
+    if !t.services.is_empty() {
+        let env = crate::services::goatnet_of(repo, &group);
+        for c in &t.services {
+            let name = format!("service {c}");
+            let env = env.clone().unwrap_or_default();
+            match crate::services::on(repo, type_name, c, &env, &group) {
+                Ok(crate::services::Service::Absent) => checks.push(ok(&name, format!("not checked: ops/pins/fleet-pins.yaml declares {c} absent on {group}"))),
+                Ok(crate::services::Service::Pinned(pin)) if !live => checks.push(ok(&name, format!("pinned at {pin}; --live reads what each machine runs"))),
+                // What verify says of each machine, in verify's words.
+                Ok(crate::services::Service::Pinned(_)) => {
+                    for m in &machines {
+                        let o = crate::push::Options { component: c, goatnet: &env, only_group: Some(&group), node: Some(m), dry_run: false, verify_only: true, ack: "", ladder: Default::default() };
+                        let r = crate::push::deploy(repo, &o)?;
+                        let last = |c: &Check| c.name.rsplit('/').next() == Some(m.as_str());
+                        match r.checks.iter().find(|c| last(c)).or_else(|| r.checks.iter().find(|c| !c.ok)) {
+                            Some(x) if x.ok && r.ok => checks.push(ok(&format!("{name} {m}"), x.detail.clone())),
+                            Some(x) => checks.push(refused(&format!("{name} {m}"), x.detail.clone(), &format!("goatbuilder deploy --env {env} --component {c} --group {group} --node {m}"))),
+                            None => checks.push(refused(&format!("{name} {m}"), "unknown: nothing was read back".into(), &format!("goatbuilder verify {c} --env {env} --group {group}"))),
+                        }
+                    }
+                }
+                Err(e) => checks.push(refused(&name, format!("{e:#}"), "declare the component and its pin in ops/pins/fleet-pins.yaml, then: goatbuilder pins")),
+            }
+        }
+    }
+    checks.push(ok("end state", "not checked: the machine's end state (OS version, encryption scope, chrony before docker, the docker data root, the inotify floor) is not built yet (gate J1)".to_string()));
+    Ok(Report::new("doctor", checks, EXIT_REFUSED))
+}
+
+/// The machine-type and platform-family files under ops/goatbuilder/, read by
+/// targets::load, the function standup and join-node read them with. A checkout
+/// newer than this goatbuilder can change their format; the doctor then refuses
+/// with the standup's own error (GB-374) instead of passing a checkout the
+/// standup refuses.
+fn targets_check(repo: &Path) -> Check {
+    match crate::targets::load(repo) {
+        Ok(t) => ok("targets", format!("goatbuilder {} reads this checkout's {} machine types and their families", env!("CARGO_PKG_VERSION"), t.names().len())),
+        Err(e) => targets_refused(&e),
+    }
+}
+
+/// The refused `targets` row for an error of targets::load. It names the
+/// error's own code when the error carries one, and invents none when it does not.
+fn targets_refused(e: &anyhow::Error) -> Check {
+    let build = format!(
+        "when this checkout is newer than goatbuilder {}, build goatbuilder from it: cd crates && cargo build --release --locked -p goatbuilder",
+        env!("CARGO_PKG_VERSION")
+    );
+    match e.downcast_ref::<goat_errors::Coded>() {
+        Some(c) => refused("targets", format!("{e:#} ({})", c.code), &format!("goatbuilder explain {}; {build}", c.code)),
+        None => refused("targets", format!("{e:#}"), &build),
+    }
+}
+
 fn ok(name: &str, detail: String) -> Check {
     Check {
         name: name.to_string(),
@@ -2522,10 +2864,12 @@ mod tests {
     }
 
     #[test]
-    fn under_lite_a_missing_secrets_file_is_phase_3s_and_other_rows_keep_their_grade() {
+    fn under_lite_a_missing_secrets_file_is_phase_1s_and_other_rows_keep_their_grade() {
         let missing = Check { name: "secrets:env-file".into(), ok: false, detail: ".envrc.local.d/secrets.env does not exist".into(), fix: Some("goatbuilder secrets init --env <goatnet>".into()) };
         let c = lite_secrets_row(missing);
-        assert!(c.ok && c.detail.ends_with("produced by phase 3 of the standup"), "{c:?}");
+        // Phase 1's "create the local secrets store" step writes it (standup.rs);
+        // phase 3 only adds the per-instance values to a file that exists.
+        assert!(c.ok && c.detail.ends_with("created by phase 1 of the standup"), "{c:?}");
         let unreadable = Check { name: "secrets:env-file".into(), ok: false, detail: ".envrc.local.d/secrets.env is mode 0644".into(), fix: Some("chmod 600".into()) };
         assert!(!lite_secrets_row(unreadable).ok);
         let other = Check { name: "secrets:posture".into(), ok: false, detail: "does not exist".into(), fix: None };
@@ -2636,7 +2980,7 @@ mod tests {
         std::fs::create_dir_all(&ov).unwrap();
         std::fs::write(ov.join("assemble.sh"), "#!/bin/sh\n").unwrap();
         std::fs::write(t.join(crate::fresh::MARKER), format!("goatcore_ref={head}\noverlay_commit={overlay}\noverlay_path={}\n", ov.display())).unwrap();
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(c.ok && c.fix.is_none(), "{c:?}");
         assert!(c.detail.contains("assembled tree"), "{}", c.detail);
         assert!(c.detail.contains(&format!("goatcore {}", &head[..9])) && c.detail.contains(&format!("overlay commit {overlay}")), "{}", c.detail);
@@ -2646,7 +2990,7 @@ mod tests {
         std::fs::remove_file(ov.join("assemble.sh")).unwrap();
         for marker in [format!("goatcore_ref={head}\noverlay_commit={overlay}\noverlay_path={}\n", ov.display()), format!("goatcore_ref={head}\noverlay_commit={overlay}\n")] {
             std::fs::write(t.join(crate::fresh::MARKER), marker).unwrap();
-            let c = checkout_check(&t, false);
+            let c = checkout_check(&t, false, false);
             assert!(c.ok, "{c:?}");
             assert!(c.detail.contains("GB-009") && c.detail.contains("GOAT_OVERLAY_DIR"), "{}", c.detail);
             assert!(c.fix.as_deref().unwrap_or("").contains("overlay_path="), "{c:?}");
@@ -2660,19 +3004,59 @@ mod tests {
         let (t, head) = detached_checkout("assembled-moved");
         let dirty = "0123456789abcdef0123456789abcdef01234567-dirty";
         std::fs::write(t.join(crate::fresh::MARKER), format!("goatcore_ref={head}\noverlay_commit={dirty}\n")).unwrap();
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(!c.ok && c.detail.contains(&format!("overlay_commit={dirty}")), "{c:?}");
         assert!(c.fix.as_deref().unwrap_or("").contains("re-assemble"), "{c:?}");
         let other = "fedcba9876543210fedcba9876543210fedcba98";
         std::fs::write(t.join(crate::fresh::MARKER), format!("goatcore_ref={other}\noverlay_commit=abc\n")).unwrap();
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(!c.ok && c.detail.contains("not what the marker says"), "{c:?}");
         std::fs::write(t.join(crate::fresh::MARKER), "goatcore_ref=local\noverlay_commit=abc\n").unwrap();
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(!c.ok && c.detail.contains("goatcore_ref=local"), "{c:?}");
         std::fs::write(t.join(crate::fresh::MARKER), "overlay_commit=abc\n").unwrap();
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(!c.ok && c.detail.contains("no goatcore_ref= line"), "{c:?}");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// A detached HEAD exactly at this build's release tag passes: that tree is
+    /// the release this goatbuilder is. Any other detached HEAD still refuses,
+    /// and the refusal names both checkouts a run may go from.
+    #[test]
+    fn a_detached_head_at_this_builds_release_tag_passes() {
+        let (t, _) = detached_checkout("reltag");
+        let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/fresh-source.sh");
+        crate::test_support::copied_executable(&script, &t.join("ops/scripts/fresh-source.sh"));
+        let tag = crate::fresh::release_tag();
+        git_in(&t, &["tag", &tag]);
+        let c = checkout_check(&t, false, false);
+        assert!(c.ok && c.fix.is_none(), "{c:?}");
+        assert!(c.detail.contains(&tag) && c.detail.contains("a run is judged against the tag"), "{}", c.detail);
+
+        let (t2, _) = detached_checkout("othertag");
+        git_in(&t2, &["tag", "goatbuilder/v0.0.1"]);
+        let c = checkout_check(&t2, false, false);
+        assert!(!c.ok, "{c:?}");
+        assert!(c.detail.contains("F-586") && c.detail.contains(&tag), "{}", c.detail);
+        let _ = std::fs::remove_dir_all(&t);
+        let _ = std::fs::remove_dir_all(&t2);
+    }
+
+    /// At this build's release tag, but with a fresh-source.sh from before the
+    /// release-tag option (goatbuilder/v0.10.0 is one): the row passes, and
+    /// says a run is judged against main, and why, not against the tag.
+    #[test]
+    fn at_the_tag_with_a_script_from_before_the_option_doctor_says_a_run_is_judged_against_main() {
+        let (t, _) = detached_checkout("reltag-oldscript");
+        std::fs::create_dir_all(t.join("ops/scripts")).unwrap();
+        std::fs::write(t.join("ops/scripts/fresh-source.sh"), "#!/usr/bin/env bash\n# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet]\n").unwrap();
+        let tag = crate::fresh::release_tag();
+        git_in(&t, &["tag", &tag]);
+        let c = checkout_check(&t, false, false);
+        assert!(c.ok && c.fix.is_none(), "{c:?}");
+        assert!(c.detail.contains(&tag) && c.detail.contains("predates the release-tag option"), "{}", c.detail);
+        assert!(!c.detail.contains("judged against the tag"), "{}", c.detail);
         let _ = std::fs::remove_dir_all(&t);
     }
 
@@ -2681,10 +3065,46 @@ mod tests {
     #[test]
     fn a_plain_checkout_on_a_detached_head_still_refuses() {
         let (t, _) = detached_checkout("plain-detached");
-        let c = checkout_check(&t, false);
+        let c = checkout_check(&t, false, false);
         assert!(!c.ok, "{c:?}");
         assert!(c.detail.contains("is on 'a detached HEAD': releases run from a main checkout") && c.detail.contains("F-586"), "{}", c.detail);
         assert_eq!(c.fix.as_deref(), Some("git checkout main && git pull --ff-only origin main"));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// `--offline` fetches nothing: origin/main stays where it was, so the next
+    /// `--offline` run's fresh-source check is not refused (GB-064) against a ref
+    /// the doctor moved. Without --offline the same checkout is fetched and refused.
+    #[test]
+    fn an_offline_doctor_fetches_nothing_and_judges_the_cached_origin() {
+        let t = crate::testdir::path("gb-doctor-offline-");
+        let (up, co) = (t.join("upstream"), t.join("checkout"));
+        std::fs::create_dir_all(&up).unwrap();
+        git_in(&up, &["init", "-q", "-b", "main"]);
+        std::fs::write(up.join("x"), "1").unwrap();
+        git_in(&up, &["add", "x"]);
+        git_in(&up, &["commit", "-q", "-m", "one"]);
+        git_in(&t, &["clone", "-q", up.to_str().unwrap(), co.to_str().unwrap()]);
+        let cached = git_in(&co, &["rev-parse", "origin/main"]);
+        std::fs::write(up.join("x"), "2").unwrap();
+        git_in(&up, &["commit", "-q", "-am", "two"]);
+
+        let c = checkout_check(&co, false, true);
+        assert!(c.ok, "{c:?}");
+        assert!(c.detail.contains("cached origin/main (offline: not fetched)"), "{}", c.detail);
+        assert_eq!(git_in(&co, &["rev-parse", "origin/main"]), cached, "an offline doctor moved origin/main");
+
+        let c = checkout_check(&co, false, false);
+        assert!(!c.ok && c.detail.contains("1 commit(s) behind origin/main"), "{c:?}");
+
+        // Behind the cached origin is still refused offline.
+        let c = checkout_check(&co, false, true);
+        assert!(!c.ok && c.detail.contains("behind origin/main"), "{c:?}");
+
+        // No cached origin at all: nothing to judge against, and the row says so.
+        git_in(&co, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        let c = checkout_check(&co, false, true);
+        assert!(c.ok && c.detail.contains("no cached origin/main"), "{c:?}");
         let _ = std::fs::remove_dir_all(&t);
     }
 
@@ -3160,5 +3580,41 @@ mod summary_tests {
         }
         assert!(p.contains("npm ci &&\n"), "a long command breaks after &&: {p}");
         assert!(!p.contains("\n\n\n"), "one blank line between entries: {p}");
+    }
+}
+
+#[cfg(test)]
+mod targets_tests {
+    use super::*;
+
+    /// An error with no code is shown as it is: the row names no code it
+    /// does not have and sends the reader to no `goatbuilder explain`.
+    #[test]
+    fn an_uncoded_error_is_shown_without_an_invented_code() {
+        let c = targets_refused(&anyhow::anyhow!("the targets directory cannot be read"));
+        assert!(!c.ok, "{c:?}");
+        assert_eq!(c.detail, "the targets directory cannot be read");
+        let fix = c.fix.as_deref().unwrap_or("");
+        assert!(!fix.contains("explain") && !fix.contains("GB-") && fix.contains("cargo build --release --locked -p goatbuilder"), "{fix}");
+    }
+
+    /// A checkout whose machine-type files this goatbuilder cannot read (one
+    /// written for a newer release) refuses the doctor with the standup's own
+    /// GB-374 message: the row calls targets::load, the function standup calls.
+    #[test]
+    fn the_doctor_refuses_target_files_the_standup_refuses() {
+        let t = crate::testdir::path("gb-doctor-targets-");
+        let c = targets_check(&t);
+        assert!(c.ok, "{c:?}");
+        let shipped = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets/billie.yaml")).unwrap();
+        assert!(shipped.contains("checks: [billie]"), "the fixture edits this line");
+        let f = t.join("ops/goatbuilder/targets/billie.yaml");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, shipped.replace("checks: [billie]", "checks: [a-check-of-a-newer-release]")).unwrap();
+        let standup = crate::targets::load(&t).map(|_| ()).unwrap_err();
+        let c = targets_check(&t);
+        assert!(!c.ok, "{c:?}");
+        assert!(c.detail.contains("GB-374") && c.detail.contains(&format!("{standup:#}")), "{}", c.detail);
+        assert!(c.fix.as_deref().unwrap_or("").contains("cargo build --release --locked -p goatbuilder"), "{c:?}");
     }
 }

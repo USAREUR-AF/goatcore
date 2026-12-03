@@ -67,6 +67,16 @@
 # `source_tree` (both avenues, clone or assembled).
 
 set -euo pipefail
+# The step's start-up trace (docs/design/goatbuilder-speed.md, "Where a step's
+# start-up goes"): this layer's name and the time, appended to the file the run
+# named in GOAT_STARTUP_TRACE. Never an argument, a variable or a value.
+goat_startup_mark() {
+  [ -n "${GOAT_STARTUP_TRACE:-}" ] || return 0
+  local t="${EPOCHREALTIME-}"; t="${t/,/.}"; [ -n "$t" ] || t="$(date +%s)"
+  ( umask 077; printf '%s\t%s\n' "$t" "$1" >> "$GOAT_STARTUP_TRACE" ) 2>/dev/null || true
+}
+# The first entry, or the re-entry after with-secrets resolved the references.
+if [ -n "${GOAT_SECRETS_RESOLVED:-}" ]; then goat_startup_mark preflight-resolved; else goat_startup_mark preflight; fi
 # Hold the Mac awake for the whole run (#2122; ops/scripts/lib/keep-awake.sh).
 _keep_awake="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/keep-awake.sh"
 # shellcheck source=ops/scripts/lib/keep-awake.sh
@@ -150,7 +160,39 @@ SAFE_ARGV="$(__safe_argv "$@")"
 # another is present, or a caller that skipped the injector. Rendered as-is it
 # becomes a container's literal password or cookie secret. Refuse, naming the
 # variables, never their values. No opt-out: resolve the reference or unset it.
+# The refusal carries GB-368 (ops/errors/catalog.yaml), so it is not read as
+# X-ANSIBLE-005, the stale-checkout refusal its prefix would otherwise match.
 # ---------------------------------------------------------------------------
+# Release ladder (ADR 1120, GB-373): a direct play that deploys a fleet component
+# to a member group on a rung above the lowest is refused unless the rung below
+# pins the same digest (an -e override of the component's image variable is the
+# digest judged). ops/release/ladder_gate.py decides; an open hotfix record for
+# the ref, or GOAT_LADDER_SKIP_REASON plus GOAT_LADDER_SKIP_ACK, are the ways
+# past it, and the skip is written into the deploy ledger row (ladder_skip).
+# deploy-component.sh gates before it calls this wrapper and reads the lower
+# rung's ledgers too; it sets GOAT_LADDER_CHECKED=1 so the play is not gated twice.
+# Listing and check-only runs are not gated. GOAT_SKIP_ANSIBLE_PREFLIGHT does not
+# skip this: that bypass is for staleness, not for the ladder.
+goat_ladder_gate() {
+  [ "${GOAT_LADDER_CHECKED:-}" = "1" ] && return 0
+  local gate="$REPO_ROOT/ops/release/ladder_gate.py" out rc
+  [ -f "$gate" ] || return 0
+  out="$(python3 "$gate" play --repo "$REPO_ROOT" \
+        --skip-reason "${GOAT_LADDER_SKIP_REASON:-}" --skip-ack "${GOAT_LADDER_SKIP_ACK:-}" -- "$@")" && rc=0 || rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out" | python3 -c 'import json,sys
+for l in sys.stdin:
+    l=l.strip()
+    if l: print("ansible-preflight: %s: %s" % (json.loads(l).get("group",""), json.loads(l)["message"]))' >&2
+  if [ "$rc" != 0 ]; then
+    echo "ansible-preflight: REFUSE — release ladder (GB-373), above. Nothing was run." >&2
+    exit 1
+  fi
+  if [ -n "${GOAT_LADDER_SKIP_REASON:-}" ] && printf '%s' "$out" | grep -q '"exception": "skip-rung"'; then
+    GOAT_DEPLOY_LADDER_SKIP="$(python3 -c 'import json,sys; print(json.dumps({"reason": sys.argv[1], "ack": sys.argv[2]}))' "$GOAT_LADDER_SKIP_REASON" "${GOAT_LADDER_SKIP_ACK:-}")"
+    export GOAT_DEPLOY_LADDER_SKIP
+  fi
+}
+
 goat_unresolved_reference_guard() {
   local name value found=""
   for name in $(compgen -e); do
@@ -163,7 +205,7 @@ goat_unresolved_reference_guard() {
   [ -z "$found" ] && return 0
   {
     echo ""
-    echo "ansible-preflight: REFUSE — unresolved secret references in the environment:"
+    echo "ansible-preflight: GB-368 REFUSE — unresolved secret references in the environment:"
     for name in $found; do echo "    $name"; done
     echo ""
     echo "  The play would render each one as a literal string (a container password,"
@@ -383,6 +425,7 @@ fi
 
 goat_arg_guards "$@"
 goat_unresolved_reference_guard
+goat_ladder_gate "$@"
 
 # The source of record this play renders from, for the deploy ledger row
 # (rollback-ledger records it as `source_tree`): {"commit": HEAD} from a clone,
@@ -398,7 +441,7 @@ fi
 # The override bypasses staleness checks, not credential loading or argument guards.
 if [ "${GOAT_SKIP_ANSIBLE_PREFLIGHT:-}" = "1" ]; then
   echo "ansible-preflight: BYPASS (GOAT_SKIP_ANSIBLE_PREFLIGHT=1) — running ansible-playbook from possibly-stale tree." >&2
-  exec ansible-playbook "$@"
+  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
 fi
 
 # Current branch on the cwd's worktree. (cwd determines what
@@ -561,60 +604,136 @@ fi
 # problem). Anything that is not a gap — no crane and no buildx, no network, a
 # credential that reads neither namespace — WARNS and proceeds, so island-mode
 # and airgap runs are never blocked by a check that could not reach the registry.
-if [ "${GOAT_SKIP_GHCR_PARITY:-}" != "1" ]; then
-  PARITY="$REPO_ROOT/ops/ci/check-ghcr-namespace-parity.sh"
+#
+# CREDENTIAL. The hosts pull private packages with GHCR_READ_TOKEN (the
+# docker-engine role logs each host in with it). The check asks the registry
+# with that same token when it is set, so it verifies what the hosts will be
+# able to pull; it is handed to the checker as GHCR_TOKEN, in the environment
+# only. Without it the checker keeps its own order: GHCR_TOKEN, then
+# MIRROR_GHCR_TOKEN, then `gh auth token`. The login user name plays no part:
+# the registry's token endpoint ignores it.
+#
+# ONCE PER TREE STATE. A stand-up runs many plays from one tree, and the answer
+# cannot change between them. A verified result, and a "could not verify"
+# result, are recorded under the cache directory keyed on the pinned references,
+# the namespace, the checker and the NAME of the credential variable, and are
+# honored for GOAT_PARITY_TTL_MIN minutes: the registry can change under an
+# unchanged tree, so no record is kept forever. A gap is never recorded: it is
+# checked and refused on every run.
+GOAT_PARITY_TTL_MIN=720
+goat_ghcr_parity_check() {
+  [ "${GOAT_SKIP_GHCR_PARITY:-}" != "1" ] || return 0
+  local parity="$REPO_ROOT/ops/ci/check-ghcr-namespace-parity.sh"
   # Same rule as group_vars/all.yml: GHCR_ORG wins, else the organisation of the
   # image namespace this checkout declares (repo.image_namespace in
   # ops/goatbuilder/goatbuilder.yaml, as the builder reads it). No declaration
   # under ghcr.io: there is no namespace to check, and the check is skipped.
-  RESOLVED_ORG="${GHCR_ORG:-}"
-  if [ -z "$RESOLVED_ORG" ]; then
-    DECLARED_NS="$("$SCRIPT_DIR/project-setting.sh" --repo "$REPO_ROOT" repo image_namespace 2>/dev/null || true)"
-    case "$DECLARED_NS" in ghcr.io/*) RESOLVED_ORG="${DECLARED_NS#ghcr.io/}" ;; esac
+  local org="${GHCR_ORG:-}" declared_ns=""
+  if [ -z "$org" ]; then
+    declared_ns="$("$SCRIPT_DIR/project-setting.sh" --repo "$REPO_ROOT" repo image_namespace 2>/dev/null || true)"
+    case "$declared_ns" in ghcr.io/*) org="${declared_ns#ghcr.io/}" ;; esac
   fi
-  if [ -x "$PARITY" ] && [ -n "$RESOLVED_ORG" ]; then
-    # `|| PARITY_RC=$?` rather than set +e: a failing command inside a bare
-    # assignment still fires the ERR trap above, which printed "INTERNAL ABORT"
-    # for every probe that merely could not decide (rc 75) and then went on.
-    # A command on the left of `||` fires no ERR trap.
-    PARITY_RC=0
-    PARITY_OUT="$("$PARITY" --live-only --require "$RESOLVED_ORG" --quiet 2>&1)" || PARITY_RC=$?
-    if [ "$PARITY_RC" = 1 ]; then
-      {
-        printf '%s\n' "$PARITY_OUT"
-        echo ""
-        echo "ansible-preflight: REFUSE — this checkout resolves ghcr_org to '$RESOLVED_ORG'"
-        echo "and at least one live pin does not exist under that namespace."
-        echo ""
-        echo "Two ways out, in order of preference:"
-        echo ""
-        echo "  1. Repair the registry (right fix, and it fixes every other deploy too):"
-        echo "       ops/ci/check-ghcr-namespace-parity.sh --backfill"
-        echo ""
-        echo "  2. Pull from the other namespace for this run only:"
-        echo "       GHCR_ORG=<other-org> <your command>"
-        echo ""
-        echo "Bypass entirely with GOAT_SKIP_GHCR_PARITY=1 — but read the refusal first:"
-        echo "the pull that fails is not the first task in the play, so the host does not"
-        echo "stay untouched."
-      } >&2
-      exit 3
-    elif [ "$PARITY_RC" != 0 ]; then
-      echo "ansible-preflight: WARN — could not verify ghcr namespace parity (rc=$PARITY_RC); proceeding." >&2
-      [ -n "$PARITY_OUT" ] && printf '%s\n' "$PARITY_OUT" | tail -4 >&2
+  [ -x "$parity" ] && [ -n "$org" ] || return 0
+
+  # The NAME of the variable the credential comes from; never its value.
+  local cred="gh auth token"
+  if   [ -n "${GHCR_READ_TOKEN:-}" ];   then cred="GHCR_READ_TOKEN"
+  elif [ -n "${GHCR_TOKEN:-}" ];        then cred="GHCR_TOKEN"
+  elif [ -n "${MIRROR_GHCR_TOKEN:-}" ]; then cred="MIRROR_GHCR_TOKEN"
+  fi
+
+  # The record's key. Every line that names a registry image in the paths the
+  # checker scans, so any pin change is a new key. No hashing tool or no
+  # writable cache directory: no record, and the check runs every time.
+  local sum="" stamp="" state_dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/goat/preflight"
+  if command -v shasum >/dev/null 2>&1; then sum="shasum -a 256"
+  elif command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"
+  fi
+  if [ -n "$sum" ] && mkdir -p "$state_dir" 2>/dev/null; then
+    local key=""
+    key="$( {
+        printf 'org=%s\ncred=%s\n' "$org" "$cred"
+        $sum < "$parity"
+        (cd "$REPO_ROOT" && grep -rh --include='*.yml' --include='*.yaml' --include='*.j2' \
+            --include='*.ini' 'ghcr\.io/' ops/pins/fleet-pins.yaml ops/ansible 2>/dev/null) || true
+      } | $sum | cut -c1-32 )" || key=""
+    [ -n "$key" ] && stamp="$state_dir/ghcr-parity-$key"
+  fi
+  if [ -n "$stamp" ] && [ -f "$stamp" ]; then
+    if [ -n "$(find "$stamp" -mmin "-$GOAT_PARITY_TTL_MIN" 2>/dev/null)" ]; then
+      return 0
     fi
+    rm -f "$stamp"
   fi
-fi
+
+  # `|| rc=$?` rather than set +e: a failing command inside a bare assignment
+  # still fires the ERR trap above, which printed "INTERNAL ABORT" for every
+  # probe that merely could not decide (rc 75) and then went on. A command on
+  # the left of `||` fires no ERR trap.
+  local rc=0 out=""
+  if [ "$cred" = "GHCR_READ_TOKEN" ]; then
+    out="$(GHCR_TOKEN="$GHCR_READ_TOKEN" "$parity" --live-only --require "$org" --quiet 2>&1)" || rc=$?
+  else
+    out="$("$parity" --live-only --require "$org" --quiet 2>&1)" || rc=$?
+  fi
+
+  if [ "$rc" = 0 ]; then
+    [ -z "$stamp" ] || echo verified > "$stamp" 2>/dev/null || true
+    return 0
+  fi
+  if [ "$rc" = 1 ]; then
+    {
+      printf '%s\n' "$out"
+      echo ""
+      echo "ansible-preflight: REFUSE — this checkout resolves ghcr_org to '$org'"
+      echo "and at least one live pin does not exist under that namespace."
+      echo ""
+      echo "Two ways out, in order of preference:"
+      echo ""
+      echo "  1. Repair the registry (right fix, and it fixes every other deploy too):"
+      echo "       ops/ci/check-ghcr-namespace-parity.sh --backfill"
+      echo ""
+      echo "  2. Pull from the other namespace for this run only:"
+      echo "       GHCR_ORG=<other-org> <your command>"
+      echo ""
+      echo "Bypass entirely with GOAT_SKIP_GHCR_PARITY=1 — but read the refusal first:"
+      echo "the pull that fails is not the first task in the play, so the host does not"
+      echo "stay untouched."
+    } >&2
+    exit 3
+  fi
+
+  # Could not decide. Say so once for this tree state, then proceed: an
+  # unreachable registry or an unreadable package never blocks a run.
+  {
+    echo "ansible-preflight: WARN — ghcr namespace parity for '$org' was NOT verified (rc=$rc, credential: $cred); proceeding."
+    [ -z "$out" ] || printf '%s\n' "$out" | tail -4
+    if [ "$cred" = "GHCR_READ_TOKEN" ]; then
+      echo "GHCR_READ_TOKEN is the token the hosts pull with: if it cannot read a package"
+      echo "under '$org', the pull of that image on the host fails too."
+    else
+      echo "Set GHCR_READ_TOKEN to the token the hosts pull with (read access to the"
+      echo "packages under '$org') and this check verifies with it."
+    fi
+    if [ -n "$stamp" ]; then
+      echo "Said once for this tree state: later plays skip the check until the pins or the"
+      echo "credential variable change. To ask again now, remove $stamp"
+    fi
+  } >&2
+  [ -z "$stamp" ] || echo unverified > "$stamp" 2>/dev/null || true
+  return 0
+}
+goat_ghcr_parity_check
 
 # Only enforce whole-tree staleness on trunk branches. Feature-branch worktrees
 # are SUPPOSED to be ahead/behind of origin/<branch> — the safety-critical check
 # above is what covers them.
 # An assembled tree has no trunk branch of its own: fresh-source.sh above judged
 # it against goatcore.ref and the overlay's main, which is the whole-tree check.
-[ "$ASSEMBLED" = 1 ] && exec ansible-playbook "$@"
+[ "$ASSEMBLED" = 1 ] && { goat_startup_mark ansible; exec ansible-playbook "$@"; }
 case "$BRANCH" in
   main|master) ;;
-  *) exec ansible-playbook "$@" ;;
+  *) { goat_startup_mark ansible; exec ansible-playbook "$@"; } ;;
 esac
 
 # Fetch <trunk-remote>/<branch>. Soft-fail: airgap / network blip shouldn't
@@ -638,12 +757,12 @@ if [ "$BRANCH" = main ] && [ -n "$trunk_sha" ]; then
   ORIGIN_SHA="$trunk_sha"; ORIGIN_REF="$trunk_sha"
 elif ! ORIGIN_SHA="$(git -C "$REPO_ROOT" rev-parse "$ORIGIN_REF" 2>/dev/null)"; then
   echo "ansible-preflight: WARN — no $ORIGIN_REF ref locally (never fetched?). Proceeding without check." >&2
-  exec ansible-playbook "$@"
+  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
 fi
 
 # Happy path.
 if [ "$HEAD_SHA" = "$ORIGIN_SHA" ]; then
-  exec ansible-playbook "$@"
+  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
 fi
 
 # HEAD is ancestor of the trunk remote → cleanly behind, can fast-forward.

@@ -366,6 +366,9 @@ fn utc_time(v: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
 /// script's grade_runtime_health, line for line.
 fn grade_runtime_health(block: Option<&Value>, rung: &str, candidate_ref: Option<&str>, max_fraction: &Value, min_days: i64, require_limit: bool) -> Vec<String> {
     let block = match block {
+        None | Some(Value::Null) if candidate_ref.is_some_and(crate::pins::is_release_ref) => {
+            return vec![format!("runtime-health: no capture reads a release component on {rung}: it is a file, not a container. Decide it with --override-runtime-health '<reason>' --ack '<name>'")]
+        }
         None | Some(Value::Null) => return vec![format!("runtime-health awaiting: no runtime_health.{rung} block (ops/release/rung-health.py --write-record, at the soak's end)")],
         Some(b) => b,
     };
@@ -506,6 +509,54 @@ fn rung_goatnet(r: &Value) -> String {
     s_of(get(r, "goatnet")).unwrap_or_default()
 }
 
+/// Members of `goatnet` whose own deviation keeps them off the goatnet's value
+/// (ADR 1256): (member, value), in member order. `against` is the value to
+/// compare with, by default what the goatnet resolves to now; a hotfix passes
+/// the ref it is about to add. Absent members shadow nothing. Mirrors
+/// graduate.py `shadowing_members`.
+pub fn shadowing_members(comp_def: &Value, goatnet: &str, goatnets: &Value, against: Option<&Value>) -> Vec<(String, Value)> {
+    let against: Option<Value> = match against {
+        Some(a) => Some(a.clone()),
+        None => match effective(comp_def, goatnet) {
+            ("value", v) => v,
+            _ => None,
+        },
+    };
+    let devs = get(comp_def, "deviations").cloned().unwrap_or(Value::Null);
+    let members: Vec<String> = get(goatnets, goatnet).and_then(|g| get(g, "members")).and_then(|m| m.as_array()).map(|a| a.iter().map(py_str).collect()).unwrap_or_default();
+    let mut out = Vec::new();
+    for m in members {
+        let dev = match devs.get(&m) {
+            Some(d) if truthy(d) => d,
+            _ => continue,
+        };
+        if get(dev, "absent").map(truthy).unwrap_or(false) {
+            continue;
+        }
+        let value = match get(dev, "value") {
+            Some(v) => v.clone(),
+            None => continue,
+        };
+        if Some(&value) != against.as_ref() {
+            out.push((m, value));
+        }
+    }
+    out
+}
+
+/// What `hotfix` prints for each member that would keep its own pin.
+pub fn shadow_advice(component: &str, goatnet: &str, reference: &str, shadows: &[(String, Value)]) -> Vec<String> {
+    let mut lines = vec![format!("\nWARNING: {} member(s) of {goatnet} pin their own {component} and would NOT take this hotfix (ADR 1256):", shadows.len())];
+    for (m, value) in shadows {
+        lines.push(format!("  {m}: pins {}", py_str(value)));
+    }
+    lines.push("For each one, decide before the deploy:".into());
+    lines.push(format!("  - delete its deviation under components.{component}.deviations, and it takes the hotfix; or"));
+    lines.push(format!("  - keep its pin deliberately: set under that member deviation  over: \"{reference}\""));
+    lines.push("generate-pins.py --check and `goatbuilder pins` refuse (GB-357, GB-358) until each is decided.".into());
+    lines
+}
+
 fn grade_component(name: &str, comp_def: &Value, live: &[Value], records: &[Record], overrides: &Value, allow: &Value) -> Map<String, Value> {
     let cls = get(overrides, name).and_then(|o| get(o, "class")).map(py_str).unwrap_or_else(|| "ladder".into());
     let mut row = Map::new();
@@ -642,6 +693,30 @@ fn cmd_status(t: &Tree, json: bool, o: &mut Out) -> Result<i32> {
         }
         o.out(line);
     }
+    let pins = t.load_pins()?;
+    let goatnets = get(&pins, "goatnets").cloned().unwrap_or(json!({}));
+    let mut shadowed: Vec<(String, String, String, Value)> = Vec::new();
+    if let Some(comps) = get(&pins, "components").and_then(|c| c.as_object()) {
+        let mut names: Vec<&String> = comps.keys().collect();
+        names.sort();
+        for name in names {
+            for r in &st.live {
+                for (m, v) in shadowing_members(&comps[name], &rung_goatnet(r), &goatnets, None) {
+                    shadowed.push((name.clone(), rung_goatnet(r), m, v));
+                }
+            }
+        }
+    }
+    if !shadowed.is_empty() {
+        o.out(String::new());
+        o.out(format!("member deviations off their rung's value ({}; ADR 1256):", shadowed.len()));
+        for (name, gn, m, v) in &shadowed {
+            let s = py_str(v);
+            let n = s.chars().count();
+            let tail: String = s.chars().skip(n.saturating_sub(19)).collect();
+            o.out(format!("  {name}: {m} ({gn}) pins …{tail}"));
+        }
+    }
     let open: Vec<&Record> = st.records.iter().filter(|r| r.error.is_none() && r.s("state").as_deref() == Some("candidate")).collect();
     if !open.is_empty() {
         o.out(String::new());
@@ -721,6 +796,9 @@ fn cmd_open(t: &Tree, component: &str, reference: &str, reason: &str, o: &mut Ou
     if !is_digest(reference) {
         return Err(die("candidate ref must be digest-pinned (…@sha256:…) — same rule as fleet-pins"));
     }
+    if let Some(bad) = release_ref_problem(comp, component, reference) {
+        return Err(die(&bad));
+    }
     let (pre, _prod) = preprod_prod(&live)?;
     let today = today().to_string();
     let path = t.records_dir().join(component).join(format!("{}-{}.yaml", today.replace('-', ""), ref_short(reference)));
@@ -741,7 +819,8 @@ fn cmd_open(t: &Tree, component: &str, reference: &str, reason: &str, o: &mut Ou
     write_record(&path, &rec)?;
     o.out(format!("record written: {}", t.rel(&path)));
     o.out(format!("\nnow make this edit in ops/pins/fleet-pins.yaml under components.{component}:"));
-    o.out(format!("    deviations:\n      {}:\n        value: {reference}\n        reason: \"RC ({today}): {reason} — record {}\"", rung_goatnet(&pre), path.file_name().unwrap_or_default().to_string_lossy()));
+    let (tls, copied) = storage_tls_copy(comp);
+    o.out(format!("    deviations:\n      {}:\n        value: {reference}\n{tls}        reason: \"RC ({today}): {reason} — record {}{copied}\"", rung_goatnet(&pre), path.file_name().unwrap_or_default().to_string_lossy()));
     o.out("\nthen: goatbuilder pins && deploy to preprod && fill evidence fields in the record as it soaks. `promote check` gates the PR.");
     Ok(0)
 }
@@ -863,12 +942,25 @@ fn cmd_graduate_set(t: &Tree, name: &str, ack: Option<&str>, o: &mut Out) -> Res
     Ok(0)
 }
 
+/// The `storage_tls:` line and reason tail for a deviation the operator is told
+/// to write: copied from the row when the row declares it (issue #1555), as
+/// rc.sh and pins::edit_set_deviation write it.
+fn storage_tls_copy(comp: &Value) -> (String, String) {
+    match comp.get("storage_tls").and_then(|v| v.as_str()) {
+        Some(t) => (format!("        storage_tls: {t}\n"), format!(" — {}", crate::pins::STORAGE_TLS_COPIED)),
+        None => (String::new(), String::new()),
+    }
+}
+
 pub fn cmd_hotfix(t: &Tree, component: &str, reference: &str, reason: &str, ack: Option<&str>, previous_ref: Option<&str>, o: &mut Out) -> Result<i32> {
     let (_ladder, _, live) = t.load_ladder()?;
     let pins = t.load_pins()?;
     let comp = component_def(&pins, component)?;
     if !is_digest(reference) {
         return Err(die("hotfix ref must be digest-pinned (…@sha256:…)"));
+    }
+    if let Some(bad) = release_ref_problem(comp, component, reference) {
+        return Err(die(&bad));
     }
     let ack = match ack {
         Some(a) if !a.is_empty() => a,
@@ -894,7 +986,13 @@ pub fn cmd_hotfix(t: &Tree, component: &str, reference: &str, reason: &str, ack:
     write_record(&path, &rec)?;
     o.out(format!("hotfix record written: {} (backfill owed — status shows hotfix-backfill-owed until this ref graduates normally)", t.rel(&path)));
     o.out(format!("\nnow make this edit in ops/pins/fleet-pins.yaml under components.{component}:"));
-    o.out(format!("    deviations:\n      {}:\n        value: {reference}\n        reason: \"HOTFIX ({today}, ack {ack}): {reason} — record {}\"", rung_goatnet(&prod), path.file_name().unwrap_or_default().to_string_lossy()));
+    let (tls, copied) = storage_tls_copy(comp);
+    o.out(format!("    deviations:\n      {}:\n        value: {reference}\n{tls}        reason: \"HOTFIX ({today}, ack {ack}): {reason} — record {}{copied}\"", rung_goatnet(&prod), path.file_name().unwrap_or_default().to_string_lossy()));
+    let goatnets = get(&pins, "goatnets").cloned().unwrap_or(json!({}));
+    let shadows = shadowing_members(comp, &rung_goatnet(&prod), &goatnets, Some(&json!(reference)));
+    if !shadows.is_empty() {
+        o.out(shadow_advice(component, &rung_goatnet(&prod), reference, &shadows).join("\n"));
+    }
     o.out("\nbackfill: deploy the same ref to preprod, fill evidence, then `promote graduate` folds it to fleet and clears both deviations.");
     Ok(0)
 }
@@ -998,6 +1096,13 @@ pub fn check_failures(t: &Tree) -> Result<(Vec<String>, usize, usize, usize, usi
         }
         if !is_digest_anywhere(&py_opt(rec.get("candidate_ref"))) {
             failures.push(format!("C2: {rp} candidate_ref is not digest-pinned"));
+        } else if rec.s("state").as_deref() == Some("candidate") {
+            // An open record only: a component that became a release keeps its history.
+            let comp = rec.s("component").unwrap_or_default();
+            let def = get(&pins, "components").and_then(|c| get(c, &comp));
+            if let Some(bad) = def.and_then(|d| release_ref_problem(d, &comp, &py_opt(rec.get("candidate_ref")))) {
+                failures.push(format!("C2: {rp} {bad}"));
+            }
         }
         if rec.class() == "hotfix" && !rec.get("operator_ack").map(truthy).unwrap_or(false) {
             failures.push(format!("C2: {rp} hotfix record without operator_ack"));
@@ -1162,6 +1267,8 @@ pub fn check_failures(t: &Tree) -> Result<(Vec<String>, usize, usize, usize, usi
             }
             if !reference.as_deref().map(is_digest_anywhere).unwrap_or(false) {
                 failures.push(format!("C7: {rel} member {comp} ref is not digest-pinned — build once, promote the digest"));
+            } else if let Some(bad) = get(&pins, "components").and_then(|c| get(c, &comp)).and_then(|d| release_ref_problem(d, &comp, reference.as_deref().unwrap_or_default())) {
+                failures.push(format!("C7: {rel} member {bad}"));
             }
             if latest_record(&records, &comp, None, reference.as_deref(), None).is_none() {
                 failures.push(format!("C7: {rel} member {comp} has no record for its exact ref — the set moves refs, the record carries the evidence, and a member with neither is unreviewable"));
@@ -1195,6 +1302,17 @@ pub fn check_failures(t: &Tree) -> Result<(Vec<String>, usize, usize, usize, usi
     let n_records = records.iter().filter(|r| r.error.is_none()).count();
     let n_sets = sets.iter().filter(|d| d.error.is_none()).count();
     Ok((failures, st.rows.len(), n_records, live.len(), n_sets))
+}
+
+/// Why `reference` cannot be promoted for a release component (gate J23), or
+/// `None`, in graduate.py's words.
+fn release_ref_problem(comp: &Value, name: &str, reference: &str) -> Option<String> {
+    let release = get(comp, "artifact_type").and_then(|v| v.as_str()) == Some("release");
+    match (release, crate::pins::is_release_ref(reference)) {
+        (true, false) => Some(format!("{name} is a release component (artifact_type: release) and {reference} is not a release pin <owner>/<repository>@<tag>@sha256:<digest of its checksums file>")),
+        (false, true) => Some(format!("{reference} is a release pin and {name} is not a release component (artifact_type: release)")),
+        _ => None,
+    }
 }
 
 fn is_digest_anywhere(s: &str) -> bool {
@@ -2251,6 +2369,14 @@ pub fn run(repo: &Path, cmd: &Sub, yes: bool) -> Result<Report> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_printed_deviation_copies_the_rows_storage_tls() {
+        let (tls, copied) = storage_tls_copy(&json!({"var": "portal_image", "storage_tls": "required"}));
+        assert_eq!(tls, "        storage_tls: required\n");
+        assert_eq!(copied, format!(" — {}", crate::pins::STORAGE_TLS_COPIED));
+        assert_eq!(storage_tls_copy(&json!({"var": "other_image"})), (String::new(), String::new()));
+    }
+
     fn rh_record(block: Value, extra: Value) -> Record {
         let mut doc = json!({
             "component": "thing", "class": "ladder", "state": "candidate", "opened": "2026-08-01",
@@ -2311,6 +2437,23 @@ mod tests {
         assert_eq!(rd["state"], json!("soaking"));
         let blocked = json!({"state": "blocked", "class": "ladder", "blockers": ["runtime-health: preprod OOM-killed 2 time(s) since deploy"]});
         assert_eq!(next_step(&blocked), "runtime health → graduate → PROD");
+    }
+
+    #[test]
+    fn shadowing_members_names_members_off_the_goatnet_value_and_skips_absent_ones() {
+        let old = "ghcr.io/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let fix = "ghcr.io/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let pin = "ghcr.io/example/app@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let goatnets = json!({"zagros": {"members": ["zagros_a_hosts", "zagros_b_hosts"]}});
+        let c = json!({"fleet": old, "deviations": {"zagros": {"value": fix, "reason": "h"}, "zagros_b_hosts": {"value": pin, "over": old, "reason": "r"}}});
+        assert_eq!(shadowing_members(&c, "zagros", &goatnets, None), vec![("zagros_b_hosts".to_string(), json!(pin))]);
+        assert_eq!(shadowing_members(&c, "zagros", &goatnets, Some(&json!(fix))).len(), 1);
+        let on_it = json!({"fleet": old, "deviations": {"zagros_b_hosts": {"value": fix, "over": old, "reason": "r"}}});
+        assert!(shadowing_members(&on_it, "zagros", &goatnets, Some(&json!(fix))).is_empty());
+        let absent = json!({"fleet": old, "deviations": {"zagros_b_hosts": {"absent": true, "reason": "r"}}});
+        assert!(shadowing_members(&absent, "zagros", &goatnets, None).is_empty());
+        let text = shadow_advice("app", "zagros", fix, &[("zagros_b_hosts".to_string(), json!(pin))]).join("\n");
+        assert!(text.contains("zagros_b_hosts") && text.contains(&format!("over: \"{fix}\"")), "{text}");
     }
 
     #[test]

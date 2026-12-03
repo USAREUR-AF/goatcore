@@ -18,13 +18,16 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 | `--mock <MOCK>` | Run against a fixture directory instead of hosts: no registry, no transport, deterministic (goatbuilder-conformance.md §"The fixture") |  |
 | `--lang <LANG>` | Language for help and error explanations (a tag such as fr, uk, de); output a pipeline reads stays English. Default: the OS locale |  |
 | `--color <COLOR>` | Color the table's ok/FAIL glyph and verdict (auto\|always\|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored | `auto` |
-| `--verbose, -v` | Log what a run does — the external commands it shells out to, and the network phase of `update` — to stderr, so `-o json\|yaml` stays a clean document. Or set RUST_LOG=goatbuilder=debug |  |
+| `--verbose, -v` | Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json\|yaml stays a clean document at every level. RUST_LOG still sets the trace filter |  |
+| `--quiet, -q` | Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level |  |
+| `--progress <PROGRESS>` | How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way | `text` |
 | `--timeout <TIMEOUT>` | Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT |  |
 
 **Subcommands**
 
 - [`goatbuilder validate`](#goatbuilder-validate) — Check a config against the versioned schema and the cross-field rules, offline
 - [`goatbuilder doctor`](#goatbuilder-doctor) — Probe what a run needs before anything is cut: deps, checkout freshness, each environment's transport, and that every component's playbook resolves to a definite target mode
+- [`goatbuilder image`](#goatbuilder-image) — Build a model's golden path one proven step at a time (rpi5: ops/rpi-base-image)
 - [`goatbuilder status`](#goatbuilder-status) — Declared against recorded, per machine: converged, pending or unknown (C7, C8). Reads only. Exit 3 while any machine is not converged
 - [`goatbuilder deploy`](#goatbuilder-deploy) — Put the pin main declares onto one environment and prove it: resolve the component and the environment's groups from the pins, the play and its target mode, every secret the play templates, the transport; run the play through ansible-preflight; read the deploy ledger back from every host and call it done only when the newest row names the declared digest with action=deploy (C7). On a fixture (`--mock`) the scripted converger stands in for the hosts
 - [`goatbuilder preflight`](#goatbuilder-preflight) — Before a rollout, the readiness and reversibility readout (ADR 1211): three facts — State (stateless \| stateful), Rollback (pin-revert \| restore-required \| none) and Scope (single \| coupled) — declared per component and FAIL-CLOSED when undeclared, with the readiness half the other verbs prove (ref pullable, pins --check, the secrets gate, fresh source, the declared end state) and a validation of the rollback fact (rollback --dry-run for pin-revert, the retention window for restore-required). `deploy` runs it first; honesty-graded, never a false green. Reads only; exit 3 when not clean
@@ -34,6 +37,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder standup`](#goatbuilder-standup) — A site from nothing to verified: the standup's phases in the doctrine's order with a fail-closed gate at each end, the observability host as a parallel leg, the rescue classes and the cross-goatnet surfaces last (ADR 1183). Replaces ops/scripts/goat-standup.sh step for step. On a fixture (`--mock`) every component of every class is converged by the scripted converger and the declared → verified time is the one-hour goatnet's measure
 - [`goatbuilder teardown`](#goatbuilder-teardown) — A site from verified to nothing — standup's mirror, records kept (a burn-down appends teardown rows, never erases). On a fixture (`--mock`) it rehearses the burn-down in reverse phase order; on real hosts it prints the order and refuses to execute until each phase declares its teardown play (docs/design/goatbuilder-speed.md)
 - [`goatbuilder join-node`](#goatbuilder-join-node) — One more machine of a class at a live site, declared → converged → verified: the node-addition sequence of docs/tutorials/02-first-federated-node.md as numbered phases with its gates (reach, key, repo work first, baseline, kernel WireGuard before and after enrolment, the kernel ACL plane as the enrolment gate, the class's converge, acceptance)
+- [`goatbuilder bundle`](#goatbuilder-bundle) — Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. The package mirror and the binaries are not in it yet
 - [`goatbuilder grow`](#goatbuilder-grow) — Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown into ops/goatbuilder/goatbuilder.yaml with the same values, the generated headers taken off the files its render wrote, and goatlite.yaml removed. Shows the difference first; --dry-run stops there
 - [`goatbuilder federate`](#goatbuilder-federate) — A sovereign peering declared, converged and verified (ADR 1157): our half measured, the packages exchanged through the peering directory, one agreement composed and verified, the leaves minted from it, the rules rendered by the one writer, the edge deployed, the transport the agreement chose opened, acceptance in all four tiers. Replaces ops/scripts/peering-standup.sh step for step
 - [`goatbuilder pins`](#goatbuilder-pins) — ONE resolution pass with TWO renderings: every listed member's group_vars pins.yml and every listed goatnet's IntentV1 artifact, from ops/pins/fleet-pins.yaml. Replaces ops/pins/generate-pins.py byte for byte. `--check` validates, regenerates and refuses drift, an unsigned or tampered intent, and a governed pin defined outside pins.yml (exit 1)
@@ -52,6 +56,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder assay`](#goatbuilder-assay) — Check that a goatnet was built correctly, layer by layer: every acceptance check that applies to the site, including the checks an operator runs with the goat CLI. The standup's acceptance phase as its own command. Reads only; exit 3 while any check fails or cannot answer
 - [`goatbuilder endstate`](#goatbuilder-endstate) — Check that a goatnet is in its declared end state: every service its own declarations say it runs is deployed, running, healthy and doing its job, with its zero-trust edges wired, and nothing runs that it does not declare. Reads only; exit 3 while anything is off
 - [`goatbuilder survey`](#goatbuilder-survey) — How consistent the software is inside each goatnet and across the ladder's goatnets, read in one parallel pass. Reads only
+- [`goatbuilder labels`](#goatbuilder-labels) — Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
 - [`goatbuilder update`](#goatbuilder-update) — Replace this binary with the release its goatnet serves at `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already current: one row, exit 0. `--check` reads only (exit 3 when behind). The surface: `GOATBUILDER_UPDATE_URL`, else `--site` from its group_vars, else the one the last update used
 - [`goatbuilder completion`](#goatbuilder-completion) — Print a shell completion script to stdout (`goatbuilder completion zsh >> ~/.zshrc`). For live candidates a static script cannot know — the sites, components and goatnets this checkout declares — wire a hook to `goatbuilder _complete` (see the generated script's header)
 - [`goatbuilder docs`](#goatbuilder-docs) — The command reference: `goatbuilder docs` points at it; `--markdown` emits the whole thing, walked from the live command tree so it can never drift from `--help`
@@ -79,6 +84,34 @@ Probe what a run needs before anything is cut: deps, checkout freshness, each en
 | `--all` | Print every check, not only the problems. `-o json` always has them all |  |
 | `--credentials` | Check the stored credentials as well: the AWS profile, and whether a 1Password session is open. Either can prompt you (a Keychain or biometric prompt, or a wait on a passphrase), so a plain run reads only what is declared on this machine and prompts for nothing |  |
 | `--browser-tests` | Require the browser tests' toolchain (the console's Playwright suite the release's live rows run). Without this flag a missing toolchain is a note, not a failure |  |
+| `--target <TARGET>` | Check the site's machines of one target type (ops/goatbuilder/targets/) instead: the platform family each declares, and that the type's plays are in this tree. Reads only; reaches no host. Needs --site |  |
+| `--node <NODE>` | With --target: check this machine alone, by its inventory name |  |
+| `--live` | With --target: also read each machine over Ansible and check the end state its type declares (a network tap's), and, as root, that of each machine of the small-computer family against what its model delivers. It changes nothing |  |
+
+## `goatbuilder image`
+
+Build a model's golden path one proven step at a time (rpi5: ops/rpi-base-image)
+
+The model's own builder runs each step, or its directions are printed where a person is needed; each step runs only once the step before it is proven, and its own result is read after. A step whose result holds already runs nothing. With no --step, every proof that can be read is read and the next step is named; nothing is changed, and it exits 3 until the last step's proof holds. A step that is refused or fails exits 1.
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<MODEL>` | The model: a platform of ops/bootstrap/hardware-classes.yaml whose builder goatbuilder wraps (rpi5) |
+
+**Options**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--step <STEP>` | Run this step (after its prerequisite step's proof is read), then read its proof |  |
+| `--check` | With --step: read the step's proof only, and run nothing |  |
+| `--host <HOST>` | The machine, as ssh reaches it (user@address) |  |
+| `--device <DEVICE>` | The card to flash or read back: a whole disk (/dev/sdX, /dev/mmcblkN, /dev/diskN) |  |
+| `--image <IMAGE>` | The golden image file, if it is not in $IMAGES_DIR or ~/Downloads |  |
+| `--unlock <UNLOCK>` | How the root unlocks at boot | `yubikey` |
+| `--headless` | Encrypt over SSH into the initramfs (03b), not at the console |  |
+| `--dry-run` | Print the steps, what each runs and what proves it; run and read nothing |  |
 
 ## `goatbuilder status`
 
@@ -101,10 +134,13 @@ Put the pin main declares onto one environment and prove it: resolve the compone
 |---|---|---|
 | `--env <ENV>` | The environment (the pins' goatnet key) to converge |  |
 | `--component <COMPONENT>` | One component. Required on real hosts; on a fixture, default every component declared for the environment |  |
-| `--ack <ACK>` | Who is declaring (C4: every declaration and record carries the actor) | `` |
+| `--ack <ACK>` | Who is declaring (C4: every declaration and record carries the actor); with --skip-rung, the operator the skip is attributed to | `` |
 | `--group <GROUP>` | One member group of the environment instead of every member |  |
+| `--node <NODE>` | One machine of --group, by its inventory name: the play and the reading back touch no other. Real hosts only |  |
 | `--dry-run` | Decide everything and print it; touch no host |  |
 | `--verify-only` | Skip the play; only read the ledgers back |  |
+| `--skip-rung` | Deploy above a rung of the release ladder (ADR 1120, GB-373) whose rung below has not run this digest. Needs --reason and --ack; both are written into the deploy ledger row (ladder_skip) |  |
+| `--reason <REASON>` | With --skip-rung: why the rung below is skipped | `` |
 
 ## `goatbuilder preflight`
 
@@ -151,8 +187,8 @@ Roll a deployed component back to its N-th most recent ref, by artifact type, re
 
 | Argument | Description |
 |---|---|
-| `<COMPONENT>` | The component (an Ansible role with a deploy-history.yml) |
-| `<N>` | Steps back (1..7) |
+| `<COMPONENT>` | The component (an Ansible role with a deploy-history.yml, or a release component of the pins) |
+| `<N>` | Steps back (1..7; a release component: 1) |
 
 **Options**
 
@@ -201,14 +237,18 @@ A site from nothing to verified: the standup's phases in the doctrine's order wi
 |---|---|---|
 | `--site <SITE>` | The site id (the `site_id` in the site's group_vars) |  |
 | `--profile <PROFILE>` | Topology profile, lan\|internet; default read from the site's config |  |
-| `--ack <ACK>` | Who is declaring (C4) | `` |
+| `--ack <ACK>` | Who is declaring (C4). Phase 14 passes it to the deploy of a listed service whose rollout is not cleanly reversible (ADR 1211), which a run needs it for and records in the ledger row | `` |
 | `--from <FROM>` | Resume from this phase, 1..14 (every phase is idempotent) | `1` |
 | `--to <TO>` | Stop after this phase, 1..14 | `14` |
 | `--skip-obs` | Build no observability host even when the site declares one |  |
 | `--obs-only` | Run only the observability legs, in the foreground |  |
 | `--dry-run` | Print every phase and command; run nothing |  |
-| `--parallel` | Run phase 12's independent steps together, wave by wave, as ops/goatbuilder/standup-dag.yaml declares (the script's --parallel) |  |
+| `--mode <MODE>` | How the steps run: max-speed (the default), everything the graph allows side by side: the observability legs and the image pull beside the phases, phase 12 in waves (ops/goatbuilder/standup-dag.yaml); or sequential, one step at a time |  |
+| `--parallel` | Kept for one release: --mode max-speed |  |
+| `--graph <GRAPH>` | The view of the run's graph drawn before its first step: main (one node per phase, the legs and their joins; a run's default) or detailed (every step, and which run together; --dry-run's default) |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the hosts before the pre-pull, which then fetches only what the bundle lacked and names each one. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--check` | Run the acceptance phase (13) on a goatlite, where it is off by default; `goatbuilder assay <site>` runs it on its own. Every other goatnet runs it always |  |
+| `--show-setup-key` | Show the single-use setup key phase 6 makes, once, at the end of the run, to this terminal only. Without it the key is never shown; no log ever holds it. Refused when stderr is not a terminal (GB-434) |  |
 
 ## `goatbuilder teardown`
 
@@ -249,11 +289,39 @@ One more machine of a class at a live site, declared → converged → verified:
 | `--node <NODE>` | The node's inventory name |  |
 | `--class <CLASS>` | The machine class: core \| obs \| breakglass \| network-jump \| phone |  |
 | `--address <ADDRESS>` | The node's LAN address (required to run; phase 1 says how to find it). Not taken with `--via usb` |  |
+| `--and <AND>` | Another machine of the same site and class, joined in the same run: <node>=<address>. Repeat for each. --mode sequential joins them one after another; --mode max-speed joins them side by side, each its own leg and log, the phases that write the mesh account (10) and a core machine's replication set (13) one machine at a time |  |
+| `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the node first in phase 13, whose plays then pull only what the bundle lacked. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--pass-var <PASS_VAR>` | The env var holding the node's first-login password (default <SITE>_NODE_PASS) |  |
 | `--via <VIA>` | How this machine reaches the goatnet's hosts: `mesh` (this machine is on its mesh) or `door` (through its env door; the plan opens it first). `usb`, with `--class phone`: the node over the Android debug bridge until it is enrolled, the goatnet's other hosts over the mesh | `mesh` |
 | `--from <FROM>` | Resume from this phase | `1` |
 | `--to <TO>` | Stop after this phase | `99` |
 | `--dry-run` | Print every phase and command; run nothing |  |
+| `--mode <MODE>` | How the steps run: sequential or max-speed. join-node's graph is a chain of its phases until its edges are proved, so both run today's order; the graph drawn before the first step says so |  |
+| `--graph <GRAPH>` | The view of the run's graph drawn before its first step: main (a run's default) or detailed (every step; --dry-run's default) |  |
+| `--reseed` | Rebuild the node from its founder after a slot it needs was lost (a joiner site or a phone cut off past its slot cap): eight steps, journaled, resumed where one refused. Rows only the node holds are exported first and replayed after the copy, never dropped silently. `--from`/`--to` count those steps. Takes the node's mesh address from the mesh inventory |  |
+| `--slots` | List every Spock subscription and slot of the node, each slot's wal_status read where it lives (the node, its founder, each --peer), and name the ones that cannot recover (refused GB-387 when one is lost). Reads only; needs no --yes |  |
+| `--peer <PEER>` | Another site the node replicates with, whose side of the slots `--slots` and `--reseed` also read (at its first host in the mesh inventory). Repeat for each |  |
+| `--accept <ACCEPT>` | With `--reseed`: the digest the export step (or the replay step) printed, after reading the file it names. Those steps refuse until the rows only the node holds, or the rows not written back, are accepted |  |
+| `--ack <ACK>` | Who accepts the risk of a service the type lists whose rollout is not cleanly reversible (ADR 1211): phase 13 passes it to that service's deploy, which records it in the ledger row. A run needs it for such a service and refuses before its first phase without it | `` |
+
+## `goatbuilder bundle`
+
+Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. The package mirror and the binaries are not in it yet
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<ENV>` | The environment (goatnet) |
+
+**Options**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--site <SITE>` | The site the bundle is for |  |
+| `--arch <ARCH>` | The architecture of the site's machines | `amd64` |
+| `--out <OUT>` | Where to write the bundle (default: the state directory, site-bundle-<env>-<site>-<arch>) |  |
+| `--dry-run` | Print what would be copied; write nothing |  |
 
 ## `goatbuilder grow`
 
@@ -309,6 +377,7 @@ Each stage also runs alone: `plan <partner>`, `deploy <partner>`, `test <partner
 | `--partner-ca-fingerprint <PARTNER_CA_FINGERPRINT>` | Phase 5: the partner's CA fingerprint, as read aloud on the call |  |
 | `--agreement-digest <AGREEMENT_DIGEST>` | Phase 6: the agreement digest, as compared with the partner |  |
 | `--place-pointer-package <PLACE_POINTER_PACKAGE>` | Phase 5: place the package the partner's single pointer named and the directory held back, after confirming on the call that it is the package for this peering (its digest, as the stop shows it) |  |
+| `--accept-partner-package <ACCEPT_PARTNER_PACKAGE>` | Phase 5: use the partner's new package, signed by the key already bound (after it rotated its WireGuard key, for example), after comparing its digest on the call (as the stop shows it). --yes never confirms it |  |
 | `--approve-admission <APPROVE_ADMISSION>` | Phase 10: approve exactly this admission digest, after reading what our core will admit. --yes never approves it |  |
 | `--review-in-pr` | Phase 10: write what our core would admit for review in a pull request, and stop |  |
 | `--env <ENV>` | The environment the peering is declared on (checked against goatbuilder.yaml peerings:) |  |
@@ -352,6 +421,7 @@ Exit 23 means something could not be derived; the list is the output.
 |---|---|---|
 | `--with-transport` | Also derive `transport_offer` — that we are willing to connect |  |
 | `--with-data` | Also derive `data_offer` — that we are willing to exchange |  |
+| `--package-version <PACKAGE_VERSION>` | The package version to emit: v1 (the default) or v2. A peering selects it; both parties select the same one | `v1` |
 | `--signing-key <SIGNING_KEY>` | Our Ed25519 signing key: 64 hex characters (the RFC 8032 seed) or 44 base64 characters. Without it this prints the exact bytes to sign and stops — it will not invent a key |  |
 | `--out <OUT>` | Write the package's canonical bytes here |  |
 | `--json` | One JSON object instead of the glyph lines |  |
@@ -404,8 +474,10 @@ Reads two files and the keys you pass. No network, no credentials, no host acces
 | `--keyring <KEYRING>` | A JSON file of bound keys, `{"<sovereign_id>": "<base64>"}`. Convenient for several partners; it establishes nothing that --key does not |  |
 | `--now <NOW>` | The evaluation date, `YYYY-MM-DD`. Defaults to today in UTC — never the local date, which would let two parties either side of local midnight reach different verdicts on the day a package falls due |  |
 | `--out <OUT>` | Write the agreement's canonical bytes here — no trailing newline, no byte-order mark, because that is the digest input |  |
+| `--package-version <PACKAGE_VERSION>` | The package version this peering selected: v1 (the default) composes only a v1 pair, by v1's literal pin; v2 composes only a v2 pair. Both parties select the same one, so any other pair is refused | `v1` |
 | `--print` | Print the agreement's canonical form on stdout |  |
 | `--json` | One JSON object instead of the glyph lines |  |
+| `--party <PARTIES>` | A party the agreement must be between, by `sovereign_id`: once or twice (ours, the counterparty's). Every party named must be one of the two packages' parties, or compose refuses (GB-191) and writes nothing. A keyring can bind more parties than the two of one peering; this holds the agreement to the two it is for |  |
 
 ## `goatbuilder federate diff`
 
@@ -576,7 +648,7 @@ Replace one key of a running peering and run the command again from the first ph
 | Argument | Description |
 |---|---|
 | `<PARTNER>` | The partner whose peering's key is replaced (the peering name, as declared) |
-| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf and ipsec-ca |
+| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport |
 
 **Options**
 
@@ -997,6 +1069,27 @@ Inside a goatnet: main's declared ref against each host's newest ledger row and 
 | `--inter` | Only the findings across goatnets, and the matrix |  |
 | `--html <HTML>` | Also write a self-contained HTML report to this file (or `survey.html` in this directory) |  |
 
+## `goatbuilder labels`
+
+Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
+
+A front, a top and a box label for each machine of an inventory group, with its name, its role in words, its rung, site and location, its persistent port and that port's MAC (a blank line until `goat_mac` is declared), and on the box its model and serial. One self-contained HTML file per paper size; print it from a browser. Every name is held to ADR 1282 first (GB-473), and a label that cannot be filled is refused (GB-474); nothing is written then.
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<GROUP>` | The inventory group whose machines are labelled, directly or through its child groups (a site's group, e.g. `zagros_site`) |
+
+**Options**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--inventory <INVENTORY>` | The INI inventory [default: ops/ansible/inventory/mgmt-hosts.ini of the checkout] |  |
+| `--group-vars <GROUP_VARS>` | The group_vars directory [default: the inventory's ../group_vars] |  |
+| `--paper <PAPER>` | The paper size of the sheet | `both` |
+| `--out <OUT>` | The directory the sheet is written to | `.` |
+
 ## `goatbuilder update`
 
 Replace this binary with the release its goatnet serves at `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already current: one row, exit 0. `--check` reads only (exit 3 when behind). The surface: `GOATBUILDER_UPDATE_URL`, else `--site` from its group_vars, else the one the last update used
@@ -1007,7 +1100,8 @@ Replace this binary with the release its goatnet serves at `get.<site>.<zone>/go
 |---|---|---|
 | `--site <SITE>` | The goatnet that serves goatbuilder (its group_vars site) |  |
 | `--check` | Report running against served; change nothing |  |
-| `--force` | Reinstall even when already current (re-verifies the checksum) |  |
+| `--force` | Reinstall the running version (re-verifies the checksum); never an older one |  |
+| `--allow-downgrade` | Install the served release even when it is older than this binary |  |
 
 **Subcommands**
 

@@ -46,7 +46,7 @@ stack **down**.
 
 ## Prerequisites
 
-1. `goat >= 0.4.15` on the mgmt host at `onboard_runner_goat_bin_host` (native onboard +
+1. `goat >= 0.5.14` (the role default `onboard_runner_min_goat_version`; 0.5.14 is the first that writes groups to `metadata_public`) on the mgmt host at `onboard_runner_goat_bin_host` (native onboard +
    the `GOAT_ONBOARD_KRATOS_ADMIN_URL` override reaching Kratos by container name).
    **Auto-managed:** on every deploy the role syncs the host binary to whatever
    goat-get serves **on this host** — it reads `goat-get`'s on-disk served file
@@ -65,6 +65,14 @@ stack **down**.
 2. `<SITE>_ONBOARD_RUNNER_PORTAL_KEY` + `<SITE>_NB_API_TOKEN` in the deploy env, AND
    the same runner key present in the portal's `PORTAL_OPERATOR_API_KEYS` as
    `onboard-runner-<site>:<key>`.
+
+## Site and hub
+
+`onboard_runner_site` and `onboard_runner_hub_site` (from `goatnet_site` in host_vars and
+`goatnet_hub_site` in group_vars) render `GOAT_SITE` and `GOAT_HUB_SITE` into the runner's
+`.env`: this site's Spock node name and the goatnet's hub. The runner logs both at start;
+the console it polls decides which work this site owns. With no `goatnet_site`, the default,
+neither is rendered and the runner works single-site. A site without a hub fails the deploy.
 
 ## Credential surface
 

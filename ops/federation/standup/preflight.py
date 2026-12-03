@@ -46,6 +46,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import preflight_live as live  # noqa: E402
+import ca_key_source  # noqa: E402
+
+
+def ca_key_missing(env, group):
+    """The inputs row's entry for our CA key, by phase 8's own rule
+    (ca_key_source.py): (input, where to declare it), or None when phase 8
+    has a key to open."""
+    kind, path = ca_key_source.from_env(env)
+    if kind == "none":
+        return ("FED_CA_KEY or FED_CA_KEY_AGE", "goat_federation_ca_key (PEM) or goat_federation_ca_key_age "
+                "in group_vars, or secrets.federation.ca_key in goatbuilder.yaml; goatbuilder derives "
+                "<deploy.state_dir>/<site>-ca/ca.key.age")
+    if kind == "age-not-opted-in":
+        return ("FED_CA_KEY_FROM_AGE", f"phase 8 opens {path} only with the opt-in: "
+                f"goat_federation_ca_key_from_age: true in group_vars/{group}/, or FED_CA_KEY_FROM_AGE=1; "
+                "or name a key file with goat_federation_ca_key")
+    return None
 from preflight_live import BLOCKED, FAIL, NA, PASS, SKIP, Result  # noqa: E402
 
 MARK = {PASS: "[✓]", FAIL: "[✗]", BLOCKED: "[!]", SKIP: "[-]", NA: "[ ]"}
@@ -310,7 +327,10 @@ def main(argv=None):
     offers = bool(m and m.group(1).strip().strip(","))
     receives = bool(re.search(r'^\s*accept_(hz|bytes_per_message|distinct_keys)\s*=', decl_text, re.M))
 
-    if static:
+    # The declaration is the controller's: every check that reads it (this one, the
+    # republisher inventory, core-ports, ingress-stores) is a core check, and phase 1's
+    # hand-off carries nothing to the edge driver (docs/design/federation-two-drivers.md).
+    if static and on("core"):
         # 1 — the declaration. init reads it and refuses without it, but it refuses
         #     AFTER printing a template, which reads like an error rather than a
         #     first step. Saying it here, first, is the difference.
@@ -352,13 +372,13 @@ def main(argv=None):
         #     these two files; without them phase 3 cannot start.
         cert, roots = ctx / "mtls.cert.pem", ctx / "ca-roots.pem"
         if not cert.is_file():
-            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         elif b"-----BEGIN CERTIFICATE-----" not in cert.read_bytes():
             bad("profile certificate", f"{cert} is not a PEM certificate", code="GB-144")
         else:
             ok("profile certificate", str(cert))
         if not roots.is_file():
-            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         else:
             ok("CA root bundle", str(roots))
 
@@ -496,9 +516,9 @@ def main(argv=None):
             missing.append(("FED_CA_CERT", f"goat_federation_ca_cert in group_vars/{group}/ or "
                             "secrets.federation.ca_cert in goatbuilder.yaml; goatbuilder derives "
                             "ops/ansible/enrollment/ca/<site>/root-cert.pem"))
-        if not ca_key and not ca_key_age:
-            missing.append(("FED_CA_KEY or FED_CA_KEY_AGE", "goat_federation_ca_key (PEM) or goat_federation_ca_key_age "
-                            "in group_vars, or secrets.federation.ca_key in goatbuilder.yaml; goatbuilder derives <deploy.state_dir>/<site>-ca/ca.key.age"))
+        gap = ca_key_missing(env, group)
+        if gap:
+            missing.append(gap)
 
     ports = live.resolve_port_inputs(a.repo, group, core, env)
     need_ports = [n for n in ("FED_WG_INTERFACE", "FED_WG_LISTEN_PORT", "FED_EDGE_LISTEN_PORT")] if want("edge-ports") else []
@@ -661,7 +681,8 @@ def main(argv=None):
                                              counterparty))
 
     if want("signing-ca"):
-        record(live.check_signing_ca(ca_cert, ca_key, ca_key_age, age_id))
+        record(live.check_signing_ca(ca_cert, ca_key, ca_key_age, age_id,
+                                     from_age=env.get("FED_CA_KEY_FROM_AGE", "")))
 
     if static:
         if endpoints and san and on("core"):
