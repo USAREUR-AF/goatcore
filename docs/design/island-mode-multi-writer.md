@@ -349,7 +349,8 @@ Gates G2 to G4 are rows of the goatbuilder 1.0 gate, group I ([goatbuilder-v1-ga
 
 **Plain:** a class is opened one goatnet at a time and one site at a time, by
 configuration only, after its harness scenarios pass. Closing it again is the same
-setting removed. Built: P5 (§9.1). The rest of this section is designed, not built.
+setting removed. Built: P5 (§9.1) and the switch (§9.2). The rest of this section is
+designed, not built.
 
 ### 9.1 What every class needs first
 
@@ -383,6 +384,47 @@ today. With a class in it:
 - A site can be left out by not deploying the surfaces there; the hub can stop a site
   that misbehaves with `sever` (ADR 1205), which needs no change to the list.
 
+Status: built in code; no goatnet sets the list.
+
+- **The list.** `island_write_classes` defaults to `[]` in `ops/ansible/group_vars/all.yml`.
+  `tasks/assert-admin-write-host.yml` refuses a value that is not a list of 1 to 5, a
+  list on a goatnet with no `goatnet_hub_site`, and a play whose hosts do not all carry
+  the same list, which is what a list set in one site's or host's vars looks like at
+  deploy time. This repository holds no goatnet's group_vars, so there is no static
+  check of where the list is declared.
+- **The guard.** With the list empty it is unchanged. With a class in it, a host that
+  declares `goatnet_site` installs the surface whatever its `router_role`; a host
+  without one follows the single-home rules, and the admin writer without one fails
+  (`ops/ansible/tests/admin-write-guard/`).
+- **The surfaces.** The three roles pass the list as `GOAT_ISLAND_WRITE_CLASSES`. A
+  surface reads it only when it has a site, and refuses to start on a value it cannot
+  read.
+  - The id console classes every route that writes in one table
+    (`internal/handlers/write_classes.go`), read from the C rows of the inventory, and
+    a test fails when a mutating route has no entry. Away from the hub a write whose
+    class is not open is answered 409 `write_class_closed`, naming the class, before
+    its handler runs. A route that needs two classes needs both open. Org merge and
+    unmerge are made only at the hub. A route that writes no replicated store is not
+    gated. The jobs that write owned records on a timer (the draft sweep, the
+    enrollment watcher, the stale-invite and stale-claim sweeps) run away from the hub
+    only while class 2 is open.
+  - The onboard-runner reads and states the list; it writes through the console.
+  - The portal refuses every request that is not a read (GET, HEAD, OPTIONS) away from
+    the hub, whatever the list holds: none of its write classes is built for two writers
+    (§9.3), and it has no route table yet. Two reads still write the registry at any
+    site: a bundle download stamps its count and time on `vendors`
+    (`RecordBundleDownload`) and a carriage pull its time and generation on
+    `carriage_pods` (`RecordCarriagePull`). The registry is in no replication set, so
+    each lands only in that site's registry. They are the download counters of §3.2,
+    which move to the per-site `portal_local` before the registry joins a replication
+    set (§9.1 P3); until then a row they touch would replicate whole and could replace
+    another site's edit of that vendor or pod on heal.
+- **Paths the inventory marks with a shape rather than a class**, and the class the
+  console gates them under until their own rule is built: an installer's report on an
+  ssh key (X9) as class 2; a key reissue request and a parent edge (X3) as class 4; a
+  group change (X6) as classes 2 and 3; a session revoke (X11) as class 3; an admin
+  recovery link (X13) is not gated, because it writes only this site's Kratos tables.
+
 Order across sites, for each class: open it at one site next to the hub, soak, then the
 next site; on a phone-sized site last. Order across classes: 1, 2, 3, 4, 5. A class opens
 on a goatnet only after it is open and soaked on the dev goatnet, as gate G3 states (§8).
@@ -400,7 +442,7 @@ class starts from:
 |---|---|---|
 | 1 New rows | NetBird setup keys and service users pass. `portal-c1-topic-create-both-sides` fails: `topics.id` is a per-site integer sequence, so the second site refuses its first topic while cut off. Console class 1 scenarios pending | §3.1 class 1 text ids for the portal; the console class 1 scenarios |
 | 2 Owned records | Kratos owner-only edit and hub transfer pass. `console-c2-claim-both-runners` passes with the owner-filtered claim; without it, a runner at each site claims and mints the same proposal (two setup keys, two identities), as C7 predicts | the rest of §3.1 class 2 (the owner check on decisions and edits, `owner_site` on the other console records and the portal's, slot ranges, `ownership_takeovers`); the other class 2 scenarios |
-| 3 Revocations | NetBird key revoke and peer delete, Kratos deactivate and delete pass with the ADR 1193 guard | P1 rolled out; the portal and console ledgers (§3.1 class 3) |
+| 3 Revocations | NetBird key revoke and peer delete, Kratos deactivate and delete pass with the ADR 1193 guard; a NetBird role demotion passes as a role cap, ledger kinds `netbird.user.role*`, re-granted only by an explicit reinstatement (inventory rule X6) | P1 rolled out; the portal and console ledgers (§3.1 class 3) |
 | 4 Unique by value | Kratos same email at both sites passes, resolved by a hub directive | the `value_collisions` view and the console's resolution queue (§4) |
 | 5 Global derived state | NetBird declared state, warrant membership and policy regeneration pass (`netbird-c5-policy-regenerate-no-duplicates`: the access-rule cutover's cut-off mode updates existing policy ids only, GB-295); Hydra client passes | the portal and console class 5 scenarios |
 
@@ -408,7 +450,7 @@ class starts from:
 |---|---|---|---|---|
 | 1 | `1` in `island_write_classes` | none | a write of each class 1 kind at the new site appears at every other site; no exception rows for those tables | remove `1`; rows written stay, as they are new rows no other site claims |
 | 2 | `2` | the site's name in every surface (P5), at the hub first, then the other sites. A row with no owner is the hub's, so only the hub claims it | a claim or edit at a site that does not own the record is refused; each runner claims only its site's work | remove `2`, then the hub takes over each record the closed site owns (an `ownership_takeovers` row per record, §3.1), so none is left with an owner that may not write |
-| 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it |
+| 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it. Rolling a site back to a guard without a staged ledger kind: run that kind's remove script at every site (`revocation-guard/netbird-role-caps-remove.sql`, `revocation-guard/kratos-identity-group-remove.sql`), then install the older guard at each. A site whose guard is replaced without the script turns that kind (`netbird.user.role*`, `kratos.identity.group`) off by itself: its older apply does not act on the kind, so it records no cap or removal there and offers the kind to no peer; until each peer's next reconcile, a row of that kind replicated from a peer is refused at that site |
 | 4 | `4` | the resolution queue reachable at the hub | a value created at two sites appears once in the queue; alert on an unresolved entry older than 1 h (§4) | remove `4`; the hub resolves what is in the queue |
 | 5 | `5` | the cut-off mode of each regeneration job | a regeneration at a cut-off site updates existing ids only; creates and deletes happen at the hub after heal | remove `5`; regeneration runs at the hub only, as today |
 

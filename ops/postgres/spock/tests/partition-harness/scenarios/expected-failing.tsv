@@ -12,9 +12,21 @@ portal-c2-decide-off-owner-refused	design §3.1 class 2 not built for the portal
 portal-c1-schema-upload-both-sides	design §3.1 class 1 and §5 B4 not built: topic_schemas.id is a per-site identity, so B refuses its upload while cut off with a duplicate key on an id A used, and the schema bytes are a file on the uploading site's disk, not in the row
 portal-c4-prefix-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; last-write-wins keeps one org's facts and the other's reach no queue
 portal-c4-probation-hold-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; each site keeps its own open hold for the ref and refuses the other's
+kratos-x11-session-revoke-reaches-b	inventory rule X11 not built for Kratos sessions: no ledger kind kratos.sessions
 portal-c2-slot-claim-both-sides	design §3.1 class 2 not built for the portal (gate row I1): no slot_ranges, so both sites claim the lowest free slot, last-write-wins keeps one assignment and the other person holds no slot
 portal-c2-machine-enroll-both-sides	design §3.1 class 2 not built for the portal (gate row I1): no slot_ranges, so both enrolments claim the lowest free slot, last-write-wins keeps one and the other machine holds no slot
 portal-c2-collect-once-both-sides	design §3.1 class 2 not built for the portal (gate row I1): slots has no owner_site, so B hands out a second credential and last-write-wins keeps B's key hash at both sites
 portal-c4-alias-both-sides	design §3.1 class 4 not built: no value_collisions view in the portal registry; both sites claim a slot for the alias and the queue has no entry
 portal-c3-offboard-at-a-edit-at-b	design §3.1 class 3 not built for the portal: portal_registry has no goat_revocations ledger, so the offboard is a hard delete with no ledger kind portal.vendor
 portal-c3-grant-revoke-both-sides	design §3.1 class 3 not built for the portal: portal_registry has no goat_revocations ledger, so the two revocations leave no ledger kind portal.grant rows
+portal-c5-slot-pool-init-once	inventory P36 not built: the portal bakes the slot pool at every site's boot, so a site started while cut off bakes its own copy and heal records insert_exists for every slot
+portal-c5-boot-migration-once	inventory P37 not built: the portal runs normalizeMachineCustodians at every site's boot, so two sites restarted while cut off both rewrite a legacy grant's key and heal logs each rewrite as an exception at the other site
+portal-x1-rotate-at-a-edit-at-b	inventory rule X1 not built: the API key is a column of the vendors row, not a ledger row
+portal-x6-network-admin-remove-at-a-edit-at-b	inventory rule X6 not built for the portal: no ledger kind portal.network_admin
+portal-x8-first-multipub-both-sides	inventory rule X8 not built: the org's pool handle is random, not derived from the org
+portal-x8-govern-reconcile-both-sides	inventory rule X8 not built: the nomination id is random, not derived from the org and member
+portal-x3-quota-both-sides	inventory rule X3 not built for the portal: the machine quota is not a query in a value_collisions view
+portal-x3-remove-last-admins-both-sides	inventory rule X3 not built for the portal: the last govern admin is not a query in a value_collisions view
+portal-x5-revoke-at-a-mint-at-b	inventory rule X5 not built: no ledger kind netbird.subject
+portal-x9-runtime-write-vs-rekey	inventory rule X9 not built for the portal: no portal_local table for runtime writes
+portal-c5-acl-render-after-heal	inventory P42 not built for a cut: the portal renders the router config only on an org approval at that site, not after heal

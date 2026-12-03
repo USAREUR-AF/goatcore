@@ -29,6 +29,11 @@ CONSOLE_ENV="zagros"
 # site_b: ../lib/two-site.sh) and the hub, site A (design §9.1 P5), so the
 # console's onboarding store is at schema version 2 with owner_site.
 CONSOLE_HUB="site_a"
+# Every write class is open at both sites (design §9.2): the scenarios make
+# each class's writes at the site that is not the hub and measure what
+# replication does with them. Without this, the console at site B refuses
+# every write.
+CONSOLE_WRITE_CLASSES="1,2,3,4,5"
 STORES_BUILT="$WORK/admin-stores.built"
 
 admin_stores_build() { # in the background while the sites come up; writes $STORES_BUILT on success
@@ -78,7 +83,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e ONBOARD_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
       -e ORG_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_orgs sslmode=disable" \
       -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN" \
-      -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" \
+      -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
@@ -177,6 +182,16 @@ reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, 
   echo "${out:-refused: slot pool exhausted}"
 }
 
+reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, into <dir>/config.json5
+  # The router config starts as portal-schema/router-base.json5; acl.Render adds
+  # each approved org of that site's registry that the config does not hold yet.
+  mkdir -p "$2/rocksdb"
+  [[ -f "$2/config.json5" ]] || cp "$HERE/portal-schema/router-base.json5" "$2/config.json5"
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
+}
+
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
   local port="CONSOLE_PORT_$1"
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
@@ -227,7 +242,7 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
     -v "$RUNNER_BIN:/usr/local/bin/onboard-runner:ro" \
     -v "$HERE/mint-standin.sh:/usr/local/bin/mint-standin:ro" \
     -v "$root:/work" -e ONBOARD_API_TOKEN="$CONSOLE_TOKEN" \
-    -e GOAT_SITE="site_$1" -e GOAT_HUB_SITE="$CONSOLE_HUB" \
+    -e GOAT_SITE="site_$1" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
     --entrypoint /usr/local/bin/onboard-runner "$IMAGE" \
     --once --portal http://portal.invalid --onboard "http://$PFX-console-$1:8080" \
     --goat-bin /usr/local/bin/mint-standin --repo-root /work --runner-id "onboard-runner-site_$1" \
