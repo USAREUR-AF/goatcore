@@ -563,8 +563,33 @@ impl Run {
         if let Some(rec) = self.state.phases.get_mut(&n) {
             rec.handoff_commit = commit.to_string();
             rec.handoff_carried = carried.to_string();
+            rec.handoff_values.clear();
+        }
+        // Phase 13's core half runs on an import of this stop's result only:
+        // an earlier stop's import, even at the same commit and carried set,
+        // is not one (the edge's address and forwards are live state).
+        if n == 13 {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
         }
         self.save();
+    }
+
+    /// Phase 13's stop: the sha256 of this controller's own answer, after
+    /// [`Self::bind_handoff`].
+    pub(super) fn bind_values(&mut self, n: u32, digest: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_values = digest.to_string();
+        }
+        self.save();
+    }
+
+    /// Keep a two-driver stop's hand-off object on the phase it stopped at,
+    /// for `status` to show while the run waits.
+    pub(super) fn hand_off(&mut self, n: u32, object: &serde_json::Value) {
+        if let Some(r) = self.state.phases.get_mut(&n) {
+            r.handoff = Some(object.clone());
+            self.save();
+        }
     }
 
     pub(super) fn end(&mut self, p: &Phase, outcome: Outcome, detail: &str) {
