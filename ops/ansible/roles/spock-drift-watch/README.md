@@ -98,6 +98,10 @@ who owns the account and runs `goat-reinstate-netbird-role --set-owner` on one
 NetBird site host, then restarts NetBird management there, as
 `goat-netbird-owner-promote.yml` does. `NetBirdRoleHeldAboveCap` (warning) fires when a held user
 stands for 2h, which means the guard at that peer is not acting.
+`NetBirdRoleReportUnreadable` (warning) fires when drift-watch's user cannot run
+a peer's report for 2h, since the other two cannot fire for that peer then. Two
+owners (two sites each repaired the account) clear by a transfer between them in
+the NetBird dashboard.
 
 ## Losses a heal hides
 

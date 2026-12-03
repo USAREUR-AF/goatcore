@@ -1803,29 +1803,42 @@ async fn step_nb_role(
             let Some(u) = s.nb_user.as_ref().ok().and_then(|u| u.as_ref()) else {
                 return failed("netbird-role", "user vanished between read and write");
             };
-            let r = env.nb.update_user(&u.id, role, &u.auto_groups, *blocked).await;
-            audit(ctx, actor, dir, "netbird-role", &t.email, &env.name, if r.is_ok() { "ok" } else { "failed" }).await;
-            if let Err(e) = r {
+            if let Err(e) = env.nb.update_user(&u.id, role, &u.auto_groups, *blocked).await {
+                audit(ctx, actor, dir, "netbird-role", &t.email, &env.name, "failed").await;
                 return failed("netbird-role", format!("PUT /api/users: {e}"));
             }
-            // A revocation cap (rule X6) lowers the role as NetBird writes it and the
-            // PUT still answers 200, so the role is read back rather than assumed.
-            match env.nb.list_users().await.map(|us| us.into_iter().find(|x| x.id == u.id)) {
-                Ok(Some(after)) if after.role == *role => {
-                    done("netbird-role", format!("{} -> {role}{}", u.role, if *blocked { ", blocked" } else { "" }))
-                }
-                Ok(Some(after)) => failed(
-                    "netbird-role",
-                    format!(
-                        "NetBird kept role {} where {role} was written: a revocation cap holds this user. \
-                         On a NetBird site host run `goat-reinstate-netbird-role --user {} --actor <you> \
-                         --reason <why>` (it calls goat_reinstate_netbird_role), then re-run",
-                        after.role, u.id
-                    ),
+            // A revocation (ADR 1193, rule X6) holds a user's role down, or keeps the
+            // user blocked, as NetBird writes the row, and the PUT still answers 200,
+            // so the row is read back rather than assumed.
+            let after = env.nb.list_users().await.map(|us| us.into_iter().find(|x| x.id == u.id));
+            let (outcome, result) = match after {
+                Ok(Some(a)) if a.role == *role && a.is_blocked == *blocked => (
+                    "ok",
+                    done("netbird-role", format!("{} -> {role}{}", u.role, if *blocked { ", blocked" } else { "" })),
                 ),
-                Ok(None) => failed("netbird-role", "the NetBird user was not found when its role was read back"),
-                Err(e) => failed("netbird-role", format!("could not read the role back after the write: {e}")),
-            }
+                Ok(Some(a)) => {
+                    let unblock = if a.is_blocked && !*blocked { " --unblock" } else { "" };
+                    (
+                        "held",
+                        failed(
+                            "netbird-role",
+                            format!(
+                                "NetBird kept role {}{} where {role}{} was written: a revocation holds this user. \
+                                 On a NetBird site host run `goat-reinstate-netbird-role --user {}{unblock} \
+                                 --actor <you> --reason <why>`, then re-run",
+                                a.role,
+                                if a.is_blocked { ", blocked" } else { "" },
+                                if *blocked { ", blocked" } else { "" },
+                                u.id
+                            ),
+                        ),
+                    )
+                }
+                Ok(None) => ("failed", failed("netbird-role", "the NetBird user was not found when its role was read back")),
+                Err(e) => ("failed", failed("netbird-role", format!("could not read the role back after the write: {e}"))),
+            };
+            audit(ctx, actor, dir, "netbird-role", &t.email, &env.name, outcome).await;
+            result
         }
     }
 }
@@ -3444,7 +3457,11 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        for (kept, outcome) in [("admin", "done"), ("user", "failed")] {
+        for (kept, kept_blocked, outcome, needle) in [
+            ("admin", false, "done", ""),
+            ("user", false, "failed", "--user u --actor"),
+            ("admin", true, "failed", "--user u --unblock"),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("PUT"))
                 .and(path("/api/users/u"))
@@ -3459,7 +3476,7 @@ mod tests {
                 .and(path("/api/users"))
                 .respond_with(
                     ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!([{"id": "u", "role": kept}])),
+                        .set_body_json(serde_json::json!([{"id": "u", "role": kept, "is_blocked": kept_blocked}])),
                 )
                 .expect(1)
                 .mount(&server)
@@ -3542,7 +3559,7 @@ mod tests {
             assert_eq!(result.outcome, outcome, "{}", result.detail);
             if outcome == "failed" {
                 assert!(
-                    result.detail.contains("goat-reinstate-netbird-role"),
+                    result.detail.contains("goat-reinstate-netbird-role") && result.detail.contains(needle),
                     "{}",
                     result.detail
                 );

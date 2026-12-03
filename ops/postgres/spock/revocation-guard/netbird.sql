@@ -299,14 +299,22 @@ $$;
 -- decision, since it cancels the user's caps.
 CREATE OR REPLACE FUNCTION goat_netbird_set_owner(p_user text, p_actor text) RETURNS integer
 LANGUAGE plpgsql AS $$
-DECLARE acct text; n integer;
+DECLARE u jsonb; acct text; n integer;
 BEGIN
   IF NOT goat_netbird_users_have_roles() THEN
     RAISE EXCEPTION 'users has no role and account_id columns here';
   END IF;
-  EXECUTE 'SELECT account_id FROM public.users WHERE id = $1 FOR UPDATE' INTO acct USING p_user;
+  SELECT to_jsonb(x) INTO u FROM public.users x WHERE x.id = p_user FOR UPDATE;
+  acct := u->>'account_id';
   IF acct IS NULL THEN
     RAISE EXCEPTION 'no NetBird user % here', p_user;
+  END IF;
+  -- NetBird never makes a service user owner, and a blocked owner cannot act.
+  IF coalesce((u->>'is_service_user')::boolean, false) THEN
+    RAISE EXCEPTION 'NetBird user % is a service user and cannot own the account', p_user;
+  END IF;
+  IF coalesce((u->>'blocked')::boolean, false) OR goat_revoked('netbird.user', p_user) THEN
+    RAISE EXCEPTION 'NetBird user % is blocked; an owner must be able to act', p_user;
   END IF;
   PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_set_owner'), hashtext(acct));
   IF EXISTS (SELECT 1 FROM public.users o WHERE o.account_id = acct AND o.role = 'owner') THEN

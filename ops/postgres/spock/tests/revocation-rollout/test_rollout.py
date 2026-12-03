@@ -341,6 +341,12 @@ def main():
         assert sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo2-owner','fixture');") == "1"
         assert role("solo2-owner") == "owner"
         check("fixture_nb_role", "NOT goat_revoked('netbird.user.role','solo2-owner')", "set-owner did not lift the cap")
+        sql("fixture_nb_role", """ALTER TABLE users ADD COLUMN is_service_user boolean NOT NULL DEFAULT false;
+            INSERT INTO users(account_id, id, role, is_service_user) VALUES ('solo4','solo4-svc','admin',true);
+            INSERT INTO users(account_id, id, role, blocked) VALUES ('solo4','solo4-blocked','admin',true);""")
+        sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo4-svc','fixture');", fail=True)
+        sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo4-blocked','fixture');", fail=True)
+        assert role("solo4-svc") == "admin" and role("solo4-blocked") == "admin", "set-owner made a service or blocked user owner"
         print("PASS the owner role is ordered like any other; a local transfer to a capped user is refused; "
               "an undefined role is held down; a lowered write records the role asked for; "
               "a cap lowers an only owner, the account is reported, and only set-owner repairs it", flush=True)
@@ -431,7 +437,7 @@ def main():
                            "--user","helper-user","--actor","fixture-operator","--reason","grant approved"]
                 result = subprocess.run(command,text=True,capture_output=True,timeout=40)
                 assert result.returncode==0,result.stdout+result.stderr
-                assert json.loads(result.stdout)=={"user":"helper-user","actor":"fixture-operator","reinstated":1,"owner":False}
+                assert json.loads(result.stdout)=={"user":"helper-user","actor":"fixture-operator","reinstated":1,"unblocked":0,"owner":False}
                 assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="user","the helper wrote a role"
                 sql("fixture_nb_role","UPDATE users SET role='admin' WHERE id='helper-user';")
                 assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="admin","a grant after the helper was held down"
@@ -445,10 +451,22 @@ def main():
                                                                     "--reason","account left without an owner","--set-owner"]
                 result = subprocess.run(owner_command,text=True,capture_output=True,timeout=40)
                 assert result.returncode==0,result.stdout+result.stderr
-                assert json.loads(result.stdout)=={"user":"helper-owner","actor":"fixture-operator","reinstated":1,"owner":True}
+                assert json.loads(result.stdout)=={"user":"helper-owner","actor":"fixture-operator","reinstated":1,"unblocked":0,"owner":True}
                 assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-owner';")=="owner"
                 result = subprocess.run(owner_command,text=True,capture_output=True,timeout=40)
                 assert result.returncode!=0 and "has an owner" in result.stderr,result.stdout+result.stderr
+                sql("fixture_nb_role", "INSERT INTO users(id, role) VALUES ('helper-block','user');")
+                sql("fixture_nb_role", "UPDATE users SET blocked=true WHERE id='helper-block';")
+                check("fixture_nb_role", "goat_revoked('netbird.user','helper-block')", "a block was not captured")
+                block_command = command[:command.index("--user")] + ["--user","helper-block","--actor","fixture-operator",
+                                                                    "--reason","return approved"]
+                result = subprocess.run(block_command,text=True,capture_output=True,timeout=40)
+                assert result.returncode!=0 and "nothing was reinstated" in result.stderr,"a block was lifted without --unblock"
+                result = subprocess.run(block_command+["--unblock"],text=True,capture_output=True,timeout=40)
+                assert result.returncode==0,result.stdout+result.stderr
+                assert json.loads(result.stdout)=={"user":"helper-block","actor":"fixture-operator","reinstated":0,"unblocked":1,"owner":False}
+                sql("fixture_nb_role","UPDATE users SET blocked=false WHERE id='helper-block';")
+                check("fixture_nb_role","NOT blocked FROM users WHERE id='helper-block'","an unblock after --unblock was undone")
             print("PASS privileged reinstatement is attributed, activation separate and deleted recovery refused",flush=True)
             print("PASS privileged NetBird role reinstatement lifts the cap, writes no role, and names a user with no cap; "
                   "set-owner repairs an account with no owner and is refused while it has one",flush=True)

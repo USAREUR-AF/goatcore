@@ -5,6 +5,9 @@ A demotion caps the user's role at every site; only this step lifts the cap.
 It writes no role: after it, the grant (`goat admin platform-admin grant`, the
 dashboard, or the netbird-admin-reconcile timer) sets the role as usual.
 
+--unblock also lifts a block (kind netbird.user, from a full revoke), so the
+grant can unblock the user.
+
 --set-owner repairs an account left with no owner (a transfer that crossed
 the new owner's demotion at another site): it lifts the user's caps and makes
 the user owner, and is refused while the account has an owner. Restart NetBird
@@ -25,6 +28,8 @@ def main():
     parser.add_argument("--config", default="/etc/goat/reinstatement-netbird.json")
     parser.add_argument("--set-owner", action="store_true",
                         help="also make the user owner of an account that has none")
+    parser.add_argument("--unblock", action="store_true",
+                        help="also lift a block (kind netbird.user) on the user")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9@._:|-]{1,256}", args.user):
         parser.error("user must be a NetBird user id")
@@ -40,11 +45,15 @@ def main():
                "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-tAXq",
                "--set=user=" + args.user, "--set=actor=" + args.actor, "--set=reason=" + args.reason]
     step = "goat_netbird_set_owner" if args.set_owner else "goat_reinstate_netbird_role"
+    unblock = ("(SELECT count(*) FROM (SELECT goat_reinstate('netbird.user', :'user', :'actor' || ' reason=' || :'reason')"
+               " WHERE goat_revoked('netbird.user', :'user')) x)") if args.unblock else "0"
     result = subprocess.run(command, input=f"""
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-SELECT json_build_object('user', :'user', 'actor', :'actor', 'reinstated',
-  {step}(:'user', :'actor' || ' reason=' || :'reason'), 'owner', {'true' if args.set_owner else 'false'});
+SELECT {unblock} AS unblocked \\gset
+SELECT {step}(:'user', :'actor' || ' reason=' || :'reason') AS reinstated \\gset
+SELECT json_build_object('user', :'user', 'actor', :'actor', 'reinstated', :reinstated, 'unblocked', :unblocked,
+  'owner', coalesce((SELECT role = 'owner' FROM public.users WHERE id = :'user'), false));
 COMMIT;
 """, text=True, capture_output=True, timeout=30)
     if result.returncode:
@@ -55,8 +64,10 @@ COMMIT;
     if receipt.get("user") != args.user or receipt.get("actor") != args.actor:
         raise SystemExit("reinstatement receipt mismatch")
     print(json.dumps(receipt))
-    if not receipt.get("reinstated") and not args.set_owner:
-        raise SystemExit("no standing role cap for this user here; nothing was reinstated")
+    if args.set_owner and not receipt.get("owner"):
+        raise SystemExit("the user is not owner after the repair")
+    if not receipt.get("reinstated") and not receipt.get("unblocked") and not args.set_owner:
+        raise SystemExit("no standing role cap or block for this user here; nothing was reinstated")
 
 
 if __name__ == "__main__":

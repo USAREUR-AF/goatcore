@@ -556,13 +556,13 @@
 # A NetBird role cap (rule X6) is lifted only by an explicit reinstatement, on
 # the privileged management-host door, as for Kratos identities
 # (ory-narrow-repset). The grant paths read the role back and name this step.
+# Existence only: another role on the same host may own /etc/goat's mode.
 - name: "spock-mesh | [{{ spock_db.name }}] create privileged reinstatement directories"
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     owner: root
     group: root
-    mode: '0755'
   loop: [/usr/local/libexec, /etc/goat]
   when:
     - spock_mesh_revocation_guard | bool
