@@ -314,7 +314,7 @@ linked to its authoritative upstream source.
 | 1063 | [goat-client connectivity check + peer file drop: Tailscale-parity features on the inner mesh](1063-goat-client-connectivity-check-and-file-drop.md) | Proposed | |
 | 1064 | [Unit reference & verification service: autofill + verified-match for unit names and identity codes](1064-unit-reference-and-verification-service.md) | Proposed | |
 | 1065 | [Graph-engine choice: a first-class property-graph read-model for the actor relationship graph](1065-graph-engine-property-graph-read-model.md) | Proposed | |
-| 1068 | [Anomaly probation: a hold-verify-repair-or-purge lifecycle for things that don't reconcile](1068-anomaly-probation-lifecycle.md) | Phase 1 built in code | |
+| 1068 | [Anomaly probation: a hold-verify-repair-or-purge lifecycle for things that don't reconcile](1068-anomaly-probation-lifecycle.md) | Accepted — Phase 1 built in code | |
 | 1069 | [External ICAM / CAC federation into the Humans domain](1069-external-icam-cac-federation.md) | Accepted — built default-off: `icam_federation` toggle (`ory` role), `icam-mtls-proxy`, `icam-keycloak-cac`, claim-maps; #1 config-built pending RP registration | |
 | 1070 | [Portal service-key store: machine credentials off the deploy env](1070-portal-service-key-store.md) | Accepted — built ; deploy + live-fire on ZAGROS | |
 | 1071 | [Sponsorship authorization decided at onboarding](1071-sponsorship-authorization-at-onboarding.md) | Accepted — built in code | |
