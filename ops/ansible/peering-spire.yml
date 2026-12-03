@@ -20,8 +20,10 @@
 
 # Phase 13's edge result (two drivers, peering_spire_half=edge with peering_spire_result):
 # every edge host's entry, written once on the driver, so edge hosts whose forwards
-# differ show as different entries and the import refuses them. A host with no entry
-# fails the play (roles/goat-peering-spire/tasks/edge-result.yml sets it).
+# differ show as different entries and the import refuses them. Every edge host the play
+# was given counts (ansible_play_hosts_all), so one that failed or could not be reached
+# has no entry (roles/goat-peering-spire/tasks/edge-result.yml sets it): it is named, and
+# no result is written.
 - name: Phase 13's edge result, one entry for each edge host
   hosts: peering_edges
   gather_facts: false
@@ -45,7 +47,7 @@
             quiet: true
           vars:
             _pser_missing: >-
-              {{ ansible_play_hosts | map('extract', hostvars) | rejectattr('_pser_entry', 'defined')
+              {{ ansible_play_hosts_all | map('extract', hostvars) | rejectattr('_pser_entry', 'defined')
                  | map(attribute='inventory_hostname') | list }}
 
         - name: The folder of the result, on the driver
@@ -61,7 +63,7 @@
                 'schema': 'goatbuilder.phase13-edge/v2',
                 'peering': peering_spire_peering,
                 'side': 'edge',
-                'hosts': dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, '_pser_entry')))
+                'hosts': dict(ansible_play_hosts_all | zip(ansible_play_hosts_all | map('extract', hostvars, '_pser_entry')))
               } | to_nice_json }}
             dest: "{{ peering_spire_result }}"
             mode: "0644"

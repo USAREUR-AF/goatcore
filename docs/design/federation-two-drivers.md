@@ -434,7 +434,8 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   values half gathers no facts and reaches no host
   (`roles/goat-peering-spire/tasks/values.yml`): each edge host sets, from its own variables as
   Ansible resolves them, whether SPIRE is on (`peering_spire_enabled | bool`), the partner, the
-  inbound forward's address and port, the declared outbound listen address and the outbound port,
+  inbound forward's address and port, each forward's target, the declared outbound listen address
+  and the outbound port,
   and the controller writes them all as `goatbuilder.phase13-values/v1`. A play that fails or
   leaves no answer gives no object (GB-277), and so does a checkout that is no longer clean at the
   stop's commit once the play ran, since the answer would not be that commit's. The stop journals
@@ -449,12 +450,14 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   refusal of another peering's forward on the same address) and nothing on our SPIRE server host.
   Each edge host sets its own entry (`roles/goat-peering-spire/tasks/edge-result.yml`): the
   address it listens on for our SPIRE server (`peering_spire_outbound_listen`, read from the edge's
-  route when not set), and each forward socket's unit, listen address and whether `systemctl
-  is-active` says it is active; with SPIRE off on that host (`peering_spire_enabled: false`), its
-  entry says so and nothing else. The play's last play writes every edge host's entry once, keyed
-  by host, on the driver (`goatbuilder.phase13-edge/v2`), and fails when an edge host has no entry,
-  so edge hosts whose forwards differ show as different entries rather than one overwriting
-  another. The edge driver's goatbuilder stamps the result with the commit it ran at and the
+  route when not set), and each forward socket's unit, listen address, target (our SPIRE server's
+  address inbound, the remote link address outbound, each with the bundle port) and whether
+  `systemctl is-active` says it is active; with SPIRE off on that host (`peering_spire_enabled:
+  false`), its entry says so and nothing else. The play's last play writes every edge host's entry
+  once, keyed by host, on the driver (`goatbuilder.phase13-edge/v2`). It counts every edge host the
+  play was given (`ansible_play_hosts_all`), so an edge host that failed or could not be reached
+  has no entry: the play names it and writes no result. Edge hosts whose forwards differ show as
+  different entries rather than one overwriting another. The edge driver's goatbuilder stamps the result with the commit it ran at and the
   digest of what it was carried.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
   schema, the peering, the edge side, at least one edge host and every edge host's entry the same
@@ -470,7 +473,9 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   values, on the controller or on the edge, is refused naming the hosts and the key), the edge
   result naming exactly the edge hosts the answer names, each port a decimal port number, and the
   result agreeing with it on whether SPIRE is
-  on, the partner, the inbound forward's address and port, the outbound port and, when one is
+  on, the partner, the inbound forward's address and port, each forward's target (naming
+  `peering_spire_server_addr` or `peering_spire_remote_link_ip` when the address differs), the
+  outbound port and, when one is
   declared for the edge, the outbound listen address (the core half is given the edge's, and an
   extra variable outranks a declared one). Both sides are Ansible's own reading of the same commit
   and carried files, so the import models none of Ansible's variable rules: inventory plugins and
@@ -518,6 +523,8 @@ tests
 `phase_13s_stop_records_this_controllers_answer_without_reaching_the_edge`,
 `phase_13s_stop_gives_no_hand_off_when_this_controllers_answer_fails`,
 `phase_13s_stop_gives_no_hand_off_when_the_checkout_moves_during_its_answer`,
+`phase_13s_import_refuses_a_v1_edge_result`,
+`phase_13s_from_13_does_not_use_a_result_whose_edge_hosts_differ`,
 `phase_13s_import_holds_every_edge_host_to_the_controllers_answer`,
 `phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_with` and
 `phase_13s_import_refuses_an_ipv6_listen_address` in
@@ -545,7 +552,7 @@ entry. Every `import` is `["goatbuilder", "federate", "import", "xab", "<N>",
 | 3 | the edge half above | none | `handoff/3/edge-half.json` (`goatbuilder.phase3-edge-half/v1`) | `--from 3`: the core half, then phases 4 to 10 on the controller |
 | 11 | the transport: `peering-wg.yml` with `peering_transport_result` (built for wireguard; ipsec-fips's `peering-edge.yml` is not built, GB-267) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`: the play's pre-task reads that folder under `fed_work`, `ops/ansible/tasks/peering-applied-vars.yml`, not the copies phase 10 places in the checkout); `agreement.json` (`work`: the edge driver's plan reads its transport to choose the play); `theirs.canonical.json` (`work`: the partner's package, `fed_counterparty`, whose offered key the role dials) | `handoff/11/edge.json` (`goatbuilder.phase11-edge/v1`: the interface, each peer's public key and allowed addresses, the interface's addresses) | `--from 12`: phase 11 has no core half; its import journals it passed. On a two-driver peering `--from 12` is refused as not built (GB-267) until phase 12's hand-off is |
 | 12 | the edge router | `pki/peering-outward.pem` and `pki/peering-inward.pem` (`work`: the two edge certificates phase 8 signed from phase 2's requests; the edge's keys never left it); `pki/our-ca.pem` (`work`); `theirs-ca.pem` (`work`: the partner CA, `goat_zenoh_edge_partner_ca_src`, installed at `goat_zenoh_edge_partner_ca_path`); `ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`checkout`: the rendered edge files) | `handoff/12/edge.json` (the edge router's running state and its configuration digest) | `--from 12`: the republisher on the core, from `…/federation-xab-republish.yml` |
-| 13 | the edge's SPIRE forwards (`goat-peering-bundle-in-xab`, `goat-peering-bundle-out-xab`): `peering-spire.yml` with `peering_spire_half=edge` and `peering_spire_result` (built) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`, as for 11): the partner, its trust domain and the two link addresses (`goat_peering_partner_trust_domain`, `goat_peering_local_link_ip`, `goat_peering_remote_link_ip`, `crates/goat-federation/src/render.rs`; the SPIRE role reads them through its own `peering_spire_*` defaults). The bundle endpoint (`peering_spire_server_addr`, `peering_spire_bundle_port`) is in the edge group's own group_vars, pinned by `commit`. The bundle files `ours.spiffe-bundle` and `theirs.spiffe-bundle` are not carried: only the tasks delegated to the SPIRE server host read them, and those run in the controller's half | `handoff/13/edge.json` (`goatbuilder.phase13-edge/v1`: where the edge listens for our SPIRE server, and each forward socket's unit, listen address and whether it is active; or SPIRE off) | `--from 13`: `peering_spire_half=core` with `peering_spire_outbound_listen`, the tasks delegated to the SPIRE server host |
+| 13 | the edge's SPIRE forwards (`goat-peering-bundle-in-xab`, `goat-peering-bundle-out-xab`): `peering-spire.yml` with `peering_spire_half=edge` and `peering_spire_result` (built) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`, as for 11): the partner, its trust domain and the two link addresses (`goat_peering_partner_trust_domain`, `goat_peering_local_link_ip`, `goat_peering_remote_link_ip`, `crates/goat-federation/src/render.rs`; the SPIRE role reads them through its own `peering_spire_*` defaults). The bundle endpoint (`peering_spire_server_addr`, `peering_spire_bundle_port`) is set in the deployment's own variables; each driver's Ansible reads it, and the import compares the two readings for each edge host (the controller's answer and the edge result each hold every forward's target), so a value set on one driver only is refused. The bundle files `ours.spiffe-bundle` and `theirs.spiffe-bundle` are not carried: only the tasks delegated to the SPIRE server host read them, and those run in the controller's half | `handoff/13/edge.json` (`goatbuilder.phase13-edge/v2`: for each edge host, where it listens for our SPIRE server, and each forward socket's unit, listen address, target and whether it is active; or SPIRE off) | `--from 13`: `peering_spire_half=core` with `peering_spire_outbound_listen`, the tasks delegated to the SPIRE server host |
 | 14 | the edge's log, filtered as below (built: `ops/federation/standup/edge-trace.sh`, which reads our edge router's log where acceptance.sh reads it and keeps what `edge_trace_filter.py --from-ids` keeps) | `acceptance/ids.json` (`work`: the ids and the window the controller's half fired, `goatbuilder.acceptance-ids/v1`) | `handoff/14/edge.json` (`goatbuilder.phase14-edge/v1`: only the edge's log lines that carry those ids; the import refuses a file for other ids, another window, or with a line the filter would not keep) | `--from 14`: hashes the file again and decides the pending checks from it (`FED_EDGE_TRACE_FILE`), firing nothing |
 
 **Phase 14 binds by id, not by time.** It is the one hand-off that comes

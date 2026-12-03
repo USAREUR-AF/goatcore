@@ -6,7 +6,8 @@
 # core half is told outbound_listen, where the edge listens for our SPIRE server
 # (docs/design/federation-two-drivers.md).
 #
-# Only unit names, listen addresses and whether each socket is active leave the edge.
+# Only unit names, listen and target addresses and whether each socket is active leave
+# the edge.
 # With SPIRE off on a host, its entry says so and nothing else. The reads run in check
 # mode too: they report the edge's state, and change nothing on it.
 - name: peering-spire edge result | the peering it is for
@@ -42,11 +43,13 @@
           'in': {
             'unit': 'goat-peering-bundle-in-' ~ peering_spire_partner_id ~ '.socket',
             'listen': peering_spire_local_link_ip ~ ':' ~ peering_spire_bundle_port,
+            'target': peering_spire_server_addr ~ ':' ~ peering_spire_bundle_port,
             'active': (_pser_active.results[0].stdout | trim) == 'active'
           },
           'out': {
             'unit': 'goat-peering-bundle-out-' ~ peering_spire_partner_id ~ '.socket',
             'listen': peering_spire_outbound_listen ~ ':' ~ peering_spire_outbound_port,
+            'target': peering_spire_remote_link_ip ~ ':' ~ peering_spire_bundle_port,
             'active': (_pser_active.results[1].stdout | trim) == 'active'
           }
         }

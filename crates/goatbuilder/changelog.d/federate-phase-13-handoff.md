@@ -9,7 +9,9 @@ that carries, by sha256, what phase 9 rendered for the edge group, and no
 SPIRE bundle file. The edge driver runs the hand-off's command, which runs
 `peering-spire.yml` with `peering_spire_half=edge`: the bundle forwards on
 the edge alone, writing, for each edge host, where it listens for our
-SPIRE server and whether each forward socket is active. It needs every carried file named
+SPIRE server, where each forward sends and whether each forward socket is
+active; an edge host the play could not reach is named and no result is
+written. It needs every carried file named
 with `--expect`, reads them under its own `<work>` only, and refuses a
 file in the rendered folder that was not carried (GB-278). On the
 controller, `goatbuilder federate import <peering> 13 <file> --sha256
@@ -17,7 +19,8 @@ controller, `goatbuilder federate import <peering> 13 <file> --sha256
 active, a listen address that is not an IPv4 address, a result made at
 another commit or from other carried files than the stop's, an import
 while the checkout is no longer at the stop's commit, or a result whose
-partner, inbound forward, outbound port, declared listen address or SPIRE
+partner, inbound forward, forward targets (our SPIRE server's address,
+the remote link address), outbound port, declared listen address or SPIRE
 setting differs from what this controller's own Ansible reads for the edge
 (GB-277, naming the key). At the stop, the controller runs the same play
 with `peering_spire_half=values` and `ansible_connection=local`, which

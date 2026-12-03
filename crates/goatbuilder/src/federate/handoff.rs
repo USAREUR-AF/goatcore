@@ -927,6 +927,8 @@ fn values_key(field: &str) -> &'static str {
         "partner" => "peering_spire_partner_id",
         "outbound_listen" => "peering_spire_outbound_listen",
         "outbound_port" => "peering_spire_outbound_port",
+        "in_target" => "peering_spire_server_addr and peering_spire_bundle_port",
+        "out_target" => "peering_spire_remote_link_ip and peering_spire_bundle_port",
         _ => "peering_spire_local_link_ip and peering_spire_bundle_port",
     }
 }
@@ -943,6 +945,30 @@ fn in_listen_keys(a: &str, b: &str) -> String {
     }
 }
 
+/// The keys behind two forward targets that differ: the address (`host`,
+/// the SPIRE server address inbound or the remote link address outbound),
+/// the bundle port, or both.
+fn target_keys(host: &str, a: &str, b: &str) -> String {
+    let split = |s: &str| s.rsplit_once(':').map(|(h, p)| (h.to_string(), p.to_string())).unwrap_or((s.to_string(), String::new()));
+    let ((ha, pa), (hb, pb)) = (split(a), split(b));
+    match (ha != hb, pa != pb) {
+        (true, false) => host.into(),
+        (false, true) => "peering_spire_bundle_port".into(),
+        _ => format!("{host} and peering_spire_bundle_port"),
+    }
+}
+
+/// The key behind a field of the values answer that differs between two
+/// edge hosts, or between the answer and the edge result.
+fn values_field_key(f: &str, a: &str, b: &str) -> String {
+    match f {
+        "in_listen" => in_listen_keys(a, b),
+        "in_target" => target_keys("peering_spire_server_addr", a, b),
+        "out_target" => target_keys("peering_spire_remote_link_ip", a, b),
+        _ => values_key(f).to_string(),
+    }
+}
+
 /// One edge host's entry in the values answer, every field present and of
 /// its kind, each port a decimal port number.
 fn values_entry(host: &str, e: &serde_json::Value) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -951,7 +977,7 @@ fn values_entry(host: &str, e: &serde_json::Value) -> Result<serde_json::Map<Str
     if !enabled {
         return Ok(e.clone());
     }
-    for f in ["partner", "in_listen", "outbound_listen", "outbound_port"] {
+    for f in ["partner", "in_listen", "outbound_listen", "outbound_port", "in_target", "out_target"] {
         if !e.get(f).is_some_and(|v| v.is_string()) {
             return Err(format!("it holds no {} for {host}", values_key(f)));
         }
@@ -969,6 +995,17 @@ fn values_entry(host: &str, e: &serde_json::Value) -> Result<serde_json::Map<Str
     if !decimal(e["outbound_port"].as_str().unwrap_or_default()) {
         return Err(format!("peering_spire_outbound_port for {host} is not a decimal port number ({})", e["outbound_port"]));
     }
+    for (f, host_key) in [("in_target", "peering_spire_server_addr"), ("out_target", "peering_spire_remote_link_ip")] {
+        let t = e[f].as_str().unwrap_or_default();
+        match t.rsplit_once(':') {
+            Some((h, port)) if decimal(port) => {
+                if h.is_empty() {
+                    return Err(format!("{host_key} is empty for {host}"));
+                }
+            }
+            _ => return Err(format!("peering_spire_bundle_port for {host} is not a decimal port number (the forward to {host_key} reads {t})")),
+        }
+    }
     if e["partner"].as_str().unwrap_or_default().is_empty() {
         return Err(format!("peering_spire_partner_id is empty for {host}"));
     }
@@ -983,6 +1020,8 @@ fn edge_entry_key(path: &str, a: &serde_json::Value, b: &serde_json::Value) -> S
         "partner" | "forwards.in.unit" | "forwards.out.unit" => "peering_spire_partner_id".into(),
         "outbound_listen" => "peering_spire_outbound_listen".into(),
         "forwards.in.listen" => in_listen_keys(a, b),
+        "forwards.in.target" => target_keys("peering_spire_server_addr", a, b),
+        "forwards.out.target" => target_keys("peering_spire_remote_link_ip", a, b),
         "forwards.out.listen" => match (a.rsplit_once(':'), b.rsplit_once(':')) {
             (Some((ha, _)), Some((hb, _))) if ha == hb => "peering_spire_outbound_port".into(),
             _ => "peering_spire_outbound_listen and peering_spire_outbound_port".into(),
@@ -1003,7 +1042,7 @@ fn phase_13_edge_entry(doc: &serde_json::Value) -> Result<serde_json::Value, Str
     if !e0.is_object() {
         return Err(format!("its entry for the edge host {h0} is not an object"));
     }
-    let paths = ["enabled", "partner", "outbound_listen", "forwards.in.unit", "forwards.in.listen", "forwards.in.active", "forwards.out.unit", "forwards.out.listen", "forwards.out.active"];
+    let paths = ["enabled", "partner", "outbound_listen", "forwards.in.unit", "forwards.in.listen", "forwards.in.target", "forwards.in.active", "forwards.out.unit", "forwards.out.listen", "forwards.out.target", "forwards.out.active"];
     let at = |e: &serde_json::Value, path: &str| path.split('.').fold(e.clone(), |v, k| v[k].clone());
     for (h, e) in hosts {
         if e == e0 {
@@ -1055,7 +1094,7 @@ fn phase_13_agrees(doc: &serde_json::Value, state: &super::state::State, work: &
                 for f in fields {
                     let (a, b) = (e0.get(f).cloned().unwrap_or_default(), e.get(f).cloned().unwrap_or_default());
                     if a != b {
-                        let key = if f == "in_listen" { in_listen_keys(a.as_str().unwrap_or_default(), b.as_str().unwrap_or_default()) } else { values_key(f).to_string() };
+                        let key = values_field_key(f, a.as_str().unwrap_or_default(), b.as_str().unwrap_or_default());
                         return Err(format!("the edge hosts {h0} and {host} read different values for {key} ({a} and {b}), and the edge driver's result is one answer for them all"));
                     }
                 }
@@ -1093,6 +1132,13 @@ fn phase_13_agrees(doc: &serde_json::Value, state: &super::state::State, work: &
     let wanted = want["in_listen"].as_str().unwrap_or_default();
     if got != wanted {
         return Err(format!("{}: the edge's inbound forward listens on {}, and this controller's Ansible reads {wanted}", in_listen_keys(got, wanted), doc["forwards"]["in"]["listen"]));
+    }
+    for (dir, f) in [("in", "in_target"), ("out", "out_target")] {
+        let got = doc["forwards"][dir]["target"].as_str().unwrap_or_default();
+        let wanted = want[f].as_str().unwrap_or_default();
+        if got != wanted {
+            return Err(format!("{}: the edge's {dir} forward sends to {}, and this controller's Ansible reads {wanted}", values_field_key(f, got, wanted), doc["forwards"][dir]["target"]));
+        }
     }
     let declared = want["outbound_listen"].as_str().unwrap_or_default();
     if !declared.is_empty() && doc["outbound_listen"].as_str() != Some(declared) {

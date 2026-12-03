@@ -13,7 +13,9 @@
         'partner': peering_spire_partner_id | string,
         'in_listen': peering_spire_local_link_ip ~ ':' ~ peering_spire_bundle_port,
         'outbound_listen': peering_spire_outbound_listen | string,
-        'outbound_port': peering_spire_outbound_port | string
+        'outbound_port': peering_spire_outbound_port | string,
+        'in_target': peering_spire_server_addr ~ ':' ~ peering_spire_bundle_port,
+        'out_target': peering_spire_remote_link_ip ~ ':' ~ peering_spire_bundle_port
       } if (peering_spire_enabled | bool) else {'enabled': false} }}
 
 - name: peering-spire values | the folder of the answer, on the driver
