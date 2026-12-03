@@ -276,7 +276,7 @@ linked to its authoritative upstream source.
 | 1022 | [Zenoh write-denial observability](1022-zenoh-denial-observability.md) | Proposed | |
 | 1023 | [REST→native-mTLS Zenoh publish bridge for non-Rust publishers](1023-zenoh-rest-pub-bridge-for-non-rust-publishers.md) | Accepted | goat core | — |
 | 1024 | [goat-cli internationalization: English-arbiter catalogs, locale-invariant machine surface](1024-goat-cli-internationalization.md) | Proposed | |
-| 1025 | [Dynamic per-tenant authorization on Zenoh's static ACL: pre-cut identity-bound slot pool + prefix-disciplined namespace](1025-zenoh-dynamic-tenant-authz-slot-pool.md) | Proposed | Amended by [ADR 1239](1239-a-moon-pod-is-a-learning-tool-and-not-a-sovereignty-guarantee.md) (the moon pod is a learning tool, not a sovereignty guarantee) |
+| 1025 | [Dynamic per-tenant authorization on Zenoh's static ACL: pre-cut identity-bound slot pool + prefix-disciplined namespace](1025-zenoh-dynamic-tenant-authz-slot-pool.md) | Accepted — built: `per-uuid-slot-pool` model in `goat-zenoh` role (opt-in; `per-vendor` default) | Amended by [ADR 1239](1239-a-moon-pod-is-a-learning-tool-and-not-a-sovereignty-guarantee.md) (the moon pod is a learning tool, not a sovereignty guarantee) |
 | 1026 | [Establish a Data-Access Common Operating Picture](1026-data-access-common-operating-picture.md) | Proposed | goat core | — |
 | 1027 | [Partner release-set governance: releasability markings over groups of partners](1027-partner-release-set-governance.md) | Proposed | |
 | 1028 | [Topic interface visibility: advisory contract metadata, not access control](1028-topic-interface-visibility.md) | Proposed | goat core | — |
