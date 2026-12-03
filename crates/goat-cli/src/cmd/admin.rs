@@ -12683,6 +12683,26 @@ collab: { enabled: false }\n",
         }
     }
 
+    // ADR 1205 D6, ADR 1286: an identity that already exists and records an
+    // owner site gets no recovery link from the CLI, which cannot tell which
+    // site it is talking to; the owner's id console mints it. None recorded
+    // (a single-site goatnet) mints as before.
+    #[test]
+    fn existing_identity_with_an_owner_site_gets_no_link_from_the_cli() {
+        let owned = serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "zagros_a"}});
+        let why = existing_identity_mint_refusal(&owned).expect("refused");
+        assert!(why.contains("zagros_a"), "{why}");
+        assert!(why.contains("id console"), "{why}");
+        for none in [
+            serde_json::json!({"id": "i-1"}),
+            serde_json::json!({"id": "i-1", "metadata_admin": null}),
+            serde_json::json!({"id": "i-1", "metadata_admin": {}}),
+            serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "  "}}),
+        ] {
+            assert_eq!(existing_identity_mint_refusal(&none), None, "{none}");
+        }
+    }
+
     #[test]
     fn identity_resync_patch_moves_a_stale_legacy_traits_org() {
         // Org from an earlier onboarding.
