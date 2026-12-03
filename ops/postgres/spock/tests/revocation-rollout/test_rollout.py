@@ -347,6 +347,35 @@ def main():
         sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo4-svc','fixture');", fail=True)
         sql("fixture_nb_role", "SELECT goat_netbird_set_owner('solo4-blocked','fixture');", fail=True)
         assert role("solo4-svc") == "admin" and role("solo4-blocked") == "admin", "set-owner made a service or blocked user owner"
+        # dashboard-deploy.yml's first-admin promotion, its SQL as the play runs
+        # it: a capped earliest user is held, and the statement fails rather
+        # than reporting a promotion.
+        play = (Path(__file__).resolve().parents[5] / "ops" / "ansible" / "dashboard-deploy.yml").read_text().splitlines()
+        start = next(i for i, line in enumerate(play) if "first-admin | Promote earliest non-service user" in line)
+        folded = next(i for i in range(start, len(play)) if play[i].strip() == "- >-")
+        end = next(i for i in range(folded + 1, len(play)) if play[i].strip().startswith("register:"))
+        first_admin = " ".join(line.strip() for line in play[folded + 1:end])
+        sql("postgres", "CREATE DATABASE fixture_first_admin;")
+        sql("fixture_first_admin", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
+            CREATE TABLE users(id text PRIMARY KEY, account_id text NOT NULL DEFAULT 'acct', blocked boolean NOT NULL DEFAULT false,
+                               role text NOT NULL DEFAULT 'user', is_service_user boolean NOT NULL DEFAULT false,
+                               created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+            CREATE TABLE peers(id text PRIMARY KEY, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            INSERT INTO users(id, role, created_at) VALUES ('first','owner','2001-01-01'),('earliest','user','2002-01-01'),('later','user','2003-01-01');""")
+        sql("fixture_first_admin", guards["netbird"])
+        sql("fixture_first_admin", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        sql("fixture_first_admin", "UPDATE users SET role='user' WHERE id='first'; SELECT goat_revoke('netbird.user.role','first','fixture');")
+        held = psql("fixture_first_admin", first_admin)
+        assert held.returncode != 0 and "goat-reinstate-netbird-role" in held.stderr, \
+            "first-admin reported a promotion the guard held: " + held.stdout + held.stderr
+        assert sql("fixture_first_admin", "SELECT role FROM users WHERE id='first';") == "user"
+        sql("fixture_first_admin", "SELECT goat_reinstate_netbird_role('first','fixture');")
+        done = psql("fixture_first_admin", first_admin)
+        assert done.returncode == 0 and "first-admin: promoted" in done.stderr, done.stdout + done.stderr
+        assert sql("fixture_first_admin", "SELECT role FROM users WHERE id='first';") == "admin"
+        print("PASS dashboard-deploy's first-admin promotion fails when a cap holds the user", flush=True)
+
         print("PASS the owner role is ordered like any other; a local transfer to a capped user is refused; "
               "an undefined role is held down; a lowered write records the role asked for; "
               "a cap lowers an only owner, the account is reported, and only set-owner repairs it", flush=True)
