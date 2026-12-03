@@ -14,7 +14,7 @@ with `--expect`, reads them under its own `<work>` only, and refuses a
 file in the rendered folder that was not carried (GB-278). On the
 controller, `goatbuilder federate import <peering> 13 <file> --sha256
 <code>` refuses a result for another peering, a forward that is not
-active, a listen address that is not an IP address, a result made at
+active, a listen address that is not an IPv4 address, a result made at
 another commit or from other carried files than the stop's, or one whose
 partner, inbound forward or (where the edge group declares one) listen
 address differs from what was rendered and declared for the edge

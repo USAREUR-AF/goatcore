@@ -444,7 +444,8 @@ alone, and `both`, the default, runs everything as with one driver.
   goatbuilder stamps the result with the commit it ran at and the digest of what it was carried.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
   schema, the peering, the edge side, and either SPIRE off, or both forwards active, the listen
-  address an IP address and the outbound forward listening on it. Under the peering's lock it
+  address an IPv4 address (the role writes it unbracketed into the forwards and our bundle
+  endpoint URL, so an IPv6 one is refused) and the outbound forward listening on it. Under the peering's lock it
   holds the result to the stop: the commit and carried digest the stop journaled, and what phase 9
   rendered for the edge group still that carried set; and it holds the result to what the
   controller rendered and declared for the edge (`phase_13_rendered`): the partner it names

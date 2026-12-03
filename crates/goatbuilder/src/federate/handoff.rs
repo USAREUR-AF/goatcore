@@ -956,6 +956,11 @@ pub fn phase_13_edge_result(doc: &serde_json::Value, with: &str) -> Result<Optio
     let listen: std::net::IpAddr = shown
         .parse()
         .map_err(|_| format!("the address the edge listens on for our SPIRE server, {}, is not an IP address", doc["outbound_listen"]))?;
+    // The role joins address and port as `<address>:<port>` in the forward
+    // units and the core half's bundle endpoint URL, unbracketed.
+    if listen.is_ipv6() {
+        return Err(format!("the edge listens for our SPIRE server on the IPv6 address {shown}, and the SPIRE role writes its forwards and our bundle endpoint URL for an IPv4 address only"));
+    }
     for dir in ["in", "out"] {
         let f = &doc["forwards"][dir];
         if f["active"] != true {
