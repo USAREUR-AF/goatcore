@@ -3,7 +3,7 @@
 # run.sh cannot run because nothing there can enrol a machine (gates J1 and J3;
 # ops/e2e/vm/README.md).
 #
-#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|network-jump|simple-boundary|goat-processors|federation-boundary|network-tap]]]
+#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|network-jump|simple-boundary|goat-processors|federation-boundary|overlay|network-tap]]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
 #   founder.sh ... --phase-11-self [--joiner-site NAME]
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
@@ -61,7 +61,7 @@
 # doctor --target simple-boundary the run reads that every feed reached the receiver.
 # With --then goat-processors the fourth VM is a goat-processors machine (gate J11)
 # that joins the joining site as the obs machine does: the harness grows the goatnet's
-# ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN reaches on SSH (ADR
+# ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN and INFRA reach on SSH (ADR
 # 1275 2d), declares the machine and lists the goat-processors-runner release
 # component for the goatnet, and the machine runs join-node --class goat-processors
 # phase by phase and doctor --target, then the row's acceptance: the conformance vectors
@@ -74,6 +74,18 @@
 # laptop runs the declaration's converger (goat warrant apply) while phase 10 runs, as a
 # governed goatnet's management host does on a timer. Phase 13 is the type's declared
 # skip; then doctor --target federation-boundary.
+# With --then overlay (gate J26) the fourth VM is a machine of a private overlay's type
+# at the joining site, declared as a goatnet's owner keeps one
+# (ops/e2e/vm/laptop-overlay.sh): its type file in ops/goatbuilder/overlay/targets/,
+# its play in a synthetic repository pinned by a tag signed with a key made for the
+# run. Every public type's plan and the standup plan are the same bytes with the
+# overlay's type file in place; a source that is not reachable, a missing tag, a tag
+# with no signer and a tag signed by another key are each refused before any phase;
+# its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+# 2e), which the harness adds to the goatnet's ACL with PLATFORM-ADMIN reaching it on
+# SSH, one way, as a person would; it runs join-node phases 1 to 15 and doctor
+# --target; phase 13 runs its play from the fetched copy, the run reads back what it
+# wrote, and a kept copy changed afterwards is refused before its play (GB-420).
 # With --then network-tap a ninth VM (10.88.0.9) is a network tap (gate J21) that joins
 # the founder's site the same way, into its own TAP group (ADR 1275 2b), which the harness
 # adds to the goatlite's ACL as for a simple boundary. Besides its LAN interface it has two
@@ -113,6 +125,14 @@
 # the standup, for an experiment; the record names it. A run with one is not a run of
 # the checkout as it is.
 #
+# FOUNDER_NET names the goatnet (default zagros): lowercase letters and digits, starting
+# with a letter. Two runs with different names, ports and segments are two goatnets
+# (ops/e2e/vm/two-goatnets.sh). FOUNDER_BOX_WIRE="<local udp port>:<remote udp port>
+# <address>/<prefix>" gives the box one more interface, wire0, at that address and with
+# no route: a wire to another run's box whose FOUNDER_BOX_WIRE names the same two ports
+# the other way round. The wire NIC's MAC ends in the address's last byte, so the two
+# ends differ. Unset, the box has its LAN alone.
+#
 # Needs Linux, qemu, KVM (emulation is refused: it would show nothing in the time),
 # about 14 GB of memory. No root. Exit 0: every phase that ran passed; 1: one did
 # not; 2: usage or environment.
@@ -135,11 +155,21 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,118p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,138p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 die() { echo "founder: $*" >&2; exit 2; }
+NET="${FOUNDER_NET:-zagros}"
+printf '%s' "$NET" | grep -Eqx '[a-z][a-z0-9]{1,15}' || die "FOUNDER_NET is lowercase letters and digits, starting with a letter: $NET"
+WIRE_PORTS=""; WIRE_ADDR=""; WIRE_MAC=""
+if [ -n "${FOUNDER_BOX_WIRE:-}" ]; then
+  WIRE_PORTS="${FOUNDER_BOX_WIRE%% *}"; WIRE_ADDR="${FOUNDER_BOX_WIRE#* }"
+  printf '%s' "$WIRE_PORTS" | grep -Eqx '[0-9]{4,5}:[0-9]{4,5}' && printf '%s' "$WIRE_ADDR" | grep -Eqx '([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}' \
+    || die "FOUNDER_BOX_WIRE is \"<local udp port>:<remote udp port> <address>/<prefix>\": $FOUNDER_BOX_WIRE"
+  # The two ends of a wire are two boxes: each NIC's MAC ends in its address's last byte.
+  WIRE_HOST="${WIRE_ADDR%/*}"; WIRE_MAC="$(printf '52:54:00:01:00:%02x' "${WIRE_HOST##*.}")"   # opsec-allow: QEMU's own prefix
+fi
 [ -n "$WORK" ] && [ -f "$WORK/laptop.qcow2" ] || die "--work holds laptop.qcow2 (ops/vm-image/zero-saas/lab.sh prepare-laptop --work DIR)"
 [ -n "$IMAGE" ] && [ -f "$IMAGE" ] || die "--image names the goatlite image (ops/vm-image/build.sh)"
 [ -n "$RECORD" ] || die "--record names the directory for the run's record"
@@ -152,7 +182,7 @@ mkdir -p "$RECORD"; RECORD="$(cd "$RECORD" && pwd)"
 BOX_MEM="${FOUNDER_BOX_MB:-8192}"; LAPTOP_MEM="${FOUNDER_LAPTOP_MB:-2560}"; NODE_MEM="${FOUNDER_NODE_MB:-3072}"
 NB_VERSION="0.75.1"   # the NetBird client every machine of the run is pinned to
 NODE_N=3; NODE_ADDR="10.88.0.$NODE_N"   # the node VM: seed() gives it 10.88.0.<n>
-PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NET=zagros; NODE=zagros-node-2
+PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NODE=$NET-node-2
 # --mode passes the run mode to every standup and join-node the harness runs
 # (docs/design/goatbuilder-run-graph.md): sequential or max-speed. Unset: each
 # verb's own default.
@@ -223,10 +253,13 @@ case "$THEN" in
   federation-boundary)
     [ -n "$JSITE" ] || die "--then federation-boundary needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
     HOSTS="2 3 $FB_N" ;;
+  overlay)
+    [ -n "$JSITE" ] || die "--then overlay needs --joiner-site: the overlay's machine joins the joining site, after its core"
+    HOSTS="2 3 $OBS_N" ;;
   network-tap)
     [ -n "$JSITE" ] || die "--then network-tap needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
     HOSTS="2 3 $TP_N" ;;
-  *) die "--then takes obs, breakglass, network-jump, simple-boundary, goat-processors, federation-boundary or network-tap" ;;
+  *) die "--then takes obs, breakglass, network-jump, simple-boundary, goat-processors, federation-boundary, overlay or network-tap" ;;
 esac
 R="$WORK/founder"; rm -rf "$R"; mkdir -p "$R"
 export VM_WORK="$R" VM_ARCH=amd64 VM_UBUNTU=24.04 VM_IMAGES="${VM_IMAGES:-$HOME/.cache/goat-vm-images}"
@@ -284,10 +317,13 @@ seed() { # seed <name> <user> <n>: the key is the laptop's, the LAN address 10.8
 boot() { # boot <name> <disk> <n> <memory> <cpus> <the way out, or nothing> [more qemu arguments]
   local -a out=() more=("${@:7}")
   [ -z "$6" ] || out=(-netdev "user,id=out,$6" -device "virtio-net-pci,netdev=out,mac=$(mac "$3" 1)")
+  local -a wire=()
+  [ "$1" != box ] || [ -z "$WIRE_PORTS" ] || wire=(-netdev "dgram,id=wire,local.type=inet,local.host=127.0.0.1,local.port=${WIRE_PORTS%%:*},remote.type=inet,remote.host=127.0.0.1,remote.port=${WIRE_PORTS##*:}" -device "virtio-net-pci,netdev=wire,mac=$WIRE_MAC")
   qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m "$4" -smp "$5" -display none -serial "file:$RECORD/$1.console" \
     -drive "file=$2,if=virtio,format=qcow2" -drive "file=$R/$1-seed.iso,if=virtio,format=raw,readonly=on" \
     ${out[@]+"${out[@]}"} ${more[@]+"${more[@]}"} \
     -netdev "socket,id=lan,mcast=230.0.0.1:$SEG,localaddr=127.0.0.1" -device "virtio-net-pci,netdev=lan,mac=$(mac "$3" 2)" \
+    ${wire[@]+"${wire[@]}"} \
     > "$R/$1.qemu" 2>&1 &
   PIDS+=("$!")
 }
@@ -295,11 +331,16 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$NODE_BASE" "$R/node.qcow2" 30G
 seed box ubuntu 2; seed node ubuntu "$NODE_N"
+if [ -n "$WIRE_PORTS" ]; then
+  printf '  wire:\n    match: {macaddress: "%s"}\n    set-name: wire0\n    addresses: [%s]\n' "$WIRE_MAC" "$WIRE_ADDR" >> "$R/seed-box/network-config"
+  xorriso -as mkisofs -quiet -output "$R/box-seed.iso" -volid cidata -joliet -rock "$R/seed-box/user-data" "$R/seed-box/meta-data" "$R/seed-box/network-config" 2>/dev/null
+fi
 if [ "$THEN" = obs ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/obs.qcow2" 30G; seed obs ubuntu "$OBS_N"; fi
 if [ "$THEN" = network-jump ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/nj.qcow2" 30G; seed nj ubuntu "$NJ_N"; fi
 if [ "$THEN" = simple-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/sb.qcow2" 30G; seed sb ubuntu "$SB_N"; fi
 if [ "$THEN" = goat-processors ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/gp.qcow2" 30G; seed gp ubuntu "$OBS_N"; fi
 if [ "$THEN" = federation-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/fb.qcow2" 30G; seed "$FB" ubuntu "$FB_N"; fi
+if [ "$THEN" = overlay ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/ov.qcow2" 30G; seed ov ubuntu "$OBS_N"; fi
 TP_NET=()
 if [ "$THEN" = network-tap ]; then
   # Its two wired links come up with no address, are not waited for at boot, and are named
@@ -329,6 +370,7 @@ boot box "$R/box.qcow2" 2 "$BOX_MEM" 4 ""
 boot node "$R/node.qcow2" 3 "$NODE_MEM" 2 ""
 [ "$THEN" != obs ] || boot obs "$R/obs.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != goat-processors ] || boot gp "$R/gp.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
+[ "$THEN" != overlay ] || boot ov "$R/ov.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != breakglass ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
 [ "$THEN" != network-jump ] || boot nj "$R/nj.qcow2" "$NJ_N" "$NJ_MEM" 2 ""
 [ "$THEN" != simple-boundary ] || boot sb "$R/sb.qcow2" "$SB_N" "$SB_MEM" 2 ""
@@ -378,6 +420,18 @@ gp_replay() {
   on_gp 'goat-processors selftest -o json' > "$R/gp-selftest.json"
   cat "$R/gp-selftest.json"
   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); n=int(sys.argv[2]); ok=n > 0 and r["failed"]==[] and r["vectors"]==n and r["passed"]==n; print("selftest: %s of %s vectors, failed %s, the repository has %s" % (r["passed"], r["vectors"], r["failed"], n)); sys.exit(0 if ok else 1)' "$R/gp-selftest.json" "$(wc -l < "$R/gp-repo.sha256")"
+}
+# The runner on its site's own fabric: it holds a session with a router, and what it
+# publishes under its granted prefix is read back through that router (its REST
+# plugin on the node, port 8000, as node_diag reads it).
+gp_fabric_read() {
+  local key="volatile/goat-processors/stream/processors/$GP"
+  on_gp 'sudo goat-processors status' > "$R/gp-status.txt" 2>&1
+  cat "$R/gp-status.txt"
+  grep -Eq 'fabric routers [1-9]' "$R/gp-status.txt" || { echo "the runner holds no router session"; return 1; }
+  on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$NODE_ADDR 'timeout 20 curl -sN -H \"Accept: text/event-stream\" \"http://127.0.0.1:8000/$key/**\"'" > "$R/gp-fabric-read.txt" 2>&1
+  grep -m1 -F "\"$key/status\"" "$R/gp-fabric-read.txt" || { echo "no sample under $key read through the router at $NODE_ADDR"; return 1; }
+  echo "read through $NODE_ADDR's router: $(grep -o "\"$key/[a-z]*\"" "$R/gp-fabric-read.txt" | LC_ALL=C sort | uniq -c | tr -s ' \n' ' ')"
 }
 # The network tap's checks (gate J21): on the tap, over the laptop; the far ends of its
 # links are on this machine.
@@ -662,6 +716,23 @@ for line in open(src).read().split("\n"):
 open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: what it says differently from the founder this was copied from.\n" + add)
 PY
     DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
+    # --then goat-processors: the runner publishes on this site's own router, which
+    # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
+    # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so
+    # the router join-node deploys in phase 13 carries the grant from its first render.
+    if [ "$THEN" = goat-processors ]; then
+      on_laptop "cd ~/goatcore && python3 - ops/ansible/roles/goat-zenoh/defaults/main.yml ops/ansible/group_vars/$JG/vars.yml goat-processors" <<'PY' || STOPPED="the site's router granting goat-processors its namespace"
+import re, sys, yaml
+defaults, site, vendor = sys.argv[1:4]
+have = yaml.safe_load(open(site)) or {}
+vendors = list(have.get("zenoh_seed_vendors", yaml.safe_load(open(defaults))["zenoh_seed_vendors"]))
+if vendor not in vendors:
+    vendors.append(vendor)
+text = re.sub(r"(?ms)^zenoh_seed_vendors:.*?(?=^\S|\Z)", "", open(site).read()).rstrip("\n")
+open(site, "w").write(text + "\n# The router's seed vendors: the role's, with goat-processors (--then goat-processors).\nzenoh_seed_vendors: [" + ", ".join(vendors) + "]\n")
+PY
+      DECLS+=("the site's router grants the goat-processors runner its namespace: zenoh_seed_vendors in group_vars/$JG/vars.yml is the goat-zenoh role's list with goat-processors, so CN goat-processors-trial-peer writes goat-processors/** and volatile/goat-processors/**")
+    fi
     # Replication with the joining site, which a goatlite does not run: what growth
     # changes in the founder's group_vars first (docs/design/goatlite-growth.md §5).
     # Written after the copy above: a copied file sorts after the site's vars.yml and
@@ -984,10 +1055,13 @@ RECV
   # --then goat-processors (gate J11): a goat-processors machine joins the site once its
   # core has. Its type's NetBird group is FUSION (ADR 1275 2d), and join-node mints its
   # key only where the goatnet's taxonomy has FUSION and its rule intents let
-  # PLATFORM-ADMIN reach FUSION on SSH (GB-431). A goatlite declares neither, so the
+  # PLATFORM-ADMIN and INFRA reach FUSION on SSH (GB-431). A goatlite declares neither, so the
   # harness grows both as a person would, and standup phase 12 applies them again.
   # Then the machine is declared: the class at its site, its own group, the site facts
-  # its plays read, and the runner's release component listed for the goatnet.
+  # its plays read, and the runner's release component listed for the goatnet. The
+  # runner publishes on its site's own router: its leaf from the site's manifest, the
+  # router's name in the goatnet's LAN zone, and (declared with the site, before its
+  # core joins) the router's grant of the runner's namespace.
   if [ -z "$STOPPED" ] && [ "$THEN" = goat-processors ]; then
     GP="$JSITE-goat-processors-1"; GPG="$(printf '%s' "$JSITE" | tr '-' '_')_goat_processors_hosts"
     on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the goatnet's ACL with FUSION"
@@ -1021,10 +1095,22 @@ if not any("admin → fusion" in l for l in r[start:]):
         "        bidirectional: false",
         "",
     ]
+if not any("infra → fusion" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"infra → fusion (SSH, ADR 1275 2d)\"",
+        "        description: \"The site's management hosts reach a goat-processors machine on SSH, as infra → all reaches every peer.\"",
+        "        sources: [INFRA]",
+        "        destinations: [FUSION]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
 open(intents, "w").write("\n".join(r))
 PY
     [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
-    DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN and INFRA reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, goat-processors: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, goat-processors: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the goat-processors class at $JSITE"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [goat-processors-runner]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml" || STOPPED="listing goat-processors-runner for $NET"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$GPG]\n$GP ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$GPG && cat > group_vars/$GPG/vars.yml" <<EOF || STOPPED="declaring the goat-processors machine"
@@ -1037,24 +1123,59 @@ site_dns_zone: $zone
 site_enrollment_dns: netbird.$zone
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
-# The runner's whole configuration (GB-395: goatcore holds no default). It has no
-# fabric section and no fabric output: its acceptance is the engines on recorded data
-# against their conformance vectors, which reads no fabric, and the runner's doctor
-# fails a fabric output that is connected to no router, which the deploy play's health
-# step refuses.
+# The runner's whole configuration (GB-395: goatcore holds no default). It is a
+# client of its site's own router, by the name in that router's certificate, over
+# TLS with the goatnet's CA and its own leaf; it publishes under the namespace the
+# router grants its certificate's name (zenoh_seed_vendors at $JSITE). The deploy
+# play's health step refuses a doctor fail, and the runner's doctor fails a fabric
+# output connected to no router.
 goat_processors_runner_config:
   name: $GP
   site: $JSITE
   tick_ms: 500
+  fabric:
+    mode: client
+    connect: ["tls/zenoh.$JSITE.$zone:7447"]
+    tls:
+      root_ca: /etc/goat-processors/tls/ca.pem
+      certificate: /etc/goat-processors/tls/runner.pem
+      private_key: /etc/goat-processors/tls/runner.key
   inputs:
     udp:
       - listen: 127.0.0.1:7600
   pipeline:
     - {function: correlate, pack: correlate-assign-time}
     - {function: quality, pack: quality-feed}
+  outputs:
+    fabric: {peer: goat-processors}
   api: {audit_max_mb: 64, audit_keep: 9}
+# The files the deploy play writes to /etc/goat-processors/tls: the goatnet's CA and
+# the runner's leaf, minted from $JSITE's manifest by mint-site-certs.sh.
+goat_processors_runner_tls:
+  ca: "{{ lookup('file', playbook_dir ~ '/../enrollment/ca/$NET/root-cert.pem') }}"
+  certificate: "{{ lookup('file', 'goat-processors-cert.pem' | goat_leaf('$JSITE')) }}"
+  private_key: "{{ lookup('file', 'goat-processors-key.pem' | goat_leaf('$JSITE')) }}"
 EOF
-    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: no fabric section and no fabric output, with the correlate and quality packs")
+    DECLS+=("the goat-processors machine $GP: the class at $JSITE in goatbuilder.yaml, goat-processors-runner listed under the goatnet's opt_in in lite-pins.yaml, its line in [$GPG], and group_vars/$GPG with platform_family host-class, the site facts its plays read, and the runner's configuration: a fabric client of tls/zenoh.$JSITE.$zone:7447 with the goatnet's CA and its own leaf (goat_processors_runner_tls), publishing as peer goat-processors, with the correlate and quality packs")
+    # The runner's leaf: a row in the site's manifest, minted from the goatnet's CA as
+    # join-node mints the site's other leaves. Its name is the one the router grants.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 - ops/enrollment/manifests/$JSITE-certs.yaml $JSITE" <<'PY' || STOPPED="the runner's leaf in $JSITE's manifest"
+import sys, yaml
+path, site = sys.argv[1:3]
+if "name: goat-processors\n" not in open(path).read():
+    with open(path, "a") as f:
+        f.write("  - name: goat-processors\n    cn: goat-processors-trial-peer\n    sans: [goat-processors-trial-peer]\n"
+                f"    uri_sans: [\"urn:goat:{site}:infra:goat-processors\"]\n")
+leaves = [l["name"] for l in yaml.safe_load(open(path))["leaves"]]
+assert leaves.count("goat-processors") == 1, leaves
+PY
+    [ -n "$STOPPED" ] || step gp-leaf "bash ops/scripts/mint-site-certs.sh $JSITE --only goat-processors && openssl x509 -in \$HOME/.goat/state/$JSITE-leaves/goat-processors-cert.pem -noout -subject -nameopt RFC2253 | grep -F CN=goat-processors-trial-peer" || STOPPED="minting the runner's leaf"
+    # Its router's name: the certificate join-node minted for $JSITE's router names
+    # zenoh.$JSITE.$zone, and the runner checks that name. The goatnet's LAN zone gains
+    # it at the router's address, and standup phase 10 serves the zone again.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && f=ops/dns/$NET/$zone.hosts && { grep -q ' zenoh.$JSITE.$zone\$' \$f || printf '%s    zenoh.%s.%s\n' $NODE_ADDR $JSITE $zone >> \$f; } && grep -c ' zenoh.$JSITE.$zone\$' \$f | grep -qx 1" || STOPPED="the router's name in the goatnet's LAN zone"
+    [ -n "$STOPPED" ] || step gp-router-name "goatbuilder -v --offline standup $NET$MODEARG --from 10 --to 10 --ack vm-founder --yes" || STOPPED="standup phase 10 serving the router's name"
+    DECLS+=("the runner's leaf goat-processors (CN goat-processors-trial-peer, URI SAN urn:goat:$JSITE:infra:goat-processors) in ops/enrollment/manifests/$JSITE-certs.yaml, minted by mint-site-certs.sh --only goat-processors; and zenoh.$JSITE.$zone at $NODE_ADDR in ops/dns/$NET/$zone.hosts, served by standup phase 10 again")
     # Phase 13 installs a release component only on a member group of the goatnet that
     # pins it, so the machine's group joins the goatnet's members in the goatlite's pin
     # sidecar, as the joining site's core group does. `goatbuilder pins` then renders the
@@ -1072,6 +1193,7 @@ EOF
     [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
     [ -n "$STOPPED" ] || host_step gp-conformance-vectors gp_vectors_same || STOPPED="the runner's conformance vectors"
     [ -n "$STOPPED" ] || host_step gp-conformance-replay gp_replay || STOPPED="the runner's replay of its conformance vectors"
+    [ -n "$STOPPED" ] || host_step gp-fabric gp_fabric_read || STOPPED="the runner on $JSITE's own fabric"
   fi
   # --then federation-boundary: a federation boundary joins the founder's site, declared as
   # a person adds one: the class at the site, the machine's line under its type's group,
@@ -1156,6 +1278,80 @@ EOF
     [ -n "$STOPPED" ] || host_step tp-recorded-2 tp_recorded tp-feed-2 "port tap1: 500 frames" "port tap0: 0 frames" || STOPPED="the recording of tap1's feed"
     [ -n "$STOPPED" ] || host_step tp-stopped tp_stop || STOPPED="stopping the tap"
     [ -n "$STOPPED" ] || host_step tp-feed-tap-stopped "${TP_FEED[@]}" --from 1a --to 1b || STOPPED="the feed on tap0's link with the tap stopped"
+  fi
+  # --then overlay: a machine of a private overlay's type joins the joining site, declared
+  # as a goatnet's owner keeps one: the type file in the overlay's directory, its play in
+  # a repository the public tree does not name, pinned by a signed tag (laptop-overlay.sh).
+  if [ -z "$STOPPED" ] && [ "$THEN" = overlay ]; then
+    OVL="$JSITE-example-overlay-1"; OVG="$(printf '%s' "$JSITE" | tr '-' '_')_example_overlay_hosts"; OV="$NET $JSITE $OVL $OBS_ADDR"
+    scp "${SSH_O[@]}" -q -i "$WORK/laptop-key" -P "$PORT" "$HERE/laptop-overlay.sh" lab@127.0.0.1:/tmp/ || STOPPED="copying the overlay's helper"
+    [ -n "$STOPPED" ] || step overlay-source "bash /tmp/laptop-overlay.sh source" || STOPPED="the overlay's repository and signed tag"
+    # Its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+    # 2e), and join-node mints its key only where the goatnet's taxonomy has it and its
+    # rule intents let PLATFORM-ADMIN reach it on SSH, one way (GB-431). A goatlite
+    # declares neither, so the harness grows both as a person would, and standup phase
+    # 12 applies them again.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+import sys
+taxonomy, intents, net = sys.argv[1:4]
+def block(lines, end):
+    # The block that takes effect: the last one for this goatnet before `end`.
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+t = open(taxonomy).read().split("\n")
+start = block(t, len(t))
+at = next(i for i in range(start + 1, len(t)) if t[i] == "    groups:")
+if not any(l == "    - suffix: EXAMPLE-OVERLAY" for l in t[start:]):
+    t[at + 1:at + 1] = [
+        "    - suffix: EXAMPLE-OVERLAY",
+        "      description: \"A private overlay's machine (ADR 1275 row 2e): reached by the administrator on SSH.\"",
+    ]
+open(taxonomy, "w").write("\n".join(t))
+r = open(intents).read().split("\n")
+end = r.index("netbird_acl_tests:") if "netbird_acl_tests:" in r else len(r)
+start = block(r, end)
+at = next(i for i in range(start + 1, end) if r[i] == "    rules:")
+if not any("admin → example-overlay" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"admin → example-overlay (SSH, ADR 1275 row 2e)\"",
+        "        description: \"The administrator reaches a private overlay's machine on SSH, as join-node and a person need.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        "        destinations: [EXAMPLE-OVERLAY]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(r))
+PY
+    [ -n "$STOPPED" ] || step founder-acl-overlay "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+    DECLS+=("the goatnet's ACL: the EXAMPLE-OVERLAY group in its taxonomy and PLATFORM-ADMIN reaching it on tcp 22, not bidirectional (ADR 1275 row 2e), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    DECLS+=("the overlay's play and role in a synthetic repository on the operator machine, tagged rel/v1 and signed with an SSH key made for the run; its type file names that tag and the key as its signer (ops/goatbuilder/overlay/targets/example-overlay.yaml, put in place by the overlay-public-plans step)")
+    # The site has the overlay's class too (join-node refuses a class its site does not
+    # declare, GB-247), added only here so the core's phases read the site as they did.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, example-overlay: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, example-overlay: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the example-overlay class at $JSITE"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OVG]\n$OVL ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$OVG && cat > group_vars/$OVG/vars.yml" <<EOF || STOPPED="declaring the overlay's machine"
+platform_family: host-class
+# The site's facts this machine's own plays read, which its group does not take from
+# the site's core group (it is not a child of it).
+site_id: $JSITE
+join_founder_site: $NET
+site_dns_zone: $zone
+site_enrollment_dns: netbird.$zone
+mesh_enrollment_url: "https://netbird.$zone:443"
+netbird_version: "$NB_VERSION"
+EOF
+    DECLS+=("the overlay's machine $OVL: the example-overlay class at $JSITE in goatbuilder.yaml, its line in [$OVG] (not a child of [mgmt_hosts]), and group_vars/$OVG with platform_family host-class and the site facts its plays read")
+    [ -n "$STOPPED" ] || step overlay-public-plans "bash /tmp/laptop-overlay.sh public-plans $NET $JSITE" || STOPPED="the public plans with the overlay beside them"
+    for c in unreachable missing unpinned wrong-signer; do
+      [ -n "$STOPPED" ] || step "overlay-refused-$c" "bash /tmp/laptop-overlay.sh refused $c $OV" || STOPPED="the overlay's source refused when $c"
+    done
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
+      step "overlay-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class example-overlay phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step overlay-doctor-target "goatbuilder -v --offline doctor --target example-overlay --site $JSITE --node $OVL --all --live" || STOPPED="doctor --target example-overlay"
+    [ -n "$STOPPED" ] || step overlay-read-back "bash /tmp/laptop-overlay.sh read-back $OBS_ADDR" || STOPPED="reading back what the overlay's play wrote"
+    [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
