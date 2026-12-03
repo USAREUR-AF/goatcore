@@ -143,13 +143,17 @@ Built of class 2, in the console's two stores (`internal/onboardstore/owner.go`,
 Built, for the two-person rule on operator keys (inventory C26, C27): who filed each
 request, `operator_key_requesters`, replicates with the onboarding store through its own
 list, `onboardstore.ReplicatedTables`, held with `Tables` to
-`spock_mesh_id_console_onboard_tables` by `ops/ci/check-admin-repset-tables.py`. So every
-site compares a decider with the same filer. Its rows are class 1 and insert-only: a
-trigger refuses every `UPDATE` and `DELETE`, and the console writes the filer row and the
-key row in one transaction. `store-migrate` copies `Tables` only, so a request imported
-from a SQLite checkpoint still has no filer and nobody can decide it (GHSA-2w7v). A key row
-that reaches a site before its filer row is refused there as unverifiable until the filer
-row arrives; it is never decided under a weaker rule.
+`spock_mesh_id_console_onboard_tables` by `ops/ci/check-admin-repset-tables.py`, so that
+every site compares a decider with the same filer. That cross-site reading is built, not
+measured: no harness scenario on main yet files a request at one site and decides it at
+another. Its rows are class 1 and insert-only: a trigger enabled `ALWAYS` refuses every
+`UPDATE` and `DELETE` at every site, also when replication applies it. `TRUNCATE` is not
+refused, since a replication resync of the table uses it. The console writes the filer row
+and the key row in one transaction. `store-migrate` copies `Tables` only, and an import
+refuses a database whose filer table holds any row, so a request imported from a SQLite
+checkpoint still has no filer and nobody can decide it (GHSA-2w7v). A key row that reaches
+a site before its filer row is refused there as unverifiable until the filer row arrives;
+it is never decided under a weaker rule.
 
 Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
 database's Spock node (with the replication sets, P3); slot ranges; and

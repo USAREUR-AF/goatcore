@@ -188,11 +188,12 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create operator_key_requesters: %w", err)
 	}
-	// A filer row is never changed or removed, at any site: who filed a
-	// request is what the two-person rule compares the decider against. The
-	// trigger does not fire when replication applies a row from another site.
-	// Under a lock, so two consoles opening the store at once do not race on
-	// replacing the function.
+	// Who filed a request is what the two-person rule compares the decider
+	// against, so a filer row is never updated or deleted: the trigger fires
+	// ALWAYS, also when replication applies a change from another site.
+	// TRUNCATE is a statement, not refused here (a replication resync of the
+	// table uses it). Under a lock, so two consoles opening the store at once
+	// do not race on replacing the function.
 	if err := guardRequesters(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -258,8 +259,9 @@ func (s *Store) DB() *sqlx.DB { return s.db }
 // database at once.
 const requestersGuardLock = 0x6f706b72 // "opkr"
 
-// guardRequesters makes operator_key_requesters insert-only: a trigger
-// refuses every UPDATE and DELETE of a filer row. Idempotent.
+// guardRequesters makes operator_key_requesters insert-only: a trigger,
+// enabled ALWAYS, refuses every UPDATE and DELETE of a filer row, also in
+// replica mode. Idempotent.
 func guardRequesters(ctx context.Context, db *sqlx.DB) error {
 	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -278,6 +280,7 @@ func guardRequesters(ctx context.Context, db *sqlx.DB) error {
 		`CREATE OR REPLACE TRIGGER operator_key_requesters_insert_only
 			BEFORE UPDATE OR DELETE ON operator_key_requesters
 			FOR EACH ROW EXECUTE FUNCTION operator_key_requesters_insert_only()`,
+		`ALTER TABLE operator_key_requesters ENABLE ALWAYS TRIGGER operator_key_requesters_insert_only`,
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("guard operator_key_requesters: %w", err)

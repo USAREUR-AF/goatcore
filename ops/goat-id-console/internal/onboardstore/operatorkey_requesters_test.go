@@ -49,6 +49,25 @@ func TestOperatorKeyRequesters_insertOnly(t *testing.T) {
 	if got, _ := s.OperatorKey(ctx, row.ID); got.RequestedBy != "onboard-runner" {
 		t.Fatalf("RequestedBy = %q, want onboard-runner", got.RequestedBy)
 	}
+	// Also as replication applies a change: Spock apply runs with
+	// session_replication_role = replica, and the trigger fires ALWAYS.
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SET session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE operator_key_requesters SET requested_by = 'approver' WHERE id = $1`, row.ID); err == nil {
+		t.Fatal("UPDATE of a filer row was accepted in replica mode")
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM operator_key_requesters WHERE id = $1`, row.ID); err == nil {
+		t.Fatal("DELETE of a filer row was accepted in replica mode")
+	}
+	if _, err := conn.ExecContext(ctx, `RESET session_replication_role`); err != nil {
+		t.Fatal(err)
+	}
 	// Opening the store again keeps the guard (it is created idempotently).
 	s2, err := Open(dsn)
 	if err != nil {
