@@ -25,6 +25,5 @@ portal-x6-network-admin-remove-at-a-edit-at-b	inventory rule X6 not built for th
 portal-x8-first-multipub-both-sides	inventory rule X8 not built: the org's pool handle is random, not derived from the org
 portal-x8-govern-reconcile-both-sides	inventory rule X8 not built: the nomination id is random, not derived from the org and member
 portal-x3-quota-both-sides	inventory rule X3 not built for the portal: the machine quota is not a query in a value_collisions view
-portal-x3-remove-last-admins-both-sides	inventory rule X3 not built for the portal: the last govern admin is not a query in a value_collisions view
 portal-x5-revoke-at-a-mint-at-b	inventory rule X5 not built: no ledger kind netbird.subject
 portal-x9-runtime-write-vs-rekey	written for schema version 4: it rotates the key and backfills its digest in the vendors row, which version 5 refuses (a key is a vendor_api_keys row, its digest a row of the local table vendor_api_key_digests); not yet ported to version 5
