@@ -713,9 +713,12 @@
       register: idcc_report
       tags: [phase7]
 
+    # Counted only when the name is a plain table the console's login owns: a
+    # view (or anything else the login could put under that name) would run
+    # its own query as postgres, so it is refused, not counted.
     - name: "gate | proposals and orgs in Postgres now"
       ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp", "{{ id_admin_console_db_container }}", "psql", "-U", "postgres", "-d", "{{ item.db }}", "-tAc", "SELECT count(*) FROM public.{{ item.table }}"]
+        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item.db }}", "-tAc", "SELECT CASE WHEN c.relkind = 'r' AND pg_get_userbyid(c.relowner) = '{{ id_admin_console_db_user }}' THEN (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text ELSE 'refused: relkind ' || c.relkind::text || ' owned by ' || pg_get_userbyid(c.relowner) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = '{{ item.table }}'"]
       loop:
         - {store: onboard, db: "{{ id_admin_console_onboard_db_name }}", table: onboard_proposals}
         - {store: org, db: "{{ id_admin_console_org_db_name }}", table: orgs}
@@ -723,6 +726,7 @@
         label: "{{ item.db }}.{{ item.table }}"
       register: idcc_counts
       changed_when: false
+      failed_when: idcc_counts.rc != 0 or not (idcc_counts.stdout | trim is match('^[0-9]+$'))
       tags: [phase7]
 
     - name: "gate | counts equal the import report"

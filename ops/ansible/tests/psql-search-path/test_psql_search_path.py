@@ -251,8 +251,8 @@ def main() -> int:
          {"operator_idp_pg_env": {"path": env_file}, "operator_idp_pg_container_name": CONTAINER,
           "operator_idp_pg_app_user": "postgres"}),
     ]
-    portal_vars = {"portal_db_container": CONTAINER, "portal_db_name": DB, "item": "vendors"}
-    console_vars = {"id_admin_console_db_container": CONTAINER, "item": {"db": DB, "table": "vendors"}}
+    portal_vars = {"portal_db_container": CONTAINER, "portal_db_name": DB, "portal_db_user": LOGIN, "item": "vendors"}
+    console_vars = {"id_admin_console_db_container": CONTAINER, "id_admin_console_db_user": LOGIN, "item": {"db": DB, "table": "vendors"}}
     show += [
         ("ops/ansible/portal-postgres-cutover.yml", "gate | rows already in the target database",
          dict(portal_vars, gzpc_rows_sql="")),
