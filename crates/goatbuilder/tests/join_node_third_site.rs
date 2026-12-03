@@ -174,6 +174,7 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         "ops/scripts/signal-federation-check.py",
         "ops/scripts/standup-mesh-record.py",
         "ops/scripts/inventory-hosts.py",
+        "ops/scripts/spire-federation-effective-check.py",
         "ops/scripts/with-secrets",
         "ops/scripts/seed-ssh-key.sh",
         // Phase 1: the node answers.
@@ -255,6 +256,10 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         ),
     );
     executable(&checkout.join("ops/validation/run-acceptance.py"), &format!("import sys\nopen('{l}', 'a').write('acceptance ' + ' '.join(sys.argv[1:]) + '\\n')\nprint('every applicable row PASS')\n"));
+    // ansible-inventory answers the joining node's resolved values for phase
+    // 13's federation gate: none beyond the founder's.
+    executable(&root.join("bin/ansible-inventory"), "#!/bin/sh\nprintf '{}\\n'\n");
+
     // ssh reaches the node. It records its arguments, and what is piped to it
     // separately. A password-only node refuses key auth until the key is
     // pushed, and sudo -n until the sudoers entry is written.

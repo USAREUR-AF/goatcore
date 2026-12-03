@@ -767,7 +767,7 @@ const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registrat
 /// not judged when the router's stack name cannot be read); a gate before it
 /// refuses an unset or unresolved datastore password (GB-466).
 #[allow(clippy::too_many_arguments)]
-fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, founder_group: &str, node: &str, upper: &str, pre: &str, inv: &str) -> Result<()> {
+fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, founder: &str, founder_group: &str, node: &str, upper: &str, pre: &str, inv: &str) -> Result<()> {
     // One SPIRE server per site, on its router_role A host (a second server at
     // a site is ADR 1236's): refused when another host of the site's group is
     // A, or when this node's own role is set and is not A.
@@ -797,7 +797,7 @@ fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, fo
     let founder_td = spire_trust_domain_of(repo, founder_group, founder_group).map(|(t, _)| t);
     let carried = site_spire_federation_carried(repo, site_group, founder_td.as_deref());
     if !carried.is_empty() {
-        return Err(goat_errors::coded("GB-482", format!("{site} carries SPIRE federation settings beyond its federation with its founder: {}. A joining site's own SPIRE server federates with its founder's (ADR 1164 D2) and with nothing else in this step: with these, it would take other goatnets' bundles under a trust domain they do not federate with, and its trust sync would write trust files for edge routers only the founder runs. Remove them from the site's group_vars (a spire.yml copied from the founder carries them), keeping only the entry for the founder's trust domain", carried.join(", "))).into());
+        return Err(goat_errors::coded("GB-482", format!("{site} carries SPIRE federation settings beyond its federation with its founder: {}. A joining site's own SPIRE server federates with its founder's (ADR 1164 D2) and with nothing else in this step: with these, it would take other goatnets' bundles under a trust domain they do not federate with, and its trust sync would write trust files for edge routers only the founder runs. Remove them from the site's group_vars (a spire.yml copied from the founder carries them), keeping only the entry for the founder's trust domain{}", carried.join(", "), if founder_td.is_none() { ". The founder's SPIRE trust domain cannot be read, so no entry can be shown to be its: set spire_trust_domain plainly in the founder's group_vars, or its site_id and site_dns_zone, then run join-node again" } else { "" })).into());
     }
     let r = repo.display().to_string();
     let site_id = crate::federate::preflight::group_var(repo, site_group, "site_id").unwrap_or_else(|| site.to_string());
@@ -810,6 +810,15 @@ fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, fo
         }
     }
     let td = spire_trust_domain_of(repo, site_group, founder_group).map(|(t, _)| t).unwrap_or_else(|| "<site_id>.<site_dns_zone>".to_string());
+    // The same rules on the values Ansible resolves for the node: host_vars,
+    // its inventory line and parent groups as well as the files read above.
+    let founder_name = if founder.is_empty() { "the founder" } else { founder };
+    let unread: Vec<&str> = [(site, spire_trust_domain_of(repo, site_group, founder_group).is_none()), (founder_name, founder_td.is_none())].iter().filter(|(_, u)| *u).map(|(n, _)| *n).collect();
+    let mut how = founder_td.as_deref().map(|t| format!(" --founder-td {}", sh_word(t))).unwrap_or_default();
+    if !unread.is_empty() {
+        how.push_str(&format!(" --unread {}", sh_word(&unread.join(","))));
+    }
+    ev.push(p13("GATE", &format!("[spire] {node} carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed"), format!("cd '{r}/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py {} {}{how} {inv}", sh_word(site), sh_word(node))));
     let db = format!("{upper}_SPIRE_DB_PASS");
     ev.push(p13("GATE", &format!("[spire] the site's SPIRE datastore password ({db}) resolves, before its SPIRE server is deployed"), format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-466 {} {}", sh_word(&db), sh_quote(SITE_SPIRE_DB_FOR))));
     ev.push(p13("A", &format!("[spire] the site's own SPIRE server and agent (spire-deploy.yml), limited to the node, under its own trust domain {td} (ADR 1164): a site cut off from the others still issues its workloads' identities. Before the data router, which trusts the server's CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-deploy.yml -e target={site_group} -l {node} -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{upper}_PG_PASS\") }}}}' -e 'spire_db_password={{{{ lookup(\"env\", \"{db}\") }}}}'")));
@@ -1213,7 +1222,7 @@ impl Converge<'_> {
             "site-leaves" => self.site_leaves(ev)?,
             // The site's own SPIRE server and agent (ADR 1164).
             "site-spire" => {
-                site_spire(ev, repo, site, site_group, founder_group, node, upper, pre, inv)?;
+                site_spire(ev, repo, site, site_group, founder_site, founder_group, node, upper, pre, inv)?;
                 site_spire_federation(ev, repo, site, site_group, founder_site, founder_group, node, pre, inv)?;
             }
             "front-door" => self.front_door(ev),
@@ -4366,6 +4375,10 @@ mod tests {
         std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
         std::fs::write(gv.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
         std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
+        // Both trust domains read: the two sites declare their federation (GB-467).
+        let decl = |td: &str, host: &str| format!("spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{{{ mesh_ip_a }}}}\"\nspire_federates_with:\n  - trust_domain: {td}\n    endpoint_spiffe_id: \"spiffe://{td}/spire/server\"\n    bundle_endpoint_url: \"https://100.127.0.9:8444\"\n    bootstrap_from: {host}\n");
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), decl("zagros.zagros.example.org", "mgmt-zagros-01")).unwrap();
+        std::fs::write(gv.join("zagros_hosts/spire.yml"), decl("zagros-b.zagros.example.org", "node-x")).unwrap();
         let cmd = gate(&core());
         assert!(cmd.contains("--founder-td zagros.zagros.example.org") && !cmd.contains("--unread"), "{cmd}");
     }
@@ -5230,10 +5243,10 @@ mod tests {
         let at = |needle: &str| ph.iter().position(|p| p.cmd.contains(needle)).unwrap_or_else(|| panic!("no phase runs {needle}"));
         let (mint, stage, router) = (at("mint-site-certs.sh"), at("stage-service-leaves.yml"), at("zenoh-deploy.yml"));
         // Between the staged leaves and the router: only the site's own SPIRE
-        // steps (its gate and server, and its federation or the line that says
+        // steps (its gates and server, and its federation or the line that says
         // why it is not federated).
         assert!(at("signal-federation-verify.yml") < mint && mint < stage && stage < router, "{mint} {stage} {router}");
-        assert!(ph[stage + 1..router].iter().all(|p| p.label.starts_with("[spire]")) && ph[stage + 2].cmd.contains("spire-deploy.yml"), "{:?}", ph[stage + 1..router].iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(ph[stage + 1..router].iter().all(|p| p.label.starts_with("[spire]")) && ph[stage + 3].cmd.contains("spire-deploy.yml"), "{:?}", ph[stage + 1..router].iter().map(|p| &p.label).collect::<Vec<_>>());
         assert_eq!((ph[mint].n, ph[mint].kind, ph[stage].n, ph[stage].kind), (13, "T", 13, "A"));
         assert!(ph[mint].cmd.ends_with("/ops/scripts/mint-site-certs.sh' zagros-b"), "{}", ph[mint].cmd);
         assert!(ph[stage].cmd.contains("stage-service-leaves.yml -e target=zagros_b_hosts -l node-x -e leaf_src_dir=/s/zagros-b-leaves "), "{}", ph[stage].cmd);

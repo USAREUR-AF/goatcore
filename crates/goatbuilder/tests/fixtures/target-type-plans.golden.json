@@ -2486,6 +2486,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
     },
     {
@@ -2887,6 +2892,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=zagros_b_hosts -l node-x -e leaf_src_dir=/s/zagros-b-leaves -e '{\"leaf_only\": [\"fabric-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
     },
     {
       "name": "phase",
@@ -5321,6 +5336,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_C_..."
     },
     {
@@ -5672,6 +5692,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=zagros_c_hosts -l node-x -e leaf_src_dir=/s/zagros-c-leaves -e '{\"leaf_only\": [\"fabric-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-c node-x --unread zagros-c,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
     },
     {
       "name": "phase",
@@ -10439,6 +10469,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
     },
     {
@@ -10860,6 +10895,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=zagros_b_hosts -l node-x -e leaf_src_dir=/s/zagros-b-leaves -e '{\"leaf_only\": [\"fabric-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
     },
     {
       "name": "phase",
@@ -12631,6 +12676,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (GAMMA_SPI..."
     },
     {
@@ -13007,6 +13057,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=gamma_hosts -l node-x -e leaf_src_dir=<home>/.goat/state/gamma-leaves -e '{\"leaf_only\": [\"fabric-health\", \"mesh-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py gamma node-x --founder-td alpha.zagros.example.org -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
     },
     {
       "name": "phase",
@@ -13710,6 +13770,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (DELTA_SPI..."
     },
     {
@@ -14091,6 +14156,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini stage-service-leaves.yml -e target=delta_hosts -l node-x -e leaf_src_dir=<home>/.goat/state/delta-leaves -e '{\"leaf_only\": [\"fabric-health\", \"mesh-health\"]}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py delta node-x --founder-td alpha.zagros.example.org --unread delta -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
     },
     {
       "name": "phase",

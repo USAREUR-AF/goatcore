@@ -10,6 +10,9 @@
 #
 # Operator-deployed via spire-deploy.yml -e target=<site>_hosts.
 
+- name: spire | each federation entry names one source for its bundle
+  ansible.builtin.import_tasks: federation-entries.yml
+
 - name: spire | refuse to run on a node not designated as the SPIRE server
   ansible.builtin.assert:
     that:
