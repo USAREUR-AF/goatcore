@@ -147,8 +147,10 @@
 # ADR 1205 D8, D10: this site's own name for the hub, in the table
 # goat_hub_site the ceiling and the owner rule read: in no repset, written
 # here as the installer, which no other role may do. Cleared when
-# goatnet_hub_site is unset. The server setting goat.hub_site an older copy
-# of the file read is reset.
+# goatnet_hub_site is unset. The server setting goat.hub_site is written too,
+# for the portal registry (island-mode-multi-writer.md, version 6), cluster-wide
+# in postgresql.auto.conf and reloaded; the SET first makes it a known name in
+# the session, which ALTER SYSTEM requires of a setting no extension defines.
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | write goat_hub_site from goatnet_hub_site"
   ansible.builtin.command:
     argv:
@@ -174,7 +176,11 @@
       INSERT INTO public.goat_hub_site (name) SELECT :'hub' WHERE :'hub' <> '';
       COMMIT;
       SET goat.hub_site = '';
+      {% if (goatnet_hub_site | default('')) | length > 0 %}
+      ALTER SYSTEM SET goat.hub_site = :'hub';
+      {% else %}
       ALTER SYSTEM RESET goat.hub_site;
+      {% endif %}
       SELECT pg_reload_conf();
   changed_when: true
   when:
