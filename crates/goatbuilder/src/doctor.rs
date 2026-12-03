@@ -2958,6 +2958,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    /// A detached HEAD exactly at this build's release tag passes: that tree is
+    /// the release this goatbuilder is. Any other detached HEAD still refuses,
+    /// and the refusal names both checkouts a run may go from.
+    #[test]
+    fn a_detached_head_at_this_builds_release_tag_passes() {
+        let (t, _) = detached_checkout("reltag");
+        let tag = crate::fresh::release_tag();
+        git_in(&t, &["tag", &tag]);
+        let c = checkout_check(&t, false, false);
+        assert!(c.ok && c.fix.is_none(), "{c:?}");
+        assert!(c.detail.contains(&tag), "{}", c.detail);
+
+        let (t2, _) = detached_checkout("othertag");
+        git_in(&t2, &["tag", "goatbuilder/v0.0.1"]);
+        let c = checkout_check(&t2, false, false);
+        assert!(!c.ok, "{c:?}");
+        assert!(c.detail.contains("F-586") && c.detail.contains(&tag), "{}", c.detail);
+        let _ = std::fs::remove_dir_all(&t);
+        let _ = std::fs::remove_dir_all(&t2);
+    }
+
     /// F-586 keeps its teeth: a plain checkout on a detached HEAD, with no
     /// marker, is refused with the same wording as before.
     #[test]

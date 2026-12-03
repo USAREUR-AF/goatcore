@@ -116,6 +116,13 @@ fn check_with(repo: &Path, set: &[(&str, &str)], unset: &[&str]) -> Result<Fresh
     Ok(Fresh { trunk, check })
 }
 
+/// The release tag of this build: `goatbuilder/v<its version>`. A checkout
+/// exactly at it is the release this goatbuilder is, so it is judged against
+/// the tag in place of the trunk's main (doctor's checkout row and C3 alike).
+pub fn release_tag() -> String {
+    format!("goatbuilder/v{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The marker an assembled tree carries at its root (the overlay's assemble step).
 pub const MARKER: &str = ".goat-assembled";
 /// The check an assembled tree is judged by, in the tree's own goatcore.
@@ -294,6 +301,72 @@ mod tests {
         let f = run(&b);
         assert!(!f.refused(), "{}", f.check.detail);
         assert!(f.check.detail.contains("100 commit(s)") && f.check.detail.contains("… and 95 more"), "{}", f.check.detail);
+        drop(root);
+    }
+
+    /// A checkout exactly at this build's release tag (goatbuilder/v<this
+    /// version>) is judged against the tag, not main: it runs with main ahead
+    /// of it, from a full clone and from a shallow clone of the tag, and offline
+    /// against the local tag.
+    #[test]
+    fn a_checkout_at_this_builds_release_tag_runs_against_the_tag() {
+        let (root, a, _b) = pair("reltag");
+        let tag = release_tag();
+        git(&a, &["tag", &tag]);
+        git(&a, &["push", "-q", "origin", &format!("refs/tags/{tag}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let bare = root.join("o.git");
+
+        let full = root.join("full");
+        git(&root, &["clone", "-q", bare.to_str().unwrap(), "full"]);
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        let head = String::from_utf8(Command::new("git").current_dir(&full).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string();
+        let f = run(&full);
+        assert!(!f.refused(), "{}", f.check.detail);
+        assert_eq!(f.trunk, head, "the tag's commit is the commit the plays are judged against");
+        assert!(f.check.detail.contains(&tag), "{}", f.check.detail);
+
+        let url = format!("file://{}", bare.display());
+        git(&root, &["clone", "-q", "--depth", "1", "--branch", &tag, &url, "shallow"]);
+        let shallow = root.join("shallow");
+        let f = run(&shallow);
+        assert!(!f.refused(), "{}", f.check.detail);
+        assert_eq!(f.trunk, head);
+
+        let f = check_with(&shallow, &[("GOAT_ANSIBLE_TRUNK_REMOTE", "origin"), ("GOAT_DEPLOY_OFFLINE", "1")], &[TRUNK_ENV]).unwrap();
+        assert!(!f.refused(), "{}", f.check.detail);
+        assert_eq!(f.trunk, head);
+        assert!(f.check.detail.contains(&tag) && f.check.detail.contains("OFFLINE"), "{}", f.check.detail);
+        drop(root);
+    }
+
+    /// Any other tag is judged as before, and the refusal names the rule: the
+    /// release tag equal to this build's version, or current main.
+    #[test]
+    fn a_checkout_at_another_tag_is_refused_naming_the_rule() {
+        let (root, a, _b) = pair("othertag");
+        let other = "goatbuilder/v0.0.1";
+        git(&a, &["tag", other]);
+        git(&a, &["push", "-q", "origin", &format!("refs/tags/{other}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let bare = root.join("o.git");
+
+        git(&root, &["clone", "-q", bare.to_str().unwrap(), "full"]);
+        let full = root.join("full");
+        git(&full, &["checkout", "-q", "--detach", other]);
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        assert!(f.check.detail.contains(&release_tag()) && f.check.detail.contains("current with origin/main"), "{}", f.check.detail);
+
+        let url = format!("file://{}", bare.display());
+        git(&root, &["clone", "-q", "--depth", "1", "--branch", other, &url, "shallow"]);
+        let f = run(&root.join("shallow"));
+        assert!(f.refused() && f.check.detail.contains("GB-065"), "{}", f.check.detail);
+        assert!(f.check.detail.contains(&release_tag()) && f.check.detail.contains("current with origin/main"), "{}", f.check.detail);
         drop(root);
     }
 
