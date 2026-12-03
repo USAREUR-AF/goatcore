@@ -3359,6 +3359,12 @@ mod tests {
             assert_eq!((ph[luks].n, ph[luks].kind), (5, "A"), "{class}");
             assert!(luks < base && ph[base].n == 5, "{class}: LUKS before the baseline");
             let group = if class == "core" { "zagros_b_hosts" } else { "zagros_b_obs_hosts" };
+            // apt reaches the site cache before the LUKS role installs its
+            // packages: the baseline's own site-cache-client role, as a play of
+            // its own, is phase 5's first step.
+            let cache = ph.iter().position(|p| p.cmd.contains(" site-cache-client.yml ")).unwrap_or_else(|| panic!("{class}: no site-cache step"));
+            assert_eq!((ph[cache].n, ph[cache].kind, cache + 1), (5, "A", luks), "{class}: the cache step, then LUKS");
+            assert!(ph[cache].cmd.contains(&format!("site-cache-client.yml -e target={group} -l node-x")), "{class}: {}", ph[cache].cmd);
             assert!(ph[luks].cmd.contains(&format!("mgmt-host-luks.yml -e target={group} -e site_id=zagros-b -l node-x")), "{class}: {}", ph[luks].cmd);
         }
     }
@@ -3373,6 +3379,7 @@ mod tests {
         let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
         assert!(skip.cmd.contains("node-x declares no LUKS entry"), "{}", skip.cmd);
         assert!(!ph.iter().any(|p| p.cmd.contains(" mgmt-host-luks.yml ")));
+        assert!(!ph.iter().any(|p| p.cmd.contains(" site-cache-client.yml ")), "the baseline's own role points apt at the cache, as before");
         std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), format!("{}luks_volumes_mgmt_host: []\n", std::fs::read_to_string(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml")).unwrap())).unwrap();
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
