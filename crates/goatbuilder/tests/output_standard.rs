@@ -75,6 +75,19 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
 }
 
+/// This checkout's own HEAD, given to every run as `GOAT_FRESH_SOURCE_TRUNK`.
+/// The fresh-source check (`preflight`) otherwise fetches the trunk and judges
+/// the checkout against it, so a run's rows would follow where the trunk is at
+/// that moment, not the command: a checkout behind it prints a refusal listing
+/// the trunk's newest commits, and two runs a few seconds apart can list
+/// different ones. Pinned to HEAD, the check fetches nothing and reads the
+/// checkout as current, in every run alike.
+fn trunk_pin() -> String {
+    let o = Command::new("git").arg("-C").arg(repo()).args(["rev-parse", "HEAD"]).output().expect("git rev-parse HEAD");
+    assert!(o.status.success(), "git rev-parse HEAD in {}", repo().display());
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
 /// Whether this checkout declares a deployment of its own. A public clone of
 /// goatcore declares none, by design; the tests that read this checkout's own
 /// deployment return early there.
@@ -172,6 +185,7 @@ fn run(args: &[String], json: bool, dir: &Path) -> Output {
         .env("GOAT_MESH_PROBE", "0")
         .env("GOAT_LANG", "en")
         .env("HOME", dir)
+        .env("GOAT_FRESH_SOURCE_TRUNK", trunk_pin())
         .env_remove("GOATBUILDER_TUTOR")
         // What this shell has loaded is not part of the standard: a malformed
         // reference in one person's environment adds a row nobody else sees.
@@ -380,4 +394,114 @@ fn json_on_a_terminal_is_the_document() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     assert!(v["schema"].as_str().unwrap_or("").contains("release-readiness"), "{}", v["schema"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run's text with every run of digits as one `0`, so two runs that differ
+/// only in a timing compare equal however many digits each timing has.
+fn digits_aside(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_number = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !in_number {
+                out.push('0');
+            }
+            in_number = true;
+        } else {
+            out.push(c);
+            in_number = false;
+        }
+    }
+    out
+}
+
+/// A timing of 5 ms and one of 12 ms are the same run (macOS runners are
+/// slow enough to reach two digits).
+#[test]
+fn digits_aside_ignores_how_many_digits_a_timing_has() {
+    assert_eq!(digits_aside("in 5 ms; 0.004 s"), digits_aside("in 12 ms; 0.1 s"));
+    assert_ne!(digits_aside("in 5 ms"), digits_aside("in 5 s"));
+}
+
+#[test]
+fn the_corpus_reads_this_checkout_as_current_with_its_trunk() {
+    // A run that fetched the trunk would print the trunk's newest commits when
+    // the checkout is behind, or a refusal when it cannot fetch, and the same
+    // command could print two pages a few seconds apart (trunk_pin).
+    let held = scratch("goatbuilder-standard-trunk-");
+    let dir = held.path().to_path_buf();
+    let r = repo().display().to_string();
+    let args: Vec<String> = ["-C", &r, "preflight", "netvis", "--env", "zagros_dev"].iter().map(|s| s.to_string()).collect();
+    let out = stdout(&run(&args, false, &dir));
+    let row = out.lines().find(|l| l.split_whitespace().nth(1) == Some("fresh-source")).unwrap_or_else(|| panic!("no fresh-source row:\n{out}"));
+    assert!(row.starts_with("ok "), "the fresh-source row is not ok, so the page follows the trunk's state:\n{out}");
+}
+
+/// `--progress json` (goatbuilder-output-levels.md, "Progress for a program"):
+/// for every verb in the corpus, every stderr line is one event that parses and
+/// carries the schema; a run-start comes first when there is one, every
+/// step-finish follows its own step-start, and one run-finish comes last; stdout
+/// and the exit are byte for byte (digits aside: a document's own timings) what
+/// the same run prints without the flag, in the table and in `-o json`. Each run starts from fresh fixture copies, since
+/// a mock stand-up moves its fixture on.
+#[test]
+fn progress_json_puts_only_events_on_stderr_and_leaves_stdout_alone() {
+    let held = scratch("goatbuilder-standard-progress-");
+    let dir = held.path().to_path_buf();
+    // Besides the corpus, a run that prints goatbuilder's own note for a person
+    // (--parallel's deprecation), which goes to the run's log under the flag.
+    let r = repo().display().to_string();
+    let noted = Case {
+        verb: "standup",
+        args: ["-C", &r, "standup", "zagros_dev", "--site", "zagros-dev", "--dry-run", "--parallel"].iter().map(|s| s.to_string()).collect(),
+        dry_run: true,
+    };
+    let fresh = |i: usize| -> Case {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut all = corpus(&dir);
+        all.push(Case { verb: noted.verb, args: noted.args.clone(), dry_run: noted.dry_run });
+        all.swap_remove(i)
+    };
+    let n = corpus(&dir).len() + 1;
+    for i in 0..n {
+        for doc in [false, true] {
+            let c = fresh(i);
+            let plain = run(&c.args, doc, &dir);
+            let c = fresh(i);
+            let mut args: Vec<String> = vec!["--progress".into(), "json".into()];
+            args.extend(c.args.iter().cloned());
+            let o = run(&args, doc, &dir);
+            assert_eq!(o.status.code(), plain.status.code(), "{args:?}: the exit changed");
+            // Byte for byte, but for numbers: a document's own timings
+            // (`elapsed_secs`, "in 12 ms") differ between any two runs.
+            assert_eq!(digits_aside(&stdout(&o)), digits_aside(&stdout(&plain)), "{args:?} (-o json {doc}): stdout changed");
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            let events: Vec<serde_json::Value> = err
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{args:?}: a stderr line is not an event ({e}): {l}\n{err}")))
+                .collect();
+            assert!(events.iter().all(|e| e["schema"] == "goatbuilder.progress/v1" && e["at"].is_string()), "{args:?}: {err}");
+            let names: Vec<&str> = events.iter().map(|e| e["event"].as_str().unwrap_or_default()).collect();
+            assert_eq!(names.last(), Some(&"run-finish"), "{args:?}: {err}");
+            assert_eq!(names.iter().filter(|n| **n == "run-finish").count(), 1, "{args:?}: {err}");
+            assert_eq!(events.last().unwrap()["exit"], o.status.code().unwrap(), "{args:?}: {err}");
+            if let Some(p) = names.iter().position(|n| *n == "run-start") {
+                assert_eq!(p, 0, "{args:?}: {err}");
+            }
+            let mut open: Vec<(String, String)> = Vec::new();
+            for e in &events {
+                let key = (e["step"].to_string(), e["node"].to_string());
+                match e["event"].as_str() {
+                    Some("step-start") => open.push(key),
+                    Some("step-finish") => {
+                        let at = open.iter().position(|k| *k == key).unwrap_or_else(|| panic!("{args:?}: a step-finish with no step-start: {e}\n{err}"));
+                        open.remove(at);
+                    }
+                    _ => {}
+                }
+            }
+            assert!(open.is_empty(), "{args:?}: steps that never finished: {open:?}\n{err}");
+        }
+    }
 }

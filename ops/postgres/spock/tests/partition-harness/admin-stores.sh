@@ -29,6 +29,11 @@ CONSOLE_ENV="zagros"
 # site_b: ../lib/two-site.sh) and the hub, site A (design §9.1 P5), so the
 # console's onboarding store is at schema version 2 with owner_site.
 CONSOLE_HUB="site_a"
+# Every write class is open at both sites (design §9.2): the scenarios make
+# each class's writes at the site that is not the hub and measure what
+# replication does with them. Without this, the console at site B refuses
+# every write.
+CONSOLE_WRITE_CLASSES="1,2,3,4,5"
 STORES_BUILT="$WORK/admin-stores.built"
 
 admin_stores_build() { # in the background while the sites come up; writes $STORES_BUILT on success
@@ -78,7 +83,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e ONBOARD_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
       -e ORG_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_orgs sslmode=disable" \
       -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN" \
-      -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" \
+      -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
@@ -121,12 +126,76 @@ reg_topic() { # reg_topic <site> <org> <key pattern>  -> the new topic's id, or 
   fi
 }
 
+reg_owned() { # reg_owned <site> <table>  -> the design's owner filter for a class 2 write at that site
+  # Design §3.1 class 2: a write to an owned row carries AND owner_site = <this
+  # site>, so a site that does not own the row changes nothing. A table without
+  # owner_site (the portal registry today) gets no filter: the write is made as
+  # the portal makes it now, and a scenario that expects the refusal fails.
+  if [[ "$(reg "$1" "SELECT count(*) FROM information_schema.columns WHERE table_name = '$2' AND column_name = 'owner_site';")" == 1 ]]; then
+    echo " AND $2.owner_site = 'site_$1'"
+  fi
+}
+reg_rows() { # reg_rows <site> <write ... RETURNING 1>  -> the number of rows the write changed
+  reg "$1" "WITH w AS ($2) SELECT count(*) FROM w;"
+}
+
+reg_ledger() { # reg_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
+  # The design gives portal_registry the ADR 1193 ledger, goat_revocations; a
+  # registry without one has no ledger, and the answer says so.
+  if [[ "$(reg "$1" "SELECT to_regclass('goat_revocations') IS NOT NULL;")" != t ]]; then
+    echo "no ledger: portal_registry has no goat_revocations"; return 0
+  fi
+  reg "$1" "SELECT count(*) FROM goat_revocations WHERE kind = '$2' AND subject_id = '$3';"
+}
+
+reg_pool() { # reg_pool <n>   at A: a slot pool of n free slots (idx 0..n-1), as InitializeSlotPool bakes it
+  # With the design's slot_ranges table (§3.1 class 2), the lower half of the
+  # pool is A's range and the upper half B's, as the hub cuts it at bake time.
+  local i sql=""
+  for ((i = 0; i < $1; i++)); do
+    sql+="INSERT INTO slots (slot_id, idx) VALUES ('$(xid)$(xid | cut -c1-12)', $i);"
+  done
+  if [[ "$(reg a "SELECT to_regclass('slot_ranges') IS NOT NULL;")" == t ]]; then
+    sql+="INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_a', 0, $(($1 / 2 - 1))), ('site_b', $(($1 / 2)), $(($1 - 1)));"
+  fi
+  reg a "$sql"
+}
+reg_ranged() { # reg_ranged <site>  -> the design's range filter for a slot claim at that site
+  # Without slot_ranges (the portal today) there is no filter: the claim takes
+  # the lowest free slot fleet-wide, as AllocateSlot does.
+  if [[ "$(reg "$1" "SELECT to_regclass('slot_ranges') IS NOT NULL;")" == t ]]; then
+    echo " AND EXISTS (SELECT 1 FROM slot_ranges r WHERE r.site = 'site_$1' AND slots.idx BETWEEN r.lo AND r.hi)"
+  fi
+}
+reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, or "refused: <reason>"
+  # allocateSlot (ops/goat-zenoh-portal/internal/registry/slots.go): refuse an
+  # alias that already holds a live slot, then assign the lowest free slot and
+  # advance its generation, in one transaction.
+  local dup out
+  dup="$(reg "$1" "SELECT count(*) FROM slots WHERE assigned_to = '$2' AND revoked_at IS NULL;")"
+  if [[ "$dup" != 0 ]]; then echo "refused: alias taken"; return 0; fi
+  out="$(reg "$1" "UPDATE slots SET assigned_to = '$2', assigned_at = $(now_s), revoked_at = NULL, identity_id = NULL,
+                     enrolled_by = NULL, cert_minted_at = NULL, collected_at = NULL, generation = generation + 1
+                   WHERE slot_id = (SELECT slot_id FROM slots WHERE assigned_to IS NULL$(reg_ranged "$1")
+                                    ORDER BY idx LIMIT 1 FOR UPDATE SKIP LOCKED)
+                   RETURNING slot_id;")"
+  echo "${out:-refused: slot pool exhausted}"
+}
+
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
   local port="CONSOLE_PORT_$1"
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
     -H 'Content-Type: application/json' ${4:+-d "$4"}
 }
-con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+con_status() { # con_status <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # For a write the scenario expects may be refused: con fails on any 4xx.
+  local port="CONSOLE_PORT_$1" out code
+  out="$(curl -sS -o "$SCRATCH/con_status.body" -w '%{http_code}' -X "$2" "http://127.0.0.1:${!port}$3" \
+    -H "Authorization: Bearer $CONSOLE_TOKEN" -H 'Content-Type: application/json' ${4:+-d "$4"})"
+  code="$(jq -r '.error.code // "-"' "$SCRATCH/con_status.body" 2>/dev/null || echo -)"
+  echo "$out $code"
+}
+con_intake() { # con_intake <site> <handle> <email>  -> the id of a new proposal filed at that site, not yet decided
   local body id
   body="$(jq -cn --arg h "$2" --arg e "$3" --arg env "$CONSOLE_ENV" '{env: $env, manifest: {
     identity: {handle: $h, email: $e, name: $h, status: "active", added_by: "admin@example.org"},
@@ -136,10 +205,24 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
     ory_idp: {enabled: false, sites: [], groups: [], fido2_required: false},
     zenoh: {enabled: false}}}')"
   id="$(con "$1" POST /api/onboard/intake "$body" | jq -r .id)"
-  [[ -n "$id" && "$id" != null ]] || { echo "con_admit: the console at site $1 returned no proposal id" >&2; return 1; }
+  [[ -n "$id" && "$id" != null ]] || { echo "con_intake: the console at site $1 returned no proposal id" >&2; return 1; }
+  echo "$id"
+}
+con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+  local id
+  id="$(con_intake "$1" "$2" "$3")"
   con "$1" POST "/api/onboard/proposals/$id/sponsor-approve" '{}' >/dev/null
   con "$1" POST "/api/onboard/proposals/$id/approve" '{}' >/dev/null
   echo "$id"
+}
+
+queue_entries() { # queue_entries <site> <db> <table> <value>  -> resolution-queue entries for that value (design §3.1 class 4)
+  # The queue reads the value_collisions view of the store's database; a store
+  # without one has no queue, and the answer says so.
+  if [[ "$(q "$1" "$2" "SELECT to_regclass('value_collisions') IS NOT NULL;")" != t ]]; then
+    echo "no queue: $2 has no value_collisions view"; return 0
+  fi
+  q "$1" "$2" "SELECT count(*) FROM value_collisions WHERE table_name = '$3' AND value = '$4';"
 }
 
 runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, then its mints are written there
@@ -149,7 +232,7 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
     -v "$RUNNER_BIN:/usr/local/bin/onboard-runner:ro" \
     -v "$HERE/mint-standin.sh:/usr/local/bin/mint-standin:ro" \
     -v "$root:/work" -e ONBOARD_API_TOKEN="$CONSOLE_TOKEN" \
-    -e GOAT_SITE="site_$1" -e GOAT_HUB_SITE="$CONSOLE_HUB" \
+    -e GOAT_SITE="site_$1" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
     --entrypoint /usr/local/bin/onboard-runner "$IMAGE" \
     --once --portal http://portal.invalid --onboard "http://$PFX-console-$1:8080" \
     --goat-bin /usr/local/bin/mint-standin --repo-root /work --runner-id "onboard-runner-site_$1" \

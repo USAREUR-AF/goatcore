@@ -128,11 +128,15 @@ class EnvFile(unittest.TestCase):
     """The service's environment file, rendered from the task's own template."""
 
     def test_keys_become_one_variable_and_env_one_line_each(self):
-        from jinja2 import Environment
+        from jinja2 import Environment, select_autoescape
         tasks = yaml.safe_load(PLAY.read_text())[0]["tasks"]
         t = next(t for t in tasks if t.get("name") == "vendor bridge | 4 its configuration")
         tpl = next(i for i in t["loop"] if i["file"].endswith(".env"))["content"]
-        got = Environment(trim_blocks=True, keep_trailing_newline=True).from_string(tpl).render(
+        # An environment file, not markup: escaping only what is HTML or XML by name, as
+        # Ansible renders it (a quote stays a quote).
+        env = Environment(trim_blocks=True, keep_trailing_newline=True,
+                          autoescape=select_autoescape(enabled_extensions=("html", "htm", "xml"), default_for_string=False))
+        got = env.from_string(tpl).render(
             vendor_bridges={"picogrid-ecn": {**BRIDGE, "env": {"SDK_TOKEN": "s3"}}}, _vb_bridge="picogrid-ecn")
         self.assertEqual(got, 'VENDOR_BRIDGES_KEYS="--key tracks/** --key zagros/site-a/tracks/*"\nSDK_TOKEN="s3"\n')
 
