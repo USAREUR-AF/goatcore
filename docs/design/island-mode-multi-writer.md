@@ -397,7 +397,8 @@ Status: built in code; no goatnet sets the list.
   replication delay and is on the `HARNESS_MODE: delay` step of
   `.github/workflows/partition-harness.yml` (a step holding only a name, the harness's
   own environment and exactly `run.sh` with scenario names, in a job and workflow with no
-  defaults, needs, matrix, container, condition or env of their own), and the path is safe at every site.
+  defaults, needs, matrix, container, condition or env of their own), and the path is safe at every site, or one
+  site only with its refusal at a second site measured by a named scenario that passes.
   Every scenario a §11 cell names must exist and be neither pending nor failing. The
   result, only whether each class passed, is committed as
   `ops/ansible/files/island-write-class-g3.json`; docs-guards checks it is current, and

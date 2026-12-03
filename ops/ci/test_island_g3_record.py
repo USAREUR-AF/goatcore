@@ -98,11 +98,38 @@ class Record(unittest.TestCase):
         self.assertEqual(c["1"], ["P1: its scenario across a cut is not built",
                                   "P2: not measured inside the replication delay"])
 
-    def test_one_site_only_holds_its_class(self):
-        c = self.classes([("P1", "5")], [
-            measured("P1", "5", "portal-c5-a", "one site only: the hub", "built: `portal-c5-a`"),
+    def test_one_site_only_passes_only_with_its_refusal_built(self):
+        c = self.classes([("P1", "5"), ("P2", "5")], [
+            measured("P1", "5", "portal-c5-a", "one site only: the hub", "built: `portal-c5-refuse-at-b`"),
+            measured("P2", "5", "portal-c5-b", "one site only: the hub", "not built"),
         ])
-        self.assertEqual(c["5"], ["P1: one site only; gate row I4 opens a class only on paths safe at every site"])
+        self.assertEqual(c["5"], ["P2: its refusal at the second site is not built: `<scenario>`"])
+
+    def test_a_refusal_that_is_not_built_named_scenarios_that_pass_holds_its_class(self):
+        # Review B1: the refusal is measured only by a named scenario that
+        # exists and is neither pending nor expected-failing.
+        self.lists(failing=["portal-c5-refuse-at-b"])
+        rows = [
+            measured("P1", "5", "portal-c5-a", "one site only: the hub", "built: `portal-c5-refuse-at-b`"),
+            measured("P2", "5", "portal-c5-b", "one site only: the hub", "built: B refuses it"),
+            measured("P3", "5", "portal-c5-c", "one site only: the hub", "built: `portal-c5-gone`"),
+            # Re-check D and E: the cell is matched exactly, as the delay cell is.
+            measured("P4", "5", "portal-c5-d", "one site only: the hub", "built? no: designed, see `portal-c5-r`"),
+            measured("P5", "5", "portal-c5-e", "one site only: the hub", "built: `portal-c5-r`, `Refuse_B`"),
+            measured("P6", "5", "portal-c5-f", "one site only: the hub", "built: `portal-c5-r`, `portal-c5-s` (B's store refuses it)"),
+        ]
+        named = ["portal-c5-a", "portal-c5-b", "portal-c5-c", "portal-c5-d", "portal-c5-e", "portal-c5-f",
+                 "portal-c5-refuse-at-b", "portal-c5-r", "portal-c5-s"]
+        paths = [(f"P{i}", "5") for i in range(1, 7)]
+        c = self.classes(paths, rows, scenarios=named, delay=named)
+        self.assertEqual(c["5"], [
+            "P1: its refusal at the second site does not pass (portal-c5-refuse-at-b)",
+            "P2: its refusal at the second site is not built: `<scenario>`",
+            "P3: scenario portal-c5-gone is not in scenarios/",
+            "P4: its refusal at the second site is not built: `<scenario>`",
+            "P5: its refusal at the second site is not built: `<scenario>`",
+            "scenario portal-c5-refuse-at-b: expected-failing",
+        ])
 
     def test_the_delay_cell_is_the_exact_sentence_for_the_cut_scenario_and_ci_runs_it(self):
         # Review B2: the delay cell is matched exactly, names the cut cell's

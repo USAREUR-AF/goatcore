@@ -18,8 +18,9 @@ three files this repository holds:
 A class passes when every one of its paths has a measured verdict in §11 and
 no scenario of the class is pending or failing. A path's verdict is measured
 when its scenario is built and passes across a cut and inside the replication
-delay (the same scenario, on the workflow's delay step), and it is safe at
-every site (gate row I4). Every scenario a §11 cell names must exist and be neither pending
+delay (the same scenario, on the workflow's delay step), and either it is
+safe at every site, or it is one site only and its refusal at the second site
+is measured by a named scenario (gate row I4, reading (b)). Every scenario a §11 cell names must exist and be neither pending
 nor failing. A pending or failing scenario whose name gives no class holds
 every class.
 
@@ -263,8 +264,13 @@ def path_blocker(pid, row, ctx):
 
 
 def one_site_only(pid, refused, ctx):
-    """Gate row I4 opens a class only on paths safe at every site."""
-    return f"{pid}: one site only; gate row I4 opens a class only on paths safe at every site"
+    """Gate row I4, reading (b): a one-site-only path counts once its refusal
+    at the second site is measured, by named scenarios that exist and pass
+    (gate row I6's own definition of a verdict)."""
+    m = re.fullmatch(r"built: (`[a-z0-9-]+`(?:, `[a-z0-9-]+`)*)(?: \([^()]*\))?", plain(refused))
+    if not m:
+        return f"{pid}: its refusal at the second site is not built: `<scenario>`"
+    return ctx.unmeasured(pid, backticked(m.group(1)), "its refusal at the second site")
 
 
 class Context:
