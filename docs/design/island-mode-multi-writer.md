@@ -332,7 +332,9 @@ carriage tables, `registry.TablesSince1`), which are in neither Go list and whic
 `spock-mesh-peering` list replicates as written at version 4;
 the alias and govern-admin uniqueness as indexes (a unique index would refuse to build on
 an existing duplicate); class 3 for org offboarding, `network_admin` removal and
-govern-admin removal (P8, P12, P30); the X3 invariants other than the API-key one; the
+govern-admin removal (P8, P12, P30); the X2 ledger row for a slot revoke: a revoke
+(`RevokeSlot`, `RevokeAssignedSlot`) is still a column write on the `slots` row, so a revoke
+made at a site other than the slot's owner can be undone by last write wins at heal; the X3 invariants other than the API-key one; the
 console's resolution queue page (§4); schema files and bundles in `bytea` (step B item
 4).
 
