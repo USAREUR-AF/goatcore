@@ -126,6 +126,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] the node answers over SSH at --address (its SSH server is reached; the login is proven by phase 2, which seeds the key) — on the site LAN, not a USB bridge address ==="
@@ -681,6 +686,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -1255,6 +1265,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -1825,6 +1840,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -2527,6 +2547,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -3412,6 +3437,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -4009,6 +4039,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class breakglass: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -4604,6 +4639,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -5306,6 +5346,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -6141,6 +6186,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class obs: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -6736,6 +6786,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -7335,6 +7390,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class network-jump: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -7927,6 +7987,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "door",
       "ok": true,
       "detail": "=== Before phase 1: open the env door to zagros — every play below goes through it (mgmt-hosts.ini + doors-groupvars.ini, never the mesh inventory too) ==="
@@ -8492,6 +8557,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "door",
@@ -9076,6 +9146,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "door",
       "ok": true,
       "detail": "=== Before phase 1: open the env door to zagros — every play below goes through it (mgmt-hosts.ini + doors-groupvars.ini, never the mesh inventory too) ==="
@@ -9656,6 +9731,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "door",
@@ -10368,6 +10448,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "usb",
@@ -11267,6 +11352,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "phase",
       "ok": true,
       "detail": "=== Phase 1 [GATE] --class simple-boundary: its enrolment's NetBird groups are not declared, or not usable at this site: refused before the node changes (GB-431) ==="
@@ -11822,6 +11912,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -12514,6 +12609,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
+    },
+    {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "phase",
@@ -13504,6 +13604,11 @@
       "detail": " 15  done means proven: every applicable acceptance row PAS..."
     },
     {
+      "name": "probe",
+      "ok": true,
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
+    },
+    {
       "name": "usb",
       "ok": true,
       "detail": "=== Before phase 1: write the SSH configuration and the inventory line that reach node-x over the Android debug bridge (phases 1 to 11; from phase 12 it is reached at its mesh address) ==="
@@ -14328,7 +14433,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -15334,7 +15439,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -16480,7 +16585,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -16891,7 +16996,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -17822,7 +17927,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -18898,7 +19003,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",

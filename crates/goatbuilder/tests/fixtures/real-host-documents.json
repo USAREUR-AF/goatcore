@@ -252,7 +252,7 @@
         {
           "name": "probe",
           "ok": true,
-          "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+          "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
         },
         {
           "name": "zagros/transport",
@@ -399,7 +399,7 @@
         {
           "name": "probe-ran",
           "ok": true,
-          "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+          "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
         },
         {
           "name": "fresh-source",

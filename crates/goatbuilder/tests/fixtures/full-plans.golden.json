@@ -58,7 +58,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -984,7 +984,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -2050,7 +2050,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -2976,7 +2976,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -4042,7 +4042,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -4968,7 +4968,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -6034,7 +6034,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -6960,7 +6960,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -8026,7 +8026,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -8952,7 +8952,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -10018,7 +10018,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -10944,7 +10944,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -12010,7 +12010,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -12936,7 +12936,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -14002,7 +14002,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -14928,7 +14928,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -15994,7 +15994,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -16920,7 +16920,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -17986,7 +17986,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -18912,7 +18912,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -19978,7 +19978,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -20904,7 +20904,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -21970,7 +21970,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -22896,7 +22896,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -23962,7 +23962,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -24888,7 +24888,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -25954,7 +25954,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -26880,7 +26880,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -27946,7 +27946,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -28872,7 +28872,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -29938,7 +29938,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -30864,7 +30864,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -31930,7 +31930,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -32856,7 +32856,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -33922,7 +33922,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",
@@ -34848,7 +34848,7 @@
     {
       "name": "probe",
       "ok": true,
-      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+      "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo> --release-tag goatbuilder/v<version>"
     },
     {
       "name": "graph",

@@ -25,18 +25,21 @@
 #   <remote> cannot be fetched                       -> REFUSE (GB-065), exit 1,
 #                                                       unless --offline
 #
-# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet]
+# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet] [--release-tag TAG]
 #   --offline   an islanded site: do not fetch; judge against the cached
 #               <remote>/main and say so. Also GOAT_DEPLOY_OFFLINE=1, which the
 #               rollback-ledger role records in the row it writes.
 #   --quiet     print nothing on success (the per-play call under a pinned trunk)
 # Prints the trunk commit it judged against on stdout (empty when there is none).
 #
-# A release checkout: when GOAT_FRESH_SOURCE_RELEASE_TAG names a tag (goatbuilder
-# sets it to goatbuilder/v<its own version>) and HEAD is exactly that tag's commit,
-# the checkout is the release that binary is, and it is judged against the tag in
-# place of <remote>/main: online the tag on <remote> must be that commit, offline
-# the local tag. Any other checkout is judged as below, and a refusal names both.
+# A release checkout: when --release-tag names a tag (goatbuilder passes
+# goatbuilder/v<its own version>; no environment variable can, so the script
+# avenue and the plays a run starts stay judged against main) and HEAD is exactly
+# that tag's commit, the checkout is the release that binary is, and it is judged
+# against the tag in place of <remote>/main. Online, the tag on <remote> must be
+# that commit. Offline, the local tag must be an annotated tag at that commit and,
+# when a cached <remote>/main exists, on it. Any other checkout is judged as
+# below, and a refusal names both.
 #
 # The trunk remote: --remote, else $GOAT_ANSIBLE_TRUNK_REMOTE, else the remote
 # whose URL is the source repository the checkout declares (repo.source in
@@ -53,14 +56,15 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-REMOTE=""; OFFLINE="${GOAT_DEPLOY_OFFLINE:-0}"; QUIET=0
+REMOTE=""; OFFLINE="${GOAT_DEPLOY_OFFLINE:-0}"; QUIET=0; TAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="$2"; shift 2 ;;
     --remote) REMOTE="$2"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --quiet) QUIET=1; shift ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    --release-tag) TAG="$2"; shift 2 ;;
+    -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -97,16 +101,26 @@ else
 fi
 
 # --- a release checkout: HEAD exactly at the binary's own release tag -----------
-TAG="${GOAT_FRESH_SOURCE_RELEASE_TAG:-}"
-RULE=""
+RULE=""; UNCHECKED=""
 if [ -n "$TAG" ]; then
-  RULE="  A run goes from a checkout exactly at $TAG (the release of this goatbuilder) or from one current with $TRUNK; HEAD $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') is neither."
+  RULE_HEAD="  A run goes from a checkout exactly at $TAG (the release of this goatbuilder) or from one current with $TRUNK"
+  RULE="$RULE_HEAD; HEAD $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') is neither."
+  UNCHECKED="$RULE_HEAD; $REMOTE did not answer, so whether HEAD is $TAG could not be checked either."
 fi
 if [ -n "$TAG" ] && [ -z "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
   HEAD_SHA="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || echo "")"
   TAG_SHA=""
   if [ "$OFFLINE" = 1 ]; then
-    TAG_SHA="$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2>/dev/null || echo "")"
+    # Only the release: an annotated tag (a release tag is one) whose commit is on
+    # the cached trunk, when there is one. A local tag of that name elsewhere is
+    # judged as any other HEAD.
+    if [ "$(git -C "$REPO" cat-file -t "refs/tags/$TAG" 2>/dev/null || echo "")" = tag ]; then
+      TAG_SHA="$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2>/dev/null || echo "")"
+      CACHED="$(git -C "$REPO" rev-parse --verify --quiet "$TRUNK^{commit}" 2>/dev/null || echo "")"
+      if [ -n "$TAG_SHA" ] && [ -n "$CACHED" ] && ! git -C "$REPO" merge-base --is-ancestor "$TAG_SHA" "$CACHED" 2>/dev/null; then
+        TAG_SHA=""
+      fi
+    fi
   else
     # The tag on the remote, peeled to its commit (an annotated tag lists both lines).
     TAG_SHA="$(GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}" \
@@ -147,7 +161,7 @@ else
       echo "fresh-source: GB-065 REFUSE — could not fetch $REMOTE main, so this checkout cannot be shown current with the source of record (contract C3); refusing before any host is touched."
       echo "  fix: restore the connection to $REMOTE and re-run."
       echo "  On an islanded site, re-run with --offline: the run is then judged against the cached $TRUNK and recorded as offline."
-      [ -z "$RULE" ] || echo "$RULE"
+      [ -z "$UNCHECKED" ] || echo "$UNCHECKED"
     } >&2
     exit 1
   fi
