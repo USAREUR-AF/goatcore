@@ -2971,11 +2971,13 @@ mod tests {
     #[test]
     fn a_detached_head_at_this_builds_release_tag_passes() {
         let (t, _) = detached_checkout("reltag");
+        let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/fresh-source.sh");
+        crate::test_support::copied_executable(&script, &t.join("ops/scripts/fresh-source.sh"));
         let tag = crate::fresh::release_tag();
         git_in(&t, &["tag", &tag]);
         let c = checkout_check(&t, false, false);
         assert!(c.ok && c.fix.is_none(), "{c:?}");
-        assert!(c.detail.contains(&tag), "{}", c.detail);
+        assert!(c.detail.contains(&tag) && c.detail.contains("a run is judged against the tag"), "{}", c.detail);
 
         let (t2, _) = detached_checkout("othertag");
         git_in(&t2, &["tag", "goatbuilder/v0.0.1"]);
@@ -2984,6 +2986,23 @@ mod tests {
         assert!(c.detail.contains("F-586") && c.detail.contains(&tag), "{}", c.detail);
         let _ = std::fs::remove_dir_all(&t);
         let _ = std::fs::remove_dir_all(&t2);
+    }
+
+    /// At this build's release tag, but with a fresh-source.sh from before the
+    /// release-tag option (goatbuilder/v0.10.0 is one): the row passes, and
+    /// says a run is judged against main, and why, not against the tag.
+    #[test]
+    fn at_the_tag_with_a_script_from_before_the_option_doctor_says_a_run_is_judged_against_main() {
+        let (t, _) = detached_checkout("reltag-oldscript");
+        std::fs::create_dir_all(t.join("ops/scripts")).unwrap();
+        std::fs::write(t.join("ops/scripts/fresh-source.sh"), "#!/usr/bin/env bash\n# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet]\n").unwrap();
+        let tag = crate::fresh::release_tag();
+        git_in(&t, &["tag", &tag]);
+        let c = checkout_check(&t, false, false);
+        assert!(c.ok && c.fix.is_none(), "{c:?}");
+        assert!(c.detail.contains(&tag) && c.detail.contains("predates the release-tag option"), "{}", c.detail);
+        assert!(!c.detail.contains("judged against the tag"), "{}", c.detail);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     /// F-586 keeps its teeth: a plain checkout on a detached HEAD, with no

@@ -450,6 +450,9 @@ mod tests {
 
     /// A fresh-source.sh from before `--release-tag`: its argument loop
     /// refuses any option it does not know (exit 2), as the old script did.
+    /// The same older argument loop, refusing as behind origin/main.
+    const OLDER_REFUSING: &str = "#!/usr/bin/env bash\nset -euo pipefail\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --repo|--remote) shift 2 ;;\n    --offline|--quiet) shift ;;\n    *) echo \"fresh-source: unknown argument $1\" >&2; exit 2 ;;\n  esac\ndone\necho \"fresh-source: GB-064 REFUSE — this checkout is behind origin/main in what a deploy reads (ops/ansible ops/pins); refusing before any host is touched (contract C3).\" >&2\nexit 1\n";
+
     const OLDER_SCRIPT: &str = "#!/usr/bin/env bash\nset -euo pipefail\nREPO=.\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --repo) REPO=\"$2\"; shift 2 ;;\n    --remote) shift 2 ;;\n    --offline|--quiet) shift ;;\n    *) echo \"fresh-source: unknown argument $1\" >&2; exit 2 ;;\n  esac\ndone\ngit -C \"$REPO\" rev-parse HEAD\n";
 
     /// The binary runs the checkout's own script. A checkout whose script
@@ -500,6 +503,27 @@ mod tests {
         assert!(!command(&full).line().contains("--release-tag"), "{}", command(&full).line());
         let f = run(&full);
         assert!(!f.refused(), "assembled: {}", f.check.detail);
+        drop(root);
+    }
+
+    /// At the tag with a script from before the option, a refusal says HEAD is
+    /// at the tag and why it was judged against main, not that a run goes from
+    /// the tag; off the tag, the same script's refusal names the rule.
+    #[test]
+    fn at_the_tag_with_a_script_from_before_the_option_the_refusal_says_why() {
+        let (root, a, _b) = pair("reltag-oldrefuse");
+        crate::test_support::executable(&a.join("ops/scripts/fresh-source.sh"), OLDER_REFUSING);
+        let tag = release_commit(&a);
+        let f = run(&a);
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        assert!(f.check.detail.contains(&format!("HEAD is at {tag}")) && f.check.detail.contains("predates the release-tag option"), "{}", f.check.detail);
+        assert!(!f.check.detail.contains("A run goes from a checkout exactly at"), "{}", f.check.detail);
+
+        fs::write(a.join("ops/ansible/x"), "3").unwrap();
+        git(&a, &["commit", "-qam", "after the release"]);
+        let f = run(&a);
+        assert!(f.refused() && f.check.detail.contains("A run goes from a checkout exactly at"), "{}", f.check.detail);
+        assert!(!f.check.detail.contains("predates the release-tag option"), "{}", f.check.detail);
         drop(root);
     }
 
