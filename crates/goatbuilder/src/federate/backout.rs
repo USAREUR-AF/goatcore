@@ -966,9 +966,24 @@ pub fn core_files(repo: &Path, t: &mut Target) -> Result<()> {
     };
     // A slot-pool core of the role keeps no org fragment: nothing of it is
     // read, and the play is told so (federation-absent.yml).
+    // A slot-pool core of the role keeps no org fragment: none is read. The
+    // play reads the live configuration instead, at the path the core machine
+    // resolves, for any rule of the partner still in it (by its rule ids, and
+    // by the CN its entry declares, when one does).
     if core.slot_pool(repo) {
+        let cfg = core.resolved(repo, "goat_zenoh_config_path").map_err(refuse)?;
+        let cn = super::admit_role::declared_cn(repo, &core.group, &t.partner);
+        for (k, v) in [("goat_zenoh_config_path", Some(&cfg)), ("the partner's CN", cn.as_ref())] {
+            if let Some(v) = v.filter(|v| !plain(v)) {
+                return Err(refuse(format!("{k} '{v}' holds characters a plan line cannot carry safely")));
+            }
+        }
         t.core_files
             .push(("peering_backout_core_slot_pool", "true".into()));
+        t.core_files.push(("peering_backout_core_config", cfg));
+        if let Some(cn) = cn {
+            t.core_files.push(("peering_backout_core_partner_cn", cn));
+        }
         return Ok(());
     }
     for (var, key) in [
@@ -3092,6 +3107,12 @@ mod tests {
         role_back_out_with(prior, peerings, drop_fails, &[])
     }
 
+    thread_local! {
+        /// The row the core host's survey reports for its live configuration
+        /// (federation-absent.yml on a slot-pool core), every survey alike.
+        static LIVE_ROW: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+    }
+
     /// As `role_back_out`, with more files of the role group's group_vars
     /// (`(file name, text)` in group_vars/core_router/).
     fn role_back_out_with(
@@ -3160,9 +3181,10 @@ mod tests {
             r2.borrow_mut().push(cmd.to_string());
             let survey = Path::new(&w).join("backout/survey");
             std::fs::create_dir_all(&survey).unwrap();
+            let rows = LIVE_ROW.with(|l| *l.borrow()).unwrap_or("");
             std::fs::write(
                 survey.join("core-x.json"),
-                r#"{"host":"core-x","peering":"hello-ally","rows":[]}"#,
+                format!(r#"{{"host":"core-x","peering":"hello-ally","rows":[{rows}]}}"#),
             )
             .unwrap();
             Ok(!(drop_fails
@@ -3409,6 +3431,39 @@ mod tests {
             "{:?}",
             r.checks
         );
+    }
+
+    /// Review finding: on a slot-pool core the play is told where the live
+    /// configuration is and the partner's CN, and the back-out converges only
+    /// when the core host reports no rule of the partner in it.
+    #[test]
+    fn a_slot_pool_back_out_converges_only_when_the_live_configuration_drops_the_partner() {
+        let mode = [("mode.yml", "zenoh_identity_model: per-uuid-slot-pool\n")];
+        let before = "zenoh_sovereign_peerings:\n- sovereign: hello-ally\n  cn: fed.hello-ally.zagros.01\n";
+        let (ran, _c, _k, r, _d) =
+            role_back_out_with(Some(b"THE-LEAF-BEFORE"), Some(before), false, &mode);
+        let plays: Vec<&String> = ran.iter().filter(|c| c.contains("peering-backout.yml")).collect();
+        assert!(!plays.is_empty(), "{ran:?}");
+        for c in &plays {
+            assert!(
+                c.contains("-e peering_backout_core_config='/etc/xaa-zenoh/config.json5'")
+                    && c.contains("-e peering_backout_core_partner_cn='fed.hello-ally.zagros.01'"),
+                "{c}"
+            );
+        }
+        assert!(r.checks.iter().find(|c| c.name == "converged").unwrap().ok, "{:?}", r.checks);
+        // The router still loads the partner's rules after the role's run.
+        LIVE_ROW.with(|l| {
+            *l.borrow_mut() = Some(
+                r#"{"component":"core admission","resource":"live configuration /etc/xaa-zenoh/config.json5","state":"present","action":"remove","note":"per-uuid-slot-pool: the router loads rules of hello-ally"}"#,
+            )
+        });
+        let (_ran, _c, _k, r, _d) =
+            role_back_out_with(Some(b"THE-LEAF-BEFORE"), Some(before), false, &mode);
+        LIVE_ROW.with(|l| *l.borrow_mut() = None);
+        let row = r.checks.iter().find(|c| c.name == "converged").unwrap();
+        assert!(!row.ok, "{:?}", r.checks);
+        assert_ne!(r.exit, EXIT_OK, "{:?}", r.checks);
     }
 
     #[test]
