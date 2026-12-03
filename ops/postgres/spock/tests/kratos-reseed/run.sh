@@ -239,9 +239,15 @@ if [[ "$rc" == 1 ]] && grep -q '^GB-388: ' "$OUT/b-export.txt"; then
 elif [[ "$rc" != 0 ]]; then
   ev "FAIL: B's export step (exit $rc)"; exit 1
 fi
+# The founder's role for the copy is not a superuser, so the reseed step
+# makes a copy role at A too (at B the role stays a superuser, as the guard's
+# tables need).
+q a postgres "ALTER ROLE replicator NOSUPERUSER;"
 for st in export size reseed; do
   step "$st" "${ACCEPT[@]}" || { ev "FAIL: B's $st step"; exit 1; }
 done
+grep -q "^reseed: kratos: for the copy, at the founder: role spock_reseed_copy_" "$OUT/b-reseed.txt" \
+  || { ev "FAIL: B's reseed step made no copy role at the founder, so the roles left at GB-349 are not checked"; ok=0; }
 grep -q "a copy marker an earlier run left: sub_gone" "$OUT/b-reseed.txt" \
   || { ev "FAIL: B's reseed step did not name the marker an earlier run left"; ok=0; }
 grep -q "^reseed: kratos: the founder site_a is the hub" "$OUT/b-reseed.txt" \
@@ -275,6 +281,7 @@ for s in a b; do
 done
 q b kratos "DELETE FROM identities WHERE id = '$EXTRA';"
 step synced "${ACCEPT[@]}" --wait 300 || { ev "FAIL: B's synced step after the extra grant was removed"; exit 1; }
+q a postgres "ALTER ROLE replicator SUPERUSER;"
 for d in $DBS; do
   [[ "$(q b "$d" "SELECT count(*) FROM goat_reseed_copy;" 2>/dev/null)" == 0 ]] || { ev "FAIL: a copy marker is left on B in $d, or $d has none"; ok=0; }
 done
