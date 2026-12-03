@@ -167,15 +167,15 @@ DELAY_IMAGE = "postgres-spock:harness"
 DELAY_SECONDS = "15"
 # The steps a delay step's job may run before it: each action exactly as the
 # workflow pins it (commit, inputs and their values, condition), and these
-# commands with no condition. A version bump edits this list on purpose.
+# commands with no condition. A version bump edits this list on purpose. The
+# build reads and writes no build cache, so the image is built from the commit.
 BUILD_IF = "steps.img.outputs.pulled != 'true'"
 PRE_USES = {
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": ({}, None),
     "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0": ({"python-version": "3.12"}, None),
     "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069": ({}, BUILD_IF),
     "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc": (
-        {"context": "ops/postgres/spock", "load": True, "tags": DELAY_IMAGE,
-         "cache-from": "type=gha,scope=postgres-spock"}, BUILD_IF),
+        {"context": "ops/postgres/spock", "load": True, "tags": DELAY_IMAGE}, BUILD_IF),
 }
 PRE_RUNS = {
     "python3 -m pip install pyyaml==6.0.2",
