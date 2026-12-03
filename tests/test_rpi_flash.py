@@ -362,7 +362,8 @@ class OneElevationPerStep(FlashTestCase):
         sudo = [l for l in self.lines() if l.startswith("sudo ")]
         self.assertEqual(len(sudo), 1, self.lines())
         self.assertTrue(sudo[0].startswith("sudo -A -- env "), sudo)
-        self.assertIn("01-flash.sh --as-root darwin /dev/disk4 " + str(self.image), sudo[0])
+        self.assertIn("01-flash.sh --as-root darwin /dev/disk4 %s 0" % self.image, sudo[0])
+        self.assertNotIn("BOOT_VOLUMES", sudo[0], "nothing from the caller chooses where root writes")
         self.assertFalse([l for l in self.lines() if l.startswith("dd ")], "nothing is written before the one elevation")
         self.calls.unlink()
         r = self.run_main("Linux", "/dev/sdb")
@@ -372,28 +373,50 @@ class OneElevationPerStep(FlashTestCase):
 
     def test_the_root_step_on_macos_writes_reads_back_then_ejects_and_asks_nothing(self):
         r = self.fn('read_back() { echo "read_back $*" >> "$STUB_CALLS"; }\n'
-                    'as_root_main darwin /dev/disk4 "$IMG"',
-                    STUB_OS="Darwin", STUB_UID="0", STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
+                    'as_root_main darwin /dev/disk4 "$IMG" 0',
+                    STUB_OS="Darwin", STUB_UID="0", STUB_DU_ROOT=MAC_ROOT, STUB_DU_DISK=MAC_SD, STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
                     BOOT_VOLUMES=str(self.vols), IMG=str(self.image))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse([l for l in self.lines() if l.startswith("sudo ")], self.lines())
         self.assertEqual(self.out.read_bytes(), self.payload)
         steps = [l.split()[0] + " " + l.split()[1] for l in self.lines()]
-        self.assertEqual(steps, ["diskutil unmountDisk", "dd /dev/rdisk4", "diskutil mountDisk", "diskutil unmountDisk",
+        self.assertEqual(steps, ["diskutil info", "diskutil info", "diskutil unmountDisk", "dd /dev/rdisk4", "diskutil mountDisk", "diskutil unmountDisk",
                                  "read_back /dev/disk4", "diskutil eject"])
         self.assertTrue((self.vols / "system-boot" / "user-data").is_file())
 
     def test_the_root_step_on_linux_writes_and_reads_back_and_asks_nothing(self):
         r = self.fn('read_back() { echo "read_back $*" >> "$STUB_CALLS"; return 1; }\n'
-                    'as_root_main linux /dev/sdb "$IMG"',
+                    'as_root_main linux /dev/sdb "$IMG" 0',
                     blocks="/dev/sdb /dev/sdb1",
-                    STUB_OS="Linux", STUB_UID="0", STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
+                    STUB_OS="Linux", STUB_UID="0", STUB_RM="1", STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
                     IMG=str(self.image), TMPDIR=str(self.tmp))
         # The read-back's verdict is the step's: a card that does not hold fails it.
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertFalse([l for l in self.lines() if l.startswith("sudo ")], self.lines())
         self.assertEqual(self.out.read_bytes(), self.payload)
         self.assertIn("read_back /dev/sdb " + str(self.image), self.lines())
+
+
+    def test_the_root_step_checks_the_disk_again_and_writes_nothing_to_one_it_refuses(self):
+        # The disk number may have changed hands while the person sat at the prompt.
+        r = self.fn('as_root_main darwin /dev/disk4 "$IMG" 0',
+                    STUB_OS="Darwin", STUB_UID="0", STUB_DU_ROOT=MAC_ROOT, STUB_DU_DISK=MAC_INTERNAL,
+                    STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out), BOOT_VOLUMES=str(self.vols), IMG=str(self.image))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Refusing", r.stdout + r.stderr)
+        self.assertFalse([l for l in self.lines() if not l.startswith("diskutil info")], self.lines())
+        self.assertFalse(self.out.exists())
+
+    def test_as_root_takes_no_dry_run_and_refuses_when_not_root(self):
+        r = self.cli("--dry-run", "--as-root", "darwin", "/dev/disk4", str(self.image), "0",
+                     STUB_OS="Darwin", STUB_UID="0", STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("does not take --dry-run", r.stdout + r.stderr)
+        r = self.cli("--as-root", "darwin", "/dev/disk4", str(self.image), "0",
+                     STUB_OS="Darwin", STUB_UID="501", STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("runs as root only", r.stdout + r.stderr)
+        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

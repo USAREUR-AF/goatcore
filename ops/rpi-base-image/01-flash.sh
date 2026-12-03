@@ -359,7 +359,9 @@ main() {
             --dry-run) dry_run=1; shift ;;
             --allow-non-removable) allow=1; shift ;;
             -h|--help) usage; exit 0 ;;
-            --as-root) shift; as_root_main "$@"; exit $? ;;
+            --as-root)
+                [ "$dry_run" = 0 ] || { error "--as-root writes the card: it does not take --dry-run"; exit 1; }
+                shift; as_root_main "$@"; exit $? ;;
             --) shift; break ;;
             -*) error "Unknown option: $1"; usage; exit 1 ;;
             *) break ;;
@@ -429,7 +431,7 @@ main() {
     # One elevation for the whole step, asked before any progress output.
     if [ "$(id -u)" -ne 0 ]; then
         info "Writing the card and reading it back needs root: sudo asks once, for the whole step."
-        flash_as_root "$os" "$disk" "$image"
+        flash_as_root "$os" "$disk" "$image" "$allow"
     else
         flash_step "$os" "$disk" "$image"
     fi
@@ -542,16 +544,24 @@ as_root() {
     fi
 }
 
-# flash_as_root <os> <disk> <image>: the whole step as one root process, so
-# sudo is asked once (a fresh sudo per command asks again where nothing caches).
+# flash_as_root <os> <disk> <image> <allow>: the whole step as one root process,
+# so sudo is asked once (a fresh sudo per command asks again where nothing
+# caches). Only NO_COLOR is carried in: nothing in the caller's environment
+# chooses where root writes.
 flash_as_root() {
-    as_root env NO_COLOR="${NO_COLOR:-}" BOOT_VOLUMES="$BOOT_VOLUMES" "${BASH:-bash}" "$SCRIPT_DIR/01-flash.sh" --as-root "$1" "$2" "$3"
+    as_root env NO_COLOR="${NO_COLOR:-}" "${BASH:-bash}" "$SCRIPT_DIR/01-flash.sh" --as-root "$1" "$2" "$3" "$4"
 }
 
-# as_root_main <os> <disk> <image>: the step, already root (01-flash.sh --as-root).
+# as_root_main <os> <disk> <image> <allow>: the step, already root
+# (01-flash.sh --as-root). The disk is checked again here: the person may have
+# sat at the password prompt, and a disk number can change hands meanwhile.
 as_root_main() {
     [ "$(id -u)" -eq 0 ] || { error "--as-root runs as root only: run 01-flash.sh <disk> <image>"; return 1; }
-    [ $# -eq 3 ] || { error "--as-root takes <os> <disk> <image>"; return 1; }
+    [ $# -eq 4 ] || { error "--as-root takes <os> <disk> <image> <allow 0|1>"; return 1; }
+    case "$1" in darwin|linux) ;; *) error "--as-root: unknown OS $1"; return 1 ;; esac
+    case "$4" in 0|1) ;; *) error "--as-root: <allow> is 0 or 1"; return 1 ;; esac
+    [ -f "$3" ] || { error "Image not found: $3"; return 1; }
+    disk_refusal "$1" "$2" "$4" || return 1
     trap cleanup EXIT
     flash_step "$1" "$2" "$3"
 }
@@ -573,8 +583,11 @@ flash_step() {
     step "Reading $disk back"
     read_back "$disk" "$image" || rc=$?
     if [ "$os" = darwin ]; then
-        diskutil eject "$disk" || warn "Could not eject $disk"
-        ok "Ejected"
+        if diskutil eject "$disk"; then
+            ok "Ejected"
+        else
+            warn "Could not eject $disk"
+        fi
     elif [ "$rc" = 0 ]; then
         ok "The SD card can be removed."
     fi
