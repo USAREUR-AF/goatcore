@@ -47,14 +47,19 @@
       set -euo pipefail
       # A table's name is chosen by whoever made it: it travels as an oid and
       # a psql variable, never inside SQL text.
-      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # P lists the replicated tables (spock.tables is a view); Q reads them and
+      # refuses a view or foreign table in place of one. The list is taken
+      # before the loop, so a failed list stops the task.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for d in {{ _pem_pre.spock | default([]) | map(attribute='db') | map('quote') | join(' ') }}; do
-        for oid in $("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null); do
-          "${P[@]}" -d "$d" -v oid="$oid" <<'SQL'
+        oids=$("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
+        for oid in $oids; do
+          "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL'
       SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
       SELECT format('%I.%I', n.nspname, c.relname) AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = :'oid'::oid \gset
       SELECT json_build_object('db', current_database(), 'table', :'t', 'rows', count(*),
-             'hash', md5(coalesce(string_agg(md5(x::text), '' ORDER BY md5(x::text)), '')))
+             'hash', md5(coalesce(string_agg(md5(format('%s', x)), '' ORDER BY md5(format('%s', x))), '')))
       FROM :t x;
       SQL
         done

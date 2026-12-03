@@ -832,5 +832,141 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- whole row to text
+#
+# In a file holding a psql command run as postgres, a whole row turned into text by a
+# cast is refused: `<alias>::text` or `CAST(<alias> AS text)` where <alias> names a
+# table in a FROM or JOIN of the same file, and `ROW(...)::text`. A cast to text is
+# looked up in pg_cast, which has no schema, and the owner of a table owns its row
+# type and may add a cast from it. `format('%s', <row>)` gives the same text through
+# the row type's output function and reads no cast. Run with the rest of the check,
+# and by --self-test.
+
+ROW_TEXT_KEYWORDS = {
+    "and", "as", "cross", "except", "fetch", "for", "from", "full", "group", "having", "inner", "intersect",
+    "join", "lateral", "left", "limit", "natural", "offset", "on", "only", "or", "order", "outer", "returning",
+    "right", "select", "set", "tablesample", "union", "using", "values", "where", "window", "with",
+}
+# A lookahead, so a FROM inside a parenthesised FROM item is read too.
+ROW_TEXT_ALIAS = re.compile(r"\b(?:FROM|JOIN)(?=\s+(?:ONLY\s+)?(?:[^\s,;()]|\([^()]*\))+\s+"
+                            r"(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\b)", re.I)
+ROW_TEXT_ROW = re.compile(r"\bROW\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*::\s*text\b", re.I)
+
+
+def row_text_casts(text: str) -> list[tuple[int, str]]:
+    """(line, text) of each whole-row cast to text in a file's SQL."""
+    text = JINJA_EXPR.sub(lambda m: VAR + "\n" * m.group(0).count("\n"), text)
+    aliases = {m.group(1) for m in ROW_TEXT_ALIAS.finditer(text)}
+    aliases = {a for a in aliases if a.lower() not in ROW_TEXT_KEYWORDS}
+    pats = [ROW_TEXT_ROW]
+    if aliases:
+        names = "|".join(sorted(re.escape(a) for a in aliases))
+        pats.append(re.compile(r"(?<![\w.])(?:" + names + r")\s*::\s*text\b"))
+        pats.append(re.compile(r"\bCAST\s*\(\s*(?:" + names + r")\s+AS\s+text\s*\)", re.I))
+    found = []
+    for pat in pats:
+        for m in pat.finditer(text):
+            found.append((1 + text.count("\n", 0, m.start()), m.group(0)))
+    return sorted(found)
+
+
+def check_row_text(repo: Path, report: bool = False) -> list[str]:
+    allowed = load_databases(repo)
+    problems = []
+    for f in files_in_scope(repo):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not PSQL_WORD.search(text):
+            continue
+        if f.suffix in (".yml", ".yaml"):
+            cmds = scan_yaml(text)
+        elif f.suffix == ".py":
+            cmds = scan_python(text)
+        else:
+            cmds = scan_text(text)
+        as_postgres = False
+        for _, prefix, args, wrapper, extra in cmds:
+            if "module" in extra:
+                as_postgres = as_postgres or judge_module(extra, allowed)[0]
+            else:
+                as_postgres = as_postgres or judge(prefix, args, wrapper, text, allowed, become=extra.get("become"),
+                                                   piped=extra.get("piped"))[0]
+        if not as_postgres:
+            continue
+        rel = f.relative_to(repo)
+        for line, cast in row_text_casts(text):
+            if report:
+                print(f"  {rel}:{line}: whole row to text: FAIL")
+            problems.append(f"{rel}:{line}: a whole row cast to text ({cast}) in a file that runs psql as "
+                            f"postgres; use format('%s', <row>), which reads no cast")
+    return problems
+
+
+def self_test_row_text() -> int:
+    opt = "PGOPTIONS=-c search_path=pg_catalog,pg_temp"
+    cases = [
+        ("a table alias cast to text", "r/files/a.sh",
+         f"#!/bin/bash\ndocker exec -e '{opt}' c psql -U postgres -d \"$db\" -c \"SELECT md5(x::text) FROM $t x\"\n", 1),
+        ("a table alias given AS, cast with CAST()", "r/files/a.sh",
+         f"#!/bin/bash\ndocker exec -e '{opt}' c psql -U postgres -d \"$db\" -c 'SELECT CAST(t AS text) FROM public.\"items\" AS t'\n", 1),
+        ("ROW(...)::text", "r/tasks/a.yml",
+         f"- ansible.builtin.shell:\n    cmd: |\n      P=(docker exec -e '{opt}' c psql -U postgres -tA)\n      expr=\"ROW($pk)::text\"\n", 1),
+        ("format('%s', alias) and a column cast to text", "r/files/a.sh",
+         f"#!/bin/bash\ndocker exec -e '{opt}' c psql -U postgres -d \"$db\" -c \"SELECT count(*)::text, md5(format('%s', x)), x.id::text FROM $t x\"\n", 0),
+        ("an alias inside a shell string, a quoted relation", "r/files/a.sh",
+         f"#!/bin/bash\nP=(docker exec -e '{opt}' c psql -U postgres -tA)\nexpr=\"t::text\"\n"
+         "sql=\"SELECT md5(t::text) FROM public.\\\"${table}\\\" t\"\n", 2),
+        ("a templated relation, an alias in a subquery", "r/tasks/a.yml",
+         f"- ansible.builtin.shell:\n    cmd: |\n      P=(docker exec -e '{opt}' c psql -U postgres -tA)\n"
+         "      q=\"SELECT k FROM (SELECT t::text AS k FROM {{ t }} t) s; SELECT md5(x::text) FROM \\\"{{ t }}\\\" x\"\n", 2),
+        ("a whole-row cast where psql runs as another login", "r/files/a.sh",
+         "#!/bin/bash\npsql -U portal -d portal_registry -c \"SELECT md5(x::text) FROM public.items x\"\n", 0),
+    ]
+    failures = []
+    for what, name, content, want in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "ops/ci").mkdir(parents=True)
+            (repo / DATABASES_FILE).write_text(DB_LIST)
+            f = repo / "ops/ansible/roles" / name
+            f.parent.mkdir(parents=True)
+            f.write_text(content)
+            problems = check_row_text(repo)
+            if len(problems) != want:
+                failures.append(f"{what}: {len(problems)} finding(s), want {want}: {problems}")
+    for f in failures:
+        print(f"  FAIL {f}")
+    if failures:
+        print(f"check-postgres-psql-search-path: whole-row self-test FAILED ({len(failures)})")
+        return 1
+    print(f"check-postgres-psql-search-path: whole-row self-test passed ({len(cases)} cases)")
+    return 0
+
+
+_search_path_main = main
+
+
+def main(argv: list[str]) -> int:  # noqa: F811 - the search_path verdict, then the whole-row rule
+    rc = _search_path_main(argv)
+    if rc == 2:
+        return rc
+    if argv[1:] == ["--self-test"]:
+        return max(rc, self_test_row_text())
+    try:
+        problems = check_row_text(REPO, argv[1:] == ["--report"])
+    except (OSError, ValueError) as e:
+        print(f"check-postgres-psql-search-path: {e}", file=sys.stderr)
+        return 2
+    for p in problems:
+        print(p)
+    if problems:
+        print(f"check-postgres-psql-search-path: {len(problems)} whole row(s) cast to text; use format('%s', <row>)")
+        return 1
+    print("check-postgres-psql-search-path: PASS, no whole row cast to text in a file that runs psql as postgres")
+    return rc
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

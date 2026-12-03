@@ -124,9 +124,9 @@ peer_query() {
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
-  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') FROM public.\"${table//\"/\"\"}\" t${where:+ WHERE $where};"
+  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '') FROM public.\"${table//\"/\"\"}\" t${where:+ WHERE $where};"
 
-  peer_sql "$peer_json" "$db" "$sql" catalog
+  peer_sql "$peer_json" "$db" "$sql" table
 }
 
 # Helper: run one statement on one peer's database, with the peer's password
@@ -134,7 +134,9 @@ peer_query() {
 # With "catalog" as the fourth argument the session starts with search_path
 # pg_catalog, pg_temp, so names resolve only from pg_catalog: used for every
 # watched database, which is configuration and may be one a store's login owns;
-# the SQL names public.* and spock.* in full. Without it the database's own
+# the SQL names public.* and spock.* in full. With "table" the session also
+# refuses to read a view or foreign table (restrict_nonsystem_relation_kind),
+# which a login could put in place of a watched table. Without it the database's own
 # path is used: only for the kratos and netbird reports below, whose functions
 # need it, in databases postgres owns.
 peer_sql() {
@@ -151,8 +153,12 @@ peer_sql() {
   fi
   local _attempt out
   for _attempt in 1 2 3; do
-    if [[ "$path" == catalog ]]; then
-      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp' psql \
+    if [[ "$path" == table ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null)
+    elif [[ "$path" == catalog ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on' psql \
               -h "$host" -p "$port" -U "$user" -d "$db" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     else

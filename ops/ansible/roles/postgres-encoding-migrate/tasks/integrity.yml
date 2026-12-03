@@ -29,17 +29,22 @@
       set -euo pipefail
       # A table's or column's name is chosen by whoever made it: it travels as
       # an oid and psql variables, never inside SQL text.
-      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # P lists the replicated tables (spock.tables is a view); Q reads them and
+      # refuses a view or foreign table in place of one. The list is taken
+      # before the loop, so a failed list stops the task.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for d in {{ pem_key_dbs | map('quote') | join(' ') }}; do
-        for oid in $("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null); do
-          "${P[@]}" -d "$d" -v oid="$oid" <<'SQL'
+        oids=$("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
+        for oid in $oids; do
+          "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL'
       SELECT format('%I.%I', n.nspname, c.relname) AS t,
              coalesce((SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ord)
                        FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
                        WHERE i.indrelid = c.oid AND i.indisprimary), '') AS pk
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = :'oid'::oid \gset
-      SELECT CASE WHEN :'pk' <> '' THEN 'ROW(' || :'pk' || ')::text' ELSE 't::text' END AS expr \gset
+      SELECT CASE WHEN :'pk' <> '' THEN 'format(''%s'', ROW(' || :'pk' || '))' ELSE 'format(''%s'', t)' END AS expr \gset
       SELECT json_build_object('db', current_database(), 'table', :'t', 'pk', :'pk',
             'rows', count(*), 'hash', md5(coalesce(string_agg(k, E'\n' ORDER BY k), '')),
             'keys', CASE WHEN count(*) <= 500 THEN coalesce(json_agg(k ORDER BY k), '[]'::json) END)
@@ -93,7 +98,7 @@
     executable: /bin/bash
     cmd: |
       set -euo pipefail
-      P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for db in $("${P[@]}" -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template1' ORDER BY 1"); do
         "${P[@]}" -d "$db" -c "SELECT json_build_object('db', x.db, 'constraint', x.conname, 'child', x.child, 'parent', x.parent, 'rows', x.n)
           FROM (SELECT current_database() AS db, con.conname, con.conrelid::regclass::text AS child, con.confrelid::regclass::text AS parent,
