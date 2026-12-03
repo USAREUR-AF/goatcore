@@ -293,9 +293,14 @@ is the way back.
    refuse a view (built); `postgres-encoding-migrate` passes table and column names as
    psql variables, never inside SQL text, and its reconcile reads only plain tables
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
-   database postgres does not own (built). Comparing rows by their text without the
-   row type's casts, and restoring each table's data over its owner's own connection
-   in `postgres-encoding-migrate` reinit: designed, not built.
+   database postgres does not own (built). Those commands turn a table's row into text
+   with `format('%s', <row>)`, which reads no cast (the check refuses a whole row cast to
+   text); `postgres-encoding-migrate`'s capture, counts and key sets, `spock-drift-watch`
+   and the seed comparison read tables in sessions that also start with
+   `restrict_nonsystem_relation_kind=view,foreign-table`, so a view or foreign table in
+   place of a table is refused; and phase 5 of `postgres-encoding-migrate` restores each
+   data and post-data entry that a role other than postgres owns over that role's own
+   connection (`files/pg-restore-owners.py`) (built).
    The databases postgres owns keep their own path, guarded by an owner check on each
    host before its own tasks. `spock-mesh-peering` also reads each peer's
    `goat_revocation_kinds_report()` with that path, relying on the check the peer

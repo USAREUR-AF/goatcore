@@ -648,6 +648,12 @@
         dest: "{{ _pem_dir }}/bin/pg-utf8-stream.py"
         mode: "0755"
 
+    - name: "preflight | install the restore planner (each owner restores its own data)"
+      ansible.builtin.copy:
+        src: pg-restore-owners.py
+        dest: "{{ _pem_dir }}/bin/pg-restore-owners.py"
+        mode: "0755"
+
     - name: "preflight | byte scan: every database and the roles must convert to UTF-8"
       ansible.builtin.shell:
         executable: /bin/bash
