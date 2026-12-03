@@ -554,6 +554,31 @@ core_deploy() { # $1 sovereign, [ansible-playbook arguments]
     -e target=core_router -e "site_id=$s" -e goat_zenoh_rest_host=0.0.0.0 "$@" zenoh-deploy.yml
 }
 
+# The slot fragment a goat-zenoh portal with an empty registry writes at boot
+# (ops/goat-zenoh-portal/internal/acl/slotfragment.go, RenderSlotFragment: per pool slot a
+# slot-<anchor> and a carry-<anchor> subject naming the unassigned CN, under a digest line),
+# for the pool core_role_overlay declares (zenoh_slot_pool_salt; the role's default
+# zenoh_slot_pool_size), placed where the role reads it (goat_zenoh_slot_fragment_path).
+core_slot_fragment() { # $1 sovereign
+  local s="$1" f="$RECORD/slot-fragment-$1.json5"
+  python3 - "$f" fe2e-slot-salt 256 <<'FRAG' || die "cannot write $s's slot fragment"
+import hashlib, sys
+out, salt, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+body = ""
+for k in range(size):
+    a = hashlib.sha256(f"{salt}:{k}".encode()).hexdigest()[:32]
+    u = f'["{a}.unassigned"]'
+    body += f'      {{\n        id: "slot-{a}",\n        cert_common_names: {u},\n      }},\n'
+    body += f'      {{\n        id: "carry-{a}",\n        cert_common_names: {u},\n      }},\n'
+d = hashlib.sha256(body.encode()).hexdigest()
+head = (f"      // slot fragment sha256:{d} (0 of {size} slots assigned, 0 carried; "
+        "rendered from the portal registry, GHSA-rr3p, ADR 1251)\n")
+with open(out, "w", encoding="utf-8") as f:
+    f.write(head + body)
+FRAG
+  docker cp -q "$f" "$HP-$s-core:/etc/$s-zenoh/slot-fragment.json5" || die "cannot place $s's slot fragment on its core host"
+}
+
 start_core_role() { # $1 sovereign: the CA root and the bootstrap leaf where the role reads them, then the role
   local s="$1" e log="$RECORD/core-role-deploy-$1.log"; e="$(drv_host "$1")"
   host_exec "$e" sh -c "[ -d /opt/goat/.git ] || git clone -q /srv/goat.git /opt/goat"
@@ -563,7 +588,18 @@ start_core_role() { # $1 sovereign: the CA root and the bootstrap leaf where the
   host_exec "$e" sh -c "install -d -m 0755 /opt/goat/ops/enrollment/ca/$s && install -m 0644 /etc/fed-e2e/ca.pem /opt/goat/ops/enrollment/ca/$s/root-cert.pem \
     && install -d -m 0700 /root/.goat/state/$s-leaves && install -m 0644 /etc/fed-e2e/core.pem /root/.goat/state/$s-leaves/router-cert.pem \
     && install -m 0600 /etc/fed-e2e/core-key.pem /root/.goat/state/$s-leaves/router-key.pem"
-  if ! core_deploy "$s" > "$log" 2>&1; then
+  if [ "$FE2E_CORE_IDENTITY" = slot-pool ]; then
+    # A fresh goatlite: standup phase 9 runs the role with the first-render check
+    # (tasks/zenoh-slot-fragment-first-render.yml), which renders every slot unassigned
+    # before any portal exists; then the portal starts with an empty registry and writes
+    # the slot fragment, and every later role run (admission's among them) renders from it.
+    if ! core_deploy "$s" -e zenoh_slot_fragment_bootstrap_if_unassigned=true > "$log" 2>&1; then
+      tail -40 "$log" >&2
+      die "the goat-zenoh role did not deploy $s's core router (zenoh-deploy.yml, first render; log $log)"
+    fi
+    core_slot_fragment "$s"
+  fi
+  if ! core_deploy "$s" >> "$log" 2>&1; then
     tail -40 "$log" >&2
     die "the goat-zenoh role did not deploy $s's core router (zenoh-deploy.yml; log $log)"
   fi
