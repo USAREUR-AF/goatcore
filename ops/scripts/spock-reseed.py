@@ -150,9 +150,50 @@ def now():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A value never enters the SQL text. lit() and ident() leave a marker that
+# bind() turns into a psql variable: a \\set line before the SQL and :'name'
+# (psql quotes it as a literal, whatever standard_conforming_strings says) or
+# :"name" (an identifier) where the value is used.
+MARK = re.compile("\x01([LI])([0-9a-f]*)\x02")
+
+
 def lit(s):
-    """A SQL string literal."""
-    return "'" + str(s).replace("'", "''") + "'"
+    """A SQL string literal, bound as a psql variable."""
+    return "\x01L" + str(s).encode().hex() + "\x02"
+
+
+def ident(s):
+    """A SQL identifier, bound as a psql variable."""
+    return "\x01I" + str(s).encode().hex() + "\x02"
+
+
+def psql_set_value(v):
+    """`v` as a single-quoted psql meta-command argument."""
+    out = v.replace("\\", "\\\\").replace("'", "''").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "'" + out + "'"
+
+
+def bind(sql):
+    """The \\set lines for every marker in `sql`, and `sql` with each marker
+    replaced by its variable."""
+    names, lines = {}, []
+
+    def var(m):
+        value = bytes.fromhex(m.group(2)).decode()
+        if value not in names:
+            names[value] = f"reseed_v{len(names)}"
+            lines.append(f"\\set {names[value]} {psql_set_value(value)}\n")
+        return (":'" if m.group(1) == "L" else ':"') + names[value] + ("'" if m.group(1) == "L" else '"')
+    body = MARK.sub(var, sql)
+    return "".join(lines) + body
+
+
+def shown(sql):
+    """`sql` with each marker shown as the literal or identifier it binds."""
+    def show(m):
+        value = bytes.fromhex(m.group(2)).decode()
+        return "'" + value.replace("'", "''") + "'" if m.group(1) == "L" else qi(value)
+    return MARK.sub(show, sql)
 
 
 def arr(items):
@@ -287,7 +328,7 @@ COMMIT;
         # -z separates fields with a zero byte: no argument that a shell on the
         # way (ssh) would split or interpret.
         r = subprocess.run(self.prefix + ["-d", db, "-tAXqz", "-v", "ON_ERROR_STOP=1"],
-                           input=SESSION + sql, capture_output=True, text=True, timeout=300)
+                           input=bind(SESSION + sql), capture_output=True, text=True, timeout=300)
         if r.returncode != 0:
             # psql's own error, without the SQL (it may carry a connection string).
             # psql's error lines, with any password in them removed.
@@ -303,7 +344,7 @@ COMMIT;
         error lines, without passwords. A side that cannot be reached is not
         a refused statement: psql's exit 2 raises."""
         self.check_floor()
-        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=SESSION + self.path_line(db) + script,
+        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=bind(SESSION + self.path_line(db) + script),
                            capture_output=True, text=True, timeout=600)
         if r.returncode == 2:
             err = redact(" ".join(r.stderr.split()))[-600:]
@@ -908,9 +949,9 @@ def copy_privileges(label, tables):
 
 def copy_role_sql(role, member, privileges, comment):
     """One transaction: the role, its privileges and the membership, or none."""
-    return "\n".join(["BEGIN;", f"CREATE ROLE {qi(role)} NOLOGIN;", f"COMMENT ON ROLE {qi(role)} IS {lit(comment)};"]
-                     + [f"GRANT {p} TO {qi(role)};" for p in privileges]
-                     + [f"GRANT {qi(role)} TO {qi(member)} WITH INHERIT TRUE, SET FALSE;", "COMMIT;"])
+    return "\n".join(["BEGIN;", f"CREATE ROLE {ident(role)} NOLOGIN;", f"COMMENT ON ROLE {ident(role)} IS {lit(comment)};"]
+                     + [f"GRANT {p} TO {ident(role)};" for p in privileges]
+                     + [f"GRANT {ident(role)} TO {ident(member)} WITH INHERIT TRUE, SET FALSE;", "COMMIT;"])
 
 
 def drop_copy_role(side, role):
@@ -921,7 +962,7 @@ def drop_copy_role(side, role):
         return False
     oid = role.rsplit("_", 1)[1]
     db = side.one("postgres", f"SELECT datname FROM pg_database WHERE oid = {lit(oid)}::oid;") or "postgres"
-    side.q(db, f"BEGIN; DROP OWNED BY {qi(role)}; DROP ROLE {qi(role)}; COMMIT;")
+    side.q(db, f"BEGIN; DROP OWNED BY {ident(role)}; DROP ROLE {ident(role)}; COMMIT;")
     return True
 
 
@@ -1465,7 +1506,7 @@ ROW_MD5 = "md5(pg_catalog.format('%s', x))"
 
 
 def row_key(cols):
-    return "pg_catalog.format('%s', ROW(" + ",".join(f"x.{qi(c)}" for c in cols) + "))"
+    return "pg_catalog.format('%s', ROW(" + ",".join(f"x.{ident(c)}" for c in cols) + "))"
 
 
 def count_rows(side, db, t):
@@ -1611,11 +1652,15 @@ RUN = {"lost": step_lost, "caught-up": step_caught_up, "export": step_export, "s
 
 
 def self_test():
-    assert lit("a'b") == "'a''b'"
-    assert arr(["default", "x'y"]) == "ARRAY['default','x''y']::text[]"
+    assert shown(lit("a'b")) == "'a''b'" and "a'b" not in lit("a'b")
+    assert shown(arr(["default", "x'y"])) == "ARRAY['default','x''y']::text[]"
+    # a bound value reaches psql as a \\set argument and is used as :'name' or :"name"
+    b = bind(f"SELECT {lit(chr(92) + chr(39) + ' x' + chr(10))}, {ident('a"b')}, {lit(chr(92) + chr(39) + ' x' + chr(10))};")
+    assert b == ("\\set reseed_v0 '\\\\'' x\\n'\n\\set reseed_v1 'a\"b'\n"
+                 "SELECT :'reseed_v0', :\"reseed_v1\", :'reseed_v0';"), b
     # every session reads a backslash in a literal as itself and no non-system view
     assert "standard_conforming_strings = on" in SESSION and "restrict_nonsystem_relation_kind" in SESSION
-    assert row_key(["id", "x"]) == """pg_catalog.format('%s', ROW(x."id",x."x"))"""
+    assert shown(row_key(["id", "x"])) == """pg_catalog.format('%s', ROW(x."id",x."x"))"""
     owner_side = Side("node", "ssh goat@100.127.0.20 sudo docker exec -i postgres-a psql -U postgres").as_user("store")
     assert owner_side.prefix[-2:] == ["-U", "store"], owner_side.prefix
     assert Side("node", "docker exec -i c psql -U postgres").as_user("postgres").prefix[-1] == "postgres"
@@ -1641,6 +1686,7 @@ def self_test():
             self.edges = edges
 
         def q(self, db, sql):
+            sql = shown(sql)
             return [list(x) for x in self.edges]
 
     # child -> parent, grandchild -> child: parents first, whatever the order given.
@@ -1701,6 +1747,7 @@ def self_test():
             self.roles, self.target = roles, target
 
         def one(self, db, sql):
+            sql = shown(sql)
             if "sub_target_if" in sql:
                 return self.target
             if "sub_origin_if" in sql:
@@ -1746,7 +1793,7 @@ def self_test():
         "INSERT, UPDATE ON TABLE spock.progress"]
     # The role, what it holds and the membership go in one transaction; the
     # member inherits, and cannot SET ROLE to it.
-    sql = copy_role_sql("spock_reseed_copy_x_1", "replicator", ["SELECT ON TABLE public.parent"], "it's for the copy").splitlines()
+    sql = shown(copy_role_sql("spock_reseed_copy_x_1", "replicator", ["SELECT ON TABLE public.parent"], "it's for the copy")).splitlines()
     assert sql == ["BEGIN;", 'CREATE ROLE "spock_reseed_copy_x_1" NOLOGIN;',
                    'COMMENT ON ROLE "spock_reseed_copy_x_1" IS \'it\'\'s for the copy\';',
                    'GRANT SELECT ON TABLE public.parent TO "spock_reseed_copy_x_1";',
@@ -1853,6 +1900,7 @@ def self_test():
     # truncates, not from a plan: audit, not replicated, references only x.
     class FakeSide:
         def q(self, db, sql):
+            sql = shown(sql)
             if "replication_set_table" in sql:
                 return [["a"], ["b"], ["x"]]
             if "pg_constraint" in sql:
@@ -1873,6 +1921,7 @@ def self_test():
             self.sql = []
 
         def q(self, db, sql):
+            sql = shown(sql)
             self.sql.append(sql)
             if "pg_replication_slots" in sql:
                 return [["lost", "false", "false"]]
@@ -1881,6 +1930,7 @@ def self_test():
             return []
 
         def one(self, db, sql):
+            sql = shown(sql)
             self.sql.append(sql)
             return "1" if "count(*)" in sql else "host=founder dbname=kratos"
     told = []
@@ -1906,10 +1956,12 @@ def self_test():
             self.sql = []
 
         def q(self, db, sql):
+            sql = shown(sql)
             self.sql.append(sql)
             return []
 
         def one(self, db, sql):
+            sql = shown(sql)
             self.sql.append(sql)
             return ""
     stubs = {"quiet": lambda n, dbs: None, "stale_copy_roles": lambda side, prefix: [], "local_node": lambda side, db: "zagros_b",
@@ -1942,7 +1994,7 @@ def self_test():
                 # subscription's marker while that copy is under way.
                 swept = [" ".join(x.split()) for x in n_side.sql if "DELETE FROM public.goat_reseed_copy" in x]
                 assert len(swept) == 1, n_side.sql
-                assert all(f"s.sub_name = {lit(long_name)}" in x and "s.sub_enabled" in x for x in swept), swept
+                assert all(f"s.sub_name = {shown(lit(long_name))}" in x and "s.sub_enabled" in x for x in swept), swept
     finally:
         globals().update(saved)
     # A copy marker is kept only for the subscription from the founder this
@@ -1954,10 +2006,12 @@ def self_test():
             self.sql, self.rows = [], list(rows)
 
         def q(self, db, sql):
+            sql = shown(sql)
             self.sql.append((db, sql))
             return self.rows if "goat_reseed_copy" in sql else []
 
         def one(self, db, sql):
+            sql = shown(sql)
             self.sql.append((db, sql))
             return ""
     ms = MarkSide([["deleted", "sub_gone", "replicator", "2026-12-03 14:01:01+00"],

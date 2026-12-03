@@ -789,6 +789,15 @@ COMMIT;
     attempt("digest raced by a view put under the table's name", lambda: R.digest(side, db, "public.items2"), want_refused=True)
     ls.stdin.close()
     ls.wait(timeout=60)
+    # a copy role made and dropped with every name and the comment bound as values
+    role = "spock_reseed_copy_t_" + psql(PG, f"SELECT oid FROM pg_catalog.pg_database WHERE datname = '{db}'")
+
+    def copy_role():
+        side.q(db, R.copy_role_sql(role, login, ["SELECT ON TABLE public.vendors"], "it's the copy\\'s role"))
+        made = side.one(db, f"SELECT pg_catalog.shobj_description(r.oid, 'pg_authid') FROM pg_catalog.pg_roles r WHERE r.rolname = {R.lit(role)};")
+        R.drop_copy_role(side, role)
+        return made
+    attempt("copy role made and dropped", copy_role, want="it's the copy\\'s role")
     # the replay writes over the table owner's own connection
     rows = [{"key": "(1)", "row": {"id": 1, "v": 1, "d": 1}}]
     attempt("replay into a table with a trigger, a CHECK and a domain CHECK",
