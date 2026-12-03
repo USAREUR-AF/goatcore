@@ -3680,6 +3680,14 @@ mod tests {
         assert!(!short.iter().any(|e| { let t = tag(e); t == "renewal" || t == "join" }), "--to 12");
         let relay_short = short.iter().find_map(|e| match e { Event::Phase(p) if p.label.starts_with("[internet] relay tier") => Some(p.cmd.clone()), _ => None }).unwrap();
         assert!(!relay_short.contains("relay_renewal_proof_later"), "{relay_short}");
+        // A resume past phase 7 that reaches acceptance proves renewal again, from
+        // its first step: a run stopped in phases 8 to 12 took its proof with it.
+        for from in [8, 9, 12] {
+            let seq: Vec<String> = plan(&repo_root(), &s, &Options { from, ..o }, "RESUME").iter().map(tag).collect();
+            assert!(seq.contains(&"renewal".to_string()) && seq.contains(&"join".to_string()), "--from {from}: {seq:?}");
+        }
+        let at13: Vec<String> = plan(&repo_root(), &s, &Options { from: 13, ..o }, "RESUME").iter().map(tag).collect();
+        assert!(!at13.iter().any(|x| x == "renewal" || x == "join"), "--from 13 runs acceptance alone: {at13:?}");
         // A LAN site has no relay tier and no proof.
         let lan = plan(&repo_root(), &test_site(false), &o, "RESUME");
         assert!(!lan.iter().any(|e| tag(e) == "renewal"));
@@ -3694,6 +3702,87 @@ mod tests {
         // The script avenue: the same start after the relay tier and the same join.
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
         assert!(sh.contains("relay-renewal-proof.yml") && sh.contains("relay_renewal_proof_later=true") && sh.contains("renewal_join 13"), "the script runs the same rows");
+    }
+
+    fn alive(pid: &str) -> bool {
+        crate::runner::Cmd::new("kill").args(["-0", pid]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+    }
+
+    /// Waits up to `secs` for `pid` to be gone.
+    fn gone_within(pid: &str, secs: u64) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < until {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !alive(pid)
+    }
+
+    fn pid_in(f: &Path) -> String {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let v = std::fs::read_to_string(f).unwrap_or_default().trim().to_string();
+            if !v.is_empty() || std::time::Instant::now() > until {
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// A run that stops before the renewal proof's join (a failed phase in 8
+    /// to 12, the person's step) takes the whole proof with it: everything the
+    /// proof started is in its own process group, and leaving the run kills
+    /// that group. The script, by its own functions.
+    #[test]
+    fn the_script_kills_the_renewal_proof_when_it_exits_before_the_join() {
+        let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
+        let start = sh.find("RENEWAL_LOG=").expect("the script's renewal block");
+        let end = start + sh[start..].find("run_obs_leg_fg() {").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::create_dir_all(d.join("ops/scripts")).unwrap();
+        let runner = d.join("ops/scripts/standup-phase-run");
+        std::fs::write(&runner, "#!/usr/bin/env bash\nexec bash -c \"$1\"\n").unwrap();
+        crate::runner::Cmd::new("chmod").args(["755", &runner.display().to_string()]).status().unwrap();
+        let pidf = d.join("grandchild.pid");
+        let harness = format!("set -euo pipefail\nREPO='{r}'; STATE_DIR='{r}'; SITE=zagros; FROM=8; TO=14; PLAN=0; PARALLEL=1; PROFILE=internet\n{fns}\nrenewal_start proof \"sleep 300 & echo \\$! > '{p}'; wait\"\nwhile [ ! -s '{p}' ]; do sleep 0.1; done\nexit 4\n",
+            r = d.display(), fns = &sh[start..end], p = pidf.display());
+        let st = crate::runner::Cmd::new("bash").args(["-c", &harness]).stdin(Stdio::null()).status().unwrap();
+        assert_eq!(st.code(), Some(4), "the run's own exit code is kept");
+        let pid = pid_in(&pidf);
+        assert!(!pid.is_empty());
+        assert!(gone_within(&pid, 5), "the proof's sleep {pid} outlived the script");
+    }
+
+    /// The binary: a background step dropped before its join kills its group;
+    /// and its watcher kills the group when goatbuilder itself is gone (a
+    /// signal, a closed terminal), which no destructor sees.
+    #[test]
+    fn the_binary_kills_the_renewal_proof_when_the_run_stops_before_the_join() {
+        let t = tempfile::tempdir().unwrap();
+        let pidf = t.path().join("a.pid");
+        let mut c = crate::runner::Cmd::new("bash");
+        c.args(["-c", &format!("sleep 300 & echo $! > '{}'; wait", pidf.display())]).stdin(Stdio::null());
+        let bg = Background::spawn(c).unwrap();
+        let pid = pid_in(&pidf);
+        assert!(alive(&pid));
+        drop(bg);
+        assert!(gone_within(&pid, 5), "the step's sleep {pid} outlived its guard");
+
+        // The watcher: the "run" here is a short sleep; once it is gone, so is the group.
+        let mut run = crate::runner::Cmd::new("sleep").arg("1").spawn().unwrap();
+        let pidf = t.path().join("b.pid");
+        let cmd = watched(&format!("sleep 300 & echo $! > '{}'; wait", pidf.display()), run.id());
+        let mut c = crate::runner::Cmd::new("bash");
+        c.args(["-c", &cmd]).stdin(Stdio::null()).process_group(0);
+        let mut leader = c.spawn().unwrap();
+        let pid = pid_in(&pidf);
+        assert!(alive(&pid));
+        run.wait().unwrap();
+        assert!(gone_within(&pid, 8), "the step's sleep {pid} outlived the run");
+        let _ = leader.wait();
     }
 
     /// Phase 12's ACL is one ansible-playbook run: the groups play, then the
