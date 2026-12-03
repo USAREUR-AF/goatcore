@@ -13,8 +13,11 @@
 # - loaded and active: left alone;
 # - loaded and not active: started (a change); a start that fails fails the run;
 # - not-found: skipped, saying so. A unit with only this role's
-#   RequiresMountsFor drop-in and no unit file reports not-found: the LUKS run
-#   before the baseline meets Docker and containerd before they are installed;
+#   RequiresMountsFor drop-in and no unit file reports not-found, with an
+#   empty FragmentPath and DropInPaths, as a name with no files at all does
+#   (measured on systemd 255, Ubuntu 24.04, and 257, Debian 13); starting it
+#   fails "Unit docker.service not found". The LUKS run before the baseline
+#   meets Docker and containerd so, before they are installed;
 # - masked, or any other state (error, bad-setting): refused, naming the unit
 #   and its state, and not started. A masked or misspelled entry in
 #   systemd_requires would otherwise leave the service down with no word.

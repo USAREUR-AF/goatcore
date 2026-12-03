@@ -11,6 +11,13 @@ Each service is judged by its LoadState (`systemctl show -p LoadState`):
 - not-found, which is what a unit with only the role's RequiresMountsFor
   drop-in and no unit file reports (the LUKS run before the baseline installs
   Docker): skipped, saying so (no change).
+
+The stand-in answers as systemd 255 (Ubuntu 24.04) and 257 (Debian 13) were
+measured to answer in a VM: with /etc/systemd/system/docker.service.d/x.conf
+holding only `[Unit] RequiresMountsFor=/mnt` and no docker installed, after a
+daemon-reload, `systemctl show -p LoadState --value docker.service` prints
+not-found (FragmentPath and DropInPaths empty), the same as a name with no
+files; a unit linked to /dev/null prints masked; an installed unit, loaded.
 - masked, or any other state: refused, naming the unit and its state; it is
   not started.
 
