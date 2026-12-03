@@ -1387,9 +1387,9 @@ impl Converge<'_> {
                 signal_federation(ev, repo, gv, site, founder_site, pre, inv);
             }
             "site-leaves" => self.site_leaves(ev)?,
-            // The site's own SPIRE server and agent (ADR 1164).
             // The site's key service in standby, when its pinned image knows it.
             "key-service" => key_service(ev, repo, site, site_group, node, pre, inv)?,
+            // The site's own SPIRE server and agent (ADR 1164).
             "site-spire" => {
                 site_spire(ev, repo, site, site_group, founder_site, founder_group, node, upper, pre, inv)?;
                 site_spire_federation(ev, repo, site, site_group, founder_site, founder_group, node, pre, inv)?;
