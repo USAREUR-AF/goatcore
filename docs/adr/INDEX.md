@@ -117,7 +117,7 @@ linked to its authoritative upstream source.
 | 0315 | [Peer-key attestation via offline CA (Tailnet-Lock-style verification)](0315-peer-key-attestation-via-offline-ca.md) | Proposed | |
 | 0317 | [`[fail-small]` Per-service failure-mode declaration](0317-per-service-failure-mode-declaration.md) | Proposed | goat core | — |
 | 0321 | [wg-cp0 is a perimeter, not an ACL layer](0321-wg-cp0-perimeter-not-acl.md) | Proposed | |
-| 0322 | [wg-cp0 declarative substrate: one source-of-truth, one reconcile pipeline](0322-wg-cp0-declarative-substrate.md) | Proposed | |
+| 0322 | [wg-cp0 declarative substrate: one source-of-truth, one reconcile pipeline](0322-wg-cp0-declarative-substrate.md) | Accepted — built; wg-cp0 paused by ADR 1192 | |
 
 ## 0400-series — identity, authentication, PKI
 
