@@ -48,6 +48,18 @@ def main():
             "-v", "ON_ERROR_STOP=1", "-tAXq", input=statement,
         )
 
+    def psql_background(database, statement):
+        if cluster:
+            argv = [str(Path(bindir) / "psql"), "-X", "-h", str(cluster), "-p", "5432", "-U", "postgres",
+                    "-d", database, "-v", "ON_ERROR_STOP=1", "-tAXq"]
+        else:
+            argv = ["docker", "exec", "-i", name, "psql", "-X", "-U", "postgres", "-d", database,
+                    "-v", "ON_ERROR_STOP=1", "-tAXq"]
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdin.write(statement)
+        proc.stdin.close()
+        return proc
+
     def sql(database, statement, fail=False):
         result = psql(database, statement)
         if fail:
@@ -89,7 +101,7 @@ def main():
             start_container()
 
         for database in ("fixture_nb", "fixture_kr", "fixture_bad", "fixture_nb_peer", "fixture_kr_peer", "kratos",
-                         "fixture_nb_role", "fixture_kr_group", "fixture_kr_sess"):
+                         "fixture_nb_role", "fixture_kr_group", "fixture_kr_sess", "fixture_nb_subj", "fixture_nb_hold", "fixture_nb_hold_fk"):
             sql("postgres", "CREATE DATABASE " + database + ";")
         sql("fixture_nb", """
             CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
@@ -240,7 +252,7 @@ def main():
         assert reconcile([report, older]) == "{}", "a kind was made live while a peer's copy refuses it"
         sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile('[[]]'::jsonb);", fail=True)
         sql("fixture_nb_role", """SELECT goat_revocation_kinds_reconcile('[{"accepts": [], "live": ["netbird.user.rolex"]}]'::jsonb);""", fail=True)
-        live = "{netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}"
+        live = "{netbird.hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}"
         assert reconcile([report]) == live, "staged kinds not live once every peer accepts them"
         assert reconcile([report, older]) == "{}", "a kind stayed live after a peer with an older copy appeared"
         assert reconcile([report]) == live
@@ -422,6 +434,332 @@ def main():
         assert sql("fixture_nb_role", "SELECT count(*) FROM pg_trigger WHERE tgname IN ('goat_capture_role','goat_guard_role');") == "0"
         sql("fixture_nb_role", guards["netbird"])
         print("PASS re-apply records nothing new; unknown kinds refused; no role column applies nothing; the removal step stops capture", flush=True)
+
+        # Rule X5, a revocation recorded against the subject (netbird.subject):
+        # the offboard and the portal's machine cut act only on what their site
+        # lists, so a key minted or a peer enrolled for the same subject at
+        # another site while cut off has ids the row-keyed kinds never named.
+        # The subject is a name stem; a name belongs to it when it is the stem
+        # or starts with the stem and the separator.
+        sql("fixture_nb_subj", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, name text, revoked boolean NOT NULL DEFAULT false,
+                                    used_times integer NOT NULL DEFAULT 0);
+            CREATE TABLE users(id text PRIMARY KEY, blocked boolean NOT NULL DEFAULT false);
+            CREATE TABLE peers(id text PRIMARY KEY, name text, user_id text,
+                               peer_status_login_expired boolean NOT NULL DEFAULT false);
+            INSERT INTO setup_keys(id, name) VALUES ('ada-key','peer-ada-acme-zagros-2026-12-01'),
+                ('adam-key','peer-adam-acme-zagros-2026-12-01'),('ada-other-site','peer-ada-acme-nova-2026-12-01'),
+                ('hm1-key','machine-hm1'),('hm10-key','machine-hm10'),('bob-key','peer-bob-zagros-2026-12-01');
+            INSERT INTO peers(id, name) VALUES ('ada-peer','peer-ada-acme-zagros-2026-12-01-laptop'),
+                ('adam-peer','peer-adam-acme-zagros-2026-12-01-laptop'),('hm1-peer','machine-hm1-b'),('hm10-peer','machine-hm10'),
+                ('hm1-bare','hm1'),('hm1-bare-host','hm1-host'),
+                ('bob-peer','peer-bob-zagros-2026-12-01-phone');
+        """)
+        sql("fixture_nb_subj", guards["netbird"])
+        subj = lambda stmt: sql("fixture_nb_subj", stmt)
+        sql("fixture_nb_subj", "SELECT goat_revoke_netbird_subject('peer-ada-acme-zagros','fixture');", fail=True)
+        assert subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';") == "0", \
+            "a staged subject kind was recorded before it was live"
+        subj("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_subj", "goat_revocation_kind_live('netbird.subject')", "the subject kind is not live once every peer accepts it")
+        print("PASS a staged subject kind records nothing until it is live", flush=True)
+
+        for bad in ("", "peer", "peer-ada", "ada-", "-ada", "peer-ada acme-zagros", "x", "machine", "machine-", "hm1", "=", "= x"):
+            sql("fixture_nb_subj", "SELECT goat_revoke_netbird_subject('" + bad + "','fixture');", fail=True)
+        assert subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';") == "0"
+        print("PASS a subject stem that names no one principal is refused", flush=True)
+
+        subj("SELECT goat_revoke_netbird_subject('peer-ada-acme-zagros','fixture');")
+        check("fixture_nb_subj", "goat_revoked('netbird.subject','peer-ada-acme-zagros')", "the subject revocation was not recorded")
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='ada-key'", "the subject's key was not revoked")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='ada-peer')", "the subject's peer was not cut")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='adam-key'", "an org-mate's key was revoked")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='ada-other-site'", "the subject's key on another goatnet was revoked")
+        check("fixture_nb_subj", "EXISTS (SELECT 1 FROM peers WHERE id='adam-peer')", "an org-mate's peer was cut")
+        print("PASS recording a subject cuts its peers and revokes its keys at this site, and nothing of another principal", flush=True)
+
+        sql("fixture_nb_subj", "INSERT INTO setup_keys(id, name) VALUES ('ada-new','peer-ada-acme-zagros-2026-12-03');", fail=True)
+        sql("fixture_nb_subj", "INSERT INTO peers(id, name) VALUES ('ada-new-peer','peer-ada-acme-zagros-2026-12-03-phone');", fail=True)
+        sql("fixture_nb_subj", "UPDATE peers SET name='peer-ada-acme-zagros-2026-12-03-x' WHERE id='adam-peer';", fail=True)
+        subj("INSERT INTO setup_keys(id, name) VALUES ('adam-new','peer-adam-acme-zagros-2026-12-03');")
+        print("PASS a local key, peer or rename into a revoked subject is refused; another principal's is not", flush=True)
+
+        # The other site's writes made while cut off arrive by replication.
+        subj("""SET session_replication_role=replica;
+                INSERT INTO setup_keys(id, name, used_times) VALUES ('ada-b-key','peer-ada-acme-zagros-2026-12-02',1);
+                INSERT INTO peers(id, name) VALUES ('ada-b-peer','peer-ada-acme-zagros-2026-12-02-tablet');
+                UPDATE setup_keys SET revoked=false WHERE id='ada-key';
+                UPDATE peers SET peer_status_login_expired=true WHERE id='adam-peer';
+                SET session_replication_role=origin;""")
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='ada-b-key'", "a replicated key of a revoked subject is usable")
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='ada-key'", "a replicated save un-revoked the subject's key")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='ada-b-peer')", "a replicated peer of a revoked subject was kept")
+        check("fixture_nb_subj", "peer_status_login_expired FROM peers WHERE id='adam-peer'", "a replicated write of another principal's peer was dropped")
+        print("PASS a replicated key of a revoked subject is stored revoked and its peer dropped", flush=True)
+
+        # A mint and an enrolment still in flight when the subject is recorded
+        # are cut once they commit: the recording waits for them.
+        inflight = psql_background("fixture_nb_subj", """BEGIN;
+            INSERT INTO setup_keys(id, name) VALUES ('dan-inflight','peer-dan-zagros-2026-12-03');
+            INSERT INTO peers(id, name) VALUES ('dan-inflight-peer','peer-dan-zagros-2026-12-03-x');
+            SELECT pg_sleep(3);
+            COMMIT;""")
+        time.sleep(1)
+        subj("SELECT goat_revoke_netbird_subject('peer-dan-zagros','fixture');")
+        assert inflight.wait(timeout=60) == 0, inflight.stderr.read()
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='dan-inflight'", "a key minted in flight survived the subject's recording")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='dan-inflight-peer')", "a peer enrolled in flight survived the subject's recording")
+        print("PASS a key or peer still in flight when the subject is recorded is cut when it commits", flush=True)
+        sql("fixture_nb_subj", "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_revoke_netbird_subject('peer-erin-zagros','fixture'); COMMIT;", fail=True)
+        # A subject row from before the ledger check (a branch-era copy) is
+        # not acted on and can be reinstated.
+        subj("""ALTER TABLE goat_revocations DROP CONSTRAINT goat_revocations_subject_check;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site) VALUES ('netbird.subject','peer','revoke','old','old');""")
+        subj(guards["netbird"])
+        check("fixture_nb_subj", "EXISTS (SELECT 1 FROM peers WHERE id='adam-peer')", "an old invalid subject row cut a peer")
+        subj("INSERT INTO setup_keys(id, name) VALUES ('fay-key','peer-fay-zagros-2026-12-03');")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='fay-key'", "an old invalid subject row held a key down")
+        subj("SELECT goat_reinstate('netbird.subject','peer','fixture');")
+        check("fixture_nb_subj", "NOT goat_revoked('netbird.subject','peer')", "an old invalid subject row could not be reinstated")
+        print("PASS recording refuses a snapshot isolation level; an old invalid subject row is not acted on and can be reinstated", flush=True)
+
+        # The ledger row arriving from the other site re-runs the cut here.
+        subj("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site)
+                VALUES ('netbird.subject','peer-bob-zagros','revoke','site-b-operator','site-b');
+                SET session_replication_role=origin;""")
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='bob-key'", "an arriving subject revocation left its key usable")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='bob-peer')", "an arriving subject revocation left its peer")
+        assert subj("SELECT goat_revoke_netbird_subject('machine-hm1','fixture');") == "1", "a new subject was not reported recorded"
+        assert subj("SELECT goat_revoke_netbird_subject('=hm1','fixture');") == "1"
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='hm1-key' AND NOT (SELECT revoked FROM setup_keys WHERE id='hm10-key')",
+              "a machine anchor's key, or a longer anchor's, was handled wrongly")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id IN ('hm1-peer','hm1-bare')) "
+                                 "AND EXISTS (SELECT 1 FROM peers WHERE id='hm10-peer') AND EXISTS (SELECT 1 FROM peers WHERE id='hm1-bare-host')",
+              "a machine's key stem or exact name matched wrongly")
+        sql("fixture_nb_subj", "INSERT INTO peers(id, name) VALUES ('hm1-again','hm1');", fail=True)
+        n_events = subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';")
+        assert subj("SELECT goat_revoke_netbird_subject('machine-hm1','fixture');") == "0", "a standing subject was reported recorded again"
+        assert subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';") == n_events, \
+            "recording a standing subject again added an event"
+        assert subj("SELECT goat_revocation_sweep();") == "0", "the sweep changed a converged site"
+        for bad in ("peer", "x"):
+            sql("fixture_nb_subj", "SET session_replication_role=replica; INSERT INTO goat_revocations(kind, subject_id, action, actor, site) "
+                                   "VALUES ('netbird.subject','" + bad + "','revoke','site-b-operator','site-b');", fail=True)
+        sql("fixture_nb_subj", """SELECT goat_revocations_merge(jsonb_build_array(jsonb_build_object('id', gen_random_uuid(),
+            'kind', 'netbird.subject', 'subject_id', 'peer', 'action', 'revoke', 'at', now(), 'actor', 'b', 'site', 'b', 'cancels', null)));""", fail=True)
+        check("fixture_nb_subj", "EXISTS (SELECT 1 FROM peers WHERE id='adam-peer')", "a stem naming no one principal cut a peer")
+        print("PASS an arriving subject revocation re-runs the cut; a machine matches its key stem or exact name only; "
+              "a ledger row naming no one principal is refused however it arrives", flush=True)
+
+        subj("SELECT goat_reinstate('netbird.subject','peer-ada-acme-zagros','fixture');")
+        subj("INSERT INTO setup_keys(id, name) VALUES ('ada-back','peer-ada-acme-zagros-2026-12-04');")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='ada-back'", "a key minted after reinstatement was revoked")
+        subj("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site)
+                VALUES ('netbird.subject','peer-ada-acme-zagros','revoke','site-b-operator','site-b');
+                SET session_replication_role=origin;""")
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='ada-back'", "a revoke the reinstating site never saw did not stand")
+        print("PASS reinstatement lets the subject's keys be minted again; an unseen revoke from another site still wins", flush=True)
+
+        # Rollback without the remove script: an older apply turns the kind off.
+        subj("""CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
+                LANGUAGE plpgsql AS $$ BEGIN RETURN 0; END $$;""")
+        check("fixture_nb_subj", "NOT goat_revocation_kind_live('netbird.subject')", "the subject kind stays live under an apply without it")
+        sql("fixture_nb_subj", "SELECT goat_revoke_netbird_subject('peer-carl-zagros','fixture');", fail=True)
+        # The site can no longer take a reinstatement of the kind, so its guard
+        # stands down: a standing subject's key is minted as usual.
+        subj("INSERT INTO setup_keys(id, name) VALUES ('hm1-under-old','machine-hm1-x');")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='hm1-under-old'", "the subject guard kept enforcing under an apply without the kind")
+        subj(guards["netbird"])
+        subj("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_subj", "goat_revocation_kind_live('netbird.subject')", "reinstalling the guard did not bring the subject kind back")
+        subj((GUARDS / "netbird-subject-remove.sql").read_text())
+        check("fixture_nb_subj", "NOT goat_revocation_kind_live('netbird.subject')", "the removal step left the subject kind live")
+        assert subj("SELECT count(*) FROM pg_trigger WHERE tgname = 'goat_guard_subject';") == "0", "the removal step left the subject guard"
+        subj("INSERT INTO setup_keys(id, name) VALUES ('hm1-after-remove','machine-hm1-after');")
+        subj(guards["netbird"])
+        print("PASS an older apply turns the subject kind off; the removal step drops its guard", flush=True)
+        sql("fixture_nb", "SELECT goat_revoke_netbird_subject('peer-ada-acme-zagros','fixture');", fail=True)
+        print("PASS a site whose peers and setup_keys have no name column records no subject", flush=True)
+
+        # Rule X6, a hold (netbird.hold): the quarantine lane moves a peer out
+        # of its groups into a probation group. Each prior group is a ledger
+        # row, subject <peer id>/<group id>, so the hold's record is in the
+        # replicated ledger and a write that puts the peer back, at any site,
+        # stays under it until a release names it.
+        sql("fixture_nb_hold", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
+            CREATE TABLE users(id text PRIMARY KEY, blocked boolean NOT NULL DEFAULT false);
+            CREATE TABLE peers(id text PRIMARY KEY, account_id text, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            CREATE TABLE group_peers(account_id text, group_id text NOT NULL, peer_id text NOT NULL,
+                                     PRIMARY KEY (group_id, peer_id));
+            INSERT INTO group_peers(account_id, group_id, peer_id) VALUES
+                ('acct','role','p1'),('acct','prob','p1'),('acct','role','p2'),('acct','gear','p2'),
+                ('acct','role','p3'),('acct','role','p4'),('acct','role','p5');
+            INSERT INTO peers(id, account_id) VALUES ('p1','acct'),('p2','acct'),('p3','acct'),('p4','acct'),('p5','acct'),('p6','acct');
+        """)
+        sql("fixture_nb_hold", guards["netbird"])
+        hold = lambda stmt: sql("fixture_nb_hold", stmt)
+        member = lambda g, p: hold("SELECT count(*) FROM group_peers WHERE group_id='" + g + "' AND peer_id='" + p + "';")
+        sql("fixture_nb_hold", "SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');", fail=True)
+        assert hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold';") == "0", "a staged hold was recorded before it was live"
+        hold("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_hold", "goat_revocation_kind_live('netbird.hold')", "the hold kind is not live once every peer accepts it")
+        for bad in ("'', ARRAY['role'], 'prob'", "'p1', ARRAY[]::text[], 'prob'", "'p1', ARRAY[''], 'prob'", "'p1', ARRAY['ro/le'], 'prob'",
+                    "'p/1', ARRAY['role'], 'prob'", "'p1', NULL, 'prob'", "'p1', ARRAY['+role'], 'prob'", "'p1', ARRAY['role'], NULL",
+                    "'p1', ARRAY['role'], ''", "'p1', ARRAY['role'], '+prob'", "'p1', ARRAY['role'], 'pr/ob'", "'p1', ARRAY['role'], 'role'"):
+            sql("fixture_nb_hold", "SELECT goat_netbird_hold(" + bad + ", 'fixture');", fail=True)
+        sql("fixture_nb_hold", "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture'); COMMIT;", fail=True)
+        for bad in ("p1/", "/role", "p1//role", "p1/+", "p1/++prob", "p1/ro/le"):
+            sql("fixture_nb_hold", "SET session_replication_role=replica; INSERT INTO goat_revocations(kind, subject_id, action, actor, site) "
+                                   "VALUES ('netbird.hold','" + bad + "','revoke','site-b-operator','site-b');", fail=True)
+        print("PASS a staged hold kind records nothing until it is live; a hold naming no peer or group is refused", flush=True)
+
+        # p1: the lane has already moved it through the API; p2: recording
+        # takes it out of both prior groups itself.
+        hold("DELETE FROM group_peers WHERE group_id='role' AND peer_id='p1';")
+        assert hold("SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');") == "1"
+        assert hold("SELECT goat_netbird_hold('p2', ARRAY['role','gear','role'], 'prob', 'fixture');") == "2"
+        n_holds = hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold' AND subject_id LIKE 'p1/%';")
+        assert hold("SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');") == "1", "holding a held peer again recorded nothing"
+        assert int(hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold' AND subject_id LIKE 'p1/%';")) == int(n_holds) + 2, \
+            "holding again did not record a new event per group, so a release elsewhere that saw only the first would end it"
+        check("fixture_nb_hold", "goat_revoked('netbird.hold','p1/role') AND goat_revoked('netbird.hold','p2/gear')", "the hold was not recorded")
+        assert member("role", "p2") == "0" and member("gear", "p2") == "0", "recording a hold left the peer in a prior group"
+        assert member("prob", "p1") == "1", "a hold took the peer out of its probation group"
+        assert hold("SELECT goat_netbird_holds('p2');") == "{gear,role}", "the held groups are not listed"
+        check("fixture_nb_hold", "goat_revoked('netbird.hold','p1/+prob') AND goat_revoked('netbird.hold','p2/+prob')",
+              "the hold did not record the probation group it keeps the peer in")
+        print("PASS a hold is one ledger row per prior group, and one for the probation group, and takes the peer out of each prior group", flush=True)
+
+        # While the hold stands the peer stays in its probation group: a delete
+        # of that row, local or replicated, is put back when its transaction
+        # commits. A whole-group save that deletes every member and writes the
+        # list again still works, and a peer deleted with its rows stays gone.
+        hold("DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p1';")
+        assert member("prob", "p1") == "1", "a local delete took a held peer out of its probation group"
+        hold("""SET session_replication_role=replica;
+                DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p1';
+                SET session_replication_role=origin;""")
+        assert member("prob", "p1") == "1", "a replicated delete took a held peer out of its probation group"
+        hold("""BEGIN; DELETE FROM group_peers WHERE group_id='prob';
+                INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','prob','p1'); COMMIT;""")
+        assert member("prob", "p1") == "1", "a whole-group save lost a held peer's probation row"
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','prob','p9');")
+        assert hold("SELECT goat_netbird_hold('p9', ARRAY['role'], 'prob', 'fixture');") == "1"
+        hold("DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p9';")
+        assert member("prob", "p9") == "0", "a probation row was put back for a peer that no longer exists"
+        hold("UPDATE group_peers SET group_id='elsewhere' WHERE group_id='prob' AND peer_id='p1';")
+        assert member("prob", "p1") == "1", "an update moving a held peer's probation row took it out of probation"
+        hold("DELETE FROM group_peers WHERE group_id='elsewhere' AND peer_id='p1';")
+        # The other site's order: the lane's move into probation arrived, a
+        # writer here took the peer back out before the hold's rows came; the
+        # arriving probation row puts it back, so both sites hold it.
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p6');")
+        hold("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site) VALUES
+                  ('netbird.hold','p6/role','revoke','site-a-sweep','site-a'), ('netbird.hold','p6/+prob','revoke','site-a-sweep','site-a');
+                SET session_replication_role=origin;""")
+        assert member("role", "p6") == "0" and member("prob", "p6") == "1", "an arriving hold did not put the peer in its probation group here"
+        assert hold("SELECT goat_revocation_sweep();") == "0", "the sweep changed a converged site"
+        print("PASS a held peer stays in its probation group through a local, replicated or whole-group delete or a move; an arriving hold puts it there; a deleted peer stays gone", flush=True)
+
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p1') ON CONFLICT DO NOTHING;")
+        hold("""SET session_replication_role=replica;
+                INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','gear','p2');
+                SET session_replication_role=origin;""")
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','other','p1'), ('acct','gear','p3');")
+        assert member("role", "p1") == "0", "a local write put a held peer back in its group"
+        assert member("gear", "p2") == "0", "a replicated write put a held peer back in its group"
+        assert member("other", "p1") == "1" and member("gear", "p3") == "1", "a write the hold does not name was dropped"
+        print("PASS a local or replicated write putting a held peer back in a held group is dropped; other writes stand", flush=True)
+
+        hold("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site)
+                VALUES ('netbird.hold','p4/role','revoke','site-b-operator','site-b');
+                SET session_replication_role=origin;""")
+        assert member("role", "p4") == "0", "an arriving hold left the peer in the held group"
+        assert hold("SELECT goat_revocation_sweep();") == "0", "the sweep changed a converged site"
+        print("PASS an arriving hold takes the peer out of the group here", flush=True)
+
+        assert hold("SELECT goat_netbird_hold_release('p2', 'fixture');") == "{gear,role}", "a release did not return the held groups"
+        assert hold("SELECT goat_netbird_hold_release('p2', 'fixture');") == "{}", "a second release found a hold"
+        check("fixture_nb_hold", "NOT goat_revoked('netbird.hold','p2/+prob')", "a release left the probation hold standing")
+        hold("DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p2';")
+        assert member("prob", "p2") == "0", "a released peer could not leave its probation group"
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p2'),('acct','gear','p2');")
+        assert member("role", "p2") == "1" and member("gear", "p2") == "1", "a released peer could not be put back"
+        hold("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site)
+                VALUES ('netbird.hold','p2/role','revoke','site-b-operator','site-b');
+                SET session_replication_role=origin;""")
+        assert member("role", "p2") == "0" and member("gear", "p2") == "1", "a hold the releasing site never saw did not stand"
+        assert hold("SELECT goat_netbird_hold_release('nobody', 'fixture');") == "{}"
+        print("PASS a release names the holds it ends and returns their groups; an unseen hold from another site still wins", flush=True)
+
+        # A group save still in flight when the hold is recorded is taken back
+        # out when it commits: the recording waits for it.
+        hold("DELETE FROM group_peers WHERE group_id='role' AND peer_id='p3';")
+        inflight = psql_background("fixture_nb_hold", """BEGIN;
+            INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p3');
+            SELECT pg_sleep(3);
+            COMMIT;""")
+        time.sleep(1)
+        hold("SELECT goat_netbird_hold('p3', ARRAY['role'], 'prob', 'fixture');")
+        assert inflight.wait(timeout=60) == 0, inflight.stderr.read()
+        assert member("role", "p3") == "0", "a group save in flight put the peer back after its hold was recorded"
+        print("PASS a group save still in flight when the hold is recorded leaves the peer out once it commits", flush=True)
+
+        hold("""CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
+                LANGUAGE plpgsql AS $$ BEGIN RETURN 0; END $$;""")
+        check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.hold')", "the hold kind stays live under an apply without it")
+        sql("fixture_nb_hold", "SELECT goat_netbird_hold('p5', ARRAY['role'], 'prob', 'fixture');", fail=True)
+        # The site can no longer take a release of the kind, so the hold
+        # guards stand down: p1's group writes go through as written.
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p1');")
+        hold("DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p1';")
+        assert member("role", "p1") == "1" and member("prob", "p1") == "0", "the hold guards kept enforcing under an apply without the kind"
+        hold("DELETE FROM group_peers WHERE group_id='role' AND peer_id='p1'; INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','prob','p1');")
+        hold(guards["netbird"])
+        hold("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_hold", "goat_revocation_kind_live('netbird.hold')", "reinstalling the guard did not bring the hold kind back")
+        hold((GUARDS / "netbird-hold-remove.sql").read_text())
+        hold((GUARDS / "netbird-hold-remove.sql").read_text())
+        check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.hold')", "the removal step left the hold kind live")
+        assert hold("SELECT count(*) FROM pg_trigger WHERE tgname IN ('goat_guard_hold','goat_guard_hold_keep');") == "0", "the removal step left a hold guard"
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p1');")
+        hold(guards["netbird"])
+        print("PASS an older apply turns the hold kind off; the removal step drops its guard and is idempotent", flush=True)
+        sql("fixture_nb", "SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');", fail=True)
+        print("PASS a site with no group_peers table records no hold", flush=True)
+
+        # NetBird's group writes lock the group row FOR UPDATE, then write
+        # group_peers. A hold recorded meanwhile waits for that, not deadlocks.
+        sql("fixture_nb_hold_fk", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
+            CREATE TABLE users(id text PRIMARY KEY, blocked boolean NOT NULL DEFAULT false);
+            CREATE TABLE peers(id text PRIMARY KEY, account_id text, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            CREATE TABLE groups(id text PRIMARY KEY, account_id text);
+            CREATE TABLE group_peers(account_id text, group_id text NOT NULL REFERENCES groups(id) ON DELETE CASCADE, peer_id text NOT NULL,
+                                     PRIMARY KEY (group_id, peer_id));
+            INSERT INTO groups VALUES ('g','acct'),('q','acct');
+            INSERT INTO peers(id, account_id) VALUES ('p11','acct'),('p12','acct');
+            INSERT INTO group_peers VALUES ('acct','g','p11');
+        """)
+        sql("fixture_nb_hold_fk", guards["netbird"])
+        sql("fixture_nb_hold_fk", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        netbird_save = psql_background("fixture_nb_hold_fk", """BEGIN;
+            SELECT 1 FROM groups WHERE id='q' FOR UPDATE;
+            SELECT pg_sleep(3);
+            INSERT INTO group_peers VALUES ('acct','q','p12');
+            COMMIT;""")
+        time.sleep(1)
+        assert sql("fixture_nb_hold_fk", "SELECT goat_netbird_hold('p11', ARRAY['g'], 'q', 'fixture');") == "1"
+        assert netbird_save.wait(timeout=60) == 0, netbird_save.stderr.read()
+        check("fixture_nb_hold_fk", "(SELECT count(*) FROM group_peers WHERE group_id='q') = 2 AND NOT EXISTS (SELECT 1 FROM group_peers WHERE group_id='g')",
+              "a hold recorded during a NetBird group write did not land beside it")
+        print("PASS a hold recorded while NetBird writes the probation group waits for it instead of deadlocking", flush=True)
 
         # A second populated site has independent history before membership.
         # No session_replication_role trick copies history: exercise the actual
