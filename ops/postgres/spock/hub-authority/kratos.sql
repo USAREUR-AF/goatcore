@@ -370,6 +370,12 @@ BEGIN
     END IF;
     owner := goat_identity_owner(oa);
     IF owner IS NOT NULL AND goat_is_this_node(owner) THEN
+      IF current_setting('goat.owner_transfer', true) IS DISTINCT FROM OLD.id::text
+         AND (na -> 'owner_epoch') IS DISTINCT FROM (oa -> 'owner_epoch') THEN
+        na := CASE WHEN oa ? 'owner_epoch' THEN na || jsonb_build_object('owner_epoch', oa -> 'owner_epoch')
+                   ELSE na - 'owner_epoch' END;
+        NEW.metadata_admin := na;  -- owner_epoch moves only with a transfer
+      END IF;
       IF ns IS NULL THEN
         IF os IS NOT NULL THEN
           NEW.metadata_admin := na || jsonb_build_object('owner_site', os);  -- dropped: kept
@@ -427,7 +433,9 @@ BEGIN
     END IF;
     PERFORM set_config('goat.owner_transfer', p_identity::text, true);
     UPDATE public.identities
-       SET metadata_admin = goat_meta_object(metadata_admin::jsonb) || jsonb_build_object('owner_site', p_site)
+       SET metadata_admin = goat_meta_object(metadata_admin::jsonb)
+                            || jsonb_build_object('owner_site', p_site,
+                                                  'owner_epoch', goat_owner_epoch(metadata_admin::jsonb) + 1)
      WHERE id = p_identity;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'goat_transfer_owner: identity % is not here', p_identity
@@ -484,7 +492,11 @@ END $$;
 -- Spock's apply (goat_sending_node() is not NULL) for a row whose sending
 -- node is not the identity's owner as this site holds it:
 --
---   goat_owner_receive        BEFORE UPDATE on identities: keeps this site's
+--   goat_owner_receive        BEFORE UPDATE on identities (a row from the
+--                             owner whose owner_epoch is below this site's
+--                             was written before its sender owned the
+--                             identity, and is treated as not from the
+--                             owner): keeps this site's
 --                             traits, metadata_admin and metadata_public
 --                             other than its groups; takes the groups, the
 --                             state and every other column as received.
@@ -499,6 +511,15 @@ END $$;
 -- own unknown (no owner_site and no hub named), is taken as received.
 -- 'unknown' as the sending node, or a subscription that forwards origins
 -- (ADR 1205 D9), is not the owner.
+
+-- How many times the identity has been transferred (goat_transfer_owner),
+-- 0 when never. A row whose owner_epoch is below this site's was written
+-- before its sender knew of the latest transfer.
+CREATE OR REPLACE FUNCTION goat_owner_epoch(md jsonb) RETURNS bigint
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public AS $$
+  SELECT CASE WHEN jsonb_typeof(goat_meta_object(md) -> 'owner_epoch') = 'number'
+              THEN (goat_meta_object(md) ->> 'owner_epoch')::numeric::bigint ELSE 0 END;
+$$;
 
 CREATE OR REPLACE FUNCTION goat_from_owner(md jsonb) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
@@ -520,7 +541,8 @@ BEGIN
     np jsonb := goat_meta_object(NEW.metadata_public::jsonb);
   BEGIN
     IF goat_sending_node() IS NULL OR goat_local_node() IS NULL
-       OR goat_from_owner(OLD.metadata_admin::jsonb) THEN
+       OR (goat_from_owner(OLD.metadata_admin::jsonb)
+           AND goat_owner_epoch(NEW.metadata_admin::jsonb) >= goat_owner_epoch(OLD.metadata_admin::jsonb)) THEN
       RETURN NEW;
     END IF;
     NEW.traits := OLD.traits;
