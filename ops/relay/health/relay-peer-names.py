@@ -104,14 +104,16 @@ def fetch_peers():
         "  FILTER (WHERE g.name IS NOT NULL AND g.name <> 'All'), ''), "
         "p.ip, COALESCE(NULLIF(p.meta_os_version,''), p.meta_os), p.meta_hostname, "
         "p.peer_status_last_seen, p.peer_status_connected "
-        "FROM peers p "
-        "LEFT JOIN group_peers gp ON gp.peer_id = p.id "
-        "LEFT JOIN groups g ON g.id = gp.group_id "
+        "FROM public.peers p "
+        "LEFT JOIN public.group_peers gp ON gp.peer_id = p.id "
+        "LEFT JOIN public.groups g ON g.id = gp.group_id "
         "WHERE p.\"key\" <> '' "
         "GROUP BY p.id;"
     )
     out = subprocess.check_output(
-        ["docker", "exec", PG_C, "psql", "-U", PG_U, "-d", PG_DB,
+        # PG_U defaults to postgres: names resolve only from pg_catalog.
+        ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp", PG_C, "psql", "-X",
+         "-U", PG_U, "-d", PG_DB,
          "-t", "-A", "-F", "\t", "-c", sql],
         text=True, timeout=30,
     )
