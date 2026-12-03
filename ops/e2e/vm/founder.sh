@@ -110,7 +110,7 @@
 # the row's checks: a known feed on each port reaches its far end and is recorded on that
 # port only, nothing crosses to the other port, the tap sends no frame, and with the tap
 # stopped the far end still gets the whole feed.
-# With --then first-bite a tenth VM (10.88.0.10) is a first-bite machine (gate J20) that
+# With --then first-bite an eleventh VM (10.88.0.11) is a first-bite machine (gate J20) that
 # joins the founder's site the same way, into FIRST-BITE alone (ADR 1284), which the
 # harness adds to the goatlite's ACL as for a simple boundary. Besides its LAN interface it
 # has one wired link, tap0, a QEMU hub with no far end, which its host_vars declare as its
@@ -261,7 +261,7 @@ TP_N=9; TP_ADDR="10.88.0.$TP_N"; TP_MEM="${FOUNDER_TP_MB:-2048}"; TP="$NET-netwo
 TP_FAREND="${FOUNDER_TAP_FAREND:-$((SEG + 100))}"
 # --then first-bite: a first-bite machine at the founder's site, after the node. Its VM's
 # host name is its node name: the run reads its peer's groups by it.
-BT_N=10; BT_ADDR="10.88.0.$BT_N"; BT_MEM="${FOUNDER_BT_MB:-2048}"; BT="$NET-first-bite-1"
+BT_N=11; BT_ADDR="10.88.0.$BT_N"; BT_MEM="${FOUNDER_BT_MB:-2048}"; BT="$NET-first-bite-1"
 case "$THEN" in
   "") ;;
   vendor-gateway)

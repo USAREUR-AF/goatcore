@@ -43,11 +43,11 @@ class ThenFirstBite(unittest.TestCase):
 
     def test_then_takes_first_bite_with_a_joining_site(self):
         case = re.search(r'case "\$THEN" in\n.*?\nesac', self.src, re.S).group(0)
-        for jsite, rc, says in (("beta", 0, "2 3 10"), ("", 2, "--then first-bite needs --joiner-site")):
-            p = sh(f'die() {{ echo "$*" >&2; exit 2; }}\nTHEN=first-bite; JSITE={jsite}; OBS_N=4; BG_N=5; NJ_N=6; SB_N=7; FB_N=8; TP_N=9; BT_N=10; HOSTS="2 3"\n{case}\necho "$HOSTS"\n')
+        for jsite, rc, says in (("beta", 0, "2 3 11"), ("", 2, "--then first-bite needs --joiner-site")):
+            p = sh(f'die() {{ echo "$*" >&2; exit 2; }}\nTHEN=first-bite; JSITE={jsite}; OBS_N=4; BG_N=5; NJ_N=6; SB_N=7; FB_N=8; TP_N=9; VG_N=10; BT_N=11; HOSTS="2 3"\n{case}\necho "$HOSTS"\n')
             self.assertEqual(p.returncode, rc, p.stderr)
             self.assertIn(says, p.stdout + p.stderr)
-        self.assertIn('BT_N=10; BT_ADDR="10.88.0.$BT_N"', self.src)
+        self.assertIn('BT_N=11; BT_ADDR="10.88.0.$BT_N"', self.src)
         self.assertIn('BT="$NET-first-bite-1"', self.src)
         self.assertIn("network-tap|first-bite]]", self.src)
 
@@ -144,7 +144,7 @@ class ThenFirstBite(unittest.TestCase):
         line = b[b.rindex("\n", 0, b.index(marker)) + 1:b.index("\n", b.index(marker))]
         cmd = re.search(r'on_laptop "(.*)" <<EOF', line).group(1)
         # The harness expands its variables where it calls on_laptop, in double quotes.
-        for k, v in (("$BTG", "zagros_first_bite_hosts"), ("$BT_ADDR", "10.88.0.10"), ("$BT", "zagros-first-bite-1"),
+        for k, v in (("$BTG", "zagros_first_bite_hosts"), ("$BT_ADDR", "10.88.0.11"), ("$BT", "zagros-first-bite-1"),
                      ("$NET", "zagros"), ("$NB_VERSION", "0.0.0"), ('\\"', '"')):
             cmd = cmd.replace(k, v)
         body = self.heredoc_after(b, marker)
@@ -159,7 +159,7 @@ class ThenFirstBite(unittest.TestCase):
             self.assertEqual(hv, {"first_bite_interface": "tap0", "first_bite_dictionary": "weather-station"})
             gv = yaml.safe_load((ans / "group_vars/zagros_first_bite_hosts/vars.yml").read_text())
             self.assertEqual(gv, {"site_id": "zagros", "platform_family": "host-class", "netbird_version": "0.0.0"})
-            self.assertIn("[zagros_first_bite_hosts]\nzagros-first-bite-1 ansible_host=10.88.0.10 ansible_user=ubuntu\n",
+            self.assertIn("[zagros_first_bite_hosts]\nzagros-first-bite-1 ansible_host=10.88.0.11 ansible_user=ubuntu\n",
                           (ans / "inventory/mgmt-hosts.ini").read_text())
         # A host-class amd64 VM: the first-bite type accepts the family; the VM type declares the same.
         types = yaml.safe_load((ROOT / "ops/goatbuilder/targets/first-bite.yaml").read_text())
@@ -171,7 +171,7 @@ class ThenFirstBite(unittest.TestCase):
         start = self.src.index("BT_NET=()")
         block = self.src[start:self.src.index("\nfi\n", start)]
         with tempfile.TemporaryDirectory() as d:
-            script = (f'set -eu\n. {ROOT}/ops/e2e/vm/vm.sh\nR={d}; THEN=first-bite; VM_IMAGE=img; BT_N=10; BT=zagros-first-bite-1\n'
+            script = (f'set -eu\n. {ROOT}/ops/e2e/vm/vm.sh\nR={d}; THEN=first-bite; VM_IMAGE=img; BT_N=11; BT=zagros-first-bite-1\n'
                       f'mkdir -p $R/seed-$BT; printf "version: 2\\nethernets:\\n  lan:\\n    set-name: lan0\\n" > $R/seed-$BT/network-config\n'
                       'qemu-img() { :; }; seed() { :; }; xorriso() { :; }\n' + block + '\nfi\nprintf "%s\\n" "${BT_NET[@]}"\n')
             p = sh(script)
