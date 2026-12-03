@@ -63,6 +63,27 @@ X_CLASSES = {"X9": ["2"], "X3": ["4"], "X6": ["2", "3"], "X11": ["3"], "X13": []
 PATH_SECTIONS = ("3.", "4.", "5.", "6.", "7.")
 
 
+class StrictLoader(yaml.SafeLoader):
+    """A safe YAML loader that refuses a key repeated in one mapping (YAML
+    keeps the last) and a merge key (it brings in keys the mapping does not
+    show), so the workflow is read as GitHub and a reader see it."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.constructor.ConstructorError(None, None, "a merge key (<<)", key_node.start_mark)
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(None, None, f"the key {key!r} twice", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+                             lambda loader, node: loader.construct_mapping(node))
+
+
 class Refused(Exception):
     pass
 
@@ -218,7 +239,7 @@ def read_delay_steps(text):
     Anything else is refused, so a name counted here is one the step passes to
     run.sh under the runner's default shell, as the commit holds it."""
     try:
-        doc = yaml.safe_load(text)
+        doc = yaml.load(text, Loader=StrictLoader)
     except yaml.YAMLError as e:
         raise Refused(f"{WORKFLOW} cannot be read: {e}")
     names, found = {}, False
@@ -317,7 +338,7 @@ def attestation_names(a, verify, token):
         return set()
     try:
         steps = read_delay_steps(text)
-        name = (yaml.safe_load(text) or {}).get("name")
+        name = (yaml.load(text, Loader=StrictLoader) or {}).get("name")
     except (Refused, yaml.YAMLError, AttributeError):
         return set()
     if not isinstance(job, dict) or job.get("id") != a["job_id"] or job.get("run_id") != a["run_id"] \
