@@ -690,6 +690,46 @@ exec docker "${{args[@]}}"
     record("spock-reseed.py spock_dbs (every database)", PG, login, rcs)
 
 
+def g_script_floor():
+    """Each script that runs psql as postgres with the session options reads its
+    server's version first and stops with GB-490, naming the server and version,
+    when the server reports 16.3 (a stand-in docker gives that answer and fails
+    every other call)."""
+    tmp = tempfile.mkdtemp()
+    os.mkdir(f"{tmp}/bin")
+    Path(f"{tmp}/bin/docker").write_text("""#!/usr/bin/env bash
+case "$*" in
+  inspect*) exit 0 ;;
+  *server_version_num*) echo '160003|16.3' ;;
+  *) echo 'psql: error: FATAL: unrecognized configuration parameter "restrict_nonsystem_relation_kind"' >&2; exit 2 ;;
+esac
+""")
+    Path(f"{tmp}/bin/sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+    for f in ("docker", "sudo"):
+        os.chmod(f"{tmp}/bin/{f}", 0o755)
+    Path(f"{tmp}/hub.env").write_text("HUB_DIRECTIVES_SITE=s\nHUB_DIRECTIVES_HUB=h\nHUB_DIRECTIVES_DBS=netbird\n"
+                                       "HUB_DIRECTIVES_POSTGRES=old-pg\nHUB_DIRECTIVES_KRATOS=http://127.0.0.1:9\n")
+    path = f"{tmp}/bin:" + os.environ["PATH"]
+    runs = [
+        ("spock-forward-origins.sh", ["bash", str(CO / "ops/ansible/roles/spock-forward-origins-check/files/spock-forward-origins.sh"),
+                                      "list", "old-pg"], {}),
+        ("spock-hub-directives.sh", ["bash", str(CO / "ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh")],
+         {"HUB_DIRECTIVES_ENV_FILE": f"{tmp}/hub.env"}),
+        ("state-store-census.sh", ["bash", str(CO / "ops/scripts/state-store-census.sh")], {}),
+        ("herd-audit-forward.sh", ["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
+         {"GOAT_ENV": "zagros", "HERD_PG_CONTAINER": "old-pg"}),
+        ("relay-peer-names.py", [sys.executable, str(CO / "ops/relay/health/relay-peer-names.py")],
+         {"RELAY_PEER_NAMES_PG_CONTAINER": "old-pg"}),
+    ]
+    for what, argv, extra in runs:
+        r = sh(argv, env=dict(os.environ, PATH=path, **extra), timeout=60)
+        out = r.stdout + r.stderr
+        server = "postgres-a" if what == "state-store-census.sh" else "old-pg"
+        ok = r.returncode != 0 and "GB-490" in out and server in out and "16.3" in out
+        results.append((f"{what} stops below 16.4", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} {what} stops below 16.4: rc {r.returncode} {out.strip()[-160:]!r}", flush=True)
+
+
 def reseed_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("spock_reseed", CO / "ops/scripts/spock-reseed.py")
@@ -861,6 +901,7 @@ def main():
     g_login_view()
     g_locked_swap()
     g_session_floor()
+    g_script_floor()
     g_reseed_tables()
     g_census_and_reseed()
     if SPOCK:
