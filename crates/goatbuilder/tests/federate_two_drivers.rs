@@ -3161,3 +3161,25 @@ fn phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_e
     let (out, _) = import(&stamped(&h, &good));
     assert!(out.status.success(), "the result that holds: {}", says(&out));
 }
+
+/// The SPIRE role writes the edge's outbound listen address into the forward
+/// units and the core half's bundle endpoint URL as `<address>:<port>`, which
+/// is not a valid socket or URL for an IPv6 address. Phase 13's import
+/// refuses an IPv6 listen address (GB-277) rather than hand it to the core
+/// half, and places and records nothing.
+#[test]
+fn phase_13s_import_refuses_an_ipv6_listen_address() {
+    let w = world();
+    let v6 = phase_13_result("hello-ally", "edge", "2001:db8::10", true);
+    let h = at_phase_13(&w, &v6);
+    let journal = w.state();
+    let body = stamped(&h, &v6);
+    let f = w.root.path().join("v6-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("GB-277") && all.contains("IPv6"), "{all}");
+    assert!(!w.work.join("handoff/13/edge.json").exists(), "placed");
+    assert_eq!(w.state(), journal, "the journal changed");
+}
