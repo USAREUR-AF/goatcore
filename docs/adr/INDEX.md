@@ -395,7 +395,7 @@ linked to its authoritative upstream source.
 | 1171 | [A person's nationality and an organisation's ownership are two facts, and neither derives the other](1171-person-nationality-and-org-ownership-are-two-facts.md) | **Accepted — design only** | |
 | 1168 | [Self-hosted paging on the relay tier, and paging enrolment as part of the PLATFORM-ADMIN grant](1168-self-hosted-paging-and-automatic-oncall-enrolment.md) | **Accepted** | |
 | 1172 | [Identity does not cross a goatnet boundary, in either direction](1172-identity-does-not-cross-a-goatnet-boundary.md) | **Accepted** | |
-| 1173 | [Release-candidate tags trigger the affected end-to-end flows, on the dev goatnet, by nominators only](1173-release-candidate-tags-trigger-affected-flow-validation.md) | **Proposed** | |
+| 1173 | [Release-candidate tags trigger the affected end-to-end flows, on the dev goatnet, by nominators only](1173-release-candidate-tags-trigger-affected-flow-validation.md) | **Accepted** — built: `rc-validate.yml`, `ops/validation/affected-flows.py`, `ops/scripts/rc.sh` | |
 | 1174 | [Skills declare an audience, and human-facing skills gain a guide that points at the canon](1174-skill-audience-and-human-guides.md) | **Proposed** | |
 | 1175 | [Phones and tablets join a goatnet on the stock NetBird app with a per-person handset key](1175-handsets-join-on-the-stock-netbird-app-and-a-handset-key.md) | **Proposed** | |
 | 1176 | [A help desk on a goatnet has an inside door and an outside desk, handed out as two QR codes](1176-help-desk-inside-door-outside-desk-two-qr-codes.md) | **Proposed** | |
