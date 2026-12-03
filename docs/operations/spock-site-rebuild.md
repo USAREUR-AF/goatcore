@@ -80,6 +80,10 @@ An `in` line means the site cannot receive from that provider. An `out` line
 means that subscriber cannot receive from this site. The run exits 1 with
 GB-387 while any slot is lost.
 
+It also names any copy role a reseed left on the site or at the founder
+(`spock_reseed_copy_<hash>_<database oid>`), as the rebuild's step 1 (`lost`)
+does.
+
 ### 2. Stop the site's writers
 
 On the site's Postgres host, stop every service that connects to a
@@ -147,6 +151,10 @@ The run starts at step 3 and goes on:
 A refusal stops the run at its step. Fix the cause and run the same command
 again: it starts at the step that refused. Steps that passed are not taken
 again.
+
+A copy role a reseed left is dropped by step 6 when it passes, and by the next
+rebuild of the same site at step 5. To drop one by hand, connect to the
+database its oid names and run `DROP OWNED BY <role>; DROP ROLE <role>;`.
 
 ### 4. If step 7 hands rows back
 

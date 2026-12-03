@@ -289,6 +289,12 @@ def step_lost(node, site, peers, j, a):
             raise Refused("GB-390", f"{db}: the node has no subscription from the founder {s_name}: the rebuild copies the node's tables from the founder, through that subscription")
         dbs.append({"db": db, "node_node": me, "site_node": s_name, "founder_sub": founder_sub,
                     "lost_in": lost_in, "other_in": other_in, "out_founder": out_founder, "out_peers": out_peers})
+    # A copy role a reseed left is named here, before anything else is done:
+    # the reseed step drops this node's, the synced step drops the one its
+    # copy made.
+    for label, side in (("node", node), ("founder", site)):
+        for c in left_copy_roles(side):
+            print("lost: " + copy_role_line(f"the {label}", c))
     if not dbs:
         raise Refused("GB-345", "no slot the site keeps for the node's subscriptions reads wal_status = lost, and neither does the node's slot for the site's subscription from it: there is nothing to seed again, and copying a healthy node again only costs the copy")
     for d in dbs:
@@ -691,6 +697,24 @@ def stale_copy_roles(side, prefix):
                                                  WHERE rolname ~ {lit('^' + prefix + '[0-9]+$')} ORDER BY 1;""")]
 
 
+def left_copy_roles(side):
+    """Every copy role on `side`, any node's: [{role, db, comment}]. One is
+    there only while a reseed's copy runs, or after a run stopped before its
+    synced step passed."""
+    rows = side.q("postgres", f"""SELECT r.rolname, coalesce(d.datname, 'postgres'),
+                                         coalesce(shobj_description(r.oid, 'pg_authid'), '')
+                                  FROM pg_roles r
+                                  LEFT JOIN pg_database d ON d.oid::text = substring(r.rolname FROM '_([0-9]+)$')
+                                  WHERE r.rolname ~ {lit('^' + COPY_ROLE + '[0-9a-f]{12}_[0-9]+$')} ORDER BY 1;""")
+    return [{"role": r[0], "db": r[1], "comment": r[2]} for r in rows]
+
+
+def copy_role_line(where, c):
+    return (f"at {where}: a copy role a reseed left: {c['role']}"
+            + (f" ({c['comment']})" if c["comment"] else "")
+            + f"; the synced step drops it, or in the database {c['db']}: DROP OWNED BY {qi(c['role'])}; DROP ROLE {qi(c['role'])};")
+
+
 def qualified(side, db, tables):
     return [side.one(db, f"""SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname)
                              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1012,9 +1036,12 @@ def verdict(f):
 def step_slots(node, others, a):
     found = detect(node, others)
     lost = [f for f in found if f["wal_status"] == "lost"]
+    where = {"site": "the founder"}
+    left = [{"at": where.get(name, name), **c} for name, side in [("the node", node)] + sorted(others.items())
+            for c in left_copy_roles(side)]
     if a.json:
         print(json.dumps({"schema": "goatbuilder.spock-slots/v1", "slots": found,
-                          "lost": len(lost)}, indent=2, sort_keys=True))
+                          "lost": len(lost), "copy_roles": left}, indent=2, sort_keys=True))
     else:
         cols = ("db", "direction", "subscription", "provider", "subscriber", "slot", "status", "wal_status", "verdict")
         rows = [cols] + [tuple(str(f.get(c, "")) for c in cols) for f in found]
@@ -1022,6 +1049,8 @@ def step_slots(node, others, a):
         for r in rows:
             print("  ".join(v.ljust(widths[i]) for i, v in enumerate(r[:-1])) + "  " + r[-1])
         print(f"slots: {len(found)} subscriptions and slots read, {len(lost)} cannot recover")
+        for c in left:
+            print("slots: " + copy_role_line(c["at"], c))
     if lost:
         names = ", ".join(f"{f['db']} {f['slot']} ({'at ' + f['slot_at']})" for f in lost)
         raise Refused("GB-387", f"{len(lost)} Spock slot(s) read wal_status = lost and can never be read again: {names}")
@@ -1142,6 +1171,10 @@ def self_test():
                    'COMMENT ON ROLE "spock_reseed_copy_x_1" IS \'it\'\'s for the copy\';',
                    'GRANT SELECT ON TABLE public.parent TO "spock_reseed_copy_x_1";',
                    'GRANT "spock_reseed_copy_x_1" TO "replicator" WITH INHERIT TRUE, SET FALSE;', "COMMIT;"], sql
+    # A left copy role is named with how to drop it, in the database its oid names.
+    assert copy_role_line("the node", {"role": "spock_reseed_copy_ab_5", "db": "kratos", "comment": "x"}) == (
+        'at the node: a copy role a reseed left: spock_reseed_copy_ab_5 (x); the synced step drops it, or in the '
+        'database kratos: DROP OWNED BY "spock_reseed_copy_ab_5"; DROP ROLE "spock_reseed_copy_ab_5";')
     p = copy_role_prefix("site_b")
     assert p.startswith(COPY_ROLE) and len(p) == len(COPY_ROLE) + 13 and p == copy_role_prefix("site_b") != copy_role_prefix("site_c")
     # A journal another version wrote is refused, not resumed.
