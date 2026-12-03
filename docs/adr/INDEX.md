@@ -266,7 +266,7 @@ linked to its authoritative upstream source.
 | 1011 | [Findings register — durable home for "things we discovered"](1011-findings-register.md) | Accepted | goat core | — |
 | 1012 | [Load testing as a required pre-production test class](1012-load-testing-discipline.md) | Proposed | |
 | 1013 | [Continuous architectural chaos](1013-continuous-architectural-chaos.md) | Proposed | |
-| 1014 | [`[fail-small]` Codex pattern: ADR-to-enforced-lint](1014-codex-pattern-adr-to-enforced-lint.md) | Proposed | Multi | — |
+| 1014 | [`[fail-small]` Codex pattern: ADR-to-enforced-lint](1014-codex-pattern-adr-to-enforced-lint.md) | Proposed — built in part: secret scanning, Hydra client check; INDEX Enforcement column and rules 1–4 not built | Multi | — |
 | 1015 | [Code-review discipline for completed blocks (3-tier scaffold)](1015-code-review-discipline.md) | Accepted | Multi | — |
 | 1016 | [Complexity budget and substrate encapsulation as first-class engineering discipline](1016-complexity-budget-substrate-encapsulation.md) | Accepted | |
 | 1017 | [Substrate-invariant test class — combinatorial-invariant tests as a sibling of soak + load](1017-substrate-invariant-test-class.md) | Proposed — built in part: wg-cp0 mesh-reach matrix + bundle symmetry test; not required of every substrate | Multi | — |
