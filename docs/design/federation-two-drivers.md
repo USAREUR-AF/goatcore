@@ -453,12 +453,21 @@ alone, and `both`, the default, runs everything as with one driver.
   (`as_played`): what phase 9 rendered (the play loads it with include_vars), the host_vars of the
   edge group's hosts, the edge group's group_vars, the group_vars of its parent groups in the
   peering inventory (`[<parent>:children]`; the play runs on `peering_edges`), group_vars/all,
-  then the goat-peering-spire role's default. It reads only the files the stop's commit holds
-  (`git ls-tree`), so a gitignored or untracked vars file on either side is never read
-  (`phase_13s_import_never_reads_a_file_the_commit_does_not_hold`). A value it does not read as
-  Ansible does is refused with GB-277 naming the file and the key: one set inline in the peering
-  inventory for the edge's hosts, its group, a parent group or all, or in a vars file of those
-  ending .json or with no extension (`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`).
+  then the goat-peering-spire role's default. It reads the inventory, each vars file and the
+  role's defaults as the stop's commit holds them (`AtCommit`: the entries and modes `git ls-tree`
+  lists, each file the committed blob `git cat-file blob` gives), never the files here, so a
+  gitignored, untracked or locally changed file on either side is never read
+  (`phase_13s_import_never_reads_a_file_the_commit_does_not_hold`,
+  `phase_13s_import_reads_vars_as_the_commit_holds_them`); in a vars folder it takes the files
+  ansible-core loads (ending .yml, .yaml, .json or with no extension, in folders with no extension,
+  none starting with `.` or ending with `~`). What it does not read as Ansible does is refused with
+  GB-277 naming the file and the key, never the value: a symlink or submodule entry; a vars file
+  that cannot be read or is not a mapping (a whole-file vault); a value that is not plain (a
+  `!vault` value, a mapping, a list, null); the key set inline in the peering inventory for an edge
+  host or any group it belongs to, in a vars file ending .json or with no extension, in the
+  group_vars of another group of the edge's hosts (not the edge group, its parents or all), or in
+  group_vars or host_vars beside the inventory
+  (`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`).
   Held so: SPIRE on at the edge when
   `peering_spire_enabled` is true; the partner it names (`peering_spire_partner_id`, else
   `goat_peering_partner_sovereign`); the inbound forward on our link address
@@ -486,7 +495,7 @@ alone, and `both`, the default, runs everything as with one driver.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
 `phase_13_edge_result`, `phase_13_bound`, `phase_13_rendered`, `as_played`, `phase_13_current`;
-`federate/plan.rs`, `parent_groups`; `federate/run.rs`, `bind_handoff`; `federate/mod.rs`;
+`AtCommit`, `Inventory`; `federate/run.rs`, `bind_handoff`; `federate/mod.rs`;
 `roles/goat-peering-spire/tasks/main.yml`;
 tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,

@@ -864,74 +864,251 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     Ok(())
 }
 
-/// The files under ops/ansible that `commit` holds, relative to the checkout
-/// (`git ls-tree`): what the edge's clean checkout at that commit has, so a
-/// gitignored or untracked file on either side is never read.
-fn files_at(repo: &Path, commit: &str) -> Result<std::collections::BTreeSet<String>, String> {
-    let out = crate::runner::Cmd::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["ls-tree", "-r", "-z", "--name-only", commit, "--", "ops/ansible"])
-        .output()
-        .map_err(|e| format!("git ls-tree cannot run in {} ({e})", repo.display()))?;
-    if !out.status.success() {
-        return Err(format!("git ls-tree cannot list commit {commit} in {}: {}", repo.display(), String::from_utf8_lossy(&out.stderr).trim()));
+/// The stop's commit as the edge's clean checkout holds it: every entry under
+/// ops/ansible with its mode (`git ls-tree`), each file read as its committed
+/// blob (`git cat-file blob`), never the file here, so a file changed here but
+/// hidden from `git status`, an ignored or untracked file, and a symlink's
+/// target are never read.
+struct AtCommit<'a> {
+    repo: &'a Path,
+    commit: String,
+    modes: std::collections::BTreeMap<String, String>,
+    read: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+}
+
+impl<'a> AtCommit<'a> {
+    fn load(repo: &'a Path, commit: &str) -> Result<Self, String> {
+        if commit.is_empty() {
+            return Err("phase 13's stop journaled no commit to read the edge's values at: run --from 13 again for a new hand-off".into());
+        }
+        let out = crate::runner::Cmd::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["ls-tree", "-r", "-z", commit, "--", "ops/ansible"])
+            .output()
+            .map_err(|e| format!("git ls-tree cannot run in {} ({e})", repo.display()))?;
+        if !out.status.success() {
+            return Err(format!("git ls-tree cannot list commit {commit} in {}: {}", repo.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let mut modes = std::collections::BTreeMap::new();
+        for entry in out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let entry = String::from_utf8(entry.to_vec()).map_err(|_| format!("commit {commit} names a file under ops/ansible that is not UTF-8"))?;
+            let Some((meta, path)) = entry.split_once('\t') else {
+                return Err(format!("git ls-tree gave a line the import cannot read: {entry}"));
+            };
+            let mode = meta.split(' ').next().unwrap_or_default().to_string();
+            modes.insert(path.to_string(), mode);
+        }
+        Ok(AtCommit { repo, commit: commit.to_string(), modes, read: Default::default() })
     }
-    Ok(out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).to_string()).collect())
-}
 
-/// Where an inventory sets a variable inline: on a host's line, or in a
-/// group's `[<group>:vars]` section.
-enum Inline {
-    Host(String),
-    Group(String),
-}
+    /// `path` as shown in a refusal: relative to ops/ansible.
+    fn shown(path: &str) -> &str {
+        path.strip_prefix("ops/ansible/").unwrap_or(path)
+    }
 
-/// Every variable the peering inventory files at the commit (`files`:
-/// inventory/peering-edges.ini and inventory/peering-*.ini) set inline, as
-/// (file, where, key).
-fn inline_vars(repo: &Path, files: &std::collections::BTreeSet<String>) -> Vec<(String, Inline, String)> {
-    let mut out = Vec::new();
-    for f in files.iter().filter(|f| {
-        f.strip_prefix("ops/ansible/inventory/").is_some_and(|n| !n.contains('/') && n.starts_with("peering-") && n.ends_with(".ini"))
-    }) {
-        let text = std::fs::read_to_string(repo.join(f)).unwrap_or_default();
-        let mut section: Option<(String, String)> = None;
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+    /// The text of `path` at the commit. A symlink or submodule entry, and a
+    /// blob that cannot be read or is not UTF-8, is refused naming the file.
+    fn text(&self, path: &str) -> Result<String, String> {
+        if let Some(t) = self.read.borrow().get(path) {
+            return Ok(t.clone());
+        }
+        let shown = Self::shown(path);
+        match self.modes.get(path).map(String::as_str) {
+            None => return Err(format!("{shown} is not at commit {}", self.commit)),
+            Some("120000") => return Err(format!("{shown} is a symlink at the stop's commit, which the import does not follow: make it a file")),
+            Some("160000") => return Err(format!("{shown} is a submodule at the stop's commit, which the import does not read")),
+            Some(_) => {}
+        }
+        let out = crate::runner::Cmd::new("git")
+            .arg("-C")
+            .arg(self.repo)
+            .args(["cat-file", "blob", &format!("{}:{path}", self.commit)])
+            .output()
+            .map_err(|e| format!("{shown} cannot be read at the stop's commit ({e})"))?;
+        if !out.status.success() {
+            return Err(format!("{shown} cannot be read at the stop's commit: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let t = String::from_utf8(out.stdout).map_err(|_| format!("{shown} is not UTF-8 text at the stop's commit"))?;
+        self.read.borrow_mut().insert(path.to_string(), t.clone());
+        Ok(t)
+    }
+
+    /// The vars files Ansible loads for `name` under the folder `dir`
+    /// (group_vars or host_vars, beside the playbook or the inventory), as
+    /// ansible-core finds them: `<name>` and `<name>.yml|.yaml|.json`, each a
+    /// file or a folder; in a folder, files ending .yml, .yaml, .json or with
+    /// no extension, in folders with no extension, skipping any name that
+    /// starts with `.` or ends with `~`. In name order.
+    fn vars_files(&self, dir: &str, name: &str) -> Vec<String> {
+        let skip = |c: &str| c.starts_with('.') || c.ends_with('~');
+        let ext = |c: &str| Path::new(c).extension().and_then(|e| e.to_str()).map(String::from);
+        let mut out = Vec::new();
+        for cand in [name.to_string(), format!("{name}.yml"), format!("{name}.yaml"), format!("{name}.json")] {
+            let path = format!("{dir}/{cand}");
+            if self.modes.contains_key(&path) {
+                out.push(path);
                 continue;
             }
-            if let Some(rest) = line.strip_prefix('[') {
-                let name = rest.split(']').next().unwrap_or_default().trim();
-                section = Some(match name.split_once(':') {
-                    Some((g, k)) => (g.to_string(), k.to_string()),
-                    None => (name.to_string(), String::new()),
-                });
-                continue;
-            }
-            let Some((g, kind)) = &section else { continue };
-            let body = line.split(" #").next().unwrap_or(line);
-            match kind.as_str() {
-                "" => {
-                    let mut words = body.split_whitespace();
-                    let Some(host) = words.next() else { continue };
-                    for w in words {
-                        if let Some((k, _)) = w.split_once('=') {
-                            out.push((f.clone(), Inline::Host(host.to_string()), k.to_string()));
-                        }
-                    }
+            let inside = format!("{path}/");
+            for f in self.modes.keys().filter(|f| f.starts_with(&inside)) {
+                let parts: Vec<&str> = f[inside.len()..].split('/').collect();
+                let (file, folders) = parts.split_last().expect("a path under a folder");
+                if folders.iter().any(|d| skip(d) || ext(d).is_some()) || skip(file) {
+                    continue;
                 }
-                "vars" => {
-                    if let Some((k, _)) = body.split_once('=') {
-                        out.push((f.clone(), Inline::Group(g.clone()), k.trim().to_string()));
-                    }
+                if matches!(ext(file).as_deref(), None | Some("yml" | "yaml" | "json")) {
+                    out.push(f.clone());
                 }
-                _ => {}
             }
         }
+        out.sort();
+        out.dedup();
+        out
     }
-    out
+
+    /// `key` in the vars file `path`, as text (a string, number or boolean),
+    /// or none when the file does not set it. Refused, naming the file: one
+    /// that cannot be read or parsed, or is not a mapping (a whole-file vault
+    /// is a string); naming the file and `key`: a value that is not plain
+    /// text (a `!vault` value, a mapping, a sequence, null), and a file ending
+    /// .json or with no extension that sets it.
+    fn value(&self, path: &str, key: &str) -> Result<Option<String>, String> {
+        let shown = Self::shown(path);
+        let text = self.text(path)?;
+        let ext = Path::new(path).extension().and_then(|e| e.to_str());
+        let doc: serde_yaml::Value = if ext == Some("json") {
+            let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("{shown} is not JSON, so the import cannot read {key} there"))?;
+            serde_yaml::to_value(v).map_err(|_| format!("{shown} cannot be read, so the import cannot read {key} there"))?
+        } else {
+            serde_yaml::from_str(&text).map_err(|_| format!("{shown} is not YAML, so the import cannot read {key} there"))?
+        };
+        let map = match doc {
+            serde_yaml::Value::Null => return Ok(None),
+            serde_yaml::Value::Mapping(m) => m,
+            _ => return Err(format!("{shown} is not a mapping of variables (a vaulted file is not), so the import cannot read {key} there")),
+        };
+        let Some(v) = map.get(key) else { return Ok(None) };
+        if !matches!(ext, Some("yml" | "yaml")) {
+            return Err(format!("{key} is set in {shown}, a vars file ending .json or with no extension, which the import does not read: move it to a .yml file"));
+        }
+        match v {
+            serde_yaml::Value::String(s) => Ok(Some(s.clone())),
+            serde_yaml::Value::Number(n) => Ok(Some(n.to_string())),
+            serde_yaml::Value::Bool(b) => Ok(Some(b.to_string())),
+            _ => Err(format!("{key} in {shown} is not a plain value (a !vault value, a mapping, a list or null), which the import cannot read")),
+        }
+    }
+}
+
+/// The peering inventory at the stop's commit (inventory/peering-edges.ini
+/// and each inventory/peering-*.ini, read as committed): which hosts each
+/// group lists, its child groups, and the variables set inline, as
+/// (file, host or group, key).
+#[derive(Default)]
+struct Inventory {
+    hosts: std::collections::BTreeMap<String, Vec<String>>,
+    children: std::collections::BTreeMap<String, Vec<String>>,
+    host_vars: Vec<(String, String, String)>,
+    group_vars: Vec<(String, String, String)>,
+}
+
+impl Inventory {
+    fn at(at: &AtCommit) -> Result<Self, String> {
+        let mut inv = Inventory::default();
+        let files: Vec<String> = at
+            .modes
+            .keys()
+            .filter(|f| f.strip_prefix("ops/ansible/inventory/").is_some_and(|n| !n.contains('/') && n.starts_with("peering-") && n.ends_with(".ini")))
+            .cloned()
+            .collect();
+        for f in files {
+            let text = at.text(&f)?;
+            let shown = AtCommit::shown(&f).to_string();
+            let mut section: Option<(String, String)> = None;
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix('[') {
+                    let name = rest.split(']').next().unwrap_or_default().trim();
+                    section = Some(match name.split_once(':') {
+                        Some((g, k)) => (g.to_string(), k.to_string()),
+                        None => (name.to_string(), String::new()),
+                    });
+                    continue;
+                }
+                let Some((g, kind)) = &section else { continue };
+                let body = line.split(" #").next().unwrap_or(line);
+                match kind.as_str() {
+                    "" => {
+                        let mut words = body.split_whitespace();
+                        let Some(host) = words.next() else { continue };
+                        inv.hosts.entry(g.clone()).or_default().push(host.to_string());
+                        for w in words {
+                            if let Some((k, _)) = w.split_once('=') {
+                                inv.host_vars.push((shown.clone(), host.to_string(), k.to_string()));
+                            }
+                        }
+                    }
+                    "children" => {
+                        if let Some(c) = body.split_whitespace().next() {
+                            inv.children.entry(g.clone()).or_default().push(c.to_string());
+                        }
+                    }
+                    "vars" => {
+                        if let Some((k, _)) = body.split_once('=') {
+                            inv.group_vars.push((shown.clone(), g.clone(), k.trim().to_string()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(inv)
+    }
+
+    /// Every host of `group`, its child groups' included.
+    fn members(&self, group: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut next = vec![group.to_string()];
+        while let Some(g) = next.pop() {
+            if !seen.insert(g.clone()) {
+                continue;
+            }
+            out.extend(self.hosts.get(&g).into_iter().flatten().cloned());
+            next.extend(self.children.get(&g).into_iter().flatten().cloned());
+        }
+        out
+    }
+
+    /// The groups `group` is a child of, each parent's own parents after it,
+    /// nearest first; `all` is not named.
+    fn ancestors(&self, group: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut next = vec![group.to_string()];
+        while !next.is_empty() {
+            let mut later = Vec::new();
+            for g in next {
+                for (p, kids) in &self.children {
+                    if kids.contains(&g) && p != "all" && p != group && !out.contains(p) {
+                        out.push(p.clone());
+                        later.push(p.clone());
+                    }
+                }
+            }
+            next = later;
+        }
+        out
+    }
+
+    /// Every group (but `all`) that has any of `hosts` as a member.
+    fn groups_of(&self, hosts: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+        let names: std::collections::BTreeSet<&String> = self.hosts.keys().chain(self.children.keys()).collect();
+        names.into_iter().filter(|g| *g != "all" && self.members(g).iter().any(|h| hosts.contains(h))).cloned().collect()
+    }
 }
 
 /// `key` as the edge's play reads it, highest first: what phase 9 rendered
@@ -939,94 +1116,83 @@ fn inline_vars(repo: &Path, files: &std::collections::BTreeSet<String>) -> Vec<(
 /// edge group's hosts, the edge group's group_vars, the group_vars of its
 /// parent groups in the peering inventory (the play runs on `peering_edges`),
 /// then group_vars/all; with the value and where it was read. Hosts, or
-/// files of one level, that set it differently are refused. Only the files
-/// `commit` holds are read ([`files_at`]). What the import does not read as
-/// Ansible does is refused, naming the file and `key`: `key` set inline in
-/// the inventory for the edge's hosts, its group, a parent group or all, or
-/// in a vars file of those ending .json or with no extension.
-fn as_played(work: &Path, repo: &Path, commit: &str, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
-    let one = |files: Vec<(PathBuf, String)>| -> Result<Option<(String, String)>, String> {
-        let mut found: Option<(String, String)> = None;
-        for (path, shown) in files {
-            if let Some(v) = yaml_value(&path, key)? {
-                match &found {
-                    Some((before, at)) if before != &v => return Err(format!("{key} is {before} in {at} and {v} in {shown}")),
-                    _ => found = Some((v, shown)),
-                }
+/// files of one level, that set it differently are refused. Every file is
+/// read as the stop's commit holds it ([`AtCommit`]). What the import does not
+/// read as Ansible does is refused naming the file and `key`, never the
+/// value: `key` set inline in the inventory for an edge host or any group it
+/// belongs to; set in the group_vars of a group of an edge host that is not
+/// the edge group, its parents or all; set in group_vars or host_vars beside
+/// the inventory; and any vars file of those that cannot be read
+/// ([`AtCommit::value`]).
+fn as_played(work: &Path, at: &AtCommit, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
+    let rendered: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.file.clone())).collect();
+    let mut found: Option<(String, String)> = None;
+    for (file, shown) in rendered {
+        if let Some(v) = yaml_value(&work.join(&file), key)? {
+            match &found {
+                Some((before, at)) if before != &v => return Err(format!("{key} is {before} in {at} and {v} in {shown}")),
+                _ => found = Some((v, shown)),
             }
         }
-        Ok(found)
-    };
-    if let Some(v) = one(carry.iter().map(|c| (work.join(&c.file), c.file.clone())).collect())? {
-        return Ok(Some(v));
     }
-    let tracked = files_at(repo, commit)?;
-    let hosts: Vec<String> = super::plan::inventory_hosts(repo, edge_group).into_iter().map(|(h, _)| h).collect();
-    let mut groups = vec![edge_group.to_string()];
-    groups.extend(super::plan::parent_groups(repo, edge_group));
-    groups.push("all".into());
-    for (file, at, k) in inline_vars(repo, &tracked) {
-        let ours = match &at {
-            Inline::Host(h) => hosts.contains(h),
-            Inline::Group(g) => groups.contains(g),
-        };
-        if ours && k == key {
-            let whose = match at {
-                Inline::Host(h) => format!("host {h}'s line"),
-                Inline::Group(g) => format!("[{g}:vars]"),
-            };
-            return Err(format!("{key} is set inline in {file} ({whose}), which the import does not read: move it to a .yml file in host_vars or group_vars"));
+    if found.is_some() {
+        return Ok(found);
+    }
+    let inv = Inventory::at(at)?;
+    let hosts = inv.members(edge_group);
+    let ancestors = inv.ancestors(edge_group);
+    let groups = inv.groups_of(&hosts);
+    for (file, host, k) in &inv.host_vars {
+        if k == key && hosts.contains(host) {
+            return Err(format!("{key} is set inline in {file} (host {host}'s line), which the import does not read: move it to a .yml file in host_vars"));
         }
     }
-    // The vars files Ansible loads for `name` under `dir` at the commit: the
-    // .yml and .yaml ones are read; one ending .json or with no extension
-    // that sets `key`, or does not parse, is refused.
-    let yaml_in = |dir: &str, name: &str| -> Result<Vec<(PathBuf, String)>, String> {
-        let file = format!("ops/ansible/{dir}/{name}");
-        let inside = format!("{file}/");
+    for (file, group, k) in &inv.group_vars {
+        if k == key && (group == "all" || group == edge_group || groups.contains(group)) {
+            return Err(format!("{key} is set inline in {file} ([{group}:vars]), which the import does not read: move it to a .yml file in group_vars"));
+        }
+    }
+    // Read every level first, so no file the edge reads is left unread.
+    let level = |dir: &str, names: &[String]| -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
-        for f in tracked.iter().filter(|f| f.starts_with(&inside) || f.strip_prefix(&file).is_some_and(|r| r.is_empty() || r == ".yml" || r == ".yaml" || r == ".json")) {
-            let base = f.rsplit('/').next().unwrap_or(f);
-            if base.starts_with('.') {
-                continue;
-            }
-            match Path::new(base).extension().and_then(|e| e.to_str()) {
-                Some("yml" | "yaml") => out.push((repo.join(f), f.strip_prefix("ops/ansible/").unwrap_or(f).to_string())),
-                ext @ (Some("json") | None) => {
-                    let text = std::fs::read_to_string(repo.join(f)).unwrap_or_default();
-                    let parsed: Option<serde_yaml::Value> = if ext.is_some() {
-                        serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| serde_yaml::to_value(v).ok())
-                    } else {
-                        serde_yaml::from_str(&text).ok()
-                    };
-                    match parsed {
-                        Some(v) if v.get(key).is_none() => {}
-                        Some(_) => return Err(format!("{key} is set in {f}, a vars file ending .json or with no extension, which the import does not read: move it to a .yml file")),
-                        None => return Err(format!("{f} is a vars file the import cannot read, and {key} may be set there: make it a .yml file")),
-                    }
+        for n in names {
+            for f in at.vars_files(dir, n) {
+                if let Some(v) = at.value(&f, key)? {
+                    out.push((v, AtCommit::shown(&f).to_string()));
                 }
-                _ => {}
             }
         }
-        out.sort();
         Ok(out)
     };
-    let mut levels: Vec<Vec<(PathBuf, String)>> = Vec::new();
-    let mut host_files = Vec::new();
-    for h in &hosts {
-        host_files.extend(yaml_in("host_vars", h)?);
+    let hosts: Vec<String> = hosts.into_iter().collect();
+    let mut all_groups: Vec<String> = groups.iter().cloned().collect();
+    all_groups.push(edge_group.to_string());
+    all_groups.push("all".into());
+    for (dir, names) in [("ops/ansible/inventory/host_vars", &hosts), ("ops/ansible/inventory/group_vars", &all_groups)] {
+        if let Some((_, f)) = level(dir, names)?.into_iter().next() {
+            return Err(format!("{key} is set in {f}, beside the inventory, which the import does not read: move it to group_vars or host_vars beside the playbooks"));
+        }
     }
-    levels.push(host_files);
-    levels.push(yaml_in("group_vars", edge_group)?);
-    let mut parent_files = Vec::new();
-    for g in super::plan::parent_groups(repo, edge_group) {
-        parent_files.extend(yaml_in("group_vars", &g)?);
+    let others: Vec<String> = groups.iter().filter(|g| *g != edge_group && !ancestors.contains(g)).cloned().collect();
+    if let Some((_, f)) = level("ops/ansible/group_vars", &others)?.into_iter().next() {
+        return Err(format!("{key} is set in {f}, the group_vars of another group of the edge's hosts, whose order against the edge group's the import does not decide: set it for the edge group"));
     }
-    levels.push(parent_files);
-    levels.push(yaml_in("group_vars", "all")?);
+    let levels = [
+        level("ops/ansible/host_vars", &hosts)?,
+        level("ops/ansible/group_vars", &[edge_group.to_string()])?,
+        level("ops/ansible/group_vars", &ancestors)?,
+        level("ops/ansible/group_vars", &["all".to_string()])?,
+    ];
     for files in levels {
-        if let Some(v) = one(files)? {
-            return Ok(Some(v));
+        let mut found: Option<(String, String)> = None;
+        for (v, shown) in files {
+            match &found {
+                Some((before, at)) if before != &v => return Err(format!("{key} is {before} in {at} and {v} in {shown}")),
+                _ => found = Some((v, shown)),
+            }
+        }
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
@@ -1044,10 +1210,11 @@ fn as_played(work: &Path, repo: &Path, commit: &str, edge_group: &str, carry: &[
 fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work: &Path, repo: &Path, edge_group: &str) -> Result<(), String> {
     let carry = phase_13_carry(work, edge_group).map_err(|c| c.detail)?;
     let commit = state.phases.get(&13).map(|r| r.handoff_commit.clone()).unwrap_or_default();
-    let defaults = repo.join("ops/ansible/roles/goat-peering-spire/defaults/main.yml");
+    let at_commit = AtCommit::load(repo, &commit)?;
+    let defaults = "ops/ansible/roles/goat-peering-spire/defaults/main.yml";
     let value = |keys: &[&str], default: bool| -> Result<Option<String>, String> {
         for k in keys {
-            if let Some((v, at)) = as_played(work, repo, &commit, edge_group, &carry, k)? {
+            if let Some((v, at)) = as_played(work, &at_commit, edge_group, &carry, k)? {
                 if v.contains("{{") {
                     return Err(format!("{k} is the template {v} in {at}, which the import cannot resolve"));
                 }
@@ -1055,7 +1222,8 @@ fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work:
             }
         }
         if default {
-            if let Some(v) = yaml_value(&defaults, keys[0])?.filter(|v| !v.contains("{{")) {
+            let set = if at_commit.modes.contains_key(defaults) { at_commit.value(defaults, keys[0])? } else { None };
+            if let Some(v) = set.filter(|v| !v.contains("{{")) {
                 return Ok(Some(v));
             }
         }

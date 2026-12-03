@@ -20,9 +20,11 @@ while the checkout is no longer at the stop's commit, or a result whose
 partner, inbound forward, listen address or SPIRE setting differs from
 what was rendered and declared for the edge, each read as the edge's play
 reads it (rendered, host_vars, the edge group's group_vars, its parent
-groups', all, the role's default, from the files the stop's commit holds;
-a value set inline in the inventory or in a vars file ending .json or with
-no extension is refused, naming the file and the key) (GB-277), and `goatbuilder federate
+groups', all, the role's default, each file read as the stop's commit holds
+it; a symlinked, vaulted or unreadable vars file, a value set inline in the
+inventory, in a vars file ending .json or with no extension, in another
+group of the edge's hosts or beside the inventory is refused, naming the
+file and the key) (GB-277), and `goatbuilder federate
 <peering> --from 13` runs `peering_spire_half=core`, the tasks on our
 SPIRE server host alone, told that address. It uses an imported result
 only for the stop it was imported for: each new stop needs a new edge run

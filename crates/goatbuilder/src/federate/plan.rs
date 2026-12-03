@@ -533,46 +533,6 @@ pub fn inventory_hosts(repo: &Path, group: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The groups `group` is a child of in the peering inventory
-/// ([`peering_inventory_text`], `[<parent>:children]`), each parent's own
-/// parents after it, nearest first; `all` is not named.
-pub fn parent_groups(repo: &Path, group: &str) -> Vec<String> {
-    let text = peering_inventory_text(repo);
-    let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut section: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('[') {
-            let name = rest.split(']').next().unwrap_or_default().trim();
-            section = name.strip_suffix(":children").map(str::to_string);
-            continue;
-        }
-        if let Some(parent) = &section {
-            if let Some(child) = line.split(" #").next().unwrap_or(line).split_whitespace().next() {
-                parents.entry(child.to_string()).or_default().push(parent.clone());
-            }
-        }
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut next = vec![group.to_string()];
-    while !next.is_empty() {
-        let mut later = Vec::new();
-        for g in next {
-            for p in parents.get(&g).into_iter().flatten() {
-                if p != "all" && p != group && !out.contains(p) {
-                    out.push(p.clone());
-                    later.push(p.clone());
-                }
-            }
-        }
-        next = later;
-    }
-    out
-}
-
 /// A plain value from host_vars/<host>.yml, then host_vars/<host>/*.yml in
 /// name order (the last that sets it wins).
 fn host_var(repo: &Path, host: &str, key: &str) -> Option<String> {
