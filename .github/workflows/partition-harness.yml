@@ -14,12 +14,7 @@ on:
   pull_request:
     paths:
       - 'ops/postgres/spock/**'
-      - 'ops/goat-zenoh-portal/internal/registry/**'
-      - 'ops/goat-zenoh-portal/internal/pgstore/**'
-      - 'ops/goat-zenoh-portal/internal/acl/**'
-      - 'ops/goat-zenoh-portal/go.mod'
-      - 'ops/goat-zenoh-portal/go.sum'
-      - 'ops/goat-zenoh-portal/Dockerfile'
+      - 'ops/goat-zenoh-portal/**'
       - 'ops/goat-id-console/**'
       - 'ops/permissions/group-permissions.yml'
       - 'ops/onboard-runner/**'
@@ -39,12 +34,7 @@ on:
     branches: [main]
     paths:
       - 'ops/postgres/spock/**'
-      - 'ops/goat-zenoh-portal/internal/registry/**'
-      - 'ops/goat-zenoh-portal/internal/pgstore/**'
-      - 'ops/goat-zenoh-portal/internal/acl/**'
-      - 'ops/goat-zenoh-portal/go.mod'
-      - 'ops/goat-zenoh-portal/go.sum'
-      - 'ops/goat-zenoh-portal/Dockerfile'
+      - 'ops/goat-zenoh-portal/**'
       - 'ops/goat-id-console/**'
       - 'ops/permissions/group-permissions.yml'
       - 'ops/onboard-runner/**'

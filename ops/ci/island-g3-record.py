@@ -329,7 +329,8 @@ def attestation_names(a, verify, token, paths=()):
     with verify, two Actions API reads (the job, then its run) agree that the
     job is the delay job of a push or dispatch of the harness workflow's path
     in this repository on main, at the attested commit and the job's own
-    attempt, completed with its delay steps successful; the commit is on main,
+    attempt, that attempt and the job concluded success with its delay steps
+    successful; the commit is on main,
     the paths that decide a run are the same there as at HEAD, and the delay
     step of that job at that commit runs each name."""
     if not isinstance(a, dict) or set(a) != ATTEST_KEYS or a["workflow"] != WORKFLOW \
@@ -374,7 +375,8 @@ def attestation_names(a, verify, token, paths=()):
             or not repo or not isinstance(head_repo, dict) or head_repo.get("full_name") != repo \
             or run.get("head_branch") != "main" or run.get("head_sha") != a["head_sha"] \
             or type(run.get("run_attempt")) is not int or type(job.get("run_attempt")) is not int \
-            or run["run_attempt"] != job["run_attempt"] or run.get("name") != job.get("workflow_name"):
+            or run["run_attempt"] != job["run_attempt"] or run.get("name") != job.get("workflow_name") \
+            or run.get("conclusion") != "success":
         return set()
     ran = job.get("steps")
     if not isinstance(ran, list) or not all(isinstance(s, dict) for s in ran):

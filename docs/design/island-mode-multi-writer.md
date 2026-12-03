@@ -558,8 +558,8 @@ Status: built in code; no goatnet sets the list.
   `.github/workflows/island-g3-record.yml` checks with two Actions API reads per
   attestation, the job and its run, which must agree: a push or dispatch of
   `.github/workflows/partition-harness.yml` in this repository on main, of a commit on
-  main, at the job's own attempt, the delay job itself (no other job or workflow at that
-  commit under its name) completed with its delay step successful, and the name on the
+  main, at the job's own attempt, which concluded success, the delay job itself (no other
+  job or workflow at that commit under its name) completed with its delay step successful, and the name on the
   delay step at that commit; the paths the workflow's own filter names, and the record script, must be
   unchanged since that commit, so a later change to any of them holds the class until a
   new run is attested (the filter holds every path the harness reads while it runs, and
