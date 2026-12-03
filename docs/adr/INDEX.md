@@ -221,7 +221,7 @@ linked to its authoritative upstream source.
 | 0840 | [goat-client: cross-platform daemon + GUI for wg-cp0 onboarding (fork netbird's client pattern)](0840-goat-client-cross-platform-daemon-gui.md) | Proposed | |
 | 0841 | [snitch-app: cross-platform GUI shell over the existing snitch probe (additive IPC, mobile cut-down)](0841-snitch-app-cross-platform-daemon-gui.md) | Proposed | |
 | 0842 | [Dedicated operator IdP for observability + utility services](0842-dedicated-operator-idp-for-observability.md) | Proposed | |
-| 0843 | [Public mTLS-gated crutch tier for mgmt-API + signal + relay (operator-toggleable; mobile bridging is the first activation rationale)](0843-public-mgmt-signal-relay-mobile-crutch.md) | Proposed | |
+| 0843 | [Public mTLS-gated crutch tier for mgmt-API + signal + relay (operator-toggleable; mobile bridging is the first activation rationale)](0843-public-mgmt-signal-relay-mobile-crutch.md) | Accepted — built in part (substrate built; --mobile=true issuance not built) | |
 | 0844 | [Zenoh router deployment topology v1 + ACL contract](0844-zenoh-deployment-topology-and-acl-v1.md) | Proposed | |
 
 ## 0850-series — accreditation and waivers
