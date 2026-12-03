@@ -471,6 +471,9 @@ export X_PASS=""  # SECRET
 export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_KRATOS_ADMIN_TOKEN=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
 export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
 
 # ops/ci/check-netbird-service-identities.py
@@ -1140,10 +1143,10 @@ export FED_DECLARATION=""
 # ops/scripts/peering-standup.sh
 export FED_DIRECTORY_URL=""
 
-# ops/federation/standup/acceptance_surfaces.py
+# ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/edge-trace.sh
 export FED_EDGE_GROUP=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_EDGE_LOG_OURS=""
 
 # ops/federation/standup/acceptance.sh
@@ -1332,7 +1335,7 @@ export FED_SPIRE_OURS=""
 # ops/federation/standup/acceptance.sh
 export FED_SPIRE_THEIRS=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_SSH_KNOWN_HOSTS=""
 
 # ops/federation/standup/acceptance_sig_double.py
@@ -3134,6 +3137,9 @@ export STATE_DIR=""
 
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
+
+# ops/federation/standup/test_edge_trace_half.py
+export STUB_SSH_RC=""
 
 # ops/federation/standup/test_probe_identities.py
 export STUB_START_RC=""
