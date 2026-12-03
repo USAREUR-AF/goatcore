@@ -137,6 +137,10 @@ chmod 644 "$WORK/management.json"
 NB_TABLES=()
 # goat_* tables are goat's ledgers, not NetBird's or Ory's: insert-only, never reset.
 goat_table() { [[ "$1" == goat_* ]]; }
+# Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
+# ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
+# and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
+insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters ]]; }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
 for s in a b; do
@@ -188,7 +192,7 @@ identity:
     - { id: default, url: "file:///etc/config/identity-schema.json" }
 selfservice:
   default_browser_return_url: "http://127.0.0.1:4433/"
-  methods: { password: { enabled: true } }
+  methods: { password: { enabled: true }, link: { enabled: true } }
   flows:
     settings:     { ui_url: "http://127.0.0.1:4433/settings" }
     login:        { ui_url: "http://127.0.0.1:4433/login" }
@@ -254,6 +258,18 @@ wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
 wire hydra   ory_narrow
+# Staged revocation kinds go live at a site while every peer's guard accepts
+# them, as spock-mesh-peering and ory-narrow-repset reconcile them after
+# installing the guard.
+for s in a b; do
+  peer=b; [[ "$s" == b ]] && peer=a
+  live=$(q "$s" netbird "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" netbird "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{netbird.hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}" ]] \
+    || { echo "::error::site $s: staged revocation kinds not live: $live"; exit 1; }
+  live=$(q "$s" kratos "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" kratos "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{kratos.identity.group,kratos.sessions}" ]] \
+    || { echo "::error::site $s: staged kratos revocation kinds not live: $live"; exit 1; }
+done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
 echo "  replicating: ${DBS[*]}"
@@ -390,6 +406,11 @@ dump_logs() { # dump_logs <file>
 export HARNESS_PG_PW="$PW"
 "${PY[@]}" drift-env "$WORK/drift.env" "$TS_PORT_a" "$TS_PORT_b" HARNESS_PG_PW
 DRIFT_SH="$REPO/ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh"
+drift_lost() { # drift_lost <peer> <db> <table>  -> rows drift-watch reports last-write-wins replaced there
+  SPOCK_DRIFT_ENV_FILE="$WORK/drift.env" bash "$DRIFT_SH" >/dev/null 2>"$WORK/drift.err" || true
+  { grep -E "^spock_ace_lww_lost_rows\{[^}]*peer=\"$1\",db=\"$2\",table=\"$3\"\} " "$WORK/drift.prom" || true; } \
+    | awk '{s += $NF} END {print s + 0}'
+}
 drift_check() { # drift_check <label>  -> fail() per drifting table, with the differing rows
   local rc=0 line db tab
   SPOCK_DRIFT_ENV_FILE="$WORK/drift.env" bash "$DRIFT_SH" >/dev/null 2>"$WORK/drift.err" || rc=$?
@@ -438,14 +459,14 @@ fi
 
 # Scenarios leave rows behind, and one that diverges would make every later
 # one fail on its drift. After each scenario, both sites go back to the rows
-# they held at baseline. The revocation ledger is insert-only and keeps every
-# row; no scenario reuses an id.
+# they held at baseline. The revocation ledgers and the operator-key filer
+# table are insert-only and keep every row; no scenario reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do
     q "$s" "$db" "CREATE SCHEMA harness_baseline;"
     while read -r t; do
-      goat_table "$t" && continue
+      insert_only_table "$t" && continue
       q "$s" "$db" "CREATE TABLE harness_baseline.\"$t\" AS SELECT * FROM public.\"$t\";"
     done < <("${PY[@]}" tables "$db")
   done; done
@@ -455,7 +476,7 @@ reset_to_baseline() {
   for s in a b; do for db in "${DBS[@]}"; do
     sql="SET session_replication_role = replica;"
     while read -r t; do
-      goat_table "$t" && continue
+      insert_only_table "$t" && continue
       sql+=" DELETE FROM public.\"$t\" x WHERE NOT EXISTS (SELECT 1 FROM harness_baseline.\"$t\" b WHERE b::text = x::text);"
       sql+=" INSERT INTO public.\"$t\" SELECT * FROM harness_baseline.\"$t\" b WHERE NOT EXISTS (SELECT 1 FROM public.\"$t\" x WHERE x::text = b::text);"
     done < <("${PY[@]}" tables "$db")

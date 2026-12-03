@@ -4,10 +4,10 @@
 # machine is). There is no default. A new tap's root is encrypted.
 #
 # goatrope, the tap's own repository, installs the tap itself at a pinned,
-# signed release: the release component goatrope of ops/pins/fleet-pins.yaml.
-# Phase 13 installs it where it has a pin for the tap's group, and is a declared
-# skip that says why where it has none (no public pins row has it), and then a
-# machine joined as this type is not a working tap. No site declares a tap yet,
+# signed release: the release component goatrope of ops/pins/fleet-pins.yaml,
+# opt-in. Phase 13 installs it where it has a pin for the tap's group (the
+# goatnet lists it under opt_in:), and is a declared skip that says why where it
+# has none, and then a machine joined as this type is not a working tap. No site declares a tap yet,
 # so standup builds none.
 schema: goatbuilder-target/v1
 type: network-tap
@@ -18,7 +18,17 @@ declares: [tap]
 # reach: INFRA and PLATFORM-ADMIN reach it, and it initiates only to INFRA on
 # the management plane. The site's rule intents carry those rules.
 mesh_groups: [TAP]
+# What reads the recording is a service the machine may run, not part of the type
+# (section 3.8): first-bite, put on a tap by goatbuilder deploy. The tap's group
+# carries its pin; join-node does not install it.
+may_run: [first-bite]
 phases:
+  # goatrope installs no package and needs tcpdump, ethtool and a hardware watchdog
+  # device; a machine whose watchdog driver the kernel does not load by itself
+  # declares tap_watchdog_module in its host_vars.
+  - label: "network tap machine (section 3.8: tcpdump, ethtool and the hardware watchdog device goatrope needs)"
+    plays:
+      - {play: network-tap-machine.yml, args: "-e target={group}"}
   - label: "network tap (section 3.8: the ports, the bridge or the egress drop, the watchdog, the recording ring)"
     component: goatrope
     skip: "goatrope installs the tap at a pinned, signed release, and it has no pin here: nothing is installed, and this machine is not a working tap"

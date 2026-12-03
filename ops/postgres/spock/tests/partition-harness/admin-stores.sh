@@ -25,6 +25,15 @@ CONSOLE_PORT_a="${HARNESS_PORT_CONSOLE_A:-58080}"
 CONSOLE_PORT_b="${HARNESS_PORT_CONSOLE_B:-58081}"
 CONSOLE_TOKEN="partition-harness-runner-token-not-secret"
 CONSOLE_ENV="zagros"
+# Each site's console and runner know their site's Spock node name (site_a,
+# site_b: ../lib/two-site.sh) and the hub, site A (design §9.1 P5), so the
+# console's onboarding store is at schema version 2 with owner_site.
+CONSOLE_HUB="site_a"
+# Every write class is open at both sites (design §9.2): the scenarios make
+# each class's writes at the site that is not the hub and measure what
+# replication does with them. Without this, the console at site B refuses
+# every write.
+CONSOLE_WRITE_CLASSES="1,2,3,4,5"
 STORES_BUILT="$WORK/admin-stores.built"
 
 admin_stores_build() { # in the background while the sites come up; writes $STORES_BUILT on success
@@ -74,6 +83,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e ONBOARD_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
       -e ORG_DB_DSN="host=$PFX-$s user=postgres password=$PW dbname=id_console_orgs sslmode=disable" \
       -e ONBOARD_OPERATOR_API_KEYS="onboard-runner:$CONSOLE_TOKEN" \
+      -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
@@ -101,19 +111,87 @@ cdb() { q "$1" id_console_onboard "$2"; }
 now_s() { date +%s; }
 
 reg_org() { # reg_org <site> <prefix>   an approved org, as CreateVendor then ApproveVendor leave it
-  reg "$1" "INSERT INTO vendors (prefix, api_key_hash, display_name, approved_at, approver, created_at)
-            VALUES ('$2', 'not-a-hash', '$2', $(now_s), 'partition-harness', $(now_s));"
+  # The org row holds no API key from schema version 5 (vendor_api_keys does).
+  reg "$1" "INSERT INTO vendors (prefix, display_name, approved_at, approver, created_at)
+            VALUES ('$2', '$2', $(now_s), 'partition-harness', $(now_s));"
 }
-reg_topic() { # reg_topic <site> <org> <key pattern>  -> the new topic's id, or "refused: <reason>"
-  # CreateTopic: the id is the table's own sequence; a unique violation is
-  # what the portal reports as "topic exists".
+reg_topic() { # reg_topic <site> <org> <key pattern> [format]  -> the new topic's id, or "refused: <reason>"
+  # CreateTopic: the id is derived from the org and key pattern (schema
+  # version 5, class 1); a unique violation is what the portal reports as
+  # "topic exists".
   local out
   if out="$(reg "$1" "INSERT INTO topics (vendor_prefix, key_pattern, format, created_at)
-                      VALUES ('$2', '$3', 'json', $(now_s)) RETURNING id;" 2>&1)"; then
+                      VALUES ('$2', '$3', '${4:-json}', $(now_s)) RETURNING id;" 2>&1)"; then
     echo "$out"
   else
     echo "refused: $(grep -E 'ERROR|DETAIL' <<<"$out" | sed -E 's/^.*(ERROR|DETAIL): *//' | paste -sd ' ' -)"
   fi
+}
+
+reg_owned() { # reg_owned <site> <table>  -> the design's owner filter for a class 2 write at that site
+  # Design §3.1 class 2: a write to an owned row carries AND owner_site = <this
+  # site>, so a site that does not own the row changes nothing. A table without
+  # owner_site (the portal registry today) gets no filter: the write is made as
+  # the portal makes it now, and a scenario that expects the refusal fails.
+  if [[ "$(reg "$1" "SELECT count(*) FROM information_schema.columns WHERE table_name = '$2' AND column_name = 'owner_site';")" == 1 ]]; then
+    echo " AND $2.owner_site = 'site_$1'"
+  fi
+}
+reg_rows() { # reg_rows <site> <write ... RETURNING 1>  -> the number of rows the write changed
+  reg "$1" "WITH w AS ($2) SELECT count(*) FROM w;"
+}
+
+reg_ledger() { # reg_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
+  # The design gives portal_registry the ADR 1193 ledger, goat_revocations; a
+  # registry without one has no ledger, and the answer says so.
+  if [[ "$(reg "$1" "SELECT to_regclass('goat_revocations') IS NOT NULL;")" != t ]]; then
+    echo "no ledger: portal_registry has no goat_revocations"; return 0
+  fi
+  reg "$1" "SELECT count(*) FROM goat_revocations WHERE kind = '$2' AND subject_id = '$3';"
+}
+
+reg_pool() { # reg_pool <n>   at A: a slot pool of n free slots (idx 0..n-1), as InitializeSlotPool bakes it
+  # With the design's slot_ranges table (§3.1 class 2), the lower half of the
+  # pool is A's range and the upper half B's, as the hub cuts it at bake time.
+  local i sql=""
+  for ((i = 0; i < $1; i++)); do
+    sql+="INSERT INTO slots (slot_id, idx) VALUES ('$(xid)$(xid | cut -c1-12)', $i);"
+  done
+  if [[ "$(reg a "SELECT to_regclass('slot_ranges') IS NOT NULL;")" == t ]]; then
+    sql+="INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_a', 0, $(($1 / 2 - 1))), ('site_b', $(($1 / 2)), $(($1 - 1)));"
+  fi
+  reg a "$sql"
+}
+reg_ranged() { # reg_ranged <site>  -> the design's range filter for a slot claim at that site
+  # Without slot_ranges (the portal today) there is no filter: the claim takes
+  # the lowest free slot fleet-wide, as AllocateSlot does.
+  if [[ "$(reg "$1" "SELECT to_regclass('slot_ranges') IS NOT NULL;")" == t ]]; then
+    echo " AND EXISTS (SELECT 1 FROM slot_ranges r WHERE r.site = 'site_$1' AND slots.idx BETWEEN r.lo AND r.hi)"
+  fi
+}
+reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, or "refused: <reason>"
+  # allocateSlot (ops/goat-zenoh-portal/internal/registry/slots.go): refuse an
+  # alias that already holds a live slot, then assign the lowest free slot and
+  # advance its generation, in one transaction.
+  local dup out
+  dup="$(reg "$1" "SELECT count(*) FROM slots WHERE assigned_to = '$2' AND revoked_at IS NULL;")"
+  if [[ "$dup" != 0 ]]; then echo "refused: alias taken"; return 0; fi
+  out="$(reg "$1" "UPDATE slots SET assigned_to = '$2', assigned_at = $(now_s), revoked_at = NULL, identity_id = NULL,
+                     enrolled_by = NULL, cert_minted_at = NULL, collected_at = NULL, generation = generation + 1
+                   WHERE slot_id = (SELECT slot_id FROM slots WHERE assigned_to IS NULL$(reg_ranged "$1")
+                                    ORDER BY idx LIMIT 1 FOR UPDATE SKIP LOCKED)
+                   RETURNING slot_id;")"
+  echo "${out:-refused: slot pool exhausted}"
+}
+
+reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, into <dir>/config.json5
+  # The router config starts as portal-schema/router-base.json5; acl.Render adds
+  # each approved org of that site's registry that the config does not hold yet.
+  mkdir -p "$2/rocksdb"
+  [[ -f "$2/config.json5" ]] || cp "$HERE/portal-schema/router-base.json5" "$2/config.json5"
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
 }
 
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
@@ -121,7 +199,15 @@ con() { # con <site> <METHOD> <path> [json]   the console's machine API, with th
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
     -H 'Content-Type: application/json' ${4:+-d "$4"}
 }
-con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+con_status() { # con_status <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # For a write the scenario expects may be refused: con fails on any 4xx.
+  local port="CONSOLE_PORT_$1" out code
+  out="$(curl -sS -o "$SCRATCH/con_status.body" -w '%{http_code}' -X "$2" "http://127.0.0.1:${!port}$3" \
+    -H "Authorization: Bearer $CONSOLE_TOKEN" -H 'Content-Type: application/json' ${4:+-d "$4"})"
+  code="$(jq -r '.error.code // "-"' "$SCRATCH/con_status.body" 2>/dev/null || echo -)"
+  echo "$out $code"
+}
+con_intake() { # con_intake <site> <handle> <email>  -> the id of a new proposal filed at that site, not yet decided
   local body id
   body="$(jq -cn --arg h "$2" --arg e "$3" --arg env "$CONSOLE_ENV" '{env: $env, manifest: {
     identity: {handle: $h, email: $e, name: $h, status: "active", added_by: "admin@example.org"},
@@ -131,10 +217,37 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
     ory_idp: {enabled: false, sites: [], groups: [], fido2_required: false},
     zenoh: {enabled: false}}}')"
   id="$(con "$1" POST /api/onboard/intake "$body" | jq -r .id)"
-  [[ -n "$id" && "$id" != null ]] || { echo "con_admit: the console at site $1 returned no proposal id" >&2; return 1; }
+  [[ -n "$id" && "$id" != null ]] || { echo "con_intake: the console at site $1 returned no proposal id" >&2; return 1; }
+  echo "$id"
+}
+con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-approved and approved at that site
+  local id
+  id="$(con_intake "$1" "$2" "$3")"
   con "$1" POST "/api/onboard/proposals/$id/sponsor-approve" '{}' >/dev/null
   con "$1" POST "/api/onboard/proposals/$id/approve" '{}' >/dev/null
   echo "$id"
+}
+
+con_ledger() { # con_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
+  # The design gives the console's onboard database the ADR 1193 ledger,
+  # goat_revocations; a database without one has no ledger, and the answer says so.
+  if [[ "$(cdb "$1" "SELECT to_regclass('goat_revocations') IS NOT NULL;")" != t ]]; then
+    echo "no ledger: id_console_onboard has no goat_revocations"; return 0
+  fi
+  cdb "$1" "SELECT count(*) FROM goat_revocations WHERE kind = '$2' AND subject_id = '$3';"
+}
+con_submit() { # con_submit <site> <token> <email>  -> "<http status> <error code>" of the public intake submit
+  con_status "$1" POST /public/onboard/submit "$(jq -cn --arg t "$2" --arg e "$3" '{token: $t, submission: {
+    name: "Harness Candidate", email: $e, organization: "Harness Org", nationality: "CAN", tier: "browse"}}')"
+}
+
+queue_entries() { # queue_entries <site> <db> <table> <value>  -> resolution-queue entries for that value (design §3.1 class 4)
+  # The queue reads the value_collisions view of the store's database; a store
+  # without one has no queue, and the answer says so.
+  if [[ "$(q "$1" "$2" "SELECT to_regclass('value_collisions') IS NOT NULL;")" != t ]]; then
+    echo "no queue: $2 has no value_collisions view"; return 0
+  fi
+  q "$1" "$2" "SELECT count(*) FROM value_collisions WHERE table_name = '$3' AND value = '$4';"
 }
 
 runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, then its mints are written there
@@ -144,11 +257,27 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
     -v "$RUNNER_BIN:/usr/local/bin/onboard-runner:ro" \
     -v "$HERE/mint-standin.sh:/usr/local/bin/mint-standin:ro" \
     -v "$root:/work" -e ONBOARD_API_TOKEN="$CONSOLE_TOKEN" \
+    -e GOAT_SITE="site_$1" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
     --entrypoint /usr/local/bin/onboard-runner "$IMAGE" \
     --once --portal http://portal.invalid --onboard "http://$PFX-console-$1:8080" \
     --goat-bin /usr/local/bin/mint-standin --repo-root /work --runner-id "onboard-runner-site_$1" \
     --only-env "$CONSOLE_ENV" > "$SCRATCH/runner-$1.log" 2>&1
   admin_stores_apply_mints "$1" "$root/mints.tsv"
+  admin_stores_apply_revokes "$1" "$root/revokes.tsv"
+  rm -f "$root/mints.tsv" "$root/revokes.tsv"
+}
+
+admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>   each revoke's NetBird and Kratos writes
+  local s="$1" handle id code port="KRATOS_ADMIN_$1"
+  [[ -f "$2" ]] || return 0
+  while IFS= read -r handle; do
+    nb "$s" "UPDATE setup_keys SET revoked = true, updated_at = now() WHERE name = '$handle' AND NOT revoked;" >/dev/null
+    for id in $(kr "$s" "SELECT id FROM identities WHERE traits->>'name' = '$handle' AND state <> 'inactive';"); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:${!port}/admin/identities/$id" \
+        -H 'Content-Type: application/json' -d '[{"op": "replace", "path": "/state", "value": "inactive"}]')"
+      [[ "$code" == 200 ]] || { echo "admin_stores_apply_revokes: Kratos at site $s answered $code for $handle" >&2; return 1; }
+    done
+  done < "$2"
 }
 
 admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   each mint's NetBird key and Kratos identity

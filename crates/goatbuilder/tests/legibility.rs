@@ -525,6 +525,8 @@ impl Hollow {
             .env("GOAT_NO_FUN", "1")
             .env("GOAT_LANG", "en")
             .env("NO_COLOR", "1")
+            // The platform-admin roster join-node's baseline seeds (GB-477 refuses an empty one).
+            .env("PLATFORM_ADMIN_SSH_PUBKEYS", "ssh-ed25519 stand-in-key admin@example.org")
             .current_dir(r);
         c
     }
@@ -1283,6 +1285,7 @@ fn f5_a_failed_phase_12_wave_step_carries_its_known_error_s_code_and_fix() {
         .unwrap();
     let log = the_step_s_ssh_refusal_is_interpreted(&out, "12");
     assert!(log.ends_with("/standup-alpha-12-portal.log"), "{log}");
+    the_failed_row_prints(&out, "GB-331");
 }
 
 /// F5 for standup's observability leg on its own host, which runs beside the
