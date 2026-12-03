@@ -12,7 +12,7 @@
 
 - name: grant-keyd | read the images that know standby
   ansible.builtin.set_fact:
-    grant_keyd_features_text: "{{ lookup('ansible.builtin.file', grant_keyd_image_features_file, errors='ignore') | default('', true) }}"
+    grant_keyd_features_text: "{{ lookup('ansible.builtin.file', grant_keyd_standby_digests_file, errors='ignore') | default('', true) }}"
   when: grant_keyd_standby | bool
 
 - name: grant-keyd | the list of images that know standby is readable (GB-486)
@@ -25,7 +25,7 @@
       - gk_images is sequence and gk_images is not string and gk_images is not mapping
       - gk_images | map('string') | reject('match', '(sha256:)?[0-9a-fA-F]{64}$') | list | length == 0
     fail_msg: >-
-      GB-486: {{ grant_keyd_image_features_file }} cannot be read as the list of grant-keyd
+      GB-486: {{ grant_keyd_standby_digests_file }} cannot be read as the list of grant-keyd
       images that know standby. It lists, under grant-keyd: standby: images:, sha256
       digests such as "sha256:<64 hex>" (an empty list when none does). Nothing was changed.
     quiet: true
@@ -44,7 +44,7 @@
     fail_msg: >-
       GB-494: grant_keyd_standby is true and grant_keyd_image ({{ grant_keyd_image | default('unset') }})
       pins {{ ('sha256:' ~ gk_pinned) if (gk_pinned | length == 64) else 'no digest' }}, which
-      {{ grant_keyd_image_features_file }} does not list under grant-keyd: standby: images:
+      {{ grant_keyd_standby_digests_file }} does not list under grant-keyd: standby: images:
       ({{ ('it lists ' ~ (gk_known | map('regex_replace', '^', 'sha256:') | join(', ')) ~ '; the first is the minimum')
           if (gk_known | length > 0) else 'it lists none yet' }}). An image that does not know
       standby refuses the config and restarts forever. Pin grant_keyd_image to a listed digest, or

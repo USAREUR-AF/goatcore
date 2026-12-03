@@ -63,7 +63,7 @@ class ImageKnowsStandby(Base):
             f.write_text(features if isinstance(features, str) else yaml.safe_dump(features))
         return self.play("standby-image-known.yml", {
             "grant_keyd_standby": standby, "grant_keyd_image": image,
-            "grant_keyd_image_features_file": str(f)})
+            "grant_keyd_standby_digests_file": str(f)})
 
     def listing(self, *digests):
         return {"grant-keyd": {"standby": {"images": [f"sha256:{d}" for d in digests]}}}
