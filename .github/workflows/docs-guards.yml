@@ -29,6 +29,13 @@ on:
       - 'ops/postgres/spock/README.md'
       - 'ops/postgres/spock/tests/partition-harness/scenarios/**'
       - '.github/workflows/partition-harness.yml'
+      # Every path the partition harness's filter names decides a delay run,
+      # so a change to one re-checks the G3 record.
+      - 'ops/postgres/spock/**'
+      - 'ops/permissions/group-permissions.yml'
+      - 'ops/pins/fleet-pins.yaml'
+      - 'ops/validation/identity-roundtrip.sh'
+      - 'ops/ansible/group_vars/zagros_dev_hosts/vars.yml'
       - 'ops/ansible/files/island-write-class-g3.json'
       - 'ops/ansible/files/island-write-class-g3-attestations.json'
       - 'ops/postgres/spock/conf/postgresql.conf'

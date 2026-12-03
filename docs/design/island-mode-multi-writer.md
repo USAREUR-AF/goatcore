@@ -560,7 +560,8 @@ Status: built in code; no goatnet sets the list.
   name) completed with its delay step successful, and the name on the delay step at that
   commit; the paths the workflow's own filter names, and the record script, must be
   unchanged since that commit, so a later change to any of them holds the class until a
-  new run is attested; a bump of a
+  new run is attested (the filter holds every path the harness reads while it runs, and
+  docs-guards re-checks the record on a change to any of them); a bump of a
   pinned action makes the record refuse until the script's pin list is edited to match),
   and the path is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.
