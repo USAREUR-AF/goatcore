@@ -3,7 +3,7 @@
 # run.sh cannot run because nothing there can enrol a machine (gates J1 and J3;
 # ops/e2e/vm/README.md).
 #
-#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|network-jump|goat-processors]]]
+#   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in [--joiner-site NAME [--then obs|breakglass|network-jump|simple-boundary|goat-processors|federation-boundary|overlay]]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
 #   founder.sh ... --phase-11-self [--joiner-site NAME]
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
@@ -51,14 +51,41 @@
 # which nothing reaches (ADR 1280), so join-node finishes it at its declared LAN address.
 # Its play and role are goatstuff's at the commit the jump box's VM type pins, and the
 # pause image stands in for the connector's, which has no public build.
+# With --then simple-boundary a seventh VM (10.88.0.7) is a simple boundary (ADR 1253)
+# that joins the founder's site the same way, into its own SIMPLE-BOUNDARY group (ADR
+# 1275 2a). A goatlite's ACL has no such class, so the harness adds it as a person adds
+# a class: the group in the goatlite's taxonomy and the rule that lets the administrator
+# reach it on SSH, applied by standup phase 12 again. Its group declares simple_bn at
+# encryption stage 0 with notional input, and the partner's receiver is a UDP listener
+# on the machine itself. Phase 15 runs the simple-boundary acceptance rows; after
+# doctor --target simple-boundary the run reads that every feed reached the receiver.
 # With --then goat-processors the fourth VM is a goat-processors machine (gate J11)
 # that joins the joining site as the obs machine does: the harness grows the goatnet's
-# ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN reaches on SSH (ADR
+# ACL with the type's NetBird group, FUSION, which PLATFORM-ADMIN and INFRA reach on SSH (ADR
 # 1275 2d), declares the machine and lists the goat-processors-runner release
 # component for the goatnet, and the machine runs join-node --class goat-processors
 # phase by phase and doctor --target, then the row's acceptance: the conformance vectors
 # the installed package carries are the engines' repository's at the release's commit,
 # byte for byte, and the runner replays every one and matches each.
+# With --then federation-boundary an eighth VM (10.88.0.8) is a federation boundary (ADR
+# 1219) that joins the founder's site the same way: the harness adds the PEERING-EDGE
+# class to the goatlite's ACL, and the site's membership declaration places the
+# machine's peer in PEERING-EDGE alone, which join-node phase 10 waits for (GB-456); the
+# laptop runs the declaration's converger (goat warrant apply) while phase 10 runs, as a
+# governed goatnet's management host does on a timer. Phase 13 is the type's declared
+# skip; then doctor --target federation-boundary.
+# With --then overlay (gate J26) the fourth VM is a machine of a private overlay's type
+# at the joining site, declared as a goatnet's owner keeps one
+# (ops/e2e/vm/laptop-overlay.sh): its type file in ops/goatbuilder/overlay/targets/,
+# its play in a synthetic repository pinned by a tag signed with a key made for the
+# run. Every public type's plan and the standup plan are the same bytes with the
+# overlay's type file in place; a source that is not reachable, a missing tag, a tag
+# with no signer and a tag signed by another key are each refused before any phase;
+# its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+# 2e), which the harness adds to the goatnet's ACL with PLATFORM-ADMIN reaching it on
+# SSH, one way, as a person would; it runs join-node phases 1 to 15 and doctor
+# --target; phase 13 runs its play from the fetched copy, the run reads back what it
+# wrote, and a kept copy changed afterwards is refused before its play (GB-420).
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
@@ -108,7 +135,7 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,83p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,118p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -167,6 +194,11 @@ OBS_N=4; OBS_ADDR="10.88.0.$OBS_N"; OBS_MEM="${FOUNDER_OBS_MB:-3072}"; HOSTS="2 
 BG_N=5; BG_ADDR="10.88.0.$BG_N"; BG_MEM="${FOUNDER_BG_MB:-2048}"; BG="$NET-breakglass-1"
 # --then network-jump: a network-gear jump box at the founder's site, after the node.
 NJ_N=6; NJ_ADDR="10.88.0.$NJ_N"; NJ_MEM="${FOUNDER_NJ_MB:-2048}"; NJ="$NET-network-jump-1"
+# --then simple-boundary: a simple boundary at the founder's site, after the node.
+SB_N=7; SB_ADDR="10.88.0.$SB_N"; SB_MEM="${FOUNDER_SB_MB:-2048}"; SB="$NET-simple-boundary-1"
+# --then federation-boundary: a federation boundary at the founder's site, after the node.
+# Its VM's host name is its node name: the membership declaration names its peer by it.
+FB_N=8; FB_ADDR="10.88.0.$FB_N"; FB_MEM="${FOUNDER_FB_MB:-2048}"; FB="$NET-federation-boundary-1"
 case "$THEN" in
   "") ;;
   obs)
@@ -178,10 +210,19 @@ case "$THEN" in
   network-jump)
     [ -n "$JSITE" ] || die "--then network-jump needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
     HOSTS="2 3 $NJ_N" ;;
+  simple-boundary)
+    [ -n "$JSITE" ] || die "--then simple-boundary needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
+    HOSTS="2 3 $SB_N" ;;
   goat-processors)
     [ -n "$JSITE" ] || die "--then goat-processors needs --joiner-site: the machine joins the joining site, after its core"
     HOSTS="2 3 $OBS_N" ;;
-  *) die "--then takes obs, breakglass, network-jump or goat-processors" ;;
+  federation-boundary)
+    [ -n "$JSITE" ] || die "--then federation-boundary needs --joiner-site: the harness declares the founder's site, where the machine joins, only with a joining site"
+    HOSTS="2 3 $FB_N" ;;
+  overlay)
+    [ -n "$JSITE" ] || die "--then overlay needs --joiner-site: the overlay's machine joins the joining site, after its core"
+    HOSTS="2 3 $OBS_N" ;;
+  *) die "--then takes obs, breakglass, network-jump, simple-boundary, goat-processors, federation-boundary or overlay" ;;
 esac
 R="$WORK/founder"; rm -rf "$R"; mkdir -p "$R"
 export VM_WORK="$R" VM_ARCH=amd64 VM_UBUNTU=24.04 VM_IMAGES="${VM_IMAGES:-$HOME/.cache/goat-vm-images}"
@@ -252,7 +293,10 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$NODE_BASE" "$R/node.qcow2" 30G
 seed box ubuntu 2; seed node ubuntu "$NODE_N"
 if [ "$THEN" = obs ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/obs.qcow2" 30G; seed obs ubuntu "$OBS_N"; fi
 if [ "$THEN" = network-jump ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/nj.qcow2" 30G; seed nj ubuntu "$NJ_N"; fi
+if [ "$THEN" = simple-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/sb.qcow2" 30G; seed sb ubuntu "$SB_N"; fi
 if [ "$THEN" = goat-processors ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/gp.qcow2" 30G; seed gp ubuntu "$OBS_N"; fi
+if [ "$THEN" = federation-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/fb.qcow2" 30G; seed "$FB" ubuntu "$FB_N"; fi
+if [ "$THEN" = overlay ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/ov.qcow2" 30G; seed ov ubuntu "$OBS_N"; fi
 if [ "$THEN" = breakglass ]; then
   # Its second interface is the out-of-band link, a bearer with its own way out: QEMU's
   # user network on 198.51.100.0/24, its default route above the LAN's (ADR 1114 §5).
@@ -270,8 +314,11 @@ boot box "$R/box.qcow2" 2 "$BOX_MEM" 4 ""
 boot node "$R/node.qcow2" 3 "$NODE_MEM" 2 ""
 [ "$THEN" != obs ] || boot obs "$R/obs.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != goat-processors ] || boot gp "$R/gp.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
+[ "$THEN" != overlay ] || boot ov "$R/ov.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != breakglass ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
 [ "$THEN" != network-jump ] || boot nj "$R/nj.qcow2" "$NJ_N" "$NJ_MEM" 2 ""
+[ "$THEN" != simple-boundary ] || boot sb "$R/sb.qcow2" "$SB_N" "$SB_MEM" 2 ""
+[ "$THEN" != federation-boundary ] || boot "$FB" "$R/fb.qcow2" "$FB_N" "$FB_MEM" 2 ""
 wait_for() { local _i; for _i in $(seq 1 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; die "not after 10 minutes: $*"; }
 wait_for on_laptop true
 # The laptop's own resolver is the box, which serves no name yet, and phase 5 builds
@@ -323,6 +370,44 @@ gp_replay() {
 node_diag() {
   on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$NODE_ADDR 'bash -s -- 8000'" < "$HERE/node-diag.sh" > "$RECORD/$1-node-diag.log" 2>&1 || true
   echo "     | the node's state at the failure: $RECORD/$1-node-diag.log"
+}
+# class_acl <SUFFIX> <what the class is>: a class the goatlite's ACL does not carry, added
+# as a person adds one: the group in the goatlite's taxonomy block, and in its rule
+# intents PLATFORM-ADMIN reaching it on tcp 22, one way, which join-node requires before
+# it gives a machine the group (GB-431) and uses to finish the machine in phases 11 to 14.
+# The matrix is regenerated; standup phase 12 applies it. A second run changes nothing.
+class_acl() {
+  on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET $1 '$2' && python3 ops/warrant/generate.py" <<'PY'
+import sys
+tax, intents, net, suffix, what = sys.argv[1:6]
+name = f"platform-admin → {suffix.lower()} (ssh)"
+def last_block(lines, end):
+    # The goatlite's own block: the last one for this goatnet (its render appends it).
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+lines = open(tax).read().split("\n")
+start = last_block(lines, len(lines))
+at = next(i for i in range(start + 1, len(lines)) if lines[i] == "    groups:")
+if not any(l == f"    - suffix: {suffix}" for l in lines[start:]):
+    lines[at + 1:at + 1] = [f"    - suffix: {suffix}", f"      description: \"{what}\""]
+open(tax, "w").write("\n".join(lines))
+lines = open(intents).read().split("\n")
+end = lines.index("netbird_acl_tests:") if "netbird_acl_tests:" in lines else len(lines)
+start = last_block(lines, end)
+at = next(i for i in range(start + 1, end) if lines[i] == "    rules:")
+if not any(name in l for l in lines[start:end]):
+    lines[at + 1:at + 1] = [
+        f"      - name: \"{name}\"",
+        f"        description: \"The administrator reaches the class on SSH, one way: join-node finishes a machine of it so.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        f"        destinations: [{suffix}]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(lines))
+PY
 }
 zone="$NET.lan"
 on_laptop "cat > ~/goatcore/goatlite.yaml" <<EOF
@@ -743,10 +828,71 @@ SPIFFE
     done
     [ -n "$STOPPED" ] || step nj-doctor-target "goatbuilder -v --offline doctor --target network-jump --site $NET --node $NJ --all" || STOPPED="doctor --target network-jump"
   fi
+  # --then simple-boundary: a simple boundary joins the founder's site, declared as a person
+  # adds one: the class at the site, the machine's line under its type's group, the group's
+  # simple_bn (the private overlay's declaration, here notional) with the profiles file it
+  # names, and the class in the goatlite's ACL, which carries none: the SIMPLE-BOUNDARY group
+  # in its taxonomy and PLATFORM-ADMIN reaching it on SSH, one way, which join-node requires
+  # before it mints the key (GB-431) and uses to finish the machine in phases 11 to 14.
+  if [ -z "$STOPPED" ] && [ "$THEN" = simple-boundary ]; then
+    SBG="$(printf '%s' "$NET" | tr '-' '_')_simple_boundary_hosts"
+    SB_ENV="env OWNER_EMAIL=admin@example.org ${UPN}_SBN_RECEIVER=127.0.0.1:47001"
+    on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, simple-boundary: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, simple-boundary: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the simple-boundary class at $NET"
+    [ -n "$STOPPED" ] || class_acl SIMPLE-BOUNDARY "A simple boundary (ADR 1253, ADR 1275 2a): reached by the administrator on SSH only." || STOPPED="the SIMPLE-BOUNDARY class in the goatlite's ACL"
+    [ -n "$STOPPED" ] || step sb-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the SIMPLE-BOUNDARY class"
+    DECLS+=("the SIMPLE-BOUNDARY class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to SIMPLE-BOUNDARY on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && mkdir -p ops/goatbuilder/overlay/simple-bn && printf '%s\n' '{\"radar-a\": {\"base\": \"hemispheric-cuas\", \"title\": \"Radar A (notional)\", \"sic\": 11, \"src_port\": 40011},' ' \"radar-b\": {\"base\": \"surveillance-3d\", \"title\": \"Radar B (notional)\", \"sic\": 12, \"src_port\": 40012}}' > ops/goatbuilder/overlay/simple-bn/profiles.json && printf '\n[$SBG]\n$SB ansible_host=$SB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$SBG && cat > ops/ansible/group_vars/$SBG/vars.yml" <<EOF || STOPPED="declaring the simple boundary"
+site_id: $NET
+platform_family: host-class
+netbird_version: "$NB_VERSION"
+simple_bn:
+  node: $SB
+  crossing: {kind: simple-bn, mode: plain}
+  receiver: {label: vm-receiver, dest_env: ${UPN}_SBN_RECEIVER, transport: udp}
+  encryption: {stage: 0}
+  feeds: [radar-a, radar-b]
+  profiles: ops/goatbuilder/overlay/simple-bn/profiles.json
+  sac: 7
+  input: notional
+EOF
+    DECLS+=("the simple boundary $SB: the simple-boundary class at $NET in goatbuilder.yaml, its line under [$SBG] in inventory/mgmt-hosts.ini, and group_vars/$SBG with its site (site_id), the NetBird client the run pins ($NB_VERSION), the host-class family and its simple_bn: two notional feeds at encryption stage 0, the profiles file it names (ops/goatbuilder/overlay/simple-bn/profiles.json) and the receiver's address in ${UPN}_SBN_RECEIVER, as the secrets store would export it")
+    STAND_INS+=("the simple boundary's partner receiver: a UDP listener on the machine itself at 127.0.0.1:47001 that counts the ASTERIX blocks it gets by category and source port, started before join-node phase 13")
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
+      if [ "$n" = 13 ]; then
+        on_laptop "ssh -o BatchMode=yes ubuntu@$SB_ADDR 'sudo sh -eu'" <<'RECV' || { STOPPED="the partner receiver stand-in on $SB"; break; }
+cat > /usr/local/bin/vm-receiver <<'R'
+import collections, json, os, socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 47001)); s.settimeout(1)
+seen = collections.Counter(); end = time.time() + 7200
+while time.time() < end:
+    try:
+        b, a = s.recvfrom(65535)
+    except socket.timeout:
+        continue
+    seen["cat%03d from %d" % (b[0], a[1])] += 1
+    json.dump(seen, open("/run/vm-receiver.json.tmp", "w")); os.replace("/run/vm-receiver.json.tmp", "/run/vm-receiver.json")
+R
+cat > /usr/local/bin/vm-receiver-check <<'R'
+import json, sys
+seen = json.load(open("/run/vm-receiver.json"))
+print(json.dumps(seen, sort_keys=True))
+want = ["cat%03d from %d" % (c, p) for p in (40011, 40012) for c in (34, 48)]
+missing = [w for w in want if not seen.get(w)]
+print("every feed reached the receiver" if not missing else "missing: %s" % ", ".join(missing))
+sys.exit(1 if missing else 0)
+R
+systemctl is-active -q vm-receiver || systemd-run --unit vm-receiver /usr/bin/python3 /usr/local/bin/vm-receiver
+RECV
+      fi
+      step "sb-join-$n" "$SB_ENV goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $SB --class simple-boundary --address $SB_ADDR --from $n --to $n" || { STOPPED="join-node --class simple-boundary phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step sb-doctor-target "$SB_ENV goatbuilder -v --offline doctor --target simple-boundary --site $NET --node $SB --all" || STOPPED="doctor --target simple-boundary"
+    [ -n "$STOPPED" ] || step sb-receiver "ssh -o BatchMode=yes ubuntu@$SB_ADDR sudo python3 /usr/local/bin/vm-receiver-check" || STOPPED="the feeds at the partner receiver"
+  fi
   # --then goat-processors (gate J11): a goat-processors machine joins the site once its
   # core has. Its type's NetBird group is FUSION (ADR 1275 2d), and join-node mints its
   # key only where the goatnet's taxonomy has FUSION and its rule intents let
-  # PLATFORM-ADMIN reach FUSION on SSH (GB-431). A goatlite declares neither, so the
+  # PLATFORM-ADMIN and INFRA reach FUSION on SSH (GB-431). A goatlite declares neither, so the
   # harness grows both as a person would, and standup phase 12 applies them again.
   # Then the machine is declared: the class at its site, its own group, the site facts
   # its plays read, and the runner's release component listed for the goatnet.
@@ -783,10 +929,22 @@ if not any("admin → fusion" in l for l in r[start:]):
         "        bidirectional: false",
         "",
     ]
+if not any("infra → fusion" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"infra → fusion (SSH, ADR 1275 2d)\"",
+        "        description: \"The site's management hosts reach a goat-processors machine on SSH, as infra → all reaches every peer.\"",
+        "        sources: [INFRA]",
+        "        destinations: [FUSION]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
 open(intents, "w").write("\n".join(r))
 PY
     [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
-    DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN and INFRA reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, goat-processors: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, goat-processors: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the goat-processors class at $JSITE"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [goat-processors-runner]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml" || STOPPED="listing goat-processors-runner for $NET"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$GPG]\n$GP ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$GPG && cat > group_vars/$GPG/vars.yml" <<EOF || STOPPED="declaring the goat-processors machine"
@@ -847,6 +1005,114 @@ PY
     [ -n "$STOPPED" ] || step gp-running "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR systemctl is-active goat-processors && ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$OBS_ADDR goat-processors version | grep -F $GP_VERSION" || STOPPED="the runner running at $GP_VERSION"
     [ -n "$STOPPED" ] || host_step gp-conformance-vectors gp_vectors_same || STOPPED="the runner's conformance vectors"
     [ -n "$STOPPED" ] || host_step gp-conformance-replay gp_replay || STOPPED="the runner's replay of its conformance vectors"
+  fi
+  # --then federation-boundary: a federation boundary joins the founder's site, declared as
+  # a person adds one: the class at the site, the machine's line under its type's group,
+  # the class in the goatlite's ACL (the PEERING-EDGE group and PLATFORM-ADMIN reaching it
+  # on SSH, one way: GB-431), and the site's membership declaration placing the machine's
+  # peer in PEERING-EDGE alone (exact:), which phase 10 waits for (GB-456): its key
+  # carries no group (ADR 1219; ADR 1275 Decision 4). The declaration's converger runs
+  # on a timer on a governed goatnet's management host (warrant-membership.yml); a
+  # goatlite runs none, so the laptop runs the same `goat warrant apply` every 15 s
+  # (from ~/.local/bin, where the laptop's provisioning installs goat: this shell is
+  # not a login shell, so its PATH does not have it)
+  # while phase 10 runs, bounded to one change (any other change refuses the whole run).
+  if [ -z "$STOPPED" ] && [ "$THEN" = federation-boundary ]; then
+    FBG="$(printf '%s' "$NET" | tr '-' '_')_federation_boundary_hosts"
+    MEMB="ops/warrant/membership/$NET"
+    on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, federation-boundary: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, federation-boundary: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the federation-boundary class at $NET"
+    [ -n "$STOPPED" ] || class_acl PEERING-EDGE "A federation edge router (ADR 1219): placed by the membership declaration; reached by the administrator on SSH only." || STOPPED="the PEERING-EDGE class in the goatlite's ACL"
+    [ -n "$STOPPED" ] || step fb-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the PEERING-EDGE class"
+    DECLS+=("the PEERING-EDGE class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to PEERING-EDGE on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$FBG]\n$FB ansible_host=$FB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$FBG && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$FBG/vars.yml && mkdir -p $MEMB && printf 'version: 1\nscope: $NET\nconverge: enforce\n' > $MEMB/_scope.yaml && printf 'version: 1\nscope: $NET\ngenerated_from: \"\"\nidentity_hashes: {}\npeople: {}\n' > $MEMB/_baseline.generated.yaml && printf 'version: 1\nentries:\n  - peer: $FB\n    exact: [$UPN-PEERING-EDGE]\n    owner: admin@example.org\n    reason: the federation boundary of $NET, placed in PEERING-EDGE alone (ADR 1219)\n' > $MEMB/substrate.yaml" || STOPPED="declaring the federation boundary"
+    DECLS+=("the federation boundary $FB: the federation-boundary class at $NET in goatbuilder.yaml, its line under [$FBG] in inventory/mgmt-hosts.ini, group_vars/$FBG with its site (site_id), the NetBird client the run pins ($NB_VERSION) and the host-class family, and the site's membership declaration $MEMB (converge: enforce; no person baseline; one entry: $FB exact [$UPN-PEERING-EDGE])")
+    STAND_INS+=("the membership declaration's converger, which a governed goatnet runs on its management host on a timer (warrant-membership.yml): the laptop runs the same goat warrant apply --mode enforce --max-changes 1 every 15 s while join-node phase 10 runs, in a goat context $NET that names the goatnet's root as its CA (ca-roots.pem), and the stored token under the declared posture; its log is fb-converger.log")
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
+      if [ "$n" = 10 ]; then
+        on_laptop "cd ~/goatcore && mkdir -p ~/.goat/contexts/$NET && cp ops/enrollment/ca/$NET/root-cert.pem ~/.goat/contexts/$NET/ca-roots.pem && rm -f /tmp/fb-converger.stop && : > /tmp/fb-converger.log && (nohup sh -c 'export PATH=\$HOME/.local/bin:\$PATH; while [ ! -e /tmp/fb-converger.stop ]; do python3 ops/secrets/posture.py exec -- env GOAT_CONTEXT=$NET goat warrant apply --membership --scope $NET --file $MEMB --acl-declaration ops/ansible --mode enforce --max-changes 1 --mgmt-url https://netbird.$zone --state-dir /tmp/fb-warrant-state >> /tmp/fb-converger.log 2>&1; echo \"-- \$(date -u +%H:%M:%SZ) exit \$?\" >> /tmp/fb-converger.log; sleep 15; done' > /dev/null 2>&1 &)" || { STOPPED="starting the membership converger"; break; }
+      fi
+      rc=0; step "fb-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $FB --class federation-boundary --address $FB_ADDR --from $n --to $n" || rc=1
+      if [ "$n" = 10 ]; then
+        on_laptop "touch /tmp/fb-converger.stop; sleep 1; cat /tmp/fb-converger.log" > "$RECORD/fb-converger.log" 2>&1 || true
+        mask "$RECORD/fb-converger.log"
+      fi
+      [ "$rc" = 0 ] || { STOPPED="join-node --class federation-boundary phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step fb-doctor-target "goatbuilder -v --offline doctor --target federation-boundary --site $NET --node $FB --all" || STOPPED="doctor --target federation-boundary"
+  fi
+  # --then overlay: a machine of a private overlay's type joins the joining site, declared
+  # as a goatnet's owner keeps one: the type file in the overlay's directory, its play in
+  # a repository the public tree does not name, pinned by a signed tag (laptop-overlay.sh).
+  if [ -z "$STOPPED" ] && [ "$THEN" = overlay ]; then
+    OVL="$JSITE-example-overlay-1"; OVG="$(printf '%s' "$JSITE" | tr '-' '_')_example_overlay_hosts"; OV="$NET $JSITE $OVL $OBS_ADDR"
+    scp "${SSH_O[@]}" -q -i "$WORK/laptop-key" -P "$PORT" "$HERE/laptop-overlay.sh" lab@127.0.0.1:/tmp/ || STOPPED="copying the overlay's helper"
+    [ -n "$STOPPED" ] || step overlay-source "bash /tmp/laptop-overlay.sh source" || STOPPED="the overlay's repository and signed tag"
+    # Its type declares EXAMPLE-OVERLAY, a group of the site's own taxonomy (ADR 1275 row
+    # 2e), and join-node mints its key only where the goatnet's taxonomy has it and its
+    # rule intents let PLATFORM-ADMIN reach it on SSH, one way (GB-431). A goatlite
+    # declares neither, so the harness grows both as a person would, and standup phase
+    # 12 applies them again.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 - ops/ansible/netbird_acl_taxonomy.yml ops/warrant/rule-intents/netbird-acl.yaml $NET && python3 ops/warrant/generate.py" <<'PY' || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+import sys
+taxonomy, intents, net = sys.argv[1:4]
+def block(lines, end):
+    # The block that takes effect: the last one for this goatnet before `end`.
+    return max(i for i in range(end) if lines[i] == f"  {net}:")
+t = open(taxonomy).read().split("\n")
+start = block(t, len(t))
+at = next(i for i in range(start + 1, len(t)) if t[i] == "    groups:")
+if not any(l == "    - suffix: EXAMPLE-OVERLAY" for l in t[start:]):
+    t[at + 1:at + 1] = [
+        "    - suffix: EXAMPLE-OVERLAY",
+        "      description: \"A private overlay's machine (ADR 1275 row 2e): reached by the administrator on SSH.\"",
+    ]
+open(taxonomy, "w").write("\n".join(t))
+r = open(intents).read().split("\n")
+end = r.index("netbird_acl_tests:") if "netbird_acl_tests:" in r else len(r)
+start = block(r, end)
+at = next(i for i in range(start + 1, end) if r[i] == "    rules:")
+if not any("admin → example-overlay" in l for l in r[start:]):
+    r[at + 1:at + 1] = [
+        "      - name: \"admin → example-overlay (SSH, ADR 1275 row 2e)\"",
+        "        description: \"The administrator reaches a private overlay's machine on SSH, as join-node and a person need.\"",
+        "        sources: [PLATFORM-ADMIN]",
+        "        destinations: [EXAMPLE-OVERLAY]",
+        "        protocol: tcp",
+        "        port_set: shell",
+        "        action: accept",
+        "        bidirectional: false",
+        "",
+    ]
+open(intents, "w").write("\n".join(r))
+PY
+    [ -n "$STOPPED" ] || step founder-acl-overlay "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+    DECLS+=("the goatnet's ACL: the EXAMPLE-OVERLAY group in its taxonomy and PLATFORM-ADMIN reaching it on tcp 22, not bidirectional (ADR 1275 row 2e), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
+    DECLS+=("the overlay's play and role in a synthetic repository on the operator machine, tagged rel/v1 and signed with an SSH key made for the run; its type file names that tag and the key as its signer (ops/goatbuilder/overlay/targets/example-overlay.yaml, put in place by the overlay-public-plans step)")
+    # The site has the overlay's class too (join-node refuses a class its site does not
+    # declare, GB-247), added only here so the core's phases read the site as they did.
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, example-overlay: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, example-overlay: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the example-overlay class at $JSITE"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$OVG]\n$OVL ansible_host=$OBS_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$OVG && cat > group_vars/$OVG/vars.yml" <<EOF || STOPPED="declaring the overlay's machine"
+platform_family: host-class
+# The site's facts this machine's own plays read, which its group does not take from
+# the site's core group (it is not a child of it).
+site_id: $JSITE
+join_founder_site: $NET
+site_dns_zone: $zone
+site_enrollment_dns: netbird.$zone
+mesh_enrollment_url: "https://netbird.$zone:443"
+netbird_version: "$NB_VERSION"
+EOF
+    DECLS+=("the overlay's machine $OVL: the example-overlay class at $JSITE in goatbuilder.yaml, its line in [$OVG] (not a child of [mgmt_hosts]), and group_vars/$OVG with platform_family host-class and the site facts its plays read")
+    [ -n "$STOPPED" ] || step overlay-public-plans "bash /tmp/laptop-overlay.sh public-plans $NET $JSITE" || STOPPED="the public plans with the overlay beside them"
+    for c in unreachable missing unpinned wrong-signer; do
+      [ -n "$STOPPED" ] || step "overlay-refused-$c" "bash /tmp/laptop-overlay.sh refused $c $OV" || STOPPED="the overlay's source refused when $c"
+    done
+    [ -n "$STOPPED" ] || for n in $(seq 1 15); do
+      step "overlay-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OVL --class example-overlay --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class example-overlay phase $n"; break; }
+    done
+    [ -n "$STOPPED" ] || step overlay-doctor-target "goatbuilder -v --offline doctor --target example-overlay --site $JSITE --node $OVL --all --live" || STOPPED="doctor --target example-overlay"
+    [ -n "$STOPPED" ] || step overlay-read-back "bash /tmp/laptop-overlay.sh read-back $OBS_ADDR" || STOPPED="reading back what the overlay's play wrote"
+    [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
   fi
 fi
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then

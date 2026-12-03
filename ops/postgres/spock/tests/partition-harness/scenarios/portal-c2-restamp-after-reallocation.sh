@@ -18,10 +18,10 @@ EXPECT=""
 
 seed() {
   reg_sites
-  reg_pool 4
+  reg_hub_pool 4
   reg_ranges a:0-1 b:2-3
   sync_all
-  reg_claim b "$SB" > /dev/null
+  reg_claim_idx b "$SB" > /dev/null
   reg_enrol b "$(reg_slot_at b 2)" owner-custodian-1 > /dev/null
   sync_all
 }

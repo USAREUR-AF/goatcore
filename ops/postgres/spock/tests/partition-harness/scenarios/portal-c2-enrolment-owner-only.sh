@@ -15,10 +15,10 @@ EXPECT=""
 
 seed() {
   reg_sites
-  reg_pool 4
+  reg_hub_pool 4
   reg_ranges a:0-1 b:2-3
   sync_all
-  reg_claim b "$SB" > "$SCRATCH/claim"
+  reg_claim_idx b "$SB" > "$SCRATCH/claim"
   sync_all
 }
 write_a() { reg_enrol a "$(reg_slot_at a 2)" hub-custodian > "$SCRATCH/a"; }
