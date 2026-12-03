@@ -48,7 +48,7 @@ TAB="$(printf '\t')"
 # search_path pg_catalog, pg_temp and the SQL names spock.* in full: names
 # resolve only from pg_catalog.
 psql_() { # psql_ <db> <sql>
-  docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$container" \
+  docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$container" \
     psql -X -U postgres -d "$1" -v ON_ERROR_STOP=1 -tAq -F "$TAB" -c "$2"
 }
 

@@ -288,8 +288,11 @@ is the way back.
    the option unless its database is listed in `ops/ci/postgres-search-path-databases.yaml`
    (databases postgres owns, each checked by the role that creates it), and
    `ops/ansible/tests/psql-search-path/` runs the commands in a login-owned database.
-   Beyond name lookup: the cutover count gates count a name only when it is a plain
-   table the store's login owns, and refuse a view (built); `postgres-encoding-migrate` passes table and column names as
+   The same sessions start with `restrict_nonsystem_relation_kind=view,foreign-table`
+   and `standard_conforming_strings=on`, and each role checks first that its server
+   runs Postgres 16.4 or later (GB-490) (built). Beyond name lookup: the cutover count
+   gates count a name only when it is a plain table the store's login owns, and refuse
+   a view, including one put under that name while the count waits (built); `postgres-encoding-migrate` passes table and column names as
    psql variables, never inside SQL text, and its reconcile reads only plain tables
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
    database postgres does not own (built).

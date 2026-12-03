@@ -34,7 +34,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -66,7 +66,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -103,7 +103,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -137,7 +137,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -238,7 +238,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -253,10 +253,11 @@
       - >-
         DO $$ BEGIN
           IF NOT EXISTS (
-            SELECT 1 FROM spock.tables
-            WHERE set_name = '{{ spock_db.repset.name }}'
-              AND nspname = 'public'
-              AND relname = '{{ item }}'
+            SELECT 1 FROM spock.replication_set_table r
+            JOIN spock.replication_set s ON s.set_id = r.set_id
+            JOIN spock.local_node n ON n.node_id = s.set_nodeid
+            WHERE s.set_name = '{{ spock_db.repset.name }}'
+              AND r.set_reloid = 'public.{{ item }}'::regclass
           ) THEN
             PERFORM spock.repset_add_table(
               set_name := '{{ spock_db.repset.name }}',
@@ -286,7 +287,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ hostvars[item.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container) }}"
@@ -314,7 +315,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ hostvars[item.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container) }}"
@@ -354,7 +355,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ hostvars[item.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container) }}"
@@ -389,7 +390,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -432,7 +433,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ hostvars[item.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container) }}"
@@ -477,7 +478,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ spock_mesh_postgres_container }}"
@@ -504,7 +505,7 @@
       - docker
       - exec
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - -u
       - postgres
       - "{{ hostvars[item.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container) }}"

@@ -35,3 +35,9 @@ clusters:
 # the file restores.
 restores:
   ops/ansible/roles/postgres-encoding-migrate/tasks/reinit.yml: restores every database of the node it migrates, from the dumps capture.yml took.
+
+# Files with a psql run as postgres that lists an extension's own view (spock.tables).
+# The restrict option refuses a non-system view, so that listing runs in a session of
+# its own with the search_path and standard_conforming_strings options only, and its
+# output is read before any table is. Each entry names what the file lists.
+view_listings: {}

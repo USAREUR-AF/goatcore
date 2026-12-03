@@ -29,7 +29,7 @@ CONTEXT="${GOAT_CONTEXT:-${ENV_NAME}-op}"
 
 # HERD_PG_USER may be postgres: names resolve only from pg_catalog, and the
 # table is named with its schema.
-psql() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
+psql() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
 
 # Oldest first: an audit trail read in order is worth more than a fast one, and
 # a partial batch should leave the OLDEST unforwarded rows behind, not a random
