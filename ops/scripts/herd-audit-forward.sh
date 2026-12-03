@@ -29,6 +29,17 @@ CONTEXT="${GOAT_CONTEXT:-${ENV_NAME}-op}"
 
 # HERD_PG_USER may be postgres: names resolve only from pg_catalog, and the
 # table is named with its schema.
+# The session options above need Postgres 16.4 (server_version_num 160004) or later.
+pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres database
+  local v
+  v="$("${@:2}" -d postgres -tAq -c "SELECT current_setting('server_version_num') || '|' || current_setting('server_version')" </dev/null)" \
+    || { echo "$0: cannot read the server version of $1" >&2; return 1; }
+  case "${v%%|*}" in ''|*[!0-9]*) echo "$0: cannot read the server version of $1" >&2; return 1 ;; esac
+  [ "${v%%|*}" -ge 160004 ] && return 0
+  echo "GB-490: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
+  return 1
+}
+pg_floor "$PG_CONTAINER" docker exec "$PG_CONTAINER" psql -X -U "$PG_USER" || exit 1
 psql() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
 
 # Oldest first: an audit trail read in order is worth more than a fast one, and

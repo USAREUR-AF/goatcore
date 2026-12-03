@@ -43,6 +43,17 @@ source "$ENV_FILE"
 # through the database's own path, and postgres owns both databases.
 # psql-search-path: only netbird, kratos — called with -d netbird or -d kratos
 psqlc() { docker exec -u postgres "$HUB_DIRECTIVES_POSTGRES" psql -U postgres -X -q -v ON_ERROR_STOP=1 "$@"; }
+# The session options above need Postgres 16.4 (server_version_num 160004) or later.
+pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres database
+  local v
+  v="$("${@:2}" -d postgres -tAq -c "SELECT current_setting('server_version_num') || '|' || current_setting('server_version')" </dev/null)" \
+    || { echo "$0: cannot read the server version of $1" >&2; return 1; }
+  case "${v%%|*}" in ''|*[!0-9]*) echo "$0: cannot read the server version of $1" >&2; return 1 ;; esac
+  [ "${v%%|*}" -ge 160004 ] && return 0
+  echo "GB-490: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
+  return 1
+}
+pg_floor "$HUB_DIRECTIVES_POSTGRES" docker exec -u postgres "$HUB_DIRECTIVES_POSTGRES" psql -U postgres -X || exit 1
 sql() { # sql <db> <statement>  -> unaligned, tuples only
   psqlc -At -d "$1" -c "$2"
 }
