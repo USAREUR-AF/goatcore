@@ -780,7 +780,14 @@ of Kratos by a role that is not a superuser is not built. The journal records
 each database step 5 truncated, and the tables its truncate covered, before
 the truncate; a run after it copies exactly those tables, never a plan read
 again, since a table the founder changed in between was not truncated and its
-change comes through the subscription. Run again after it, step
+change comes through the subscription. When that run creates the
+subscription from the founder again (its slot was lost while the step was
+stopped), those changes are in no slot, so it copies the tables the plan now
+names with the recorded ones, truncating them all again. A recorded table no
+longer there stops the step (GB-488). The journal and the export are written
+to disk (`fsync`) before the truncate, and an export written again over one
+with another digest keeps the older beside it. The replay step, like the
+export step, uses an export file only when its rows give the accepted digest. Run again after it, step
 5 keeps the accepted export (the file beside the journal when a refusal
 dropped its name from the journal), resumes a copy that an earlier run marked
 but did not start, because it stopped before enabling the subscription from

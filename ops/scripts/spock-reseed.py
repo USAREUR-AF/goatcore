@@ -501,11 +501,41 @@ def accept_digest(exported):
 
 def write_private(path, doc):
     # A new file of its own, mode 0600 (mkstemp), never one already there.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + ".")
+    # Flushed to disk before it replaces the old one, and the directory after:
+    # the reseed step's truncate commits durably, so its journal entry must too.
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=os.path.basename(path) + ".")
     with os.fdopen(fd, "w") as f:
         json.dump(doc, f, indent=2, sort_keys=True)
         f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def keep_older_export(path, digest_):
+    """Before an export is written over one with another digest, the older is
+    kept beside it (<file>.<its digest, 12>.json): after a truncate it may be
+    the only copy of the node's own rows. Its path, or None."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path) as f:
+            old = json.load(f).get("digest", "")
+    except (OSError, ValueError):
+        old = "unreadable"
+    if old == digest_:
+        return None
+    kept = re.sub(r"\.json$", "", path) + f".{(old or 'none')[:12]}.json"
+    if not os.path.exists(kept):
+        os.replace(path, kept)
+        print(f"export: the export written before, digest {old or 'none'}, is kept as {kept}")
+    return kept
 
 
 def reopen_export(j, line):
@@ -563,6 +593,7 @@ def step_export(node, site, peers, j, a):
     digest_ = accept_digest(exported)
     emptied = emptied_names(exported)
     path = side_file(a, ".export.json")
+    keep_older_export(path, digest_)
     write_private(path, {"schema": EXPORT_SCHEMA, "at": now(), "digest": digest_, "databases": exported})
     counts = export_counts(exported)
     n, replaced, added = {c: counts[c] for c in ("replay", "review")}, counts["replaced"], counts["added"]
@@ -602,7 +633,7 @@ def recreate(sub_side, prov_side, db, s, label):
     forwarded origins and no initial copy. The provider's connection string is
     read from the subscription before the drop and held in this process; a run
     that stopped between the drop and the create reads the provider's own
-    interface."""
+    interface. True when it created the subscription."""
     sub = s["sub"]
     exists = sub_side.one(db, f"SELECT count(*) FROM spock.subscription WHERE sub_name = {lit(sub)};") == "1"
     slot_now, _ = slot_state(prov_side, s["slot"])
@@ -625,6 +656,8 @@ def recreate(sub_side, prov_side, db, s, label):
                 synchronize_data  := false,
                 forward_origins   := {arr(s['forward_origins'])});""")
         print(f"reseed: {db} {label} {sub}: created again with replication sets {','.join(s['sets'])}, no initial copy")
+        return True
+    return False
 
 
 # Spock's sync worker copies a table as the roles of the subscription's
@@ -849,6 +882,14 @@ def make_copy_roles(node, site, db, members, node_name, founder, tables):
     return made
 
 
+def emptied_by(node, db, d, copy):
+    """The tables that are not replicated and that a truncate of `copy`
+    empties by its cascade, with their row counts."""
+    tables = tables_of(node, db, d["founder_sub"]["sets"])
+    reach = referrers(fk_edges(node, db), copy)
+    return {t: int(node.one(db, f"SELECT count(*) FROM {t};") or 0) for t in sorted(reach - set(tables))}
+
+
 def marked_for_copy(side, db, sub, table):
     """True when `table` waits for the copy over `sub` (a sync status other
     than 'r')."""
@@ -909,7 +950,13 @@ def step_reseed(node, site, peers, j, a):
                                          AND ls.sync_status <> 'r' ORDER BY 1;""")
             if busy and is_true(node.one(d["db"], f"SELECT sub_enabled FROM spock.subscription WHERE sub_name = {lit(d['founder_sub']['sub'])};")):
                 raise RuntimeError(f"{d['db']}: the copy an earlier run of this step started is not over for {', '.join(r[0] for r in busy)}: "
-                                   f"run the synced step, which waits for it; nothing was truncated in {d['db']}")
+                                   f"run the synced step, which waits for it; {d['db']} was truncated by an earlier run of this step and its copy is under way")
+        gone = [t for t in j.get("reseed").get("copied", {}).get(d["db"], [])
+                if d["db"] in truncated and is_true(node.one(d["db"], f"SELECT to_regclass({lit(t)}) IS NULL;"))]
+        if gone:
+            raise Refused("GB-488", f"{d['db']}: {', '.join(gone)}, which an earlier run of this step truncated and the journal records for the copy, "
+                          f"is no longer there (dropped or renamed): {d['db']} was truncated by that run; put the table back under its name, "
+                          "or move the journal aside and rebuild from the lost step, with the export kept")
         if planned.get(d["db"]):
             st = f"{d['db']} was truncated by an earlier run of this step, and its copy waits for this one" if d["db"] in truncated else None
             tables = j.get("reseed").get("copied", {}).get(d["db"]) or planned[d["db"]]
@@ -939,9 +986,11 @@ def step_reseed(node, site, peers, j, a):
                 paused.append(key)
                 save()
                 print(f"reseed: {db} {s['sub']}: disabled while the tables are copied (its slot at {s['provider']} is kept)")
+        fresh = False
         for s in d["lost_in"]:
             prov = site if s["provider"] == d["site_node"] else byname[(db, s["provider"])]
-            recreate(node, prov, db, s, "the node's")
+            if recreate(node, prov, db, s, "the node's") and s["sub"] == fsub:
+                fresh = True
         if d["out_founder"]:
             recreate(site, node, db, d["out_founder"], "the founder's")
         # The subscription from the founder waits while the tables are copied:
@@ -951,13 +1000,35 @@ def step_reseed(node, site, peers, j, a):
         # every later change reaches it through the subscription.
         node.q(db, f"SELECT spock.sub_disable({lit(fsub)}, immediate := true);")
         plan = plan_copy(node, site, d)
-        more = sorted(set(t for t, n in plan["emptied"].items() if n) - set(j.get("export").get("emptied", {}).get(db, [])))
         again = db in truncated and db in copied
-        copy = copied[db] if again else plan["copy"]
+        if again and fresh:
+            # The subscription from the founder was created again in this run
+            # (its slot was lost while the step was stopped): a change the
+            # founder made since the earlier truncate is in no slot, so the
+            # tables it changed are copied too, with those already truncated.
+            copy = sorted(set(copied[db]) | set(plan["copy"]))
+            print(f"reseed: {db}: the subscription from the founder was created again, so what the founder changed since the earlier truncate "
+                  f"is copied too: {', '.join(copy)}")
+        elif again:
+            copy = copied[db]
+        else:
+            copy = plan["copy"]
         state = f"{db} was truncated by an earlier run of this step, and its copy waits for this one" if again else None
+        # Parents first: Spock copies the tables one at a time in the order
+        # they are marked, and a guard trigger that runs during the copy
+        # (ENABLE ALWAYS) may drop a row whose parent is not there yet; the
+        # revocation guard drops an identity's credential identifiers whose
+        # credential is missing. A new subscription has nothing marked.
+        order = fk_order(node, db, copy) if copy else []
+        marked = [t for t in order if again and not fresh and marked_for_copy(node, db, fsub, t)]
+        # What the truncate of `copy` empties, when it runs (not when the copy
+        # is resumed): a table that is not replicated and holds rows, which the
+        # accepted export does not name.
+        emptied = plan["emptied"] if not again else emptied_by(node, db, d, copy)
+        more = [] if marked or not copy else sorted(set(t for t, n in emptied.items() if n) - set(j.get("export").get("emptied", {}).get(db, [])))
         # The rows those tables hold are lost with the truncate (they are not
         # replicated), so what is accepted names each table with its count.
-        added = {t: plan["emptied"][t] for t in more}
+        added = {t: emptied[t] for t in more}
         named = ", ".join(f"{t} ({n} rows)" for t, n in added.items())
         if more and truncated and a.accept == sha({"db": db, "emptied": added}):
             e = {k: v for k, v in j.get("export").items() if k not in ("at",)}
@@ -979,13 +1050,6 @@ def step_reseed(node, site, peers, j, a):
             members = copy_members(node, site, db, fsub, state)
             copy_checks(node, site, db, members, copy, state)
             roles += make_copy_roles(node, site, db, members, local_node(node, db), d["site_node"], copy)
-            # Parents first: Spock copies the tables one at a time in the order
-            # they are marked, and a guard trigger that runs during the copy
-            # (ENABLE ALWAYS) may drop a row whose parent is not there yet; the
-            # revocation guard drops an identity's credential identifiers
-            # whose credential is missing.
-            order = fk_order(node, db, copy)
-            marked = [t for t in order if again and marked_for_copy(node, db, fsub, t)]
             if marked:
                 # An earlier run truncated and marked these, and stopped before
                 # the subscription was enabled: they are not truncated again
@@ -1004,7 +1068,7 @@ def step_reseed(node, site, peers, j, a):
                 # table at a time, emptying tables already copied.
                 node.q(db, f"BEGIN; SELECT spock.repair_mode(true); TRUNCATE {', '.join(copy)} CASCADE; COMMIT;")
                 print(f"reseed: {db}: truncated here in repair mode (not replicated): {', '.join(copy)}"
-                      + (f"; emptied by the cascade, not replicated: {', '.join(plan['emptied'])}" if plan["emptied"] else ""))
+                      + (f"; emptied by the cascade, not replicated: {', '.join(emptied)}" if emptied else ""))
             for t in order:
                 node.q(db, f"SELECT spock.sub_resync_table({lit(fsub)}, {lit(t)}::regclass, false);")
         node.q(db, f"SELECT spock.sub_enable({lit(fsub)}, immediate := true);")
@@ -1092,8 +1156,8 @@ def step_replay(node, site, peers, j, a):
     path = j.get("export").get("export", "")
     with open(path) as f:
         doc = json.load(f)
-    if doc.get("digest") != j.get("export").get("digest"):
-        raise RuntimeError(f"{path} is not the export this journal accepted")
+    if doc.get("digest") != j.get("export").get("digest") or accept_digest(doc.get("databases", {})) != doc.get("digest"):
+        raise RuntimeError(f"{path} is not the export this journal accepted, or its rows no longer give the digest written in it")
     applied = arrived = 0
     not_applied, review = {}, {}
     for db, e in sorted(doc["databases"].items()):
@@ -1481,6 +1545,8 @@ def self_test():
         assert older and os.path.exists(older) and older != side_file(B, ".export.json"), older
         with open(older) as f:
             assert json.load(f)["databases"]["kratos"]["site_only"]["t"]["replay"][-1] == {"key": "(9)"}
+        assert keep_older_export(side_file(B, ".export.json"), "x") is None
+        os.replace(older, side_file(B, ".export.json"))
         jt.put("export", ok=False, code="GB-388", line="x", digest="another")
         try:
             step_export(None, None, {}, jt, B)

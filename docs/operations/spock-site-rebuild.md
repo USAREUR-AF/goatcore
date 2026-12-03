@@ -160,7 +160,14 @@ that site is running, connect to the database its oid names and run
 Step 5 run again after its truncate keeps the accepted export. When an
 earlier run stopped after marking tables for the copy and before enabling the
 subscription from the founder, it resumes that copy without truncating again,
-marking only the tables that run truncated and had not marked.
+marking only the tables that run truncated and had not marked. When the
+subscription from the founder had to be created again (its slot lost while the
+step was stopped), step 5 truncates and copies the tables that run truncated
+with any the founder changed since. A table that run truncated and that is no
+longer there stops step 5 (GB-488): put it back under its name, or move the
+journal aside and rebuild from step 1, keeping the export file. An export
+written again over one with another digest keeps the older one beside it, as
+`<journal>.export.<digest>.json`.
 When, after one database was truncated, the truncate of another would also
 empty a table the export did not name, GB-388 names each such table with its
 row count and gives a digest: run step 5 again with `--accept <that digest>`
