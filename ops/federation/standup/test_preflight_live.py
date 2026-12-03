@@ -449,16 +449,59 @@ class SigningCA(unittest.TestCase):
                 return 0, self.key.read_bytes(), b""
             return real(argv, **kw)
         with tempfile.NamedTemporaryFile() as enc, tempfile.NamedTemporaryFile() as ident:
-            r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, runner)
+            r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, runner, from_age="1")
             self.assertEqual(r.outcome, live.PASS, r)
-            r = live.check_signing_ca(str(self.cert), "", enc.name, "/nonexistent/keys.txt", runner)
+            r = live.check_signing_ca(str(self.cert), "", enc.name, "/nonexistent/keys.txt", runner, from_age="1")
             self.assertEqual((r.outcome, r.code), (live.FAIL, "GB-141"))
 
         def failing(argv, **kw):
             return (1, b"", b"no identity matched") if argv[0] == "age" else real(argv, **kw)
         with tempfile.NamedTemporaryFile() as enc, tempfile.NamedTemporaryFile() as ident:
-            r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, failing)
+            r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, failing, from_age="1")
             self.assertEqual((r.outcome, r.code), (live.FAIL, "GB-141"))
+
+    def test_age_key_without_the_opt_in_is_not_opened(self):
+        # Phase 8 opens the age-encrypted key only with the opt-in; without
+        # it, plan names the opt-in and never decrypts.
+        real = live.run
+        asked = []
+
+        def runner(argv, **kw):
+            if argv[0] == "age":
+                asked.append(argv)
+                return 0, self.key.read_bytes(), b""
+            return real(argv, **kw)
+        with tempfile.NamedTemporaryFile() as enc, tempfile.NamedTemporaryFile() as ident:
+            for not_in in ("", "0", "true"):
+                r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, runner, from_age=not_in)
+                self.assertEqual((r.outcome, r.code), (live.BLOCKED, "GB-130"), not_in)
+                self.assertIn(enc.name, r.detail)
+                self.assertIn("goat_federation_ca_key_from_age: true", r.fix)
+                self.assertIn("FED_CA_KEY_FROM_AGE=1", r.fix)
+            # The default is phase 8's: not opted in.
+            r = live.check_signing_ca(str(self.cert), "", enc.name, ident.name, runner)
+            self.assertEqual((r.outcome, r.code), (live.BLOCKED, "GB-130"))
+        self.assertEqual(asked, [])
+        # A key file still wins, with or without the opt-in.
+        r = live.check_signing_ca(str(self.cert), str(self.key), "/nonexistent/ca.key.age", "", runner)
+        self.assertEqual(r.outcome, live.PASS, r)
+
+
+class CaKeyInput(unittest.TestCase):
+    """preflight.py's inputs row reads the same rule as check_signing_ca and
+    phase 8: an age-encrypted key without the opt-in is a missing key."""
+
+    def test_the_inputs_row(self):
+        pf = load_preflight()
+        self.assertIsNone(pf.ca_key_missing({"FED_CA_KEY": "/k.pem"}, "zagros_edge"))
+        self.assertIsNone(pf.ca_key_missing({"FED_CA_KEY_AGE": "/k.age", "FED_CA_KEY_FROM_AGE": "1"}, "zagros_edge"))
+        name, where = pf.ca_key_missing({"FED_CA_KEY_AGE": "/k.age"}, "zagros_edge")
+        self.assertIn("FED_CA_KEY_FROM_AGE", name)
+        self.assertIn("/k.age", where)
+        self.assertIn("goat_federation_ca_key_from_age: true", where)
+        self.assertIn("group_vars/zagros_edge/", where)
+        name, where = pf.ca_key_missing({}, "zagros_edge")
+        self.assertEqual(name, "FED_CA_KEY or FED_CA_KEY_AGE")
 
 
 def chrony(refid="C0000201", name="192.0.2.123", stratum=3, offset="0.001234567", leap="Normal"):
