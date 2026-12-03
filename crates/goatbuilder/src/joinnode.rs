@@ -1299,14 +1299,9 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // declares LUKS entries is encrypted in phase 5, before the baseline
     // installs Docker, so Docker's data-root lands on the mounted encrypted LV.
     // A node of a family every model of which encrypts with LUKS, declaring no
-    // entry and no exclusion, is refused here, before the node changes (GB-481).
+    // entry and no exclusion, is refused at the run's first phase, before the
+    // node changes (GB-481, below).
     let luks = node_luks(repo, &targets, target, site, node)?;
-    if let NodeLuks::Missing(family) = &luks {
-        let why = format!(
-            "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml (the installer's partition and the docker-data LV), or the exclusion. Nothing on the node was changed"
-        );
-        ev.push(p(3, "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
-    }
     // A joining site's core node (and a phone, which converges as one): its
     // secrets, before phase 4 changes the node. The values every site shares
     // are taken from the founder, the site's own are minted, and each shared
@@ -1364,6 +1359,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     } else {
         p(10, "GATE", &format!("enrol the node: refused for --class {} ({})", o.class, &refusal[..6]), format!("echo {} >&2; exit 1", sh_quote(&refusal)))
     };
+    // GB-481: at the run's first phase, so a run resumed after phase 3 is refused
+    // too, before phase 5's baseline puts Docker on unencrypted storage. A run
+    // that ends before phase 5 never reaches the encryption, and is not refused.
+    if let NodeLuks::Missing(family) = &luks {
+        if o.from <= 5 && o.to >= 5 {
+            let why = format!(
+                "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml: the installer's partition under luks_installer_partitions and the docker-data LV under luks_encrypted_lvs, each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them; or declare the exclusion. Nothing on the node was changed"
+            );
+            ev.insert(0, p(o.from.max(1), "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
+        }
+    }
     // GB-460: a class with its own group resolves the site facts its enrolment reads.
     if !refused {
         if let Some(why) = class_site_facts(repo, target, o)? {
@@ -1681,7 +1687,13 @@ const LUKS_LISTS: [&str; 3] = ["luks_installer_partitions", "luks_encrypted_lvs"
 fn node_luks(repo: &Path, targets: &Targets, t: &TargetType, site: &str, node: &str) -> Result<NodeLuks> {
     let mut entries = 0;
     for key in LUKS_LISTS {
-        entries += targets::list_entries(repo, t, site, node, key)?.map_or(0, |(n, _)| n);
+        match targets::list_entries(repo, t, site, node, key)? {
+            Some((n, _)) => entries += n,
+            // Not a list as written: a template (`"{{ site_lvs }}"`) that Ansible
+            // resolves, so it is declared and the LUKS play reads it.
+            None if targets::resolves(repo, t, site, node, key)? => return Ok(NodeLuks::Entries),
+            None => {}
+        }
     }
     if entries > 0 {
         return Ok(NodeLuks::Entries);
@@ -3397,7 +3409,7 @@ mod tests {
 
     /// GB-481: a node of a family every model of which prepares an encrypted
     /// disk with LUKS, and which declares no LUKS entry and no exclusion, is
-    /// refused in phase 3, before the node changes. A cloud machine (its root
+    /// refused at the run's first phase, before the node changes. A cloud machine (its root
     /// encrypted by the provider) and a node with entries are not.
     #[test]
     fn a_node_of_an_encrypting_family_with_no_luks_entry_is_refused_gb481() {
@@ -3405,7 +3417,7 @@ mod tests {
         host_vars(&t, "platform_family: host-class\n");
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).expect("a GB-481 refusal");
-        assert_eq!((gate.n, gate.kind), (3, "GATE"));
+        assert_eq!((gate.n, gate.kind), (1, "GATE"), "at the run's first phase");
         assert!(gate.cmd.contains("GB-481: node-x is host-class") && gate.cmd.contains("luks_installer_partitions") && gate.cmd.contains("exit 1"), "{}", gate.cmd);
         assert!(ph.iter().position(|p| p.cmd.contains("GB-481")).unwrap() < ph.iter().position(|p| p.n == 4).unwrap());
         host_vars(&t, "platform_family: cloud\n");

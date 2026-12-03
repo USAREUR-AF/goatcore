@@ -544,11 +544,13 @@ phases:
   kind: A
   title: host baseline + LUKS
   what: >-
-    Brings the site's own nodes to the host baseline (docker and containerd data roots,
-    sysctls,
-    the clock presync unit),
+    Points apt at the site cache,
     installs the tang server,
-    and sets up LUKS for the declared volumes.
+    and sets up LUKS for the declared volumes,
+    then brings the site's own nodes to the host baseline (docker and containerd data roots,
+    sysctls,
+    the clock presync unit):
+    each host is encrypted before the baseline installs Docker.
     On an obs-only run it does the same for the obs host,
     then its utility half (Forgejo).
   why: >-
@@ -564,9 +566,10 @@ phases:
     the tang server.
   verify: '`DockerRootDir` is the encrypted mount; on hardware `findmnt /opt/docker-data` shows the LUKS mapper'
   runs: >-
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none)
   by_hand: >-
@@ -1145,16 +1148,17 @@ phases:
   what: >-
     On a site with an obs host,
     starts with phase 2 in the background:
-    the obs host's baseline and LUKS,
+    the obs host's site cache, Tang and LUKS, then its baseline,
     then its utility half (the docker data root on the NVMe,
     then Forgejo).
   why: Nothing in the obs host's host half depends on the core, so it runs alongside phases 2 to 6.
   changes: 'The obs host: packages, LUKS, the docker data root, Forgejo.'
   verify: its log `<state>/standup-<site>-obs-host.log` ends with `Forgejo GREEN`
   runs: >-
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none)
   by_hand: >-
@@ -1766,9 +1770,10 @@ phases:
     ops/scripts/require-secret.sh,
     ops/ansible/goat-coredns.yml,
     ops/ansible/obs.yml,
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none),
     ops/ansible/obs-host-bootstrap.yml,

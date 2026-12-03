@@ -32,7 +32,11 @@ class EncryptBeforeBaseline(unittest.TestCase):
         sh = (REPO / "ops/scripts/goat-standup.sh").read_text()
         step2 = re.search(r'^step 2 A [^\n]*\n\s*"([^"]+)"', sh, re.M)
         self.assertTrue(step2, "phase 2's step")
-        self.assertEqual(in_order(step2.group(1))[0], True, in_order(step2.group(1)))
+        # The cache step, which a goatlite (no obs host, no cache) leaves out.
+        cache = re.search(r'else SITE_CACHE_STEP="([^"]+)"', sh)
+        self.assertTrue(cache and "site-cache-client.yml" in cache.group(1))
+        cmd = step2.group(1).replace("${SITE_CACHE_STEP}", cache.group(1))
+        self.assertEqual(in_order(cmd)[0], True, in_order(cmd))
         leg = re.search(r'^OBS_LEG_BASELINE="([^"]+)"', sh, re.M)
         self.assertTrue(leg)
         self.assertEqual(in_order(leg.group(1))[0], True, in_order(leg.group(1)))
