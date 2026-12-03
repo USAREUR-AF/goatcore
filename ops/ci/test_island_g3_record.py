@@ -266,6 +266,82 @@ class Record(unittest.TestCase):
         wf.write_text(wf.read_text() + "      - run: echo after\n")
         self.assertEqual(g3.compute()["1"], [])
 
+    REAL_PRE = (
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
+        "      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0\n"
+        "        with:\n          python-version: '3.12'\n"
+        "      - name: Install PyYAML\n        run: python3 -m pip install pyyaml==6.0.2\n"
+        "      - name: Coverage registry (no containers)\n"
+        "        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true\n"
+        "      - name: Published image, when its inputs are unchanged\n        id: img\n"
+        "        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness\n"
+        "      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069\n"
+        "        if: steps.img.outputs.pulled != 'true'\n"
+        "      - name: Build postgres-spock (native arch only)\n"
+        "        if: steps.img.outputs.pulled != 'true'\n"
+        "        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc\n"
+        "        with:\n          context: ops/postgres/spock\n          load: true\n"
+        "          tags: postgres-spock:harness\n          cache-from: type=gha,scope=postgres-spock\n")
+    REAL_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n          HARNESS_DELAY_SECONDS: '15'\n"
+
+    def real_shape(self, pre=None, env=None):
+        run = "        run: ops/postgres/spock/tests/partition-harness/run.sh portal-c1-a\n"
+        self.delay_step(run, before=self.REAL_PRE if pre is None else pre)
+        wf = self.root / g3.WORKFLOW
+        wf.write_text(wf.read_text().replace("          HARNESS_MODE: delay\n", self.REAL_ENV if env is None else env))
+
+    def test_a_step_before_the_delay_step_is_the_workflows_own_step_exactly(self):
+        # Each action is the one the workflow pins, with exactly its inputs and
+        # condition; each change below is refused.
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        (self.root / g3.SCENARIOS / "portal-c1-a.sh").write_text("#!/bin/sh\n")
+        self.real_shape()
+        self.assertEqual(g3.compute()["1"], [])
+        pre = self.REAL_PRE
+        cases = {
+            "another build context": pre.replace("context: ops/postgres/spock", "context: elsewhere"),
+            "another cache": pre.replace("cache-from: type=gha,scope=postgres-spock", "cache-from: type=gha,scope=other"),
+            "another tag": pre.replace("tags: postgres-spock:harness", "tags: other:harness"),
+            "load off": pre.replace("load: true", "load: false"),
+            "an input it does not have": pre.replace("load: true\n", "load: true\n          platforms: linux/arm64\n"),
+            "another python": pre.replace("python-version: '3.12'", "python-version: '3.11'"),
+            "the build without its condition": pre.replace(
+                "        if: steps.img.outputs.pulled != 'true'\n        uses: docker/build", "        uses: docker/build"),
+            "the build with another condition": pre.replace(
+                "        if: steps.img.outputs.pulled != 'true'\n        uses: docker/build",
+                "        if: always()\n        uses: docker/build"),
+            "another commit of an action": pre.replace("3d3c42e5aac5ba805825da76410c181273ba90b1", "0" * 40),
+            "a command with a condition": pre.replace(
+                "        run: python3 -m pip", "        if: always()\n        run: python3 -m pip"),
+        }
+        for why, before in cases.items():
+            self.real_shape(pre=before)
+            with self.assertRaises(g3.Refused, msg=why):
+                g3.compute()
+
+    def test_the_delay_step_runs_the_built_image_with_the_workflows_delay(self):
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        (self.root / g3.SCENARIOS / "portal-c1-a.sh").write_text("#!/bin/sh\n")
+        for why, env in {
+            "another image": self.REAL_ENV.replace("IMAGE: postgres-spock:harness", "IMAGE: other:latest"),
+            "another delay": self.REAL_ENV.replace("HARNESS_DELAY_SECONDS: '15'", "HARNESS_DELAY_SECONDS: '1'"),
+        }.items():
+            self.real_shape(env=env)
+            with self.assertRaises(g3.Refused, msg=why):
+                g3.compute()
+
+    def test_a_step_or_job_that_is_not_a_mapping_is_refused(self):
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        wf = self.root / g3.WORKFLOW
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        for why, text in {
+            "a step": "jobs:\n  other:\n    steps:\n      - just text\n",
+            "a job": "jobs:\n  other: just text\n",
+        }.items():
+            wf.write_text(text)
+            with self.assertRaises(g3.Refused, msg=why):
+                g3.compute()
+
     def test_a_workflow_with_no_delay_step_is_refused(self):
         (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
         wf = self.root / g3.WORKFLOW
