@@ -74,14 +74,16 @@
 -- netbird.hold once per group the peer is held out of, subject
 -- <peer id>/<group id>, and once for the probation group it is kept in,
 -- subject <peer id>/+<group id>, so the hold's record is in the replicated
--- ledger at every site. Recording, and the row landing at any site, waits
--- for group saves in flight there to commit, then takes the peer out of
--- each held group there. While it stands, every write putting the peer back
--- in a held group, local or replicated, is dropped (a refusal would fail the
--- whole group save, and every other member's change with it), and a delete
--- of the peer's probation row, local or replicated, is undone when its
--- transaction commits if the peer and the group still exist (a release at
--- another site that crossed a new hold here). goat_netbird_hold_release(peer,
+-- ledger at every site. Every call records new events, so a release at
+-- another site that saw only an earlier hold does not end this one.
+-- Recording, and the rows landing at any site, wait for group saves in
+-- flight there to commit, then take the peer out of each held group and put
+-- it in the probation group there. While it stands, every write putting the
+-- peer back in a held group, local or replicated, is dropped (a refusal
+-- would fail the whole group save, and every other member's change with
+-- it), and a delete or move of the peer's probation row, local or
+-- replicated, is undone when its transaction commits if the peer and the
+-- group still exist. goat_netbird_hold_release(peer,
 -- actor) is the release: it reinstates the holds this site holds for the
 -- peer and returns the groups it was held out of, which the lane then puts
 -- the peer back into; a hold made at another site and not yet seen here
@@ -472,6 +474,12 @@ ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_s
 ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_subject_check
   CHECK (kind <> 'netbird.subject' OR action <> 'revoke' OR goat_netbird_subject_valid(subject_id)) NOT VALID;
 
+-- A hold revoke names one peer and one group: <peer>/<group> or
+-- <peer>/+<group>. NOT VALID, as the kind check.
+ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_hold_check;
+ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_hold_check
+  CHECK (kind <> 'netbird.hold' OR action <> 'revoke' OR subject_id ~ '^[^/]+/\+?[^/+][^/]*$') NOT VALID;
+
 -- Records the subject's revocation, once, and cuts its peers and keys at
 -- this site. Recording a standing subject again re-runs the cut. Returns 1
 -- when it recorded the subject, 0 when the subject already stood.
@@ -515,6 +523,33 @@ LANGUAGE sql STABLE AS $$
      AND left(r.subject_id, length(p_peer) + 1) = p_peer || '/'
      AND goat_revoked('netbird.hold', r.subject_id)
 $$;
+-- Puts the peer in the group here when both exist, the account taken from
+-- the peer (NetBird's peers.account_id) or else the group. Returns rows written.
+CREATE OR REPLACE FUNCTION goat_netbird_hold_place(p_peer text, p_group text) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE acct text; n integer := 0;
+BEGIN
+  IF to_regclass('public.peers') IS NULL THEN
+    RETURN 0;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.peers'::regclass AND attname = 'account_id' AND NOT attisdropped) THEN
+    EXECUTE 'SELECT account_id FROM public.peers WHERE id = $1' INTO acct USING p_peer;
+  ELSIF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT account_id FROM public.groups WHERE id = $1' INTO acct USING p_group;
+  END IF;
+  IF acct IS NULL THEN
+    RETURN 0;
+  END IF;
+  IF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT 1 FROM public.groups WHERE id = $1' INTO n USING p_group;
+    IF n IS NULL THEN
+      RETURN 0;
+    END IF;
+  END IF;
+  INSERT INTO public.group_peers (account_id, group_id, peer_id) VALUES (acct, p_group, p_peer) ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
 -- The groups a standing hold keeps the peer out of, at this site.
 CREATE OR REPLACE FUNCTION goat_netbird_holds(p_peer text) RETURNS text[]
 LANGUAGE sql STABLE AS $$
@@ -522,13 +557,15 @@ LANGUAGE sql STABLE AS $$
     FROM unnest(goat_netbird_hold_subjects(p_peer)) g WHERE left(g, 1) <> '+'
 $$;
 DROP FUNCTION IF EXISTS goat_netbird_hold(text, text[], text);
--- Records the peer's hold out of each group and in the probation group,
--- once, and takes it out of each held group here. Returns the number of
--- held groups recorded.
+-- Records the peer's hold out of each group and in the probation group, and
+-- moves it here. Returns the number of held groups recorded.
 CREATE OR REPLACE FUNCTION goat_netbird_hold(p_peer text, p_groups text[], p_hold_group text, p_actor text) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE g text; n integer := 0;
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'record a NetBird hold in a READ COMMITTED transaction: under %, it cannot see group saves that commit while it waits', current_setting('transaction_isolation');
+  END IF;
   IF coalesce(p_peer, '') = '' OR position('/' IN p_peer) > 0 THEN
     RAISE EXCEPTION 'a hold names one NetBird peer id, got %', quote_literal(coalesce(p_peer, ''));
   END IF;
@@ -547,14 +584,10 @@ BEGIN
     RAISE EXCEPTION 'revocation kind netbird.hold is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
   END IF;
   FOR g IN SELECT DISTINCT x FROM unnest(p_groups) x ORDER BY 1 LOOP
-    IF NOT goat_revoked('netbird.hold', p_peer || '/' || g) THEN
-      PERFORM goat_revoke('netbird.hold', p_peer || '/' || g, p_actor);
-      n := n + 1;
-    END IF;
+    PERFORM goat_revoke('netbird.hold', p_peer || '/' || g, p_actor);
+    n := n + 1;
   END LOOP;
-  IF NOT goat_revoked('netbird.hold', p_peer || '/+' || p_hold_group) THEN
-    PERFORM goat_revoke('netbird.hold', p_peer || '/+' || p_hold_group, p_actor);
-  END IF;
+  PERFORM goat_revoke('netbird.hold', p_peer || '/+' || p_hold_group, p_actor);
   RETURN n;
 END $$;
 -- The release: cancels every hold of the peer this site holds now and
@@ -616,10 +649,13 @@ BEGIN
         GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
       END IF;
     WHEN 'netbird.hold' THEN
-      -- A probation subject (<peer>/+<group>) changes nothing here: the
-      -- lane's own write put the peer in, and goat_guard_hold_keep keeps it.
-      IF goat_netbird_group_peers_exist() AND position('/' IN p_subject) > 1
-         AND substr(p_subject, position('/' IN p_subject) + 1, 1) <> '+' THEN
+      -- A probation subject (<peer>/+<group>) puts the peer in that group
+      -- here when the peer and the group exist, so a site that took the
+      -- lane's row out before the hold arrived holds it again.
+      IF goat_netbird_group_peers_exist() AND position('/+' IN p_subject) > 1 THEN
+        LOCK TABLE public.group_peers IN SHARE ROW EXCLUSIVE MODE;
+        n := goat_netbird_hold_place(split_part(p_subject, '/+', 1), substr(p_subject, position('/+' IN p_subject) + 2));
+      ELSIF goat_netbird_group_peers_exist() AND position('/' IN p_subject) > 1 THEN
         -- Wait for group saves in flight to commit, and hold new ones off
         -- until this commits; the guard then sees the hold.
         LOCK TABLE public.group_peers IN SHARE ROW EXCLUSIVE MODE;
@@ -850,7 +886,7 @@ END $$;
 -- kind (an older copy installed over this one). goat_guard_hold, BEFORE: a
 -- write putting a peer in a group a standing hold keeps it out of is
 -- dropped. goat_guard_hold_keep, a constraint trigger deferred to commit: a
--- deleted row of a peer's probation group is written back while that hold
+-- deleted or moved row of a peer's probation group is written back while that hold
 -- stands and the peer and the group still exist. Deferred, so a whole-group
 -- save that deletes every member and writes the list again, and a peer or
 -- group delete, act as written.
@@ -897,7 +933,7 @@ BEGIN
     RETURN NULL;
   END $f$;
   DROP TRIGGER IF EXISTS goat_guard_hold_keep ON public.group_peers;
-  CREATE CONSTRAINT TRIGGER goat_guard_hold_keep AFTER DELETE ON public.group_peers
+  CREATE CONSTRAINT TRIGGER goat_guard_hold_keep AFTER DELETE OR UPDATE ON public.group_peers
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION goat_guard_hold_keep();
   ALTER TABLE public.group_peers ENABLE ALWAYS TRIGGER goat_guard_hold_keep;

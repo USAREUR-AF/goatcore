@@ -591,13 +591,13 @@ def main():
         sql("fixture_nb_hold", """
             CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
             CREATE TABLE users(id text PRIMARY KEY, blocked boolean NOT NULL DEFAULT false);
-            CREATE TABLE peers(id text PRIMARY KEY, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            CREATE TABLE peers(id text PRIMARY KEY, account_id text, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
             CREATE TABLE group_peers(account_id text, group_id text NOT NULL, peer_id text NOT NULL,
                                      PRIMARY KEY (group_id, peer_id));
             INSERT INTO group_peers(account_id, group_id, peer_id) VALUES
                 ('acct','role','p1'),('acct','prob','p1'),('acct','role','p2'),('acct','gear','p2'),
                 ('acct','role','p3'),('acct','role','p4'),('acct','role','p5');
-            INSERT INTO peers(id) VALUES ('p1'),('p2'),('p3'),('p4'),('p5');
+            INSERT INTO peers(id, account_id) VALUES ('p1','acct'),('p2','acct'),('p3','acct'),('p4','acct'),('p5','acct'),('p6','acct');
         """)
         sql("fixture_nb_hold", guards["netbird"])
         hold = lambda stmt: sql("fixture_nb_hold", stmt)
@@ -610,6 +610,10 @@ def main():
                     "'p/1', ARRAY['role'], 'prob'", "'p1', NULL, 'prob'", "'p1', ARRAY['+role'], 'prob'", "'p1', ARRAY['role'], NULL",
                     "'p1', ARRAY['role'], ''", "'p1', ARRAY['role'], '+prob'", "'p1', ARRAY['role'], 'pr/ob'", "'p1', ARRAY['role'], 'role'"):
             sql("fixture_nb_hold", "SELECT goat_netbird_hold(" + bad + ", 'fixture');", fail=True)
+        sql("fixture_nb_hold", "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture'); COMMIT;", fail=True)
+        for bad in ("p1/", "/role", "p1//role", "p1/+", "p1/++prob", "p1/ro/le"):
+            sql("fixture_nb_hold", "SET session_replication_role=replica; INSERT INTO goat_revocations(kind, subject_id, action, actor, site) "
+                                   "VALUES ('netbird.hold','" + bad + "','revoke','site-b-operator','site-b');", fail=True)
         print("PASS a staged hold kind records nothing until it is live; a hold naming no peer or group is refused", flush=True)
 
         # p1: the lane has already moved it through the API; p2: recording
@@ -617,7 +621,10 @@ def main():
         hold("DELETE FROM group_peers WHERE group_id='role' AND peer_id='p1';")
         assert hold("SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');") == "1"
         assert hold("SELECT goat_netbird_hold('p2', ARRAY['role','gear','role'], 'prob', 'fixture');") == "2"
-        assert hold("SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');") == "0", "a standing hold was recorded again"
+        n_holds = hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold' AND subject_id LIKE 'p1/%';")
+        assert hold("SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');") == "1", "holding a held peer again recorded nothing"
+        assert int(hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold' AND subject_id LIKE 'p1/%';")) == int(n_holds) + 2, \
+            "holding again did not record a new event per group, so a release elsewhere that saw only the first would end it"
         check("fixture_nb_hold", "goat_revoked('netbird.hold','p1/role') AND goat_revoked('netbird.hold','p2/gear')", "the hold was not recorded")
         assert member("role", "p2") == "0" and member("gear", "p2") == "0", "recording a hold left the peer in a prior group"
         assert member("prob", "p1") == "1", "a hold took the peer out of its probation group"
@@ -643,7 +650,20 @@ def main():
         assert hold("SELECT goat_netbird_hold('p9', ARRAY['role'], 'prob', 'fixture');") == "1"
         hold("DELETE FROM group_peers WHERE group_id='prob' AND peer_id='p9';")
         assert member("prob", "p9") == "0", "a probation row was put back for a peer that no longer exists"
-        print("PASS a held peer stays in its probation group through a local, replicated or whole-group delete; a deleted peer stays gone", flush=True)
+        hold("UPDATE group_peers SET group_id='elsewhere' WHERE group_id='prob' AND peer_id='p1';")
+        assert member("prob", "p1") == "1", "an update moving a held peer's probation row took it out of probation"
+        hold("DELETE FROM group_peers WHERE group_id='elsewhere' AND peer_id='p1';")
+        # The other site's order: the lane's move into probation arrived, a
+        # writer here took the peer back out before the hold's rows came; the
+        # arriving probation row puts it back, so both sites hold it.
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p6');")
+        hold("""SET session_replication_role=replica;
+                INSERT INTO goat_revocations(kind, subject_id, action, actor, site) VALUES
+                  ('netbird.hold','p6/role','revoke','site-a-sweep','site-a'), ('netbird.hold','p6/+prob','revoke','site-a-sweep','site-a');
+                SET session_replication_role=origin;""")
+        assert member("role", "p6") == "0" and member("prob", "p6") == "1", "an arriving hold did not put the peer in its probation group here"
+        assert hold("SELECT goat_revocation_sweep();") == "0", "the sweep changed a converged site"
+        print("PASS a held peer stays in its probation group through a local, replicated or whole-group delete or a move; an arriving hold puts it there; a deleted peer stays gone", flush=True)
 
         hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','p1') ON CONFLICT DO NOTHING;")
         hold("""SET session_replication_role=replica;
