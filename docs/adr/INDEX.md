@@ -269,7 +269,7 @@ linked to its authoritative upstream source.
 | 1014 | [`[fail-small]` Codex pattern: ADR-to-enforced-lint](1014-codex-pattern-adr-to-enforced-lint.md) | Proposed | Multi | — |
 | 1015 | [Code-review discipline for completed blocks (3-tier scaffold)](1015-code-review-discipline.md) | Accepted | Multi | — |
 | 1016 | [Complexity budget and substrate encapsulation as first-class engineering discipline](1016-complexity-budget-substrate-encapsulation.md) | Accepted | |
-| 1017 | [Substrate-invariant test class — combinatorial-invariant tests as a sibling of soak + load](1017-substrate-invariant-test-class.md) | Proposed | Multi | — |
+| 1017 | [Substrate-invariant test class — combinatorial-invariant tests as a sibling of soak + load](1017-substrate-invariant-test-class.md) | Proposed — built in part: wg-cp0 mesh-reach matrix + bundle symmetry test; not required of every substrate | Multi | — |
 | 1018 | [Augmented Design-Driven Development (ADDD) — agentic-speed spec authoring as repo canon](1018-augmented-design-driven-development.md) | Accepted (steward @contributorc) | Multi | — |
 | 1019 | [`goat-cli` unifies the everyday-operator surface as a single Rust binary on `panoscope-core`](1019-goat-cli-unified-operator-binary.md) | Accepted | |
 | 1020 | [Zenoh federated peering trust model: canonical goat↔goat + third-party quarantine](1020-zenoh-federated-peering-trust-model.md) | Proposed | Amended by [ADR 1251](1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md) (a pod's session may write the slots its carriage rules cover) |
