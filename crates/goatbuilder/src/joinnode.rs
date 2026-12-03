@@ -826,6 +826,95 @@ fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, fo
     Ok(())
 }
 
+/// What a network-jump machine's agent-only SPIRE step works with (see
+/// [`site_spire_agent`]); `goatbuilder inputs join-node` lists the same.
+#[derive(Debug, Clone)]
+pub(crate) struct SpireAgent {
+    /// The site's SPIRE server: its one router_role A host.
+    pub server: String,
+    /// The host port it publishes its attestation port on.
+    pub port: u16,
+    /// The founder's management, whose API the gate reads.
+    pub api: String,
+    /// The variable holding the founder's management API token.
+    pub token: String,
+    pub on_mesh: bool,
+    /// The site's spire_server_bind_address, as declared.
+    pub addr: String,
+}
+
+pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, founder_site: &str, node: &str) -> Result<SpireAgent> {
+    // As Ansible's bool reads it: true, yes, on or 1, in any case.
+    let truthy = |v: &serde_yaml::Value| v.as_bool() == Some(true) || v.as_i64() == Some(1) || v.as_str().is_some_and(|t| ["true", "yes", "on", "1"].contains(&t.trim().to_ascii_lowercase().as_str()));
+    let on_mesh = group_value(repo, site_group, "spire_server_bind_on_mesh").as_ref().is_some_and(truthy);
+    let addr = group_value(repo, site_group, "spire_server_bind_address").and_then(|v| v.as_str().map(|t| t.trim().to_string())).unwrap_or_default();
+    let lan = !addr.is_empty() && addr != "0.0.0.0" && !addr.starts_with("127.") && addr != "localhost";
+    if !on_mesh && !lan {
+        let now = if addr.is_empty() { "declares neither".to_string() } else { format!("sets spire_server_bind_address to {addr}, which no other machine reaches, and does not set spire_server_bind_on_mesh") };
+        return Err(goat_errors::coded("GB-490", format!("{node}, a network-jump machine of {site}, runs a SPIRE agent that attests to its site's own SPIRE server (ADR 1164), and group_vars/{site_group} {now}. Declare the path its attestation port is reached on: by default a LAN address the machine shares with the server, in spire_server_bind_address; or the server's own mesh address, with spire_server_bind_address: \"{{{{ mesh_ip_a }}}}\" and spire_server_bind_on_mesh: true, behind the one-way NetBird rule from this site's network-jump peers to the server, tcp on that port alone")).into());
+    }
+    let hosts = site_group_hosts(repo, site_group);
+    let a: Vec<&str> = hosts.iter().filter(|(_, r)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("A"))).map(|(h, _)| h.as_str()).collect();
+    let server = match (a.as_slice(), hosts.as_slice()) {
+        ([one], _) => one.to_string(),
+        ([], [(only, None)]) => only.clone(),
+        _ => {
+            let listed = hosts.iter().map(|(h, r)| format!("{h} (router_role {})", r.as_deref().unwrap_or("unset"))).collect::<Vec<_>>().join(", ");
+            return Err(goat_errors::coded("GB-483", format!("{node}'s SPIRE agent attests to {site}'s one SPIRE server, on the host of {site_group} whose router_role is A, and inventory/mgmt-hosts.ini holds {}: set router_role on each host's line or in host_vars so exactly one host of {site_group} is A", if listed.is_empty() { "no host of it".to_string() } else { listed })).into());
+        }
+    };
+    let spire_default = std::fs::read_to_string(repo.join("ops/ansible/roles/spire/defaults/main.yml")).ok().and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).and_then(|d| match d.get("spire_server_host_port") {
+        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+        Some(serde_yaml::Value::String(t)) => Some(t.clone()),
+        _ => None,
+    });
+    let port = site_port(repo, site_group, "spire_server_host_port", spire_default).unwrap_or(8081);
+    // The founder's management API, as the mesh DNS step names it.
+    let founder = if founder_site.is_empty() { site } else { founder_site };
+    let founder_us = founder.replace('-', "_");
+    let founder_group = format!("{founder_us}_hosts");
+    let plain = |g: &str, k: &str| group_value(repo, g, k).and_then(|v| v.as_str().map(|t| t.trim().to_string())).filter(|v| !v.is_empty() && !v.contains("{{"));
+    let api = plain(&founder_group, "public_mgmt_fqdn").or_else(|| plain(&founder_group, "site_dns_zone")).or_else(|| plain(site_group, "site_dns_zone"));
+    let Some(api) = api else {
+        return Err(goat_errors::coded("GB-491", format!("{node}'s SPIRE attestation path is checked against the live NetBird policy before its agent attests, through {founder}'s management API, and group_vars/{founder_group} names it neither by public_mgmt_fqdn nor by site_dns_zone. Declare one, then run join-node again")).into());
+    };
+    let token = format!("{}_NB_API_TOKEN", founder_us.to_uppercase());
+    Ok(SpireAgent { server, port, api, token, on_mesh, addr })
+}
+
+/// A machine's agent-only SPIRE node, attesting to its own site's server
+/// (ADR 1164; the owner's ruling on the attestation port). The site declares
+/// in its group_vars the path the port is reached on: a LAN address
+/// (`spire_server_bind_address`, neither loopback nor every interface) by
+/// default, or the server's own mesh address with `spire_server_bind_on_mesh`.
+/// With neither, the plan is refused (GB-490). join-node reads group_vars
+/// only, as for the key service. The server is the site's one router_role A
+/// host, or its one host when none sets router_role (GB-483 otherwise).
+///
+/// Before the agent attests, a gate reads the live NetBird policy through the
+/// founder's management API (GB-491): on the mesh path, the one rule from
+/// this site's network-jump peers to the server peer, tcp on the port alone,
+/// one-way; on the LAN path (`--absent`), no rule left that lets them reach
+/// it. Both mesh addresses are read at run time from the mesh inventory phase
+/// 12 filled.
+fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+    let Converge { r, site_group, group, pre, inv, .. } = *cx;
+    let (site, node) = (cx.o.site, cx.o.node);
+    let SpireAgent { server, port, api, token, on_mesh, addr } = spire_agent_values(cx.repo, site, site_group, cx.founder_site, node)?;
+    let founder = if cx.founder_site.is_empty() { site } else { cx.founder_site };
+    let mesh = |g: &str, h: &str| format!("$(python3 ../scripts/inventory-hosts.py {} --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user x --host {})", sh_word(g), sh_word(h));
+    let (absent, what) = if on_mesh {
+        ("", format!("the one rule of the mesh path is in the live NetBird policy: from {site}'s network-jump peers alone to {server}'s mesh address alone, tcp {port} alone, one-way, and nothing broader reaches that port or a network-jump peer"))
+    } else {
+        (" --absent", format!("no rule of the live NetBird policy lets {site}'s network-jump peers reach {server}'s mesh address on tcp {port}: the site attests over its declared LAN address, so the mesh path's rule is gone"))
+    };
+    let unrecorded = sh_quote(&format!("GB-491: inventory/mgmt-hosts-mesh.ini records no mesh address for {node} or {server}; the live policy cannot be read for them"));
+    ev.push(p13("GATE", &format!("[spire, agent-only] {what} (read-only, through {founder}'s management API with {token}; GB-491 names each rule at fault)"), format!("cd '{r}/ops/ansible' && j={} && s={} && {{ [ -n \"$j\" ] && [ -n \"$s\" ] || {{ echo {unrecorded} >&2; false; }}; }} && '{r}/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py {} --url https://{api} --token-env {token} --jump-ip \"${{j#*@}}\" --server-ip \"${{s#*@}}\" --port {port}{absent}", mesh(group, node), mesh(site_group, &server), sh_word(site))));
+    let path = if on_mesh { format!("{server}'s mesh address") } else { format!("the LAN address {addr}") };
+    ev.push(p13("A", &format!("[spire, agent-only] a SPIRE agent on {node} (spire-agent-deploy.yml), attesting to {site}'s own SPIRE server on {server} at {path}, the bundle pinned and the join token minted on {server} over Ansible's connection (ADR 1164); it holds no CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-agent-deploy.yml -e target={group} -l {node} -e spire_agent_ca_holder={server} -e 'spire_agent_server_address={{{{ hostvars[\"{server}\"].spire_server_bind_address }}}}' -e spire_agent_server_port={port}")));
+    Ok(())
+}
+
 /// A group's raw list of mappings under `key`, merged as [`group_raw`] merges.
 fn group_maps(repo: &Path, group: &str, key: &str) -> Vec<serde_yaml::Mapping> {
     let gv = repo.join("ops/ansible/group_vars");
@@ -1394,6 +1483,8 @@ impl Converge<'_> {
                 site_spire(ev, repo, site, site_group, founder_site, founder_group, node, upper, pre, inv)?;
                 site_spire_federation(ev, repo, site, site_group, founder_site, founder_group, node, pre, inv)?;
             }
+            // A network-jump machine's agent-only SPIRE node (ADR 1164).
+            "site-spire-agent" => site_spire_agent(self, ev)?,
             "front-door" => self.front_door(ev),
             "health-publishers" => self.health_publishers(ev)?,
             // The site's own mesh DNS replica (ADR 1235).
@@ -4309,6 +4400,7 @@ mod tests {
         let gv = t.path().join("ops/ansible/group_vars/zagros_hosts");
         std::fs::create_dir_all(&gv).unwrap();
         std::fs::write(gv.join("vars.yml"), "goatnet_founder: true\n").unwrap();
+        std::fs::write(gv.join("spire.yml"), "spire_server_bind_address: 192.0.2.20\npublic_mgmt_fqdn: netbird.zagros.example.org\n").unwrap();
         std::fs::write(
             t.path().join("ops/ansible/utility-host-bootstrap.yml"),
             "---\n",
@@ -4418,6 +4510,11 @@ mod tests {
         std::fs::write(gv.join("zagros_b_hosts/vars.yml"), "goatnet_founder: false\njoin_founder_site: zagros\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
         // Its key service is a standby (GB-487).
         std::fs::write(gv.join("zagros_b_hosts/grant_keyd.yml"), "grant_keyd_standby: true\n").unwrap();
+        // The LAN address its SPIRE server publishes its attestation port on,
+        // for a network-jump machine's agent (GB-490), and its one host.
+        std::fs::write(gv.join("zagros_b_hosts/spire.yml"), "spire_server_bind_address: 192.0.2.20\n").unwrap();
+        std::fs::create_dir_all(t.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::write(t.path().join("ops/ansible/inventory/mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b\n[zagros_hosts]\ncore-a\n").unwrap();
         // The site's leaf-cert manifest: the router and one service leaf.
         let m = t.path().join("ops/enrollment/manifests");
         std::fs::create_dir_all(&m).unwrap();

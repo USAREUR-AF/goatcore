@@ -270,8 +270,10 @@ spire_server_bind_address: "127.0.0.1"
 # attestation port (ADR 1164; tasks/server-bind.yml checks them before anything
 # is rendered): by default, a LAN address the site declares above, which the
 # node shares with the server; or, only when the site declares it here, the
-# server's own mesh address (mesh_ip_a), behind a one-way NetBird rule from the
-# node's class to INFRA on that port, which join-node checks. Never every
+# server's own mesh address (mesh_ip_a), behind the one-way NetBird rule from
+# this site's network-jump peers alone to the server peer alone, tcp on that
+# port alone, which join-node checks against the live policy (GB-491). With
+# neither, join-node refuses a network-jump machine (GB-490). Never every
 # interface.
 spire_server_bind_on_mesh: false
 # The server an agent-only node attests to, named for it (join-node names its

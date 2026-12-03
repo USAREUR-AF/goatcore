@@ -6,8 +6,9 @@
 # published. Allowed: loopback (the default; the co-located agent needs nothing
 # more); a LAN address the site declares in spire_server_bind_address, which an
 # agent-only node of the site shares with the server; or the server's own mesh
-# address, only with spire_server_bind_on_mesh, behind a one-way NetBird rule
-# from the agent-only node's class to INFRA on the port, which join-node checks.
+# address, only with spire_server_bind_on_mesh, behind the one-way NetBird rule
+# from this site's network-jump peers alone to the server peer alone, tcp on the
+# port alone, which join-node checks against the live policy (GB-491).
 
 - name: spire | the attestation port is on loopback, a declared LAN address, or the mesh address by switch
   ansible.builtin.assert:

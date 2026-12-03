@@ -38,9 +38,17 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 12] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 13] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
+
+/// The built-in steps that work on the machine join-node finishes rather than
+/// on its site's core node.
+const MACHINE_BUILTINS: [&str; 2] = ["utility-play-present", "site-spire-agent"];
+
+/// The built-in steps a type standup builds in phase 14 may name: standup
+/// prints each as a SKIP, since only join-node runs it.
+pub(crate) const STANDUP_SKIPS: [&str; 1] = ["site-spire-agent"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -927,7 +935,8 @@ fn shape_problem(t: &TargetType) -> Option<String> {
             if e.label.is_some() || e.tag.is_some() {
                 return Some(format!("phase entry {n} is a built-in step, which has its own label"));
             }
-            if b != "utility-play-present" && t.group_template() != CORE_GROUP {
+            // These work on the machine itself; the others on the site's core node.
+            if !MACHINE_BUILTINS.contains(&b.as_str()) && t.group_template() != CORE_GROUP {
                 return Some(format!("phase entry {n} names the built-in step '{b}', which works on the site's core node; this type's group is {}", t.group_template()));
             }
         }
@@ -944,7 +953,7 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         return Some("it lists services and standup builds it in obs-legs, which deploys none".into());
     }
     match t.site.as_ref().map(|s| s.standup) {
-        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.is_some() || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
+        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.as_deref().is_some_and(|b| !STANDUP_SKIPS.contains(&b)) || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
         Some(Standup::ObsLegs) if t.name != "obs" => Some("obs-legs is how standup builds the type obs, and no other".into()),
         Some(Standup::ObsLegs) if ["baseline", "utility", "stack"].iter().any(|l| t.phases.iter().filter(|e| e.leg.as_deref() == Some(l)).count() != 1) => Some("a type standup builds in obs-legs has one entry for each leg: baseline, utility, stack".into()),
         _ => None,
