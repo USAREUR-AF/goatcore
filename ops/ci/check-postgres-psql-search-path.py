@@ -27,8 +27,8 @@ whose file the same source writes with that line (a comment does not count).
 
 It also refuses, whatever the option:
   - a psql run as postgres that reads a pg_restore or pg_dump stream: a restore
-    switches (\\connect) to each database it creates and loads its data as postgres. Such a
-    command is accepted only where the database list's `restores` names its file.
+    switches (\\connect) to each database it creates. Such a command is accepted only
+    where the database list's `restores` names its file.
   - an Ansible community.postgresql module run as postgres (login_user postgres, a
     variable, or none given) in a database that is not listed, unless its task's
     environment sets PGOPTIONS with the option.
@@ -365,7 +365,7 @@ def judge(prefix: list[str], args: list[str], wrapper: bool, source_text: str,
         carries = True
     db = p["db"]
     if any(Path(w).name in RESTORE_WORDS for w in piped or []):
-        return True, "a restore stream (each database's data loads as postgres)", "(restore)"
+        return True, "a restore stream", "(restore)"
     cluster_dbs = allowed.get(cluster_of(dx["container"]), set())
     if db is None:
         if wrapper or p["passthrough"]:
