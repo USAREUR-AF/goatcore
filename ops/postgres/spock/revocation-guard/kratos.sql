@@ -29,12 +29,15 @@
 -- a revocation of kind kratos.sessions, subject '<identity uuid>'. Sessions
 -- are not replicated, so the delete reaches one site only; when the ledger
 -- row lands at another site, every session the identity holds there ends,
--- including one started while the sites were cut off. A later re-apply
+-- including one started while the sites were cut off; so does an import of
+-- the event (goat_revocations_merge). A later re-apply
 -- (goat_revocation_sweep) ends only sessions issued up to the latest revoke,
--- so it never ends a login made after the event arrived. Recorded only when
--- the delete removes an unexpired session of an identity that still exists:
--- the expiry cleanup and the cascade of an identity delete record nothing.
--- A revoke at a site where the identity holds no session deletes no row
+-- compared across two clocks (the revoking database's and this site's
+-- Kratos): under skew it errs toward ending a session. Recorded for an
+-- identity that still exists when a delete removes its sessions, unless the
+-- statement selects rows by expires_at (Kratos's expiry cleanup) and removed
+-- no unexpired one; the cascade of an identity delete records nothing. A
+-- revoke at a site where the identity holds no session row deletes nothing
 -- (Kratos answers 404) and is not recorded.
 --
 -- Rollout: kratos.identity.group and kratos.sessions are staged, as
@@ -297,11 +300,12 @@ BEGIN
       IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.sessions')
                     AND attname = 'issued_at' AND NOT attisdropped) THEN
         PERFORM set_config('goat.revocation_applying', 'on', true);
-        EXECUTE 'DELETE FROM public.sessions WHERE identity_id = $1 AND issued_at <= $2'
-          USING p_subject::uuid,
-                CASE WHEN current_setting('goat.revocation_arrival', true) IS NOT DISTINCT FROM 'on'
-                     THEN clock_timestamp() AT TIME ZONE 'UTC'
-                     ELSE goat_revoked_at(p_kind, p_subject) END;
+        IF current_setting('goat.revocation_arrival', true) IS NOT DISTINCT FROM 'on' THEN
+          DELETE FROM public.sessions WHERE identity_id = p_subject::uuid;
+        ELSE
+          EXECUTE 'DELETE FROM public.sessions WHERE identity_id = $1 AND issued_at <= $2'
+            USING p_subject::uuid, goat_revoked_at(p_kind, p_subject);
+        END IF;
         GET DIAGNOSTICS n = ROW_COUNT;
         PERFORM set_config('goat.revocation_applying', 'off', true);
       END IF;
@@ -477,12 +481,15 @@ BEGIN
 END $$;
 
 -- Session ends (kratos.sessions). Origin-only, once the kind is live here:
--- a DELETE that removes an unexpired session of an identity that still
--- exists records one revoke for that identity. Kratos deletes an identity's
--- live sessions only for the admin revoke-all; it ends a single session by
--- setting active = false, and its cleanup deletes expired rows. A delete
--- made by the re-apply records nothing. Installed where sessions has the
--- columns Kratos gives it.
+-- a DELETE of an identity's sessions, while the identity still exists,
+-- records one revoke for it. Kratos deletes sessions in two statements: the
+-- admin revoke-all (WHERE identity_id = ..., expired rows included) and its
+-- expiry cleanup (rows selected by expires_at, all expired). A statement
+-- whose text selects by expires_at records only an identity it removed an
+-- unexpired session of, so the cleanup records nothing; any other delete
+-- records. A single session is ended by setting active = false. A delete made
+-- by the re-apply records nothing. Installed where sessions has the columns
+-- Kratos gives it.
 DO $$
 BEGIN
   IF (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('public.sessions')
@@ -498,7 +505,8 @@ BEGIN
       RETURN NULL;
     END IF;
     FOR i IN SELECT DISTINCT g.identity_id FROM goat_sessions_gone g
-              WHERE g.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
+              WHERE (g.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
+                     OR current_query() !~* 'expires_at')
                 AND EXISTS (SELECT 1 FROM public.identities d WHERE d.id = g.identity_id)
               ORDER BY 1 LOOP
       PERFORM goat_revoke('kratos.sessions', i::text, 'kratos');

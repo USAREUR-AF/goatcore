@@ -586,7 +586,7 @@ def main():
         # makes it: issued_at and expires_at are UTC without zone, and an
         # identity delete cascades to its sessions.
         S = "fixture_kr_sess"
-        P, Q, D, R = (f"00000000-0000-4000-8000-00000000005{n}" for n in range(4))
+        P, Q, D, R, E = (f"00000000-0000-4000-8000-00000000005{n}" for n in range(5))
         sess_events = lambda i: sql(S, "SELECT count(*) FROM goat_revocations WHERE kind='kratos.sessions' "
                                        f"AND subject_id='{i}' AND action='revoke';")
         def login(name, identity, issued="0 minutes", expires="1 day"):
@@ -601,7 +601,8 @@ def main():
                                   issued_at timestamp NOT NULL, expires_at timestamp NOT NULL,
                                   active boolean NOT NULL DEFAULT true);
             INSERT INTO identities VALUES ('{P}','active',now(),'{{}}'),('{Q}','active',now(),'{{}}'),
-                                          ('{D}','active',now(),'{{}}'),('{R}','active',now(),'{{}}');
+                                          ('{D}','active',now(),'{{}}'),('{R}','active',now(),'{{}}'),
+                                          ('{E}','active',now(),'{{}}');
         """)
         sql(S, guards["kratos"])
         check(S, "EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='goat_capture_sessions')", "the session capture was not installed")
@@ -627,16 +628,25 @@ def main():
         sql(S, f"UPDATE identities SET state='inactive' WHERE id='{R}';")
         assert not held("r-1") and sess_events(R) == "0", \
             "a deactivation did not end the sessions, or its session delete was recorded as a separate revoke"
-        print("PASS a revoke-all is recorded once; a single-session revoke, expiry cleanup, identity delete and deactivation are not", flush=True)
+        # Kratos's revoke-all deletes expired rows too and answers 204: a
+        # person whose only rows at this site have expired is still recorded.
+        login("e-expired", E, issued="3 days", expires="-2 days")
+        sql(S, f"DELETE FROM sessions WHERE identity_id = '{E}';")
+        assert sess_events(E) == "1", "a revoke-all over expired rows only was not recorded"
+        print("PASS a revoke-all is recorded once, expired rows only included; a single-session revoke, expiry cleanup, "
+              "identity delete and deactivation are not", flush=True)
 
         # Arrival from another site: every session held here ends, a login
         # made after the event's own time (while cut off) included.
-        login("p-before", P, issued="2 hours"); login("p-cutoff", P, issued="1 minute")
+        # p-cutoff is issued after the latest revoke, p-ahead by a clock ahead
+        # of this database's: only the arrival rule ends them.
+        login("p-before", P, issued="2 hours"); login("p-cutoff", P); login("p-ahead", P, issued="-2 minutes")
         sql(S, f"""SET session_replication_role=replica;
                    INSERT INTO goat_revocations(kind,subject_id,action,at,actor,site)
                    VALUES ('kratos.sessions','{P}','revoke',now() - interval '1 hour','kratos','site-b');
                    SET session_replication_role=origin;""")
-        assert not held("p-before") and not held("p-cutoff"), "a session survived the arrival of a revoke-all"
+        assert not held("p-before") and not held("p-cutoff") and not held("p-ahead"), \
+            "a session survived the arrival of a revoke-all"
         assert sess_events(P) == "2", "the arrival recorded a new revoke"
         # A later re-apply ends only sessions issued up to the latest revoke.
         login("p-old", P, issued="3 hours"); login("p-later", P)

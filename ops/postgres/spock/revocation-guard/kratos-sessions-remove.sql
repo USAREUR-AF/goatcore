@@ -2,9 +2,10 @@
 -- kratos.sessions) at one site, before that site's guard is rolled back to a
 -- copy of kratos.sql without them. Roll back every site: run this at each,
 -- then install the older copy at each. The ledger keeps every event. An older
--- copy cannot act on the kind: its re-apply raises on such a row (or, from the
--- copy that added kratos.identity.group, ignores it), so one that reaches a
--- rolled-back site later ends no session there.
+-- copy does not list the kind: its check refuses a new row of it, so one that
+-- reaches a rolled-back site later is refused there and ends no session. A
+-- copy that re-adds the check without NOT VALID cannot be installed over a
+-- ledger holding such a row.
 -- Idempotent.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
