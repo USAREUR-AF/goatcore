@@ -436,6 +436,21 @@ class Record(unittest.TestCase):
             self.assertEqual(g3.main([]), 0)
         self.assertIn("unverified: 1 attestation", out.getvalue())
 
+    def test_a_workflow_with_a_repeated_or_merged_key_is_refused(self):
+        # YAML keeps the last of two equal keys, and a merge key brings in keys
+        # the step does not show; the record refuses both rather than read them.
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        (self.root / g3.SCENARIOS / "portal-c1-a.sh").write_text("#!/bin/sh\n")
+        run = "        run: ops/postgres/spock/tests/partition-harness/run.sh portal-c1-a\n"
+        self.delay_step("        run: echo first\n" + run)
+        with self.assertRaises(g3.Refused, msg="a repeated key"):
+            g3.compute()
+        self.delay_step(run, job="    permissions:\n      <<: *p\n", top="permissions: &p\n  contents: read\n")
+        with self.assertRaises(g3.Refused, msg="a merge key"):
+            g3.compute()
+        self.delay_step(run, job="    permissions:\n      contents: read\n", top="permissions:\n  contents: read\n")
+        self.assertEqual(g3.compute()["1"], [])
+
     def test_a_workflow_with_no_delay_step_is_refused(self):
         (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
         wf = self.root / g3.WORKFLOW
