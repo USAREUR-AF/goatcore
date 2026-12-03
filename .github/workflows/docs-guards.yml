@@ -111,6 +111,7 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml==6.0.2
           python3 ops/ci/island-g3-record.py
+          python3 ops/ci/test_island_g3_record.py
 
       # The by-hand signature check in the documents: its cosign identity is the
       # one the release workflows sign with (read from .github/workflows).
