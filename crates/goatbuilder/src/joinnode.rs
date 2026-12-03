@@ -3281,6 +3281,70 @@ mod tests {
         t
     }
 
+    fn host_vars(t: &tempfile::TempDir, body: &str) {
+        let hv = t.path().join("ops/ansible/host_vars");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(hv.join("node-x.yml"), body).unwrap();
+    }
+
+    const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
+
+    /// Gate rows I3 and C1: a node that declares LUKS entries is encrypted in
+    /// phase 5, before the baseline installs Docker, so Docker's data-root is
+    /// on the mounted encrypted LV (#1823). The step is mgmt-host-luks.yml
+    /// narrowed to the node.
+    #[test]
+    fn a_node_with_luks_entries_is_encrypted_before_the_baseline() {
+        let t = joiner_checkout();
+        host_vars(&t, LUKS_NODE);
+        for class in ["core", "obs"] {
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            let luks = ph.iter().position(|p| p.cmd.contains(" mgmt-host-luks.yml ")).unwrap_or_else(|| panic!("{class}: no LUKS step"));
+            let base = ph.iter().position(|p| p.cmd.contains(" mgmt-host-baseline.yml ")).unwrap();
+            assert_eq!((ph[luks].n, ph[luks].kind), (5, "A"), "{class}");
+            assert!(luks < base && ph[base].n == 5, "{class}: LUKS before the baseline");
+            let group = if class == "core" { "zagros_b_hosts" } else { "zagros_b_obs_hosts" };
+            assert!(ph[luks].cmd.contains(&format!("mgmt-host-luks.yml -e target={group} -e site_id=zagros-b -l node-x")), "{class}: {}", ph[luks].cmd);
+        }
+    }
+
+    /// A node that declares no LUKS entry gets a SKIP row in phase 5 saying so,
+    /// and one whose site declares `luks_volumes_mgmt_host: []` says that is the
+    /// declared exclusion.
+    #[test]
+    fn a_node_without_luks_entries_skips_the_step_and_says_why() {
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
+        assert!(skip.cmd.contains("node-x declares no LUKS entry"), "{}", skip.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains(" mgmt-host-luks.yml ")));
+        std::fs::write(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), format!("{}luks_volumes_mgmt_host: []\n", std::fs::read_to_string(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml")).unwrap())).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let skip = ph.iter().find(|p| p.n == 5 && p.kind == "SKIP").expect("a SKIP row in phase 5");
+        assert!(skip.cmd.contains("the declared exclusion"), "{}", skip.cmd);
+    }
+
+    /// GB-481: a node of a family every model of which prepares an encrypted
+    /// disk with LUKS, and which declares no LUKS entry and no exclusion, is
+    /// refused in phase 3, before the node changes. A cloud machine (its root
+    /// encrypted by the provider) and a node with entries are not.
+    #[test]
+    fn a_node_of_an_encrypting_family_with_no_luks_entry_is_refused_gb481() {
+        let t = joiner_checkout();
+        host_vars(&t, "platform_family: host-class\n");
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().find(|p| p.cmd.contains("GB-481")).expect("a GB-481 refusal");
+        assert_eq!((gate.n, gate.kind), (3, "GATE"));
+        assert!(gate.cmd.contains("GB-481: node-x is host-class") && gate.cmd.contains("luks_installer_partitions") && gate.cmd.contains("exit 1"), "{}", gate.cmd);
+        assert!(ph.iter().position(|p| p.cmd.contains("GB-481")).unwrap() < ph.iter().position(|p| p.n == 4).unwrap());
+        host_vars(&t, "platform_family: cloud\n");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "a cloud machine");
+        host_vars(&t, &format!("platform_family: host-class\n{LUKS_NODE}"));
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "declares its entries");
+        host_vars(&t, "platform_family: host-class\nluks_volumes_mgmt_host: []\n");
+        assert!(!plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().any(|p| p.cmd.contains("GB-481")), "the declared exclusion");
+    }
+
     /// Gate row I3, a joining site's secrets: phase 3 of a joiner's core node
     /// runs join-site-secrets.py with the site and its founder, after the
     /// read-only checks and before phase 4 changes the node. An obs node and a
