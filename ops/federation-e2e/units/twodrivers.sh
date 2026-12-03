@@ -40,13 +40,16 @@ td_edge_driver() { # $1 sovereign
     -v "$(goat_of "$s"):/usr/local/bin/goat:ro" -v "$GB:/usr/local/bin/goatbuilder:ro" \
     -e container=docker "$HOST_IMAGE" >/dev/null
   wait_ready "$HP-$s-edrv"
+  # The inventory names the edge host by its address on the sovereign's network, as goatbuilder's
+  # probe and plays use it; the edge driver reaches that address through its own network only.
+  docker exec "$HP-$s-edrv" ip route add "$(edge_ip "$s")/32" via "$(edrv_edge_ip "$s")"
   # The controller has no route to the edge host.
   docker exec "$HP-$s-ops" ip route add blackhole "$(edge_ip "$s")/32"
 }
 
 td_topology_checks() { # $1 sovereign
   local s="$1" ssh="ssh -o BatchMode=yes -o ConnectTimeout=5 -i /etc/fed-e2e/id_ed25519"
-  rec "td-$s-edge-driver-reaches-the-edge" --expect-in "$HP-$s-edge" -- docker exec "$HP-$s-edrv" $ssh "goat@$(edrv_edge_ip "$s")" hostname
+  rec "td-$s-edge-driver-reaches-the-edge" --expect-in "$HP-$s-edge" -- docker exec "$HP-$s-edrv" $ssh "goat@$(edge_ip "$s")" hostname
   rec "td-$s-edge-driver-cannot-reach-the-core" --expect-exit 1 -- docker exec "$HP-$s-edrv" bash -c "exec 3<>/dev/tcp/$(core_ip "$s")/22"
   rec "td-$s-controller-cannot-reach-the-edge" --expect-exit 1 -- docker exec "$HP-$s-ops" bash -c "timeout 5 bash -c 'exec 3<>/dev/tcp/$(edge_ip "$s")/22'"
   rec "td-$s-controller-reaches-the-core" --expect-in "$HP-$s-core" -- docker exec "$HP-$s-ops" ssh -o BatchMode=yes -o ConnectTimeout=5 "goat@$(core_ip "$s")" hostname
