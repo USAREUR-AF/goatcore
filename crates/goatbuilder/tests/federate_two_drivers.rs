@@ -2743,8 +2743,8 @@ fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> Str
             "partner": "xab",
             "outbound_listen": listen,
             "forwards": {
-                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.10.0:8443", "active": active},
-                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "active": active},
+                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.10.0:8443", "target": "198.51.100.5:8443", "active": active},
+                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "target": "169.254.10.1:8443", "active": active},
             },
         }},
     })
@@ -2770,6 +2770,8 @@ fn values_answer(body: &str) -> String {
             "in_listen": b["forwards"]["in"]["listen"],
             "outbound_listen": "",
             "outbound_port": b["forwards"]["out"]["listen"].as_str().unwrap().rsplit(':').next().unwrap(),
+            "in_target": b["forwards"]["in"]["target"],
+            "out_target": b["forwards"]["out"]["target"],
         })
     } else {
         serde_json::json!({"enabled": false})
@@ -3378,6 +3380,10 @@ fn phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_wit
         ("another link address here", answer(&|v| v["hosts"]["edge-1"]["in_listen"] = "169.254.10.2:8443".into()), good.clone(), "peering_spire_local_link_ip"),
         ("an outbound listen address declared here", answer(&|v| v["hosts"]["edge-1"]["outbound_listen"] = "192.0.2.11".into()), good.clone(), "peering_spire_outbound_listen"),
         ("another outbound port here", answer(&|v| v["hosts"]["edge-1"]["outbound_port"] = "18444".into()), good.clone(), "peering_spire_outbound_port"),
+        ("another SPIRE server address here", answer(&|v| v["hosts"]["edge-1"]["in_target"] = "198.51.100.6:8443".into()), good.clone(), "peering_spire_server_addr"),
+        ("another remote link address here", answer(&|v| v["hosts"]["edge-1"]["out_target"] = "169.254.10.3:8443".into()), good.clone(), "peering_spire_remote_link_ip"),
+        ("no SPIRE server address here", answer(&|v| v["hosts"]["edge-1"]["in_target"] = ":8443".into()), good.clone(), "peering_spire_server_addr"),
+        ("no remote link address in the answer", answer(&|v| { v["hosts"]["edge-1"].as_object_mut().unwrap().remove("out_target"); }), good.clone(), "peering_spire_remote_link_ip"),
         ("a missing value", answer(&|v| { v["hosts"]["edge-1"].as_object_mut().unwrap().remove("partner"); }), good.clone(), "peering_spire_partner_id"),
         ("no edge host", answer(&|v| v["hosts"] = serde_json::json!({})), good.clone(), "values.json"),
         ("an answer that is not JSON", "not json".to_string(), good.clone(), "values.json"),
@@ -3443,6 +3449,12 @@ fn phase_13s_import_holds_every_edge_host_to_the_controllers_answer() {
         ("the edge hosts listen for our SPIRE server on different addresses", answer(&|v| two(v)),
          edge(&|v| { two(v); v["hosts"]["edge-2"]["outbound_listen"] = "192.0.2.11".into(); v["hosts"]["edge-2"]["forwards"]["out"]["listen"] = "192.0.2.11:18443".into(); }),
          vec!["edge-1", "edge-2", "peering_spire_outbound_listen"]),
+        ("the edge hosts forward to different SPIRE server addresses", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-2"]["forwards"]["in"]["target"] = "198.51.100.6:8443".into(); }),
+         vec!["edge-1", "edge-2", "peering_spire_server_addr"]),
+        ("the edge hosts forward to different remote link addresses", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-2"]["forwards"]["out"]["target"] = "169.254.10.3:8443".into(); }),
+         vec!["edge-1", "edge-2", "peering_spire_remote_link_ip"]),
         ("SPIRE on at one edge host and off at the other", answer(&|v| two(v)),
          edge(&|v| { two(v); v["hosts"]["edge-2"] = serde_json::json!({"enabled": false}); }),
          vec!["edge-1", "edge-2", "peering_spire_enabled"]),
@@ -3497,4 +3509,79 @@ fn phase_13s_stop_gives_no_hand_off_when_the_checkout_moves_during_its_answer() 
     assert!(w.log().contains("peering_spire_half=values"), "the values half did not run: {}", w.log());
     assert!(!out.status.success() && all.contains("GB-277"), "{all}");
     assert!(v["handoff"].is_null(), "{all}");
+}
+
+/// An edge result in the format before each edge host had its own entry
+/// (`goatbuilder.phase13-edge/v1`) is not imported: GB-277 naming the schema
+/// phase 13 reads, and nothing placed or recorded.
+#[test]
+fn phase_13s_import_refuses_a_v1_edge_result() {
+    let w = world();
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let journal = w.state();
+    let mut v1: serde_json::Value = serde_json::from_str(&good).unwrap();
+    let entry = v1["hosts"]["edge-1"].clone();
+    let o = v1.as_object_mut().unwrap();
+    o.remove("hosts");
+    o.insert("schema".into(), "goatbuilder.phase13-edge/v1".into());
+    for (k, val) in entry.as_object().unwrap() {
+        o.insert(k.clone(), val.clone());
+    }
+    let body = stamped(&h, &v1.to_string());
+    let f = w.root.path().join("v1-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    let all = says(&out);
+    assert!(!out.status.success() && all.contains("GB-277") && all.contains("goatbuilder.phase13-edge/v2"), "{all}");
+    assert!(!w.work.join("handoff/13/edge.json").exists(), "placed");
+    assert_eq!(w.state(), journal, "the journal changed");
+}
+
+/// `--from 13` holds the imported result to every edge host as the import
+/// does: an imported result whose edge hosts differ (here put in place with
+/// its sha256 journaled, as no import would) is not used, the reason names
+/// the hosts and the key, and no core half runs.
+#[test]
+fn phase_13s_from_13_does_not_use_a_result_whose_edge_hosts_differ() {
+    let w = world();
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let two = |v: &mut serde_json::Value| {
+        let e = v["hosts"]["edge-1"].clone();
+        v["hosts"]["edge-2"] = e;
+    };
+    let mut answer: serde_json::Value = serde_json::from_str(&values_answer(&good)).unwrap();
+    two(&mut answer);
+    federate_world::write(&w.root.path().join("values13.override.json"), &answer.to_string());
+    let h = at_phase_13(&w, &good);
+    let mut agree: serde_json::Value = serde_json::from_str(&good).unwrap();
+    two(&mut agree);
+    let body = stamped(&h, &agree.to_string());
+    let f = w.root.path().join("agree-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    assert!(out.status.success(), "the agreeing import: {}", says(&out));
+    // The placed result changed to edge hosts that differ, its sha256 journaled.
+    let mut differ: serde_json::Value = serde_json::from_str(&body).unwrap();
+    differ["hosts"]["edge-1"]["forwards"]["in"]["listen"] = "169.254.10.0:9443".into();
+    let placed = differ.to_string();
+    std::fs::write(w.work.join("handoff/13/edge.json"), &placed).unwrap();
+    let mut st = w.state();
+    let sha = sha256_hex(placed.as_bytes());
+    let mut set = 0;
+    for c in st["confirmations"].as_array_mut().unwrap() {
+        if c["kind"] == "operator-step" && c["phase"] == 13 {
+            c["bound_to"] = sha.clone().into();
+            set += 1;
+        }
+    }
+    assert!(set > 0, "{st}");
+    std::fs::write(w.work.join("state.json"), st.to_string()).unwrap();
+    w.clear_log();
+    let (out, _) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    let all = says(&out);
+    assert!(!w.log().contains("peering_spire_half=core"), "the core half ran on edge hosts that differ: {}", w.log());
+    for n in ["edge-1", "edge-2", "peering_spire_bundle_port"] {
+        assert!(all.contains(n), "the reason does not name {n}: {all}");
+    }
 }

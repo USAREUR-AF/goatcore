@@ -160,8 +160,10 @@ esac""")
             "partner": "xab",
             "outbound_listen": "192.0.2.10",
             "forwards": {
-                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": f"169.254.20.0:{port}", "active": True},
-                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": "192.0.2.10:18443", "active": True},
+                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": f"169.254.20.0:{port}",
+                       "target": f"198.51.100.5:{port}", "active": True},
+                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": "192.0.2.10:18443",
+                        "target": f"169.254.20.1:{port}", "active": True},
             },
         }
 
@@ -177,6 +179,19 @@ esac""")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         doc = json.loads(result.read_text())
         self.assertEqual(doc["hosts"], {"edge-1": self.entry("8443"), "edge-2": self.entry("9443")})
+
+    def test_an_edge_host_the_play_could_not_reach_is_named_and_no_result_is_written(self):
+        # edge-2 is unreachable (a stand-in ssh that fails): the play fails, and the
+        # result is not written for the hosts that remained.
+        self.stand_in("ssh", "exit 255")
+        result = self.tmp / "driver" / "handoff/13/edge.json"
+        r = self.play("edge", {"peering_spire_outbound_listen": "192.0.2.10",
+                               "peering_spire_result": str(result),
+                               "peering_spire_peering": "hello-ally"}, check=True,
+                      more_edges="edge-2 ansible_host=192.0.2.77 ansible_connection=ssh\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("the edge hosts edge-2 wrote no phase 13 entry", r.stdout + r.stderr)
+        self.assertFalse(result.exists(), "a result was written without edge-2")
 
     def test_an_edge_with_spire_off_writes_that_it_is_off(self):
         result = self.tmp / "driver" / "handoff/13/edge.json"

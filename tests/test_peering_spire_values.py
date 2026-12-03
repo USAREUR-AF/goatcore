@@ -62,7 +62,9 @@ class SpireValues(unittest.TestCase):
         self.work = self.tmp / "work"
         rendered = self.work / "applied/ops/ansible/group_vars/hello-ally_edge/federation-xab.yml"
         rendered.parent.mkdir(parents=True)
-        rendered.write_text("peering_spire_partner_id: xab\npeering_spire_local_link_ip: 169.254.10.0\n")
+        rendered.write_text("peering_spire_partner_id: xab\npeering_spire_local_link_ip: 169.254.10.0\n"
+                            "goat_peering_remote_link_ip: 169.254.10.1\n")
+        self.write("group_vars/peering_edges.yml", "peering_spire_server_addr: 198.51.100.5\n")
         self.result = self.tmp / "driver" / "handoff/13/values.json"
 
     def write(self, rel, text, mode=0o644):
@@ -108,6 +110,8 @@ class SpireValues(unittest.TestCase):
                 "in_listen": "169.254.10.0:8443",
                 "outbound_listen": "",
                 "outbound_port": "18443",
+                "in_target": "198.51.100.5:8443",
+                "out_target": "169.254.10.1:8443",
             }},
         })
 
@@ -126,6 +130,14 @@ class SpireValues(unittest.TestCase):
         self.assertIn("  become: false\n", gathers)
         self.write("peering-spire.yml", gathers)
         self.assertEqual(self.port(self.values()), "8443")
+
+    def test_a_host_vars_target_is_what_ansible_reads(self):
+        # The forwards' targets are read as Ansible reads them too: a host_vars value
+        # outranks the group's and the rendered default.
+        self.write("host_vars/edge-1.yml", "peering_spire_server_addr: 198.51.100.6\n"
+                   "peering_spire_remote_link_ip: 169.254.10.3\n")
+        e = self.values()["hosts"]["edge-1"]
+        self.assertEqual((e["in_target"], e["out_target"]), ("198.51.100.6:8443", "169.254.10.3:8443"))
 
     def test_spire_off_is_written_as_off(self):
         self.write("group_vars/hello-ally_edge.yml", "peering_spire_enabled: false\n")
