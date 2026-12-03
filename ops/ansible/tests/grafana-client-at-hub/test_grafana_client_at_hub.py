@@ -4,11 +4,14 @@ docs/design/goatbuilder.md, Grafana at a single-host joining site).
 
 Each case writes an inventory of a hub group and a joining site's group (both on
 localhost, connection local, no privilege), runs the play against a stand-in
-Hydra admin API on a loopback port that records every request, and checks
-whether the play wrote the client, with what, or refused before any write.
+Hydra (admin API and token endpoint) on a loopback port that records every
+request, and checks whether the play wrote the client, with what, or refused
+before any write.
 
 Skipped, and saying so, when ansible-playbook is not on PATH.
 """
+import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -18,17 +21,22 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from urllib.parse import parse_qs, unquote
 
 PLAY = Path(__file__).resolve().parents[2] / "grafana-oidc-client-at-hub.yml"
 SECRET = "s" * 40
 
 
 class Hydra(BaseHTTPRequestHandler):
-    """Hydra's admin API as the play and the grafana-oidc-client role call it:
-    ready, a client store, and every request recorded. Like Hydra, a GET of a
-    client never returns its secret."""
+    """Hydra as the play and the grafana-oidc-client role call it: the admin
+    API (ready, a client store) and the public token endpoint, every request
+    recorded. Like Hydra, a GET of a client never returns its secret, and the
+    token endpoint authenticates the client by the method it declares before it
+    looks at the grant: a wrong secret is 401 invalid_client, the right one with
+    a code Hydra never issued is 400 invalid_grant."""
     seen = []
     clients = {}
+    token_status = None  # set to force the token endpoint's answer
 
     def log_message(self, *args):
         pass
@@ -50,8 +58,30 @@ class Hydra(BaseHTTPRequestHandler):
         shown = {k: v for k, v in Hydra.clients[cid].items() if k != "client_secret"}
         self._reply(200, json.dumps(shown).encode())
 
+    def _token(self, raw):
+        form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Basic "):
+            cid, _, sec = base64.b64decode(auth[6:]).decode().partition(":")
+            cid, sec, method = unquote(cid), unquote(sec), "client_secret_basic"
+        else:
+            cid, sec, method = form.get("client_id"), form.get("client_secret"), "client_secret_post"
+        # Recorded without the secret, so a test can look for it anywhere.
+        Hydra.seen.append(("TOKEN", self.path, {"client_id": cid, "method": method,
+                                                "grant_type": form.get("grant_type")}))
+        if Hydra.token_status:
+            return self._reply(Hydra.token_status, b'{"error":"server_error"}')
+        c = Hydra.clients.get(cid)
+        if (c is None or c.get("token_endpoint_auth_method", "client_secret_basic") != method
+                or c.get("client_secret") != sec):
+            return self._reply(401, b'{"error":"invalid_client"}')
+        self._reply(400, b'{"error":"invalid_grant"}')
+
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/oauth2/token":
+            return self._token(raw)
+        body = json.loads(raw)
         Hydra.seen.append(("POST", self.path, body))
         Hydra.clients[body["client_id"]] = body
         self._reply(201, json.dumps(body).encode())
@@ -65,6 +95,10 @@ class Hydra(BaseHTTPRequestHandler):
 
 def writes():
     return [s for s in Hydra.seen if s[0] in ("POST", "PUT")]
+
+
+def token_checks():
+    return [s for s in Hydra.seen if s[0] == "TOKEN"]
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
@@ -82,6 +116,7 @@ class GrafanaClientAtHub(unittest.TestCase):
     def setUp(self):
         Hydra.seen = []
         Hydra.clients = {}
+        Hydra.token_status = None
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
                  joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None, ref_prefix=None,
@@ -110,10 +145,13 @@ class GrafanaClientAtHub(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             yml = Path(tmp) / "inventory.yml"
             yml.write_text(json.dumps(inv))
-            # Without the override the play derives Hydra's admin URL from the
-            # hub's hydra_admin_host_port, set here to the stand-in's port.
-            admin = (["-e", f"grafana_oidc_hydra_admin={self.admin}"] if admin_override
-                     else ["-e", f"hydra_admin_host_port={self.server.server_address[1]}"])
+            # Without the override the play derives Hydra's admin and public
+            # URLs from the hub's hydra_admin_host_port and
+            # hydra_public_host_port, set here to the stand-in's port.
+            port = self.server.server_address[1]
+            admin = (["-e", f"grafana_oidc_hydra_admin={self.admin}",
+                      "-e", f"grafana_oidc_hydra_public={self.admin}"] if admin_override
+                     else ["-e", f"hydra_admin_host_port={port}", "-e", f"hydra_public_host_port={port}"])
             p = subprocess.run(["ansible-playbook", "-i", str(yml), str(PLAY),
                                 "-e", f"target={target}", "-e", f"joining_site_group={joining_group}"] + admin,
                                capture_output=True, text=True, env=env, cwd=PLAY.parent)
@@ -139,6 +177,49 @@ class GrafanaClientAtHub(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(writes(), [], out)
         self.assertIn("action:       no change", out)
+        # The secret was checked by signing in at Hydra's token endpoint.
+        self.assertEqual([t[2] for t in token_checks()],
+                         [{"client_id": "grafana-zagros-b", "method": "client_secret_post",
+                           "grant_type": "authorization_code"}], out)
+
+    def test_no_hash_of_the_secret_is_written(self):
+        # Client metadata replicates to every site and any admin-API reader
+        # sees it: a fast hash of the secret there could be guessed offline.
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_play(secret="t" * 40)
+        self.assertEqual(rc, 0, out)
+        for method, _, body in writes():
+            with self.subTest(method=method):
+                self.assertNotIn("metadata", body)
+                text = json.dumps(body)
+                for value in ("s" * 40, "t" * 40):
+                    for algo in ("sha256", "sha512", "sha1", "md5"):
+                        self.assertNotIn(hashlib.new(algo, value.encode()).hexdigest(), text)
+
+    def test_a_token_endpoint_answer_that_is_neither_is_refused_without_a_write(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        Hydra.token_status = 500
+        rc, out = self.run_play()
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(writes(), [], out)
+        self.assertIn("token endpoint", out)
+        self.assertNotIn(SECRET, out, "the secret is never printed")
+
+    def test_a_client_that_signs_in_by_basic_auth_is_checked_that_way(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.clients["grafana-zagros-b"]["token_endpoint_auth_method"] = "client_secret_basic"
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([t[2]["method"] for t in token_checks()], ["client_secret_basic"], out)
+        (method, _, body), = writes()
+        self.assertEqual(body["token_endpoint_auth_method"], "client_secret_post")
+        self.assertIn("updated (drift)", out)
+        self.assertNotIn("re-minted", out)
 
     def test_a_re_minted_secret_is_written_and_said(self):
         rc, out = self.run_play()
@@ -163,15 +244,16 @@ class GrafanaClientAtHub(unittest.TestCase):
         self.assertIn("updated (drift)", out)
         self.assertNotIn("re-minted", out)
 
-    def test_a_client_with_no_record_of_its_secret_is_rewritten_and_said(self):
+    def test_a_client_written_with_another_secret_by_hand_is_rewritten_and_said(self):
         rc, out = self.run_play()
         self.assertEqual(rc, 0, out)
-        del Hydra.clients["grafana-zagros-b"]["metadata"]
+        Hydra.clients["grafana-zagros-b"]["client_secret"] = "h" * 40
         Hydra.seen = []
         rc, out = self.run_play()
         self.assertEqual(rc, 0, out)
-        self.assertEqual([w[0] for w in writes()], ["PUT"], out)
-        self.assertIn("no record of the secret it held", out)
+        (method, _, body), = writes()
+        self.assertEqual((method, body["client_secret"]), ("PUT", SECRET))
+        self.assertIn("secret re-minted", out)
 
     def test_an_intra_site_pair_hub_is_its_a_node(self):
         rc, out = self.run_play(hub={"intra_site_pair": True}, all_vars={"goatnet_hub_site": "zagros_a"})

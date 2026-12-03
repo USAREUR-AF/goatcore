@@ -15,4 +15,5 @@ id `grafana`. With no hub a
 group is, Grafana stays off and is named as not built, as before. `obs.yml`
 takes the client id from `obs_grafana_oidc_client_id` (default `grafana`). A rerun of
 the Grafana client role rewrites the client only on a real change and says
-`secret re-minted` when its secret is new.
+`secret re-minted` when its secret is new. It checks the secret by signing in
+as the client at Hydra's token endpoint, and keeps no copy or hash of it.

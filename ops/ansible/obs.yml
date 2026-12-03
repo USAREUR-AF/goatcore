@@ -79,6 +79,7 @@
     # loopback :4445), not the operator-IdP Hydra the role's defaults
     # target.
     grafana_oidc_hydra_admin: "http://127.0.0.1:4445"
+    grafana_oidc_hydra_public: "http://127.0.0.1:4444"
     grafana_oidc_issuer_url: "https://oauth2.{{ site_id }}.{{ site_dns_zone }}"
     grafana_oidc_redirect_uri: "https://{{ grafana_server_domain }}/login/generic_oauth"
     # The client id Grafana logs in with. A site that writes its own client
