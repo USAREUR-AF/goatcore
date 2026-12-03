@@ -2943,3 +2943,112 @@ fn phase_13_with_nothing_rendered_hands_off_nothing() {
     assert!(all.contains("GB-344") && all.contains("phase 13"), "{all}");
     assert!(!w.log().contains("play "), "{}", w.log());
 }
+
+/// The edge driver's phase 13 runs the SPIRE play on what it was carried
+/// alone: the play loads every file of the edge group's rendered folder under
+/// `<work>`. Without `--expect`, with the carried files only in the checkout,
+/// or with a file in that folder the hand-off did not carry, it is refused
+/// (GB-278), and no play runs and no result is written.
+#[test]
+fn the_edge_drivers_phase_13_runs_only_on_what_it_was_carried() {
+    let w = world();
+    // A copy of the rendered folder in the checkout, committed with it, does
+    // not stand in for <work>'s.
+    rendered_for_the_edge(&w);
+    let g = "applied/ops/ansible/group_vars/hello-ally_edge";
+    for e in std::fs::read_dir(w.work.join(g)).unwrap() {
+        let e = e.unwrap();
+        federate_world::write(&w.repo.join(g).join(e.file_name()), &std::fs::read_to_string(e.path()).unwrap());
+    }
+    let h = at_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    let a = argv_of(&h, "command", "", "");
+    let edge_work = w.root.path().join("edge-work");
+    let with_work = |args: Vec<&str>| -> Vec<String> {
+        let mut r: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        r.extend(["--work".to_string(), edge_work.display().to_string()]);
+        r
+    };
+    let mut bare: Vec<&str> = Vec::new();
+    let mut i = 2;
+    while i < a.len() {
+        if a[i] == "--expect" {
+            i += 2;
+            continue;
+        }
+        bare.push(&a[i]);
+        i += 1;
+    }
+    let full: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let refused = |why: &str, rest: &[String], names: Option<&str>| {
+        w.clear_log();
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        let (out, v) = w.run(&rest);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-278"), "{why}: {all}");
+        if let Some(n) = names {
+            assert!(all.contains(n), "{why}: the refusal names {n}: {all}");
+        }
+        assert!(v["handoff"].is_null(), "{why}: {all}");
+        assert!(!w.log().contains("play "), "{why}: a play ran: {}", w.log());
+        assert!(!edge_work.join("handoff/13/edge.json").exists(), "{why}: a result was written");
+    };
+    refused("no --expect", &with_work(bare.clone()), None);
+    refused("carried files only in the checkout", &with_work(full.clone()), None);
+    carry_to(&w, &h, &edge_work);
+    refused("no --expect, carried under <work>", &with_work(bare), None);
+    std::fs::write(edge_work.join(g).join("zz-extra.yml"), "peering_spire_server_addr: 198.51.100.5\n").unwrap();
+    refused("a file the hand-off did not carry", &with_work(full), Some("zz-extra.yml"));
+}
+
+/// Phase 13's result is bound to its stop: the edge driver stamps the commit
+/// it ran at and the digest of what it was carried, the stop journals both,
+/// and the import refuses (GB-277) a result with none, another commit or
+/// another carried set, and a result when what phase 9 rendered for the edge
+/// group changed since the stop. Nothing is placed or recorded.
+#[test]
+fn phase_13s_result_is_bound_to_the_commit_and_files_of_its_stop() {
+    let w = world();
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let st = w.state();
+    assert_eq!(st["phases"]["13"]["handoff_commit"], h["commit"], "{st}");
+    assert_eq!(st["phases"]["13"]["handoff_carried"], carried_digest(&h).as_str(), "{st}");
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(&w, &h, &edge_work);
+    let (out, _) = run_edge_command(&w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(edge_work.join("handoff/13/edge.json")).unwrap()).unwrap();
+    assert_eq!(doc["commit"], h["commit"], "the result names the commit the edge ran at: {doc}");
+    assert_eq!(doc["carried"], carried_digest(&h).as_str(), "the result names what it was carried: {doc}");
+
+    let journal = w.state();
+    let with = |f: &dyn Fn(&mut serde_json::Value)| { let mut v: serde_json::Value = serde_json::from_str(&stamped(&h, &good)).unwrap(); f(&mut v); v.to_string() };
+    let import = |body: &str| {
+        let f = w.root.path().join("bound-13.json");
+        std::fs::write(&f, body).unwrap();
+        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
+    };
+    for (why, body) in [
+        ("no commit or carried digest", good.clone()),
+        ("another commit", with(&|v| v["commit"] = "0".repeat(40).into())),
+        ("another carried set", with(&|v| v["carried"] = "0".repeat(64).into())),
+    ] {
+        let (out, _) = import(&body);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    }
+    let g = w.work.join("applied/ops/ansible/group_vars/hello-ally_edge");
+    let first = std::fs::read_dir(&g).unwrap().next().unwrap().unwrap().path();
+    let mut text = std::fs::read_to_string(&first).unwrap();
+    text.push_str("# changed after the stop\n");
+    std::fs::write(&first, text).unwrap();
+    let (out, _) = import(&stamped(&h, &good));
+    let all = says(&out);
+    assert!(!out.status.success() && all.contains("GB-277"), "rendered files changed since the stop: {all}");
+    assert!(!w.work.join("handoff/13/edge.json").exists(), "placed after the rendered files changed");
+    assert_eq!(w.state(), journal, "the journal changed");
+}
