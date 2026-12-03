@@ -23,6 +23,19 @@
 SET search_path = pg_catalog, pg_temp;
 BEGIN;
 
+-- The registry reads the hub only from readers that the database's bootstrap
+-- role (oid 10, the role initdb made: postgres in the store role's container,
+-- the role goat-zenoh-portal-store connects as) owns. Installed by any other
+-- role, the record would be read as no hub, so the install stops here.
+DO $$
+BEGIN
+  IF (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) <> 10::oid THEN
+    RAISE EXCEPTION USING ERRCODE = 'insufficient_privilege',
+      MESSAGE = pg_catalog.format('the hub record is installed by the database''s bootstrap role, not by %s', current_user),
+      HINT = 'run hub.sql as the role initdb created, as goat-zenoh-portal-store does';
+  END IF;
+END $$;
+
 CREATE SCHEMA IF NOT EXISTS goat_installer;
 REVOKE ALL ON SCHEMA goat_installer FROM PUBLIC;
 

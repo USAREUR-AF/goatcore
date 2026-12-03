@@ -417,3 +417,32 @@ DO $d$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_cata
 		t.Fatalf("the installer's session called the public schema's to_regprocedure %d times", calls)
 	}
 }
+
+// The registry reads the hub only from readers the database's bootstrap role
+// owns (migration 11), so hub.sql run by any other role stops with an error
+// that says so, rather than installing a record the portal would read as no
+// hub.
+func TestTheInstallerRunsOnlyAsTheBootstrapRole(t *testing.T) {
+	dsn := registrytest.DSN(t)
+	_, ldsn := newLogin(t, dsn, true)
+	ddl, err := os.ReadFile("../../installer/hub.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", ldsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(t.Context(), string(ddl))
+	if err == nil || !strings.Contains(err.Error(), "bootstrap role") {
+		t.Fatalf("hub.sql as a role that is not the bootstrap role: %v, want a refusal naming the bootstrap role", err)
+	}
+	var made bool
+	if err := db.QueryRowContext(t.Context(), `SELECT to_regnamespace('goat_installer') IS NOT NULL`).Scan(&made); err != nil {
+		t.Fatal(err)
+	}
+	if made {
+		t.Fatal("the refused install left a goat_installer schema behind")
+	}
+}

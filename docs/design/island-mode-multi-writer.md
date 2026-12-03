@@ -439,7 +439,10 @@ while any site is below version 11 (`spock_mesh_schema_floor`).
   `goatnet_hub_epoch` (`tasks/hub-record.yml`), emptying it when `goatnet_hub_site` is
   unset. The schema, the table and the readers belong to the installer and are in no
   replication set. `hub.sql` refuses to install over any of them that another role made,
-  and the portal reads a reader only when the installer owns it and its schema. Only
+  and the portal reads a reader only when the installer owns it and its schema. The
+  installer is the database's bootstrap role (oid 10), which this assumes is the role the
+  store role connects as (`postgres`, made by initdb in its container); `hub.sql` stops
+  when any other role runs it, so a different installer fails the deploy. Only
   `portal_db_user` may call the readers; it can neither read nor write the table. The
   portal no longer reads the server setting `goat.hub_site`; its hub-only refusals name
   the missing record and the role that writes it. Where the installer has not

@@ -4,7 +4,9 @@
 # record changes, replaces it on a re-run, empties it when goatnet_hub_site is
 # unset, lets only portal_db_user call the readers, leaves the login that owns
 # the database unable to read or write the table, and fails where that login
-# made the schema first, and resolves names only through pg_catalog. Each case's own result is checked.
+# made the schema first, resolves names only through pg_catalog, and fails
+# where the role it connects as is not the database's bootstrap role. Each
+# case's own result is checked.
 set -u
 cd "$(dirname "$0")" || exit 1
 DOCKER="$(command -v docker)" || { echo "SKIP: no docker"; exit 0; }
@@ -12,7 +14,7 @@ command -v ansible-playbook >/dev/null || { echo "SKIP: no ansible-playbook"; ex
 PG="hub-record-test-$$"
 export HUB_RECORD_DOCKER="$DOCKER" HUB_RECORD_PG="$PG"
 export PATH="$PWD/bin:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False
-trap '"$DOCKER" rm -f "$PG" >/dev/null 2>&1' EXIT
+trap '"$DOCKER" rm -f "$PG" "$PG-boot" >/dev/null 2>&1' EXIT
 "$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=hub-record-test "${HUB_RECORD_IMAGE:-postgres:16}" >/dev/null || exit 1
 for _ in $(seq 60); do "$DOCKER" exec "$PG" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
 sql() { "$DOCKER" exec -i "$PG" psql -U "${2:-postgres}" -d portal_registry -tAXq -c "$1" 2>&1; }
@@ -61,5 +63,18 @@ else
   echo "  FAIL the task failed, but not on the owner"; sed -n '1,120p' "$PG.log"; fail=1
 fi
 check "the task's session called nothing in public" "0" "$(sql 'SELECT count(*) FROM public.goat_t_calls')"
+# A container whose bootstrap role is not postgres: there postgres is an
+# ordinary login with CREATE on the database, and the task must fail.
+"$DOCKER" run -d --name "$PG-boot" -e POSTGRES_USER=boot -e POSTGRES_PASSWORD=hub-record-test "${HUB_RECORD_IMAGE:-postgres:16}" >/dev/null || exit 1
+for _ in $(seq 60); do "$DOCKER" exec "$PG-boot" pg_isready -h 127.0.0.1 -U boot >/dev/null 2>&1 && break; sleep 1; done
+"$DOCKER" exec "$PG-boot" psql -U boot -d boot -qc "CREATE ROLE portal LOGIN" -c "CREATE ROLE postgres LOGIN" \
+  -c "CREATE DATABASE portal_registry OWNER portal" -c "GRANT CREATE ON DATABASE portal_registry TO postgres" >/dev/null || exit 1
+if HUB_RECORD_PG="$PG-boot" ansible-playbook -i localhost, playbook.yml -e goatnet_hub_site=site_a > "$PG.log" 2>&1; then
+  echo "  FAIL a role that is not the bootstrap role installs the record"; fail=1
+elif grep -q "installed by the database's bootstrap role" "$PG.log"; then
+  echo "  ok   a role that is not the bootstrap role fails the task"
+else
+  echo "  FAIL the task failed, but not on the installing role"; sed -n '1,120p' "$PG.log"; fail=1
+fi
 rm -f "$PG.log"
 exit "$fail"
