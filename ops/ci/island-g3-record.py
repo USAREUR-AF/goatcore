@@ -207,7 +207,7 @@ PRE_USES = {
         {"context": "ops/postgres/spock", "load": True, "tags": DELAY_IMAGE}, BUILD_IF),
 }
 PRE_RUNS = {
-    "python3 -m pip install pyyaml==6.0.2",
+    "python3 -I -m pip install pyyaml==6.0.2",
     "python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true",
     "ops/postgres/spock/ci-image.sh load postgres-spock:harness",
 }

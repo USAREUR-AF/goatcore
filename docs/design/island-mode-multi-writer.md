@@ -562,8 +562,10 @@ Status: built in code; no goatnet sets the list.
   job or workflow at that commit under its name) completed with its delay step successful, and the name on the
   delay step at that commit; the paths the workflow's own filter names, and the record script, must be
   unchanged since that commit, so a later change to any of them holds the class until a
-  new run is attested (the filter holds every path the harness reads while it runs, and
-  the check runs on every pull request and every push to main); a bump of a
+  new run is attested (the filter holds every path the harness reads while it runs, each
+  directory whole, and `.gitattributes`; every Python the harness job runs ignores the
+  working directory (`-I`) or runs a script by its path; and the check runs on every pull
+  request and every push to main); a bump of a
   pinned action makes the record refuse until the script's pin list is edited to match),
   and the path is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.

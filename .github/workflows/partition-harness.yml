@@ -28,6 +28,7 @@ on:
       - 'ops/validation/identity-roundtrip.sh'
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
+      - '.gitattributes'
   # A run on main can attest a delay scenario for the G3 record
   # (ops/ci/island-g3-record.py), which reads this filter: keep both the same.
   push:
@@ -48,6 +49,7 @@ on:
       - 'ops/validation/identity-roundtrip.sh'
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
+      - '.gitattributes'
   workflow_dispatch:
 
 concurrency:
@@ -69,7 +71,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
@@ -122,7 +124,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
