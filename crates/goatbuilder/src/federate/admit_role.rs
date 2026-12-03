@@ -25,7 +25,10 @@ pub const SLOT_POOL: &str = "per-uuid-slot-pool";
 /// The diff an `ansible-playbook --check --diff` run printed for the file
 /// `path`: every block from its `--- before: <path>` line up to the task's
 /// result line (`changed:`, `ok:`, `fatal:` ...), the next task or the next
-/// diff, with colour codes and trailing blank lines taken out. Ansible names
+/// diff, with colour codes and trailing blank lines taken out. The lines a
+/// hunk's `@@` header counts are the hunk's whatever they read like, and a
+/// next diff starts only with Ansible's `--- before` / `+++ after` pair, so a
+/// configuration line that reads like a header stays in. Ansible names
 /// the rendered side by a temporary path that differs on every run, so its
 /// `+++ after: <path>` line is kept as `+++ after` alone: the same inputs
 /// give the same text. Empty when the run would not change the file.
@@ -53,9 +56,16 @@ pub fn file_diff(output: &str, path: &str) -> String {
     };
     let mut out = String::new();
     let mut block: Option<Vec<&str>> = None;
-    for line in clean.lines() {
+    let all: Vec<&str> = clean.lines().collect();
+    let kinds = line_kinds(&all);
+    for (i, &line) in all.iter().enumerate() {
         if let Some(b) = block.as_mut() {
-            if !ends(line) {
+            if kinds[i] == LineKind::Hunk {
+                b.push(line.trim_end_matches('\r'));
+                continue;
+            }
+            // A new file's diff starts only with Ansible's header pair.
+            if !(kinds[i] == LineKind::Header || (ends(line) && !line.starts_with("--- before"))) {
                 let line = line.trim_end_matches('\r');
                 b.push(if b.len() == 1 && line.starts_with("+++ after") {
                     "+++ after"
@@ -73,7 +83,7 @@ pub fn file_diff(output: &str, path: &str) -> String {
             }
             block = None;
         }
-        if line.trim_end() == start {
+        if kinds[i] == LineKind::Header && line.trim_end() == start {
             block = Some(vec![line.trim_end()]);
         }
     }
@@ -87,6 +97,51 @@ pub fn file_diff(output: &str, path: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LineKind {
+    /// A hunk's `@@` line, or one of the lines its header counts.
+    Hunk,
+    /// Ansible's `--- before: <path>` line, followed by `+++ after`.
+    Header,
+    Other,
+}
+
+/// What each line of a dry run's output is. The lines a hunk's `@@` header
+/// counts are the hunk's whatever they read like (a removed configuration
+/// line "-- before: x" next to an added "++ after: y" prints as a header
+/// pair), so only a `--- before` / `+++ after` pair outside them starts a
+/// file's diff.
+fn line_kinds(all: &[&str]) -> Vec<LineKind> {
+    let at = regex::Regex::new(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@").expect("regex");
+    let mut owed = (0usize, 0usize);
+    all.iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if owed != (0, 0) {
+                match l.chars().next() {
+                    Some('-') => owed.0 = owed.0.saturating_sub(1),
+                    Some('+') => owed.1 = owed.1.saturating_sub(1),
+                    Some('\\') => {}
+                    _ => owed = (owed.0.saturating_sub(1), owed.1.saturating_sub(1)),
+                }
+                return LineKind::Hunk;
+            }
+            if let Some(c) = at.captures(l) {
+                let n = |m: Option<regex::Match>| m.map_or(1, |m| m.as_str().parse().unwrap_or(0));
+                owed = (n(c.get(1)), n(c.get(2)));
+                return LineKind::Hunk;
+            }
+            if l.starts_with("--- before")
+                && all.get(i + 1).is_some_and(|n| n.starts_with("+++ after"))
+            {
+                LineKind::Header
+            } else {
+                LineKind::Other
+            }
+        })
+        .collect()
 }
 
 /// `ANSIBLE_MAX_DIFF_SIZE` for the core router's dry runs. Ansible prints no
@@ -106,7 +161,12 @@ pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
     let mut render = false;
     let mut seen = false;
     let mut changed = false;
-    for l in clean.lines() {
+    let all: Vec<&str> = clean.lines().collect();
+    let kinds = line_kinds(&all);
+    for (i, &l) in all.iter().enumerate() {
+        if kinds[i] == LineKind::Hunk {
+            continue;
+        }
         if l.starts_with("TASK [") || l.starts_with("RUNNING HANDLER [") || l.starts_with("PLAY ") {
             render = l.starts_with("TASK [") && l.contains("Render zenoh config.json5");
             seen |= render;
@@ -122,7 +182,10 @@ pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
                 "the role skipped rendering {path} on the core host ('{}'), so it would not load these rules",
                 l.trim()
             ));
-        } else if let Some(p) = l.strip_prefix("--- before: ") {
+        } else if let Some(p) = l
+            .strip_prefix("--- before: ")
+            .filter(|_| kinds[i] == LineKind::Header)
+        {
             if p.trim_end() != path {
                 return Err(format!(
                     "the role's render changes {} where the core's configuration is {path}",
@@ -363,6 +426,51 @@ pub fn set_test_host_vars(v: Option<HostVars>) {
     TEST_HOST_VARS.with(|t| *t.borrow_mut() = v);
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_INVENTORY_LIST: std::cell::RefCell<Option<serde_json::Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The `ansible-inventory --list` output [`RoleCore::inventory_hosts`] reads
+/// on this test thread (`None`: as if the inventory could not be read).
+#[cfg(test)]
+pub fn set_test_inventory_list(v: Option<serde_json::Value>) {
+    TEST_INVENTORY_LIST.with(|t| *t.borrow_mut() = v);
+}
+
+/// The machines of `group` in an `ansible-inventory --list` output: its own
+/// hosts and, through its children, theirs, each once.
+pub fn listed_hosts(list: &serde_json::Value, group: &str) -> Vec<String> {
+    fn walk(list: &serde_json::Value, g: &str, seen: &mut Vec<String>, out: &mut Vec<String>) {
+        if seen.iter().any(|s| s == g) {
+            return;
+        }
+        seen.push(g.to_string());
+        let strs = |k: &str| -> Vec<String> {
+            list.get(g)
+                .and_then(|v| v.get(k))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for h in strs("hosts") {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+        for c in strs("children") {
+            walk(list, &c, seen, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(list, group, &mut Vec::new(), &mut out);
+    out
+}
+
 impl RoleCore {
     /// The role's play on the core group, from `ops/ansible`, as admission's
     /// dry run (`check`) or restart.
@@ -425,8 +533,8 @@ impl RoleCore {
         let is = |v: Result<String, String>| {
             v.is_ok_and(|v| v.trim().trim_matches(['"', '\'']) == SLOT_POOL)
         };
-        let hosts = self.hosts(repo);
-        let mut note = None;
+        let (hosts, listed) = self.hosts_listed(repo);
+        let mut note = listed.err();
         let mut any = false;
         for h in &hosts {
             match self.host_vars(repo, h) {
@@ -447,15 +555,66 @@ impl RoleCore {
         (any, note.map(|e| format!("the core machine's variables could not be read ({e}); the group's own files and the role's defaults decide")))
     }
 
-    /// The group's machines, by their inventory names.
+    /// The group's machines, by their inventory names, as Ansible lists them
+    /// ([`Self::inventory_hosts`]: host ranges expanded, child groups'
+    /// machines counted); when the inventory cannot be read, the group's own
+    /// lines in its inventory file.
     pub fn hosts(&self, repo: &Path) -> Vec<String> {
-        let text = std::fs::read_to_string(repo.join("ops/ansible").join(&self.inventory))
-            .unwrap_or_default();
-        super::site_hosts::groups(&text)
-            .into_iter()
-            .filter(|(g, _)| *g == self.group)
-            .flat_map(|(_, ms)| ms.into_iter().map(|m| m.name))
-            .collect()
+        self.hosts_listed(repo).0
+    }
+
+    /// [`Self::hosts`], and whether Ansible listed them (`Err`: why not).
+    pub fn hosts_listed(&self, repo: &Path) -> (Vec<String>, Result<(), String>) {
+        match self.inventory_hosts(repo) {
+            Ok(h) => (h, Ok(())),
+            Err(e) => {
+                let text = std::fs::read_to_string(repo.join("ops/ansible").join(&self.inventory))
+                    .unwrap_or_default();
+                let h = super::site_hosts::groups(&text)
+                    .into_iter()
+                    .filter(|(g, _)| *g == self.group)
+                    .flat_map(|(_, ms)| ms.into_iter().map(|m| m.name))
+                    .collect();
+                (h, Err(e))
+            }
+        }
+    }
+
+    /// The group's machines as `ansible-inventory -i <inventory>
+    /// --playbook-dir . --list` lists them, from `ops/ansible`. Unit tests give
+    /// the list through [`set_test_inventory_list`] instead.
+    pub fn inventory_hosts(&self, repo: &Path) -> Result<Vec<String>, String> {
+        #[cfg(test)]
+        let list: serde_json::Value = {
+            let _ = repo;
+            TEST_INVENTORY_LIST
+                .with(|t| t.borrow().clone())
+                .ok_or_else(|| "no inventory in a unit test".to_string())?
+        };
+        #[cfg(not(test))]
+        let list: serde_json::Value = {
+            let out = crate::federate::runenv::command("ansible-inventory")
+                .args([
+                    "-i",
+                    self.inventory.as_str(),
+                    "--playbook-dir",
+                    ".",
+                    "--list",
+                ])
+                .current_dir(repo.join("ops/ansible"))
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("ansible-inventory could not start: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "ansible-inventory --list exited {}",
+                    out.status.code().unwrap_or(1)
+                ));
+            }
+            serde_json::from_slice(&out.stdout)
+                .map_err(|_| "ansible-inventory --list printed no JSON".to_string())?
+        };
+        Ok(listed_hosts(&list, &self.group))
     }
 
     /// The group's one machine, by its inventory name.
@@ -904,11 +1063,14 @@ pub fn peering_cns(text: &str) -> Vec<(String, String)> {
 
 /// Refused unless `them` and every entry of `text`'s
 /// `zenoh_sovereign_peerings` hold a sovereign id of 2 to 16 of a-z, 0-9 and
-/// '-', and every `cn` and `republisher_cn` only A-Z, a-z, 0-9, '.' and '-':
+/// '-', every `cn` and `republisher_cn` only A-Z, a-z, 0-9, '.' and '-', and
+/// every key-expression list ([`super::acl_entries::KEY_EXPR_FIELDS`]) is a
+/// list of key expressions without space, quote or backslash, which the
+/// template renders raw between quotes:
 /// the rules of a sovereign are found by its id and CN, so another shape
 /// could not be told apart.
 pub fn check_peerings(text: &str, them: &str) -> Result<(), String> {
-    use super::acl_entries::{valid_cn, valid_sovereign};
+    use super::acl_entries::{valid_cn, valid_key_expr, valid_sovereign, KEY_EXPR_FIELDS};
     if !valid_sovereign(them) {
         return Err(format!(
             "the partner id '{them}' is not 2 to 16 of a-z, 0-9 and '-'"
@@ -927,6 +1089,24 @@ pub fn check_peerings(text: &str, them: &str) -> Result<(), String> {
                 if !valid_cn(cn) {
                     return Err(format!(
                         "the {k} '{cn}' of sovereign {s} is not only A-Z, a-z, 0-9, '.' and '-'"
+                    ));
+                }
+            }
+        }
+        for k in KEY_EXPR_FIELDS {
+            let Some(v) = e.get(*k).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let Some(list) = v.as_sequence() else {
+                return Err(format!(
+                    "the {k} of sovereign {s} is not a list of key expressions"
+                ));
+            };
+            for x in list {
+                let ke = x.as_str().unwrap_or("");
+                if !valid_key_expr(ke) {
+                    return Err(format!(
+                        "the {k} of sovereign {s} holds {ke:?}, which is not a key expression of printable ASCII without space, quote or backslash"
                     ));
                 }
             }
@@ -1934,5 +2114,41 @@ mod tests {
             "/etc/zagros-zfab/config.json5"
         );
         set_test_host_vars(None);
+    }
+
+    /// A removed or added line of the configuration that reads like a diff
+    /// header ("-- before: ..." removed prints as "--- before: ...") stays in
+    /// the diff: a block ends only after the lines its hunks count.
+    #[test]
+    fn a_diff_line_that_reads_like_a_header_stays_in_the_diff() {
+        let out = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/x/config.json5\n+++ after: /tmp/a/config.json5.j2\n@@ -1,3 +1,2 @@\n--- before: /etc/y\n+++ after: z\n keep\n-gone\n\nchanged: [h]\n";
+        let d = file_diff(out, "/etc/x/config.json5");
+        assert_eq!(
+            d,
+            "--- before: /etc/x/config.json5\n+++ after\n@@ -1,3 +1,2 @@\n--- before: /etc/y\n+++ after: z\n keep\n-gone\n",
+            "{d}"
+        );
+        assert_eq!(render_diff(out, "/etc/x/config.json5").unwrap(), d);
+    }
+
+    /// The core group's machines are the ones Ansible lists: host ranges
+    /// expanded and child groups' machines counted; when the inventory
+    /// cannot be read, the group's own lines, and the mode says so.
+    #[test]
+    fn the_core_groups_machines_are_the_ones_ansible_lists() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        set_test_inventory_list(Some(serde_json::json!({
+            "core_router": {"hosts": ["zagros-core"], "children": ["extra"]},
+            "extra": {"hosts": ["zagros-core2", "zagros-core"], "children": ["core_router"]},
+        })));
+        assert_eq!(c.hosts(r.path()), ["zagros-core", "zagros-core2"]);
+        assert_eq!(c.host(r.path()), None, "two machines: no one machine");
+        set_test_inventory_list(None);
+        let (h, listed) = c.hosts_listed(r.path());
+        assert_eq!(h, ["zagros-core"], "the group's own lines");
+        assert!(listed.is_err());
+        set_test_host_vars(None);
+        assert!(c.mode(r.path()).1.unwrap().contains("could not be read"));
     }
 }

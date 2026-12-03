@@ -578,6 +578,25 @@ fn role_rules(
     })
 }
 
+/// The other-changes digest recorded with approval digest `digest` in what
+/// was shown: `review.md` first (what a pull request approved), else
+/// `summary.md` (what the last run waiting for an approval showed), as
+/// (file name, digest). `None` when neither records that approval digest.
+fn other_recorded(dir: &Path, digest: &str) -> Option<(String, String)> {
+    let value = |text: &str, label: &str| {
+        text.lines()
+            .find_map(|l| l.trim_start().strip_prefix(label))
+            .map(|v| v.trim().to_string())
+    };
+    ["review.md", "summary.md"].iter().find_map(|f| {
+        let text = std::fs::read_to_string(dir.join(f)).ok()?;
+        let d = value(&text, "Approval digest:")?;
+        prompt::same_value(&d, digest)
+            .then(|| value(&text, "Other changes:").map(|o| (f.to_string(), o)))
+            .flatten()
+    })
+}
+
 /// Write a file only its owner can read (a key, or a staged copy of one).
 fn write_private(p: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
@@ -911,8 +930,10 @@ pub fn admit(
                 "unset FED_CORE_ACL_SEED and FED_CORE_ACL_OUT",
             );
         }
-        if r.machines != 1 {
-            return fail("GB-236", format!("our core router's goat-zenoh role declarations do not resolve (GB-236): [{}] in {} holds {} machines, and admission shows and checks one machine's dry run", r.group, r.inventory, r.machines), "keep one machine in the core router's group");
+        // Counted as Ansible lists the group: host ranges and child groups.
+        let machines = r.hosts(repo).len();
+        if machines != 1 {
+            return fail("GB-236", format!("our core router's goat-zenoh role declarations do not resolve (GB-236): [{}] in {} holds {machines} machines, and admission shows and checks one machine's dry run", r.group, r.inventory), "keep one machine in the core router's group");
         }
     }
     // On a goat-zenoh role core the fragment lives on the core host, at the
@@ -1169,7 +1190,16 @@ pub fn admit(
     let mut sum = match (&rules, &core.role) {
         (Some(rl), Some(r)) => {
             let indent = |s: &str| s.lines().map(|l| format!("    {l}\n")).collect::<String>();
-            let other = rl.changes.other_text();
+            let others: String = rl
+                .changes
+                .other
+                .iter()
+                .map(|l| {
+                    let mut f = l.splitn(3, '\t');
+                    let (k, st) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+                    format!("    {k} ({st})\n")
+                })
+                .collect();
             let entries: String = rl
                 .changes
                 .bound
@@ -1181,22 +1211,22 @@ pub fn admit(
                 })
                 .collect();
             format!(
-                "What our core will admit for {them}\n\n  The access-control rules our core will load for {them}. [{}] runs the goat-zenoh role in\n  {} mode: the role renders the whole access control from its declarations,\n  this partner's rules from its zenoh_sovereign_peerings entry (peerings.yml below), and\n  keeps no org fragment. The role's dry run with that entry changes {} of {them}'s entries\n  (rules, subjects, policies and stores, read by id and CN) in {}:\n{}\n  {them}'s entries as {} will hold them (bound by the approval):\n{}\n  Other changes in {}: {} hunk(s), applied by this restart, not part of this admission\n  ({}, not bound by the approval; checked again before placing and after):\n{}\n  The agreement's access-control fragment (the rules agreed with the partner; this core\n  does not load it, it loads the rules above):\n{}",
+                "What our core will admit for {them}\n\n  The access-control rules our core will load for {them}. [{}] runs the goat-zenoh role in\n  {} mode: the role renders the whole access control from its declarations,\n  this partner's rules from its zenoh_sovereign_peerings entry (peerings.yml below), and\n  keeps no org fragment. The role's dry run with that entry changes {} of {them}'s entries\n  (its own rules, subjects, policies and stores, read by id and CN; the rules its policies\n  name; subjects that name no certificate CN, which match every certificate, and what their\n  policies link; and the access-control settings) in {}. The whole diff:\n{}\n  {them}'s entries as {} will hold them (bound by the approval):\n{}\n  Other changes in {}: {} entry(ies), applied by this restart, not part of this admission\n  ({}, recorded below with the approval digest, not bound by it; checked again before\n  placing and after):\n{}\n  The agreement's access-control fragment (the rules agreed with the partner; this core\n  does not load it, it loads the rules above):\n{}",
                 r.group,
                 super::admit_role::SLOT_POOL,
                 rl.changes.partner_changed,
                 rl.cfg,
-                if rl.changes.partner_hunks.is_empty() {
+                if rl.changes.hunks.is_empty() {
                     format!("    (no change: {} already holds these rules)\n", rl.cfg)
                 } else {
-                    indent(&rl.changes.partner_hunks.concat())
+                    indent(&rl.changes.hunks.concat())
                 },
                 rl.cfg,
                 entries,
                 rl.cfg,
-                rl.changes.other_hunks.len(),
-                sha256(other.as_bytes()),
-                indent(&other),
+                rl.changes.other.len(),
+                sha256(rl.changes.other_text().as_bytes()),
+                others,
                 fragment_text(&fragment)
             )
         }
@@ -1219,18 +1249,17 @@ pub fn admit(
         sum.push_str(&format!("  Plan:              {plan_hash}\n"));
     }
     sum.push_str(&format!("  Approval digest:   {digest}\n"));
+    // The other changes a slot-pool core's restart applies are not bound by
+    // the approval digest, but the ones shown are the ones applied: their
+    // digest is recorded with the approval digest in what is shown, and an
+    // approval by flag needs the same ([`other_recorded`]).
+    let other_sha = rules.as_ref().map(|rl| sha256(rl.changes.other_text().as_bytes()));
+    if let Some(sha) = &other_sha {
+        sum.push_str(&format!("  Other changes:     {sha}\n"));
+    }
 
     if let Some(n) = &inventory_note {
         sum.push_str(&format!("\n  Note: {n}.\n"));
-    }
-
-    // The other changes a slot-pool core's restart applies are not bound,
-    // but the ones shown are the ones applied: what a summary showed is kept,
-    // and an approval by flag must find the same.
-    let other_sha = rules.as_ref().map(|rl| sha256(rl.changes.other_text().as_bytes()));
-    let other_file = paths.work.join("admission/role-other-changes.sha256");
-    if let (Some(sha), None) = (&other_sha, &s.admission.approve) {
-        let _ = std::fs::write(&other_file, sha);
     }
 
     // The decision.
@@ -1269,6 +1298,9 @@ pub fn admit(
             }
         }
         None => {
+            if other_sha.is_some() {
+                let _ = std::fs::write(paths.work.join("admission/summary.md"), &sum);
+            }
             let mut step = stop(
                 "GB-197",
                 format!("waiting for the admission to be approved: read the summary, then pass --approve-admission {digest} (or --review-in-pr)"),
@@ -1280,15 +1312,21 @@ pub fn admit(
     };
 
     if let (Some(sha), "flag") = (&other_sha, how) {
-        let shown = std::fs::read_to_string(&other_file).unwrap_or_default();
-        if shown.trim() != sha {
+        let why = match other_recorded(&paths.work.join("admission"), &digest) {
+            Some((_, rec)) if rec == *sha => None,
+            Some((file, rec)) => Some(format!(
+                "{file} recorded {rec} with approval digest {digest}, and they are {sha} now"
+            )),
+            None => Some(format!(
+                "neither review.md nor summary.md in {} records approval digest {digest} with the other changes",
+                paths.work.join("admission").display()
+            )),
+        };
+        if let Some(why) = why {
             return fail(
                 "GB-194",
-                format!(
-                    "the other changes the core's restart would apply are not the ones the summary showed ({} then, {sha} now); nothing on the core changed",
-                    if shown.trim().is_empty() { "no summary read here" } else { shown.trim() }
-                ),
-                "read the summary again (run without --approve-admission), then approve the digest it shows",
+                format!("the other changes the core's restart would apply are not the ones the summary showed: {why}; nothing on the core changed"),
+                "read the summary again (run without --approve-admission, or with --review-in-pr), then approve the digest it shows",
             );
         }
     }
@@ -1482,7 +1520,28 @@ pub fn admit(
             },
         )),
     }
-    // 4. restart
+    // 4. restart. On a slot-pool role core the live configuration must still
+    // be the one the dry run after placing read.
+    if let (Some(rl), Some(r)) = (&rules, &core.role) {
+        let now = dir.join("role-live-restart.json5");
+        let _ = std::fs::remove_file(&now);
+        let read = capture(repo, &r.fetch_cmd(repo, &rl.cfg, &now))
+            .ok()
+            .and_then(|_| std::fs::read(&now).ok());
+        if read.is_none() || read != std::fs::read(dir.join("role-live-placed.json5")).ok() {
+            let back = back_all(&backups);
+            return fail(
+                "GB-195",
+                format!(
+                    "the live configuration {} on the core host is not the one the dry run after placing read ({} and {}); {back}",
+                    rl.cfg,
+                    dir.join("role-live-placed.json5").display(),
+                    now.display()
+                ),
+                format!("run it again to read and approve what the role renders now: {again}"),
+            );
+        }
+    }
     let restart = core
         .play_cmd(repo, &paths.work, false)
         .or_else(|| core.restart.clone())
@@ -1498,6 +1557,33 @@ pub fn admit(
         "restart",
         format!("our core router restarted through {}", core.route()),
     ));
+    // On a slot-pool role core, read what the router now holds.
+    if let (Some(rl), Some(r)) = (&rules, &core.role) {
+        let live = dir.join("role-live-after.json5");
+        let _ = std::fs::remove_file(&live);
+        let held = capture(repo, &r.fetch_cmd(repo, &rl.cfg, &live))
+            .map_err(|rc| format!("it could not be read from the core host (exit {rc})"))
+            .and_then(|_| std::fs::read_to_string(&live).map_err(|e| format!("{} cannot be read ({e})", live.display())))
+            .and_then(|text| {
+                super::acl_entries::held(&text, &them, &rl.cns, &rl.changes.bound)
+                    .map_err(|e| format!("{e} differ from what was approved"))
+            });
+        if let Err(why) = held {
+            return fail(
+                "GB-196",
+                format!(
+                    "our core router restarted, but the core does not hold what was approved: in {} on the core host, {why} ({}); the restart has happened and nothing was put back",
+                    rl.cfg,
+                    live.display()
+                ),
+                format!("compare {} with the approved dry run in {}, find what changed the core, then run: {again}", live.display(), dir.display()),
+            );
+        }
+        rows.push(ok(
+            "live",
+            format!("after the restart the core holds {them}'s entries as approved, read from {} on the core host", rl.cfg),
+        ));
+    }
     // Placed and restarted: a later run with the same bytes changes nothing.
     st.confirm(
         run,

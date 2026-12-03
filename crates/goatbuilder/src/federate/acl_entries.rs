@@ -3,17 +3,22 @@
 //! and `access_control.policies`, and the stores in
 //! `plugins.storage_manager.storages`. Admission on a slot-pool role core
 //! (`admit.rs`) reads them on both sides of the role's dry run, the live
-//! configuration and the render, and decides by entry, never by the text of a
-//! changed line: which entries are this partner's (bound by the approval),
-//! which are another sovereign's (refused when they differ), and which are
-//! neither (shown, not bound).
+//! configuration and the render, and decides by parsed entry, never by the
+//! lines a change sits on: which entries this partner can reach (its own, the
+//! rules its policies name, subjects that name no certificate CN and what
+//! their policies link, and the access-control settings: bound by the
+//! approval), which are another sovereign's (refused when they differ), and
+//! which are neither (shown, not bound).
 //!
 //! The file is JSON5 as the role's template renders it: comments, unquoted
 //! keys, single or double quoted strings with escapes, trailing commas. The
-//! parser here keeps each value's line span, so a diff hunk's changed lines
-//! can be placed in the entry that holds them.
+//! parser follows the JSON5 grammar where it decides what a value is (a `//`
+//! comment ends at any line terminator, a backslash before one continues a
+//! string), and refuses a duplicate key. Text that the router's JSON5 reader,
+//! Ansible's diff and this parser could split or read differently is refused
+//! before it is parsed ([`check_text`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The id suffixes the role's template (config.json5.j2) gives a sovereign's
 /// rules, longest first so a strip takes the whole suffix.
@@ -47,6 +52,23 @@ pub fn valid_cn(cn: &str) -> bool {
         && cn
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// The `zenoh_sovereign_peerings` fields the role's template renders as key
+/// expressions, each raw between double quotes.
+pub const KEY_EXPR_FIELDS: &[&str] = &[
+    "release_key_exprs",
+    "release_interest_key_exprs",
+    "republisher_release_key_exprs",
+];
+
+/// A key expression a peering entry may hold: printable ASCII other than
+/// space, quotes and backslash, so the template renders it into one JSON5
+/// string unchanged.
+pub fn valid_key_expr(k: &str) -> bool {
+    !k.is_empty()
+        && k.bytes()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'\'' | b'\\'))
 }
 
 /// A parsed value with the lines (1-based, inclusive) it spans.
@@ -120,14 +142,23 @@ impl Parser<'_> {
         self.s.get(self.i).copied()
     }
 
+    /// U+2028 or U+2029 at the cursor: JSON5 line terminators.
+    fn at_ls_ps(&self) -> bool {
+        let r = &self.s[self.i.min(self.s.len())..];
+        r.starts_with(&[0xE2, 0x80, 0xA8]) || r.starts_with(&[0xE2, 0x80, 0xA9])
+    }
+
     fn skip(&mut self) -> Result<(), String> {
         loop {
             match self.peek() {
                 Some(c) if c.is_ascii_whitespace() => {
                     self.bump();
                 }
+                _ if self.at_ls_ps() => self.i += 3,
+                // A line comment ends at any JSON5 line terminator: LF, CR,
+                // U+2028 and U+2029.
                 Some(b'/') if self.s.get(self.i + 1) == Some(&b'/') => {
-                    while !matches!(self.peek(), None | Some(b'\n')) {
+                    while !matches!(self.peek(), None | Some(b'\n' | b'\r')) && !self.at_ls_ps() {
                         self.bump();
                     }
                 }
@@ -156,6 +187,9 @@ impl Parser<'_> {
             match self.bump() {
                 None => return Err(self.err("an unterminated string")),
                 Some(c) if c == q => break,
+                Some(b'\n' | b'\r') => return Err(self.err("a line break inside a string")),
+                // A backslash before a line terminator continues the string.
+                Some(b'\\') if self.at_ls_ps() => self.i += 3,
                 Some(b'\\') => match self.bump() {
                     Some(b'n') => out.push(b'\n'),
                     Some(b't') => out.push(b'\t'),
@@ -165,6 +199,11 @@ impl Parser<'_> {
                     Some(b'v') => out.push(11),
                     Some(b'0') => out.push(0),
                     Some(b'\n') => {}
+                    Some(b'\r') => {
+                        if self.peek() == Some(b'\n') {
+                            self.bump();
+                        }
+                    }
                     Some(b'x') => {
                         let h = self.hex(2)?;
                         let mut b = [0; 4];
@@ -188,6 +227,12 @@ impl Parser<'_> {
                     Some(c) => out.push(c),
                     None => return Err(self.err("an unterminated string")),
                 },
+                // An id, CN, key expression or name is printable ASCII.
+                Some(c) if !(0x20..0x7f).contains(&c) => {
+                    return Err(self.err(&format!(
+                        "a byte 0x{c:02X} inside a string, which holds printable ASCII only here"
+                    )))
+                }
                 Some(c) => out.push(c),
             }
         }
@@ -241,6 +286,11 @@ impl Parser<'_> {
                             w
                         }
                     };
+                    if m.iter().any(|(x, _): &(String, Node)| *x == k) {
+                        return Err(
+                            self.err(&format!("a duplicate key '{k}', which the router refuses"))
+                        );
+                    }
                     self.skip()?;
                     if self.bump() != Some(b':') {
                         return Err(self.err("':' is expected after a key"));
@@ -310,6 +360,39 @@ impl Parser<'_> {
     }
 }
 
+/// Refuse text that the router's JSON5 reader, Ansible's diff (Python's
+/// `splitlines`) and this parser could split or read differently: any control
+/// character but tab and newline (a carriage return, VT, FF, FS, GS, RS,
+/// NEL...), any whitespace but space, tab and newline (U+2028, U+2029, a
+/// no-break space...), and the invisible format characters (a byte-order mark,
+/// zero-width and direction marks) that make a shown line read otherwise.
+/// Other text outside ASCII (the template's comments hold dashes) reads the
+/// same for all three and is kept; inside a string only printable ASCII is
+/// read ([`parse`]).
+pub fn check_text(text: &str, what: &str) -> Result<(), String> {
+    for (n, line) in text.split('\n').enumerate() {
+        for c in line.chars() {
+            let bad = (c.is_control() && c != '\t')
+                || (c.is_whitespace() && c != ' ' && c != '\t')
+                || matches!(
+                    c,
+                    '\u{feff}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2069}'
+                );
+            if bad {
+                return Err(format!(
+                    "{what} holds the character U+{:04X} on line {}, which the router's JSON5 reader, Ansible's diff and this check could read differently",
+                    c as u32,
+                    n + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parse a JSON5 document.
 pub fn parse(text: &str) -> Result<Node, String> {
     let mut p = Parser {
@@ -340,12 +423,21 @@ pub enum Owner {
 /// One entry of the configuration.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    /// `rule <id>`, `subject <id>`, `policy <subjects>`, `storage <name>`.
+    /// `rule <id>`, `subject <id>`, `policy <subjects> -> <rules>`,
+    /// `storage <name>`, `setting <name>` (access_control.enabled and
+    /// default_permission), and `document` (everything else in the file).
     pub key: String,
     /// The entry as JSON, the same for the same parsed value.
     pub canon: String,
-    pub lines: (usize, usize),
     pub owner: Owner,
+    /// A rule's or subject's id.
+    pub id: String,
+    /// A subject that names no certificate CN: Zenoh matches it against
+    /// every certificate, this partner's and every sovereign's.
+    pub wildcard: bool,
+    /// A policy's subjects and rules.
+    pub subjects: Vec<String>,
+    pub rules: Vec<String>,
 }
 
 /// The sovereign a rule id (`subject` false) or subject id names by the
@@ -383,57 +475,86 @@ fn join(a: Owner, b: Owner, what: &str) -> Owner {
 
 /// Every entry of the configuration `text`. `cns` maps each certificate CN
 /// the peering declarations give (`cn`, `republisher_cn`) to its sovereign:
-/// a subject that names one is that sovereign's whatever its id.
+/// a subject that names one is that sovereign's whatever its id. A rule or a
+/// subject without an id is refused, as Zenoh refuses the file.
 pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>, String> {
     let root = parse(text)?;
     let mut out: Vec<Entry> = Vec::new();
-    let mut push = |key: String, n: &Node, owner: Owner| {
-        let n_same = out
-            .iter()
-            .filter(|e| e.key == key || e.key.starts_with(&format!("{key} #")))
-            .count();
-        let key = if n_same == 0 {
-            key
-        } else {
-            format!("{key} #{}", n_same + 1)
+    let mut push =
+        |key: String, n: &Node, owner: Owner, id: &str, extra: (bool, Vec<String>, Vec<String>)| {
+            let n_same = out
+                .iter()
+                .filter(|e| e.key == key || e.key.starts_with(&format!("{key} #")))
+                .count();
+            let key = if n_same == 0 {
+                key
+            } else {
+                format!("{key} #{}", n_same + 1)
+            };
+            out.push(Entry {
+                key,
+                canon: n.to_json().to_string(),
+                owner,
+                id: id.to_string(),
+                wildcard: extra.0,
+                subjects: extra.1,
+                rules: extra.2,
+            });
         };
-        out.push(Entry {
-            key,
-            canon: n.to_json().to_string(),
-            lines: n.lines,
-            owner,
-        });
-    };
     let ac = root.get("access_control");
+    let id_of = |n: &Node, what: &str| -> Result<String, String> {
+        n.get("id")
+            .and_then(Node::str)
+            .map(String::from)
+            .ok_or_else(|| {
+                format!(
+                    "a {what} without an id (line {}), which the router refuses",
+                    n.lines.0
+                )
+            })
+    };
     let mut subject_owner: BTreeMap<String, Owner> = BTreeMap::new();
     if let Some(Kind::Array(a)) = ac.and_then(|a| a.get("subjects")).map(|n| &n.kind) {
         for n in a {
-            let id = n.get("id").and_then(Node::str).unwrap_or("").to_string();
+            let id = id_of(n, "subject")?;
             let mut o = id_owner(&id, true);
-            for cn in n
+            let names = n
                 .get("cert_common_names")
                 .map(Node::strings)
-                .unwrap_or_default()
-            {
-                if let Some(s) = cns.get(&cn) {
+                .unwrap_or_default();
+            for cn in &names {
+                if let Some(s) = cns.get(cn) {
                     o = join(o, Owner::Sovereign(s.clone()), &format!("subject {id}"));
                 }
             }
             subject_owner.insert(id.clone(), o.clone());
-            push(format!("subject {id}"), n, o);
+            push(
+                format!("subject {id}"),
+                n,
+                o,
+                &id,
+                (names.is_empty(), Vec::new(), Vec::new()),
+            );
         }
     }
     if let Some(Kind::Array(a)) = ac.and_then(|a| a.get("rules")).map(|n| &n.kind) {
         for n in a {
-            let id = n.get("id").and_then(Node::str).unwrap_or("").to_string();
-            push(format!("rule {id}"), n, id_owner(&id, false));
+            let id = id_of(n, "rule")?;
+            push(
+                format!("rule {id}"),
+                n,
+                id_owner(&id, false),
+                &id,
+                (false, Vec::new(), Vec::new()),
+            );
         }
     }
     if let Some(Kind::Array(a)) = ac.and_then(|a| a.get("policies")).map(|n| &n.kind) {
         for n in a {
             let subjects = n.get("subjects").map(Node::strings).unwrap_or_default();
             let rules = n.get("rules").map(Node::strings).unwrap_or_default();
-            let what = format!("policy {}", subjects.join(","));
+            // Known by what it links, not by its place in the list.
+            let what = format!("policy {} -> {}", subjects.join(","), rules.join(","));
             let mut o = Owner::Nobody;
             for s in &subjects {
                 let so = subject_owner
@@ -445,7 +566,18 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
             for r in &rules {
                 o = join(o, id_owner(r, false), &what);
             }
-            push(what, n, o);
+            push(what, n, o, "", (false, subjects, rules));
+        }
+    }
+    for k in ["enabled", "default_permission"] {
+        if let Some(n) = ac.and_then(|a| a.get(k)) {
+            push(
+                format!("setting {k}"),
+                n,
+                Owner::Nobody,
+                "",
+                (false, Vec::new(), Vec::new()),
+            );
         }
     }
     if let Some(Kind::Object(m)) = root
@@ -460,10 +592,79 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
                 Some(_) => Owner::Unclear(name.clone()),
                 None => Owner::Nobody,
             };
-            push(format!("storage {name}"), n, o);
+            push(
+                format!("storage {name}"),
+                n,
+                o,
+                name,
+                (false, Vec::new(), Vec::new()),
+            );
         }
     }
+    // Everything else in the file, as one entry.
+    let mut rest = root.to_json();
+    if let Some(a) = rest
+        .get_mut("access_control")
+        .and_then(|v| v.as_object_mut())
+    {
+        for k in [
+            "rules",
+            "subjects",
+            "policies",
+            "enabled",
+            "default_permission",
+        ] {
+            a.remove(k);
+        }
+    }
+    if let Some(s) = rest
+        .get_mut("plugins")
+        .and_then(|v| v.get_mut("storage_manager"))
+        .and_then(|v| v.as_object_mut())
+    {
+        s.remove("storages");
+    }
+    out.push(Entry {
+        key: "document".into(),
+        canon: rest.to_string(),
+        owner: Owner::Nobody,
+        id: String::new(),
+        wildcard: false,
+        subjects: Vec::new(),
+        rules: Vec::new(),
+    });
     Ok(out)
+}
+
+/// The keys of the entries of `es` this partner (`mine`) can reach: its own;
+/// every subject that names no certificate CN (it matches the partner's);
+/// every policy that links one of those subjects, or is the partner's; every
+/// rule such a policy names; and the access-control settings.
+fn reach(es: &[Entry], mine: &Owner) -> BTreeSet<String> {
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    let mut subjects: BTreeSet<&str> = BTreeSet::new();
+    for e in es {
+        if e.owner == *mine || e.key.starts_with("setting ") {
+            keys.insert(e.key.clone());
+        }
+        if e.key.starts_with("subject ") && (e.owner == *mine || e.wildcard) {
+            keys.insert(e.key.clone());
+            subjects.insert(&e.id);
+        }
+    }
+    let mut rules: BTreeSet<&str> = BTreeSet::new();
+    for e in es.iter().filter(|e| e.key.starts_with("policy ")) {
+        if e.owner == *mine || e.subjects.iter().any(|s| subjects.contains(s.as_str())) {
+            keys.insert(e.key.clone());
+            rules.extend(e.rules.iter().map(String::as_str));
+        }
+    }
+    for e in es.iter().filter(|e| e.key.starts_with("rule ")) {
+        if rules.contains(e.id.as_str()) {
+            keys.insert(e.key.clone());
+        }
+    }
+    keys
 }
 
 /// One hunk of a unified diff, with the lines it changes on each side.
@@ -482,7 +683,9 @@ pub struct Hunk {
 
 /// The hunks of `diff` (a `--- before` / `+++ after` header and its hunks),
 /// and the after side: `before` with the hunks applied. Refused when a hunk's
-/// context or removed lines are not `before`'s at that place.
+/// context or removed lines are not `before`'s at that place, when a hunk does
+/// not hold exactly the lines its `@@` header counts, and when a line stands
+/// outside every hunk and is not a file header.
 pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
     let at = regex::Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").expect("regex");
     let old: Vec<&str> = before.lines().collect();
@@ -492,10 +695,17 @@ pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
     let mut lines = diff.lines().peekable();
     while let Some(l) = lines.next() {
         let Some(c) = at.captures(l) else {
-            continue;
+            if l.starts_with("--- ") || l.starts_with("+++ ") || l.starts_with('\\') || l.is_empty()
+            {
+                continue;
+            }
+            return Err(format!(
+                "a line of the diff ({l}) stands outside the lines its hunk's header counts"
+            ));
         };
         let o_start: usize = c[1].parse().unwrap_or(0);
         let o_len: usize = c.get(2).map_or(1, |m| m.as_str().parse().unwrap_or(0));
+        let n_len: usize = c.get(4).map_or(1, |m| m.as_str().parse().unwrap_or(0));
         let first = if o_len == 0 {
             o_start
         } else {
@@ -512,11 +722,13 @@ pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
             removed: Vec::new(),
             added: Vec::new(),
         };
-        while let Some(b) = lines.peek() {
-            if b.starts_with("@@") {
-                break;
-            }
-            let b = lines.next().expect("peeked");
+        let (mut o_seen, mut n_seen) = (0usize, 0usize);
+        while o_seen < o_len || n_seen < n_len {
+            let Some(b) = lines.next() else {
+                return Err(format!(
+                    "a hunk ({l}) ends before the lines its header counts"
+                ));
+            };
             h.text.push_str(b);
             h.text.push('\n');
             let (tag, body) = b.split_at(b.len().min(1));
@@ -527,6 +739,8 @@ pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
                     }
                     new.push(body.to_string());
                     next += 1;
+                    o_seen += 1;
+                    n_seen += 1;
                     h.lines.push((' ', body.to_string(), next, new.len()));
                 }
                 "-" => {
@@ -535,15 +749,22 @@ pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
                     }
                     h.removed.push(next + 1);
                     next += 1;
+                    o_seen += 1;
                     h.lines.push(('-', body.to_string(), next, 0));
                 }
                 "+" => {
                     new.push(body.to_string());
+                    n_seen += 1;
                     h.added.push(new.len());
                     h.lines.push(('+', body.to_string(), 0, new.len()));
                 }
                 "\\" => {}
                 _ => return Err(format!("a hunk ({l}) holds a line that is not a diff line")),
+            }
+            if o_seen > o_len || n_seen > n_len {
+                return Err(format!(
+                    "a hunk ({l}) holds more lines than its header counts"
+                ));
             }
         }
         hunks.push(h);
@@ -559,40 +780,42 @@ pub fn apply(before: &str, diff: &str) -> Result<(String, Vec<Hunk>), String> {
 /// What the dry run changes, by entry.
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
-    /// This partner's entries: `key\t<state>\t<entry as rendered>` per entry,
-    /// sorted; state is added, removed, changed or same.
+    /// Every entry this partner can reach ([`reach`] on either side):
+    /// `key\t<state>\t<entry as rendered>` per entry, sorted; state is
+    /// added, removed, changed or same.
     pub bound: String,
-    /// How many of this partner's entries change.
+    /// How many of those entries change.
     pub partner_changed: usize,
-    /// The hunks that change a line of this partner's entries.
-    pub partner_hunks: Vec<String>,
-    /// Every hunk that changes a line outside this partner's entries, with
-    /// those lines and the context outside them only.
-    pub other_hunks: Vec<String>,
+    /// Every other entry that changes: `key\t<state>\t<entry as rendered,
+    /// or as it was when removed>`, sorted.
+    pub other: Vec<String>,
+    /// The diff's hunks, each whole, as shown.
+    pub hunks: Vec<String>,
 }
 
 impl Changes {
-    /// The other hunks without their `@@` line numbers, as shown and checked.
+    /// The other changes, one line each, as shown and checked.
     pub fn other_text(&self) -> String {
-        let at = regex::Regex::new(r"^@@ [^@]* @@").expect("regex");
-        self.other_hunks
-            .iter()
-            .flat_map(|h| h.lines().map(|l| format!("{}\n", at.replace(l, "@@"))))
-            .collect()
+        self.other.iter().map(|l| format!("{l}\n")).collect()
     }
 }
 
 /// The dry run read by entry: `before` (the live configuration) and its diff.
-/// Refused when an entry of another sovereign (or one named like a
-/// sovereign's outside the grammar) differs between the two sides: that is
-/// another admission's change, never carried in this one.
+/// Refused when either side holds text the router could read otherwise
+/// ([`check_text`]), does not parse or holds what the router refuses
+/// ([`entries`]); when an entry of another sovereign (or one named like a
+/// sovereign's outside the grammar) differs between the two sides, which is
+/// another admission's change, never carried in this one; and when the diff
+/// changes lines but no parsed value.
 pub fn changes(
     before: &str,
     diff: &str,
     them: &str,
     cns: &BTreeMap<String, String>,
 ) -> Result<Changes, String> {
+    check_text(before, "the live configuration")?;
     let (after, hunks) = apply(before, diff)?;
+    check_text(&after, "the rendered configuration")?;
     let b =
         entries(before, cns).map_err(|e| format!("the live configuration does not parse: {e}"))?;
     let a = entries(&after, cns)
@@ -603,31 +826,38 @@ pub fn changes(
     keys.sort();
     keys.dedup();
     let mine = Owner::Sovereign(them.to_string());
+    let mut reached = reach(&b, &mine);
+    reached.extend(reach(&a, &mine));
     let mut out = Changes::default();
     let mut others: Vec<String> = Vec::new();
-    let mut spans_before: Vec<(usize, usize)> = Vec::new();
-    let mut spans_after: Vec<(usize, usize)> = Vec::new();
-    // Entries that are the same on both sides: a diff can still move one of
-    // their lines (a closing brace aligned with a neighbour's), which changes
-    // nothing.
-    let mut same_before: Vec<(usize, usize)> = Vec::new();
-    let mut same_after: Vec<(usize, usize)> = Vec::new();
     for k in keys {
         let (x, y) = (bm.get(k), am.get(k));
         let owners: Vec<&Owner> = x.iter().chain(y.iter()).map(|e| &e.owner).collect();
         let differs = x.map(|e| &e.canon) != y.map(|e| &e.canon);
-        if owners.contains(&&mine) {
-            if owners.iter().any(|o| **o != mine) {
-                return Err(format!(
-                    "{k} is this partner's on one side of the dry run and not on the other"
-                ));
+        if owners.contains(&&mine) && owners.iter().any(|o| **o != mine) {
+            return Err(format!(
+                "{k} is this partner's on one side of the dry run and not on the other"
+            ));
+        }
+        if differs {
+            for o in &owners {
+                match o {
+                    Owner::Sovereign(s) if *s != them => others.push(s.clone()),
+                    Owner::Unclear(w) => others.push(format!(
+                        "{w} (not a sovereign's by the template's id grammar)"
+                    )),
+                    _ => {}
+                }
             }
-            let state = match (x, y) {
-                (None, Some(_)) => "added",
-                (Some(_), None) => "removed",
-                _ if differs => "changed",
-                _ => "same",
-            };
+        }
+        let state = match (x, y) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "removed",
+            _ if differs => "changed",
+            _ => "same",
+        };
+        let shown = y.or(x).map(|e| e.canon.as_str()).unwrap_or("-");
+        if reached.contains(k) {
             if state != "same" {
                 out.partner_changed += 1;
             }
@@ -635,24 +865,8 @@ pub fn changes(
                 "{k}\t{state}\t{}\n",
                 y.map(|e| e.canon.as_str()).unwrap_or("-")
             ));
-            spans_before.extend(x.map(|e| e.lines));
-            spans_after.extend(y.map(|e| e.lines));
-            continue;
-        }
-        if !differs {
-            same_before.extend(x.map(|e| e.lines));
-            same_after.extend(y.map(|e| e.lines));
-        }
-        if differs {
-            for o in owners {
-                match o {
-                    Owner::Sovereign(s) => others.push(s.clone()),
-                    Owner::Unclear(w) => others.push(format!(
-                        "{w} (not a sovereign's by the template's id grammar)"
-                    )),
-                    Owner::Nobody => {}
-                }
-            }
+        } else if differs {
+            out.other.push(format!("{k}\t{state}\t{shown}"));
         }
     }
     others.sort();
@@ -663,30 +877,54 @@ pub fn changes(
             others.join(", ")
         ));
     }
-    let inside = |n: usize, spans: &[(usize, usize)]| spans.iter().any(|(s, e)| *s <= n && n <= *e);
-    let mine_line = |(_, _, b, a): &(char, String, usize, usize)| {
-        (*b > 0 && inside(*b, &spans_before)) || (*a > 0 && inside(*a, &spans_after))
-    };
-    let moved = |(_, _, b, a): &(char, String, usize, usize)| {
-        (*b > 0 && inside(*b, &same_before)) || (*a > 0 && inside(*a, &same_after))
-    };
-    for h in hunks {
-        if h.lines.iter().any(|l| l.0 != ' ' && mine_line(l)) {
-            out.partner_hunks.push(h.text.clone());
-        }
-        if h.lines
-            .iter()
-            .any(|l| l.0 != ' ' && !mine_line(l) && !moved(l))
-        {
-            let mut o = h.text.lines().next().unwrap_or("@@").to_string();
-            o.push('\n');
-            for l in h.lines.iter().filter(|l| !mine_line(l)) {
-                o.push_str(&format!("{}{}\n", l.0, l.1));
-            }
-            out.other_hunks.push(o);
-        }
+    let changed_lines = hunks.iter().any(|h| h.lines.iter().any(|l| l.0 != ' '));
+    if changed_lines && out.partner_changed == 0 && out.other.is_empty() {
+        return Err("the dry run's diff changes lines of the configuration but no parsed value (a comment or the layout only); such a diff cannot be told from one that hides a change".into());
     }
+    out.hunks = hunks.into_iter().map(|h| h.text).collect();
     Ok(out)
+}
+
+/// The live configuration `text` read after the restart: the entries this
+/// partner can reach must be the ones `bound` ([`Changes::bound`]) says the
+/// core holds. `Err` names the entries that differ, or why the text could
+/// not be read.
+pub fn held(
+    text: &str,
+    them: &str,
+    cns: &BTreeMap<String, String>,
+    bound: &str,
+) -> Result<(), String> {
+    check_text(text, "the live configuration")?;
+    let es =
+        entries(text, cns).map_err(|e| format!("the live configuration does not parse: {e}"))?;
+    let r = reach(&es, &Owner::Sovereign(them.to_string()));
+    let now: BTreeMap<&str, &str> = es
+        .iter()
+        .filter(|e| r.contains(&e.key))
+        .map(|e| (e.key.as_str(), e.canon.as_str()))
+        .collect();
+    let want: BTreeMap<&str, &str> = bound
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let (k, st, c) = (f.next()?, f.next()?, f.next()?);
+            (st != "removed").then_some((k, c))
+        })
+        .collect();
+    let mut differ: Vec<&str> = now
+        .keys()
+        .chain(want.keys())
+        .copied()
+        .filter(|k| now.get(k) != want.get(k))
+        .collect();
+    differ.sort();
+    differ.dedup();
+    if differ.is_empty() {
+        Ok(())
+    } else {
+        Err(differ.join(", "))
+    }
 }
 
 #[cfg(test)]
@@ -758,21 +996,20 @@ mod tests {
     }
 
     #[test]
-    fn entries_are_read_by_id_with_their_owner_and_lines() {
+    fn entries_are_read_by_id_with_their_owner() {
         let e = entries(CONFIG, &cns()).unwrap();
         let get = |k: &str| e.iter().find(|x| x.key == k).unwrap();
         assert_eq!(
             get("rule sovereign-xab-r").owner,
             Owner::Sovereign("xab".into())
         );
-        assert_eq!(get("rule sovereign-xab-r").lines, (16, 22));
         assert_eq!(get("rule operator-w").owner, Owner::Nobody);
         assert_eq!(
             get("subject sovereign-xab-republisher").owner,
             Owner::Sovereign("xab".into())
         );
         assert_eq!(
-            get("policy sovereign-xab").owner,
+            get("policy sovereign-xab -> sovereign-xab-r").owner,
             Owner::Sovereign("xab".into())
         );
         assert_eq!(
@@ -907,15 +1144,12 @@ mod tests {
             after.lines().nth(line - 1).unwrap()
         );
         let c = changes(CONFIG, &d, "xab", &cns()).unwrap();
-        assert_eq!(
-            (
-                c.partner_changed,
-                c.partner_hunks.len(),
-                c.other_hunks.len()
-            ),
-            (0, 0, 1)
+        assert_eq!((c.partner_changed, c.other.len(), c.hunks.len()), (0, 1, 1));
+        assert!(
+            c.other_text().starts_with("subject operator\tchanged\t"),
+            "{}",
+            c.other_text()
         );
-        assert!(c.other_text().starts_with("@@\n"), "{}", c.other_text());
         assert!(
             c.bound.contains("rule sovereign-xab-r\tsame\t"),
             "{}",
@@ -926,5 +1160,213 @@ mod tests {
             "-not this line",
         );
         assert!(apply(CONFIG, &bad).is_err());
+    }
+
+    /// The router's JSON5 reader ends a `//` comment at a carriage return,
+    /// U+2028 and U+2029 as well as a newline, and a backslash before any of
+    /// them continues a string on the next line: this reads them the same.
+    #[test]
+    fn line_terminators_end_a_comment_and_continue_a_string_as_json5_does() {
+        for sep in ["\r", "\u{2028}", "\u{2029}"] {
+            let t =
+                format!("{{\n  a: [\"op\", // n{sep}\"evil\",\n  ],\n  b: \"ab\\{sep}cd\",\n}}\n");
+            let v = parse(&t).unwrap().to_json();
+            assert_eq!(v["a"], serde_json::json!(["op", "evil"]), "{sep:?}: {v}");
+            assert_eq!(v["b"], serde_json::json!("abcd"), "{sep:?}: {v}");
+        }
+        let v = parse("{b: \"ab\\\r\ncd\"}").unwrap().to_json();
+        assert_eq!(v["b"], serde_json::json!("abcd"), "{v}");
+    }
+
+    /// Text the router may read otherwise than this parser (a carriage
+    /// return, U+2028, U+2029, other whitespace or control characters) is
+    /// refused on either side of the dry run, by its code point and line.
+    #[test]
+    fn a_configuration_with_a_character_json5_reads_otherwise_is_refused() {
+        let cns = BTreeMap::new();
+        for (c, code) in [
+            ("\r", "U+000D"),
+            ("\u{2028}", "U+2028"),
+            ("\u{2029}", "U+2029"),
+            ("\u{a0}", "U+00A0"),
+            ("\u{feff}", "U+FEFF"),
+            ("\u{b}", "U+000B"),
+        ] {
+            let live = CONFIG.replacen("// a core", &format!("// a core{c}x"), 1);
+            let e = changes(&live, "", "xab", &cns).unwrap_err();
+            assert!(e.contains(code) && e.contains("line 1"), "{code}: {e}");
+            let diff = format!("@@ -1,1 +1,1 @@\n-// a core\n+// a core{c}x\n");
+            let e = changes(CONFIG, &diff, "xab", &cns).unwrap_err();
+            assert!(e.contains(code), "{code} in the render: {e}");
+        }
+        // Other text outside ASCII (the template's own comments hold dashes)
+        // reads the same for both.
+        let live = CONFIG.replacen("// a core", "// a core \u{2014} \u{a7}1", 1);
+        assert!(changes(&live, "", "xab", &cns).is_ok());
+    }
+
+    /// A hunk must hold the lines its `@@` header counts.
+    #[test]
+    fn a_hunk_must_hold_the_lines_its_header_counts() {
+        let before = "a\nb\nc\n";
+        assert!(apply(before, "@@ -1,2 +1,2 @@\n a\n-b\n+B\n").is_ok());
+        for bad in [
+            "@@ -1,2 +1,2 @@\n a\n-b\n+B\n+C\n",
+            "@@ -1,2 +1,2 @@\n a\n-b\n",
+            "@@ -1,3 +1,3 @@\n a\n-b\n+B\n",
+        ] {
+            let e = apply(before, bad).unwrap_err();
+            assert!(e.contains("header"), "{bad}: {e}");
+        }
+    }
+
+    /// A change is read by parsed entry, never by the lines it sits on: a new
+    /// allow-everything rule, a subject with no CN (every certificate) and a
+    /// policy linking them, each written on the line of an unchanged entry
+    /// or of the partner's, are read and bound (the subject with no CN reaches
+    /// the partner), never lost.
+    #[test]
+    fn a_change_on_another_entrys_line_is_read_by_entry() {
+        let base = CONFIG.replace(
+            "    policies: [\n",
+            "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"operator\"] },\n",
+        );
+        let rule = r#" { id: "all", messages: ["put"], flows: ["ingress"], permission: "allow", key_exprs: ["**"] },"#;
+        let subject = r#" { id: "any", link_protocols: ["tls"] },"#;
+        let policy = r#" { rules: ["all"], subjects: ["any"] },"#;
+        let op_rule = r#"      /* another */ { id: 'operator-w', key_exprs: ["ops/**"], },"#;
+        let op_subject = r#"      { id: "operator", cert_common_names: ["op"] },"#;
+        let op_policy = r#"      { rules: ["operator-w"], subjects: ["operator"] },"#;
+        let xab_policy = r#"      { rules: ["sovereign-xab-r"], subjects: ["sovereign-xab"] },"#;
+        for policy_on in [op_policy, xab_policy] {
+            let after = base
+                .replacen(op_rule, &format!("{op_rule}{rule}"), 1)
+                .replacen(op_subject, &format!("{op_subject}{subject}"), 1)
+                .replacen(policy_on, &format!("{policy_on}{policy}"), 1);
+            let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
+            for k in ["rule all\tadded\t", "subject any\tadded\t"] {
+                assert!(c.bound.contains(k), "{k}: {}", c.bound);
+            }
+            assert!(
+                c.bound.lines().any(|l| l.starts_with("policy ")
+                    && l.contains("any")
+                    && l.contains("\tadded\t")),
+                "{}",
+                c.bound
+            );
+            assert!(c.partner_changed >= 3, "{}", c.bound);
+        }
+    }
+
+    /// What the partner can reach is bound: a rule a partner policy names, a
+    /// subject with no CN and what its policies link, and the access-control
+    /// settings.
+    #[test]
+    fn what_the_partner_can_reach_is_bound() {
+        let named = CONFIG.replace(
+            r#"{ rules: ["sovereign-xab-r"], subjects: ["sovereign-xab"] }"#,
+            r#"{ rules: ["sovereign-xab-r", "operator-w"], subjects: ["sovereign-xab"] }"#,
+        );
+        let wild = CONFIG
+            .replace(
+                r#"      { id: "operator", cert_common_names: ["op"] },"#,
+                "      { id: \"operator\", cert_common_names: [\"op\"] },\n      { id: \"any\", link_protocols: [\"tls\"] },",
+            )
+            .replace(
+                "    policies: [\n",
+                "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"any\"] },\n",
+            );
+        for base in [named, wild] {
+            let after = base.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+            let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
+            assert!(
+                c.bound.contains("rule operator-w\tchanged\t"),
+                "{}",
+                c.bound
+            );
+            assert!(!c.other_text().contains("operator-w"), "{}", c.other_text());
+        }
+        let set = CONFIG.replace(
+            "  access_control: {\n",
+            "  access_control: {\n    enabled: true,\n    default_permission: \"deny\",\n",
+        );
+        for (from, to, k) in [
+            (
+                "default_permission: \"deny\"",
+                "default_permission: \"allow\"",
+                "setting default_permission\tchanged\t",
+            ),
+            (
+                "enabled: true",
+                "enabled: false",
+                "setting enabled\tchanged\t",
+            ),
+        ] {
+            let after = set.replace(from, to);
+            let c = changes(&set, &diff(&set, &after), "xab", &cns()).unwrap();
+            assert!(c.bound.contains(k), "{k}: {}", c.bound);
+        }
+    }
+
+    /// Zenoh refuses a configuration with a duplicate key or an access-control
+    /// rule or subject without an id: refused here, before anything is placed.
+    #[test]
+    fn duplicate_keys_and_entries_without_an_id_are_refused() {
+        assert!(parse("{a: 1, a: 2}").unwrap_err().contains("duplicate"));
+        assert!(parse("{a: {b: 1, 'b': 2}}")
+            .unwrap_err()
+            .contains("duplicate"));
+        let dup = CONFIG.replace(
+            r#"cert_common_names: ["op"]"#,
+            r#"cert_common_names: ["op"], cert_common_names: ["fed.xac.xaa.01"]"#,
+        );
+        let e = changes(CONFIG, &diff(CONFIG, &dup), "xab", &cns()).unwrap_err();
+        assert!(e.contains("duplicate"), "{e}");
+        let noid = CONFIG.replace("id: 'operator-w', ", "");
+        let e = changes(CONFIG, &diff(CONFIG, &noid), "xab", &cns()).unwrap_err();
+        assert!(e.contains("without an id"), "{e}");
+    }
+
+    /// A policy is known by its subjects and rules, not its place: one
+    /// inserted before another with the same subjects is read as added.
+    #[test]
+    fn a_policy_inserted_before_another_with_the_same_subjects_is_added() {
+        let base = CONFIG.replace(
+            "    policies: [\n",
+            "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"operator\"] },\n",
+        );
+        let after = base.replace(
+            "    policies: [\n",
+            "    policies: [\n      { rules: [\"sovereign-xab-r\"], subjects: [\"operator\"] },\n",
+        );
+        let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
+        assert!(
+            c.bound.lines().any(|l| l.starts_with("policy ")
+                && l.contains("sovereign-xab-r")
+                && l.contains("operator")
+                && l.contains("\tadded\t")),
+            "{}",
+            c.bound
+        );
+        assert!(
+            !c.other_text().contains("operator-w"),
+            "the other policy is the same: {}",
+            c.other_text()
+        );
+    }
+
+    /// A diff that changes lines but no parsed value (a comment) cannot be
+    /// told from one that hides a change: refused.
+    #[test]
+    fn a_diff_that_changes_no_parsed_value_is_refused() {
+        let after = CONFIG.replacen("// a core", "// a core, again", 1);
+        let e = changes(CONFIG, &diff(CONFIG, &after), "xab", &cns()).unwrap_err();
+        assert!(e.contains("no parsed value"), "{e}");
+    }
+
+    /// JSON5 refuses a raw newline inside a string; so does this.
+    #[test]
+    fn a_raw_newline_inside_a_string_is_refused() {
+        assert!(parse("{a: \"x\ny\"}").is_err());
     }
 }

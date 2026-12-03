@@ -1104,8 +1104,11 @@ fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
 /// skipped), otherpath (the render changes another file), churn / churn2 (the
 /// operator subject's CN, the same in every run), churn-moves (that CN differs
 /// between the run with extra variables and the one after placing), foreign
-/// (xac's write rule widened); `<root>/drift` widens xab's write rule in the
-/// run after placing.
+/// (xac's write rule widened), hide-cr / hide-ls / hide-ps (the operator
+/// subject gains a CN behind a `//` comment that a carriage return, U+2028 or
+/// U+2029 ends for the router); `<root>/drift` widens xab's write rule in the
+/// run after placing, `<root>/deploy-drift` in what the deploy writes. Lines
+/// are split at newlines only, as the configuration's own lines are.
 const FAKE_ROLE: &str = r##"#!/usr/bin/env python3
 import difflib, json, os, re, sys
 ROOT, LOG, LIVE, PF = "{root}", "{log}", "{live}", "{pf}"
@@ -1167,12 +1170,19 @@ def render(ps, side):
             op = "slot-other"
         if "churn-moves" in md:
             op = "slot-a" if side == "vars" else "slot-b"
+    ops = '["' + op + '"]'
+    seps = {"hide-cr": "\r", "hide-ls": "\u2028", "hide-ps": "\u2029"}
+    for k, sep in seps.items():
+        if side != "live" and k in md:
+            ops = '[\n          "' + op + '", // n' + sep + '"evil",\n        ]'
     stores = rules = subjects = policies = ""
     for p in ps:
         s, rel, rp = p["sovereign"], p.get("release_key_exprs") or [], p.get("republisher_cn", "")
         w = ["from/%s/**" % s]
         if side == "placed" and s == "xab" and os.path.exists(ROOT + "/drift"):
             w.append("drift/**")
+        if side == "deployed" and s == "xab" and os.path.exists(ROOT + "/deploy-drift"):
+            w.append("tamper/**")
         if side != "live" and s == "xac" and "foreign" in md:
             w.append("from/xac/extra/**")
         stores += '        "sovereign_from_%s": {\n          key_expr: "from/%s/**",\n          time_to_live: 86400000,\n        },\n' % (s, s)
@@ -1193,7 +1203,7 @@ def render(ps, side):
             '      },\n    },\n  },\n  access_control: {\n    enabled: true,\n    rules: [\n'
             '      {\n        id: "operator-w-ops",\n        messages: ["put"],\n        flows: ["ingress"],\n'
             '        permission: "allow",\n        key_exprs: ["ops/**"],\n      },\n' + rules +
-            '    ],\n    subjects: [\n      {\n        id: "operator",\n        cert_common_names: ["' + op + '"],\n      },\n'
+            '    ],\n    subjects: [\n      {\n        id: "operator",\n        cert_common_names: ' + ops + ',\n      },\n'
             + subjects + '    ],\n    policies: [\n      { rules: ["operator-w-ops"], subjects: ["operator"] },\n'
             + policies + '    ],\n  },\n}\n')
 
@@ -1212,7 +1222,7 @@ if "zenoh-deploy.yml" in a and "--check" in a:
     md = mode()
     after = render(peers(vars_ or PF), "vars" if vars_ else "placed")
     before = open(LIVE).read()
-    d = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
+    d = list(difflib.unified_diff(before.split("\n"), after.split("\n"), lineterm="", n=3))[2:]
     tmp = "+++ after: /tmp/ansible-local-%d/config.json5.j2" % os.getpid()
     out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Deliver the router leaf] ****",
            "--- before: /etc/xaa-zenoh/tls/router-cert.pem", "+++ after: /w/core.pem", "@@ -1 +1 @@", "-a", "+b", "",
@@ -1230,16 +1240,18 @@ if "zenoh-deploy.yml" in a and "--check" in a:
     else:
         out += ["ok: [xaa-core]"]
     out += ["", "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****", "changed: [xaa-core]", "", "PLAY RECAP ****"]
-    print("\n".join(out))
+    sys.stdout.write("\n".join(out) + "\n")
 elif "zenoh-deploy.yml" in a:
     with open(LIVE, "w") as f:
-        f.write(render(peers(PF), "placed"))
+        f.write(render(peers(PF), "deployed"))
 "##;
 
-/// `ansible-inventory --host`, standing in on PATH: logs how it was called,
-/// fails when `<root>/inventory-fails` exists, and prints the machine's plain
-/// variables from `group_vars/all`, the group_vars of each group the
-/// inventory lists it under, and `host_vars/<machine>.yml`, in that order.
+/// `ansible-inventory`, standing in on PATH: logs how it was called, fails
+/// when `<root>/inventory-fails` exists. `--list` prints each group's hosts
+/// (host ranges such as `core[1:2]` expanded) and children; `--host` prints
+/// the machine's plain variables from `group_vars/all`, the group_vars of
+/// each group it is in (directly or through a child group), and
+/// `host_vars/<machine>.yml`, in that order.
 const FAKE_INVENTORY: &str = r##"#!/usr/bin/env python3
 import glob, json, os, re, sys
 with open("{log}", "a") as f:
@@ -1247,14 +1259,40 @@ with open("{log}", "a") as f:
 if os.path.exists("{root}/inventory-fails"):
     sys.exit(1)
 a = sys.argv[1:]
-host, inv = a[a.index("--host") + 1], a[a.index("-i") + 1]
-groups, cur = [], None
+inv = a[a.index("-i") + 1]
+
+def expand(name):
+    m = re.match(r"^(.*)\[([0-9]+):([0-9]+)\](.*)$", name)
+    if not m:
+        return [name]
+    lo, hi, w = int(m.group(2)), int(m.group(3)), len(m.group(2))
+    return ["%s%0*d%s" % (m.group(1), w, i, m.group(4)) for i in range(lo, hi + 1)]
+
+hosts, children, cur, kind = {}, {}, None, None
 for l in open(inv):
     l = l.strip()
+    if not l or l.startswith(("#", ";")):
+        continue
     if l.startswith("[") and l.endswith("]"):
-        cur = l[1:-1]
-    elif l and not l.startswith(("#", ";")) and cur and l.split()[0] == host:
-        groups.append(cur)
+        cur, _, kind = l[1:-1].partition(":")
+        hosts.setdefault(cur, [])
+        children.setdefault(cur, [])
+    elif cur and kind == "children":
+        children[cur].append(l.split()[0])
+    elif cur and not kind:
+        hosts[cur] += expand(l.split()[0])
+
+def members(g):
+    out = list(hosts.get(g, []))
+    for c in children.get(g, []):
+        out += [h for h in members(c) if h not in out]
+    return out
+
+if "--list" in a:
+    print(json.dumps({g: {"hosts": hosts[g], "children": children[g]} for g in hosts}))
+    sys.exit(0)
+host = a[a.index("--host") + 1]
+groups = [g for g in hosts if host in members(g)]
 vals = {}
 def load(p):
     for l in open(p):
@@ -1371,14 +1409,14 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
         "rule sovereign-xab-w (added)",
         "rule sovereign-xab-w-interest (added)",
         "subject sovereign-xab (added): {\"id\":\"sovereign-xab\",\"cert_common_names\":[\"fed.xab.xaa.01\"]}",
-        "policy sovereign-xab (added)",
+        "policy sovereign-xab -> sovereign-xab-w,sovereign-xab-w-interest (added)",
         "storage sovereign_from_xab (added)",
     ] {
         assert!(review.contains(k), "{k}: {review}");
     }
     assert!(review.contains("changes 5 of xab's entries"), "{review}");
-    assert!(review.contains("+        cert_common_names: [\"fed.xab.xaa.01\"],"), "the partner's hunks are shown: {review}");
-    assert!(review.contains(": 0 hunk(s), applied by this restart, not part of this admission"), "{review}");
+    assert!(review.contains("+        cert_common_names: [\"fed.xab.xaa.01\"],"), "the diff is shown: {review}");
+    assert!(review.contains(": 0 entry(ies), applied by this restart, not part of this admission"), "{review}");
     let kept: Vec<_> = walk(&w.work.join("admission")).into_iter().filter(|p| p.ends_with("role-dry-run-approved.diff")).collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     let diff = std::fs::read_to_string(&kept[0]).unwrap();
@@ -1496,8 +1534,9 @@ fn a_slot_pool_approval_binds_this_partners_entries_and_checks_the_other_changes
     set("churn");
     let (out, text) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    assert!(text.contains(": 1 hunk(s), applied by this restart, not part of this admission"), "{text}");
-    assert!(text.contains("+        cert_common_names: [\"slot-assigned\"],"), "the other hunk is shown: {text}");
+    assert!(text.contains(": 1 entry(ies), applied by this restart, not part of this admission"), "{text}");
+    assert!(text.contains("    subject operator (changed)"), "the other change is shown: {text}");
+    assert!(text.contains("+        cert_common_names: [\"slot-assigned\"],"), "and its diff: {text}");
     assert_eq!(digest_of(&w), base, "another change is not bound");
     // What the summary showed changed before the approval: refused.
     set("churn2");
@@ -1539,7 +1578,7 @@ fn a_partners_release_set_is_bound_wherever_its_lines_are() {
         let (out, text) = review(&w, &bin, &plan);
         assert!(out.status.success(), "{rel}: {}", says(&out));
         assert!(text.contains("rule sovereign-xab-r (changed)") && text.contains(&format!("from/xaa/{rel}/**")), "{rel}: {text}");
-        assert!(text.contains(": 0 hunk(s), applied by this restart"), "{rel}: not another change: {text}");
+        assert!(text.contains(": 0 entry(ies), applied by this restart"), "{rel}: not another change: {text}");
         digests.push(digest_of(&w));
     }
     assert_ne!(digests[0], digests[1], "the release set is bound");
@@ -1651,8 +1690,130 @@ fn when_the_inventory_cannot_be_read_the_run_says_so() {
     let (out, text) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
     assert!(
-        text.contains("Note: the core machine's variables could not be read (ansible-inventory --host xaa-core exited 1); the group's own files and the role's defaults decide."),
+        text.contains("Note: the core machine's variables could not be read (ansible-inventory --list exited 1); the group's own files and the role's defaults decide."),
         "{text}"
     );
     assert!(text.contains("per-uuid-slot-pool mode"), "{text}");
+}
+
+/// A `//` comment ends at a carriage return, U+2028 or U+2029 for the
+/// router's JSON5 reader, so a CN behind one is loaded. A configuration that
+/// holds such a character, on either side of the dry run, is refused before
+/// anything is placed, whatever this parser would read.
+#[test]
+fn a_line_terminator_the_router_reads_inside_a_comment_is_refused() {
+    for (mode, code) in [("hide-cr", "U+000D"), ("hide-ls", "U+2028"), ("hide-ps", "U+2029")] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(code), "{mode}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "{mode}: nothing placed");
+    }
+}
+
+/// The role renders each key expression raw between quotes, so one holding a
+/// quote, a backslash, whitespace, a control character or anything outside
+/// ASCII could add key expressions the approval never shows. Such a value,
+/// or a key-expression list that is not a list, is refused by entry before
+/// the dry run.
+#[test]
+fn a_key_expression_outside_the_key_expression_characters_is_refused() {
+    for (decl, field) in [
+        ("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: ['a\", \"**\", \"c']\n", "release_key_exprs"),
+        ("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_interest_key_exprs: ['from/xaa/a b/**']\n", "release_interest_key_exprs"),
+        ("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.01\n  republisher_release_key_exprs: ['from/xaa/\\\\x/**']\n", "republisher_release_key_exprs"),
+        ("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: from/xaa/**\n", "release_key_exprs"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        declare(&w, decl);
+        let plan = ready(&w, true);
+        w.clear_log();
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{field}: {}", says(&out));
+        assert!(says(&out).contains("GB-194") && says(&out).contains(field) && says(&out).contains("xab"), "{field}: {}", says(&out));
+        assert!(!w.log().contains("role dry run"), "{field}: refused before the dry run: {}", w.log());
+    }
+}
+
+/// After the restart the live configuration is read again: the partner's
+/// entries must be the ones approved. When they are not, the run says the
+/// core restarted and does not hold what was approved, naming the entries.
+#[test]
+fn after_the_restart_the_core_must_hold_the_partners_entries_as_approved() {
+    for tamper in [false, true] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{}", says(&out));
+        let digest = digest_of(&w);
+        if tamper {
+            std::fs::write(w.root.path().join("deploy-drift"), "").unwrap();
+        }
+        w.clear_log();
+        let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+        let log = w.log();
+        let restart = log.find("play zenoh-deploy.yml").expect("restarted");
+        assert!(log[restart..].contains("ansible.builtin.fetch -a src=/etc/xaa-zenoh/config.json5"), "read again after the restart: {log}");
+        if tamper {
+            assert!(!out.status.success(), "{}", says(&out));
+            assert!(
+                says(&out).contains("GB-196") && says(&out).contains("restarted, but") && says(&out).contains("rule sovereign-xab-w"),
+                "{}",
+                says(&out)
+            );
+            assert!(w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "nothing is said to be put back");
+        } else {
+            assert!(out.status.success(), "{}", says(&out));
+            assert!(rows(&v, "live").iter().any(|d| d.contains("holds xab's entries as approved")), "{}", says(&out));
+        }
+    }
+}
+
+/// The core group's machines are counted as Ansible lists them: a host range
+/// and a child group's machines count.
+#[test]
+fn the_core_groups_machines_are_counted_as_ansible_inventory_lists_them() {
+    for ini in [
+        "[core_router]\nxaa-core[1:2] ansible_user=goat\n",
+        "[core_router]\nxaa-core ansible_host=192.0.2.11 ansible_user=goat\n[core_router:children]\ncore_extra\n[core_extra]\nxaa-core9 ansible_host=192.0.2.19 ansible_user=goat\n",
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        federate_world::write(&w.repo.join("ops/ansible/inventory/core-router.ini"), ini);
+        let plan = ready(&w, true);
+        w.clear_log();
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{ini}: {}", says(&out));
+        assert!(says(&out).contains("GB-236") && says(&out).contains("holds 2 machines"), "{ini}: {}", says(&out));
+        assert!(w.log().contains("ansible-inventory -i inventory/core-router.ini --playbook-dir . --list"), "{ini}: {}", w.log());
+        assert!(!w.log().contains("role dry run"), "{ini}: {}", w.log());
+    }
+}
+
+/// The other changes are recorded in review.md next to the approval digest;
+/// an approval by flag needs the other changes review.md recorded with that
+/// digest, whatever a later run without the flag showed.
+#[test]
+fn an_approval_from_review_md_needs_the_other_changes_it_recorded() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let set = |m: &str| std::fs::write(w.root.path().join("mode"), m).unwrap();
+    set("churn");
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    let rec = text.lines().find(|l| l.trim_start().starts_with("Other changes:")).unwrap_or_default();
+    assert!(rec.contains("sha256:"), "recorded next to the digest: {text}");
+    set("churn2");
+    let _ = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan]);
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-194") && says(&out).contains("review.md"), "{}", says(&out));
+    assert!(!w.log().contains("play zenoh-deploy.yml"), "{}", w.log());
 }
