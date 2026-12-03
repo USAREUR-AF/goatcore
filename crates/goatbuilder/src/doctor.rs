@@ -85,6 +85,10 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         None
     };
 
+    // 1c. The machine-type and family files, read as the standup reads them:
+    // a checkout newer than this goatbuilder can change their format (GB-374).
+    checks.push(targets_check(repo));
+
     // 2. Tools on the path. The AWS rows are skipped, as declared, when nothing
     // in the run reaches AWS (goatlite.md §5 row 1): GOAT_AWS_MODE=none, or every
     // declared environment is reached directly and no door is ssm.
@@ -2431,6 +2435,22 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
     } else if first_bite {
         checks.push(ok("first-bite", format!("not checked: --live reads on each machine of {type_name} its installed release, its settings against the declared interface and dictionary, and its service")));
     }
+    let bridges = t.checks.iter().any(|c| c == crate::vendor_bridges_machine::KEY);
+    if live && bridges {
+        let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
+        let inv = crate::push::inventory_args(&transport);
+        let hosts = crate::standup::inventory_hosts(repo, &[&group], false);
+        for m in &machines {
+            // Nothing runs as root on a name that is not one host of the group.
+            if let Err(why) = crate::billie_machine::one_host(m, &group, &hosts) {
+                checks.push(Check { name: format!("vendor-bridges {m}"), ok: false, detail: format!("refused: {why}"), fix: Some(format!("name one machine of inventory group [{group}] with --node, or leave --node out")) });
+                continue;
+            }
+            checks.push(crate::vendor_bridges_machine::row(repo, &inv, m));
+        }
+    } else if bridges {
+        checks.push(ok("vendor-bridges", format!("not checked: --live reads on each machine of {type_name}, for each bridge its vendor_bridges names, the installed version, the release it came from, its configuration files and its service")));
+    }
     let billie = t.checks.iter().any(|c| c == crate::billie_machine::KEY);
     if live && billie {
         let transport = crate::push::transport(repo, site, std::slice::from_ref(&group), false)?;
@@ -2463,7 +2483,7 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
             checks.extend(rows);
         }
     }
-    if live && !is_tap && !updates && !boundary && !first_bite && !billie && small.is_empty() {
+    if live && !is_tap && !updates && !boundary && !first_bite && !billie && !bridges && small.is_empty() {
         checks.push(ok("live", format!("not checked: {type_name} declares nothing this reads on a machine, and no machine of it declares the {} family", crate::small_computer::FAMILY)));
     }
     let unread = machines.is_empty() || machines.iter().any(|m| !read_roots.contains(m));
@@ -2531,6 +2551,31 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
     }
     checks.push(ok("end state", "not checked: the machine's end state (OS version, encryption scope, chrony before docker, the docker data root, the inotify floor) is not built yet (gate J1)".to_string()));
     Ok(Report::new("doctor", checks, EXIT_REFUSED))
+}
+
+/// The machine-type and platform-family files under ops/goatbuilder/, read by
+/// targets::load, the function standup and join-node read them with. A checkout
+/// newer than this goatbuilder can change their format; the doctor then refuses
+/// with the standup's own error (GB-374) instead of passing a checkout the
+/// standup refuses.
+fn targets_check(repo: &Path) -> Check {
+    match crate::targets::load(repo) {
+        Ok(t) => ok("targets", format!("goatbuilder {} reads this checkout's {} machine types and their families", env!("CARGO_PKG_VERSION"), t.names().len())),
+        Err(e) => targets_refused(&e),
+    }
+}
+
+/// The refused `targets` row for an error of targets::load. It names the
+/// error's own code when the error carries one, and invents none when it does not.
+fn targets_refused(e: &anyhow::Error) -> Check {
+    let build = format!(
+        "when this checkout is newer than goatbuilder {}, build goatbuilder from it: cd crates && cargo build --release --locked -p goatbuilder",
+        env!("CARGO_PKG_VERSION")
+    );
+    match e.downcast_ref::<goat_errors::Coded>() {
+        Some(c) => refused("targets", format!("{e:#} ({})", c.code), &format!("goatbuilder explain {}; {build}", c.code)),
+        None => refused("targets", format!("{e:#}"), &build),
+    }
 }
 
 fn ok(name: &str, detail: String) -> Check {
@@ -3478,5 +3523,41 @@ mod summary_tests {
         }
         assert!(p.contains("npm ci &&\n"), "a long command breaks after &&: {p}");
         assert!(!p.contains("\n\n\n"), "one blank line between entries: {p}");
+    }
+}
+
+#[cfg(test)]
+mod targets_tests {
+    use super::*;
+
+    /// An error with no code is shown as it is: the row names no code it
+    /// does not have and sends the reader to no `goatbuilder explain`.
+    #[test]
+    fn an_uncoded_error_is_shown_without_an_invented_code() {
+        let c = targets_refused(&anyhow::anyhow!("the targets directory cannot be read"));
+        assert!(!c.ok, "{c:?}");
+        assert_eq!(c.detail, "the targets directory cannot be read");
+        let fix = c.fix.as_deref().unwrap_or("");
+        assert!(!fix.contains("explain") && !fix.contains("GB-") && fix.contains("cargo build --release --locked -p goatbuilder"), "{fix}");
+    }
+
+    /// A checkout whose machine-type files this goatbuilder cannot read (one
+    /// written for a newer release) refuses the doctor with the standup's own
+    /// GB-374 message: the row calls targets::load, the function standup calls.
+    #[test]
+    fn the_doctor_refuses_target_files_the_standup_refuses() {
+        let t = crate::testdir::path("gb-doctor-targets-");
+        let c = targets_check(&t);
+        assert!(c.ok, "{c:?}");
+        let shipped = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets/billie.yaml")).unwrap();
+        assert!(shipped.contains("checks: [billie]"), "the fixture edits this line");
+        let f = t.join("ops/goatbuilder/targets/billie.yaml");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, shipped.replace("checks: [billie]", "checks: [a-check-of-a-newer-release]")).unwrap();
+        let standup = crate::targets::load(&t).map(|_| ()).unwrap_err();
+        let c = targets_check(&t);
+        assert!(!c.ok, "{c:?}");
+        assert!(c.detail.contains("GB-374") && c.detail.contains(&format!("{standup:#}")), "{}", c.detail);
+        assert!(c.fix.as_deref().unwrap_or("").contains("cargo build --release --locked -p goatbuilder"), "{c:?}");
     }
 }
