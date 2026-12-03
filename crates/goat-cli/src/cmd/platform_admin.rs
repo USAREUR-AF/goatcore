@@ -3635,6 +3635,132 @@ mod tests {
         }
     }
 
+    // The console's read-back failed but this read shows the target set: the
+    // groups leg is landed, and a full revoke still deactivates the login.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ory_landed_unread_with_a_matching_read_still_deactivates() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _local = super::super::admin::revocation_retry_tests::LocalCurl::enable().await;
+        let server = MockServer::start().await;
+        let old_url = std::env::var_os("GOAT_ONBOARD_KRATOS_ADMIN_URL");
+        std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", server.uri());
+        Mock::given(method("POST"))
+            .and(path("/api/users/groups"))
+            .respond_with(ResponseTemplate::new(502).set_body_json(serde_json::json!({"error": {
+                "code": "landed_unread",
+                "message": "Kratos accepted the group change, but reading the identity back failed: 503"
+            }})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/admin/identities"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": "id-1",
+                    "state": "active",
+                    "traits": {"email": "person@example.test"},
+                    "metadata_public": {"groups": ["PLATFORM-ADMIN"]}
+                }])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/users/state"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"id": "id-1", "email": "person@example.test", "state": "inactive"}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let context = dir.path().join("contexts").join("fixture");
+        std::fs::create_dir_all(&context).unwrap();
+        std::fs::write(
+            context.join("profile.toml"),
+            "ory_auth_url = \"https://auth.example.test\"\nory_ssh_host = \"fixture.invalid\"\nory_ssh_user = \"fixture\"\n",
+        )
+        .unwrap();
+        let ctx = super::super::Ctx {
+            profile: crate::profile::Profile::resolve(
+                Some(dir.path().to_str().unwrap()),
+                Some("fixture"),
+            )
+            .unwrap(),
+            output: crate::output::OutputContext::from_env(crate::output::ColorChoice::Never),
+            narrate: false,
+            narrate_json: false,
+            uuid: false,
+        };
+        let env = Env {
+            name: "fixture".into(),
+            portal: PortalClient::new(server.uri(), "synthetic".into()),
+            nb: NetbirdClient::new(server.uri(), "synthetic".into()),
+            site_prefix: "FIXTURE".into(),
+            repo_root: None,
+            console_base: server.uri(),
+            mesh_governed: false,
+        };
+        let target = Target {
+            email: "person@example.test".into(),
+            env: "fixture".into(),
+            handle: None,
+            org_prefix: None,
+            peers: vec![],
+            no_1password: true,
+            json: true,
+        };
+        let snapshot = Snapshot {
+            ory: Ok(OryState::default()),
+            ory_status: OryStatus::default(),
+            handles: vec![],
+            github: None,
+            nb_user: Ok(Some(user("user", false))),
+            peers: vec![],
+            groups: vec![],
+            setup_key_status: AccessStatus::default(),
+            fabric_status: AccessStatus::default(),
+            sponsorship_status: AccessStatus::default(),
+            ssh_status: AccessStatus::default(),
+            ssh_rows: vec![],
+            ssh_keys: vec![],
+            ssh_grant_keys: vec![],
+            github_login_source: "none",
+            github_keys_read_ok: false,
+            github_key_count: 0,
+            console_rows_any_status: 0,
+            pubkey_files: 0,
+            github_note: None,
+            op_keys: vec![],
+            onepassword: OnePassword::NotAUser,
+            site_admins_listed: Some(false),
+            read_errors: vec![],
+            mesh_read_errors: vec![],
+        };
+        let dir_full = Direction::Revoke { full: true };
+        let mut plan = Plan::build(&snapshot, dir_full, &env);
+        plan.ory_groups = Some(vec!["PLATFORM-ADMIN".into()]);
+        plan.ory_reactivate = false;
+        plan.ory_deactivate = true;
+        let result = step_ory(&ctx, &target, &env, dir_full, &plan).await;
+        match old_url {
+            Some(v) => std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", v),
+            None => std::env::remove_var("GOAT_ONBOARD_KRATOS_ADMIN_URL"),
+        }
+        assert_eq!(result.outcome, "done", "{}", result.detail);
+        assert!(
+            result
+                .detail
+                .contains("landed; the console's read-back failed")
+                && result.detail.contains("login deactivated"),
+            "{}",
+            result.detail
+        );
+    }
+
     // A revocation cap (rule X6) lowers a role as NetBird writes it, and the PUT
     // still answers 200, so the step reads the role back and fails when it was
     // held down, naming the reinstatement step.
