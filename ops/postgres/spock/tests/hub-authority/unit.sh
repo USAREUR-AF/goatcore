@@ -293,6 +293,20 @@ check "owner: an update dropping owner_epoch keeps it" \
 check "owner: an update changing owner_epoch keeps it" \
   "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\",\"owner_epoch\":7}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
 
+echo "== a replicated row is the owner's only at the latest transfer (goat_row_from_owner)"
+from() { # from <sending node> <this site's metadata_admin> <the row's metadata_admin>  -> t|f
+  q "SELECT goat_row_from_owner('$1', '$2', '$3');"
+}
+check "no transfer: the owner's row"                                  "$(from zagros_b_kratos '{"owner_site":"zagros_b"}' '{"owner_site":"zagros_b"}')" t
+check "no transfer: another site's row"                               "$(from zagros_a_kratos '{"owner_site":"zagros_b"}' '{"owner_site":"zagros_b"}')" f
+check "two sites, a->b: b's row from before it knew (stale target)"   "$(from zagros_b_kratos '{"owner_site":"zagros_b","owner_epoch":1}' '{"owner_site":"zagros_a"}')" f
+check "two sites, a->b: b's row after the transfer"                   "$(from zagros_b_kratos '{"owner_site":"zagros_b","owner_epoch":1}' '{"owner_site":"zagros_b","owner_epoch":1}')" t
+check "two sites, a->b: a's row after the transfer"                   "$(from zagros_a_kratos '{"owner_site":"zagros_b","owner_epoch":1}' '{"owner_site":"zagros_b","owner_epoch":1}')" f
+check "three sites, a->c, at b: c's row from before it knew (stale target)" "$(from zagros_c_kratos '{"owner_site":"zagros_c","owner_epoch":1}' '{"owner_site":"zagros_a"}')" f
+check "three sites, a->c, at b: c's row after the transfer"           "$(from zagros_c_kratos '{"owner_site":"zagros_c","owner_epoch":1}' '{"owner_site":"zagros_c","owner_epoch":1}')" t
+check "three sites, a->c, at b: a's transfer row itself"              "$(from zagros_a_kratos '{"owner_site":"zagros_a"}' '{"owner_site":"zagros_c","owner_epoch":1}')" t
+check "three sites, c->a after a->c, at b: c's row at epoch 1"        "$(from zagros_c_kratos '{"owner_site":"zagros_a","owner_epoch":2}' '{"owner_site":"zagros_c","owner_epoch":1}')" f
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1
