@@ -54,7 +54,7 @@ class EffectiveValues(unittest.TestCase):
 
     def write_inventory(self, line):
         (self.ans / "inventory/mgmt-hosts.ini").write_text(
-            f"[mgmt_hosts:children]\nzagros_b_hosts\n\n[zagros_b_hosts]\n{line}\n")
+            f"[zagros_sites:children]\nzagros_b_hosts\n\n[zagros_b_hosts]\n{line}\n")
 
     def put(self, rel, text):
         p = self.ans / rel
@@ -80,7 +80,7 @@ class EffectiveValues(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_partner_entry_is_refused_from_every_source(self):
-        for rel in ("host_vars/node-x.yml", "group_vars/zagros_b_hosts/spire.yml", "group_vars/mgmt_hosts.yml",
+        for rel in ("host_vars/node-x.yml", "group_vars/zagros_b_hosts/spire.yml", "group_vars/zagros_sites.yml",
                     "group_vars/all.yml"):
             self.put(rel, PARTNER)
             self.refused("GB-482", "partner.example.org", mode=())
@@ -90,7 +90,7 @@ class EffectiveValues(unittest.TestCase):
         pasted = f"spire_federates_with:\n  - trust_domain: {FOUNDER_TD}\n    bundle_b64: \"AAAA\"\n"
         bare = f"spire_federates_with:\n  - trust_domain: {FOUNDER_TD}\n"
         for text, words in ((pasted, "bundle_b64"), (bare, "bootstrap_from")):
-            for rel in ("host_vars/node-x.yml", "group_vars/zagros_b_hosts/spire.yml", "group_vars/mgmt_hosts.yml",
+            for rel in ("host_vars/node-x.yml", "group_vars/zagros_b_hosts/spire.yml", "group_vars/zagros_sites.yml",
                         "group_vars/all.yml"):
                 self.put(rel, text)
                 self.refused("GB-467", words, FOUNDER_TD)
@@ -105,7 +105,7 @@ class EffectiveValues(unittest.TestCase):
 
     def test_federated_edges_live_or_retired_are_refused(self):
         for k in ("spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges_retired"):
-            self.put("group_vars/mgmt_hosts.yml", f"{k}: [edge-1]\n")
+            self.put("group_vars/zagros_sites.yml", f"{k}: [edge-1]\n")
             self.refused("GB-482", k)
 
     def test_a_templated_list_is_counted(self):
@@ -114,9 +114,9 @@ class EffectiveValues(unittest.TestCase):
 
     def test_with_a_trust_domain_unread_every_entry_and_the_switch_are_refused(self):
         unread = ("--unread", "zagros")
-        self.put("group_vars/mgmt_hosts.yml", FOUNDER)
+        self.put("group_vars/zagros_sites.yml", FOUNDER)
         self.refused("GB-482", "cannot be shown to be the founder's", mode=unread)
-        for rel, on in (("host_vars/node-x.yml", "true"), ("group_vars/mgmt_hosts.yml", "\"yes\""),
+        for rel, on in (("host_vars/node-x.yml", "true"), ("group_vars/zagros_sites.yml", "\"yes\""),
                         ("group_vars/all.yml", "\"{{ federate }}\""), ("host_vars/node-x.yml", "\"y\""),
                         ("host_vars/node-x.yml", "\"t\""), ("host_vars/node-x.yml", "1")):
             for f in self.ans.rglob("*.yml"):
