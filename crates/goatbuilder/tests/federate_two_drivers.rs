@@ -2742,7 +2742,7 @@ fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> Str
         "partner": "xab",
         "outbound_listen": listen,
         "forwards": {
-            "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.20.0:8443", "active": active},
+            "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.10.0:8443", "active": active},
             "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "active": active},
         },
     })
@@ -2754,6 +2754,7 @@ fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> Str
 /// does.
 fn plays_writing_phase_13(w: &World, body: &str) {
     let r = w.root.path();
+    federate_world::write(&w.repo.join("ops/ansible/roles/goat-peering-spire/defaults/main.yml"), "peering_spire_bundle_port: 8443\n");
     federate_world::write(&r.join("phase13.json"), body);
     federate_world::exe(
         &w.repo.join("ops/scripts/ansible-preflight.sh"),
@@ -3123,4 +3124,40 @@ fn the_edge_driver_refuses_when_its_old_result_cannot_be_removed() {
     assert!(all.contains("GB-184"), "{all}");
     assert!(v["handoff"]["confirm_code"].is_null(), "a result was confirmed: {all}");
     assert!(!w.log().contains("play "), "a play ran: {}", w.log());
+}
+
+/// Phase 13's import holds the result to what the controller rendered and
+/// declared for the edge: the partner it names, the inbound forward on our
+/// rendered link address and the bundle port, and the address the edge
+/// listens on for our SPIRE server when the edge group declares one (the core
+/// half is told the edge's, which would outrank a declared one). Anything
+/// else is GB-277, and nothing is placed or recorded.
+#[test]
+fn phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge() {
+    let w = world();
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/spire.yml"), "peering_spire_outbound_listen: 192.0.2.10\n");
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let journal = w.state();
+    let with = |f: &dyn Fn(&mut serde_json::Value)| { let mut v: serde_json::Value = serde_json::from_str(&stamped(&h, &good)).unwrap(); f(&mut v); v.to_string() };
+    let import = |body: &str| {
+        let f = w.root.path().join("rendered-13.json");
+        std::fs::write(&f, body).unwrap();
+        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
+    };
+    for (why, body) in [
+        ("another partner", with(&|v| v["partner"] = "xac".into())),
+        ("the inbound forward on another address", with(&|v| v["forwards"]["in"]["listen"] = "169.254.20.0:8443".into())),
+        ("the inbound forward on another port", with(&|v| v["forwards"]["in"]["listen"] = "169.254.10.0:9443".into())),
+        ("another outbound listen than the declared one", with(&|v| { v["outbound_listen"] = "192.0.2.11".into(); v["forwards"]["out"]["listen"] = "192.0.2.11:18443".into(); })),
+    ] {
+        let (out, _) = import(&body);
+        let all = says(&out);
+        assert!(!out.status.success(), "{why}: {all}");
+        assert!(all.contains("GB-277"), "{why}: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    }
+    let (out, _) = import(&stamped(&h, &good));
+    assert!(out.status.success(), "the result that holds: {}", says(&out));
 }
