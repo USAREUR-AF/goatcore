@@ -31,26 +31,34 @@ const FILE_RULE: &str = "root:vendor-bridges 640";
 const CONNECT_SECONDS: u64 = 20;
 const READ_SECONDS: u64 = 120;
 
-/// The play's rule for a bridge's name (`^[a-z0-9]+(-[a-z0-9]+)*$`), as Jinja reads it.
-const NAME_RULE: &str = "'^[a-z0-9]+(-[a-z0-9]+)*$'";
+/// The play's rule for a bridge's name, as Jinja reads it: `\Z`, not `$`, which in
+/// Python also matches before a trailing newline. Then any character outside the rule
+/// is refused once more, so a newline can never reach the shell's list.
+const NAME_FILTER: &str = r"select('match', '^[a-z0-9]+(-[a-z0-9]+)*\Z') | reject('search', '[^a-z0-9-]')";
 
 /// What is read: one `GBVG <what> <value...>` line per fact, each printed with
 /// printf, which reads no backslash in a value. Ansible fills the bridge names from
 /// the machine's inventory before the shell runs, keeping only names the play
-/// accepts and counting the others; the shell neither globs nor runs them.
+/// accepts, with how many it read and how many it kept; the shell neither globs nor
+/// runs them. Each path is compared resolved, as the play compares them, and the
+/// archive in place is hashed, as the play holds it to its directory's name.
 fn read_cmd() -> String {
-    let names = "(vendor_bridges | default({})) | list | map('string')";
+    let names = "(vendor_bridges | default({})) | list";
+    let kept = format!("{names} | map('string') | {NAME_FILTER}");
     format!(
-        "set -f; B={{{{ {names} | select('match', {NAME_RULE}) | join(' ') | quote }}}}; \
+        "set -f; B={{{{ {kept} | join(' ') | quote }}}}; \
+printf 'GBVG names %s\\n' {{{{ {names} | length }}}}; \
 printf 'GBVG declared %s\\n' \"$B\"; \
-printf 'GBVG rejected %s\\n' {{{{ {names} | reject('match', {NAME_RULE}) | list | length }}}}; \
+printf 'GBVG accepted %s\\n' {{{{ {kept} | list | length }}}}; \
 for b in $B; do \
-c=\"{OPT}/$b/current\"; h=\"{RELEASES}/vendor-bridge-$b\"; r=$(readlink \"$h/current\" 2>/dev/null); \
+c=\"{OPT}/$b/current\"; h=\"{RELEASES}/vendor-bridge-$b\"; r=$(readlink -e \"$h/current\" 2>/dev/null); \
 printf 'GBVG %s link %s\\n' \"$b\" \"$(test -L \"$c\" && printf yes || printf no)\"; \
+printf 'GBVG %s ohome %s\\n' \"$b\" \"$(realpath -e \"{OPT}/$b\" 2>/dev/null)\"; \
 printf 'GBVG %s current %s\\n' \"$b\" \"$(readlink -e \"$c\" 2>/dev/null)\"; \
 printf 'GBVG %s home %s\\n' \"$b\" \"$(realpath -e \"$h\" 2>/dev/null)\"; \
 printf 'GBVG %s release %s\\n' \"$b\" \"$r\"; \
-printf 'GBVG %s release-file %s\\n' \"$b\" \"$(test -n \"$r\" && test -f \"$r\" && test ! -L \"$r\" && printf yes || printf no)\"; \
+printf 'GBVG %s release-file %s\\n' \"$b\" \"$(test -L \"$h/current\" && test -n \"$r\" && test -f \"$r\" && printf yes || printf no)\"; \
+printf 'GBVG %s release-sha %s\\n' \"$b\" \"$(test -n \"$r\" && sha256sum \"$r\" 2>/dev/null | cut -d ' ' -f 1)\"; \
 for f in \"$b.yml\" fabric.json5 \"$b.env\"; do printf 'GBVG %s file %s %s\\n' \"$b\" \"$f\" \"$(stat -c '%U:%G %a' \"{ETC}/$f\" 2>/dev/null || printf missing)\"; done; \
 printf 'GBVG %s unit %s\\n' \"$b\" \"$(systemctl show \"vendor-bridges-$b.service\" --property=LoadState,ActiveState,SubState,UnitFileState,NRestarts,User 2>/dev/null | tr '\\n' ' ')\"; \
 done"
@@ -88,9 +96,10 @@ fn is_version(v: &str) -> bool {
     !v.is_empty() && v != "current" && v != "previous" && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~' | '-'))
 }
 
-/// The version of a release in place, when its path has the play's shape:
+/// The directory's SHA-256 and the version of a release in place, when its resolved
+/// path has the play's shape under the resolved home:
 /// `<home>/<64 hex>/vendor-bridges-<bridge>_<version>_linux_(amd64|arm64).tar.gz`.
-fn release_version(home: &str, bridge: &str, release: &str) -> Option<String> {
+fn release_version(home: &str, bridge: &str, release: &str) -> Option<(String, String)> {
     let rest = release.strip_prefix(home)?.strip_prefix('/')?;
     let (sha, file) = rest.split_once('/')?;
     if sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
@@ -98,7 +107,7 @@ fn release_version(home: &str, bridge: &str, release: &str) -> Option<String> {
     }
     let mid = file.strip_prefix(&format!("vendor-bridges-{bridge}_"))?;
     let v = mid.strip_suffix("_linux_amd64.tar.gz").or_else(|| mid.strip_suffix("_linux_arm64.tar.gz"))?;
-    (is_version(v) && v != "current" && v != "previous").then(|| v.to_string())
+    is_version(v).then(|| (sha.to_string(), v.to_string()))
 }
 
 /// What one bridge on the machine is: its installed version and the service's
@@ -129,8 +138,11 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
         })
     };
     let need = |what: &str| line(what).ok_or_else(|| format!("{what} was not read"));
+    let count = |what: &str| -> Result<usize, String> { need(what)?.parse().map_err(|_| format!("the count {what} was not read")) };
+    let names = count("names")?;
     let declared = need("declared")?;
-    let rejected: usize = need("rejected")?.parse().map_err(|_| "the count of names left out was not read".to_string())?;
+    let accepted = count("accepted")?;
+    let rejected = names.saturating_sub(accepted);
     let mut bridges = Vec::new();
     let mut off = Vec::new();
     if rejected > 0 {
@@ -141,7 +153,11 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
             if rejected == 1 { "it" } else { "them" }
         ));
     }
-    if declared.is_empty() {
+    let words = declared.split_whitespace().count();
+    if words != accepted {
+        off.push(format!("the filter accepted {accepted} bridge names and the declared line has {words}: a name split the line, so not every bridge was read"));
+    }
+    if names == 0 {
         off.push("the machine's vendor_bridges names no bridge, so none is configured (GB-469)".to_string());
     }
     for b in declared.split_whitespace() {
@@ -150,10 +166,12 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
             continue;
         }
         let link = need(&format!("{b} link"))?;
+        let ohome = need(&format!("{b} ohome"))?;
         let current = need(&format!("{b} current"))?;
         let home = need(&format!("{b} home"))?;
         let release = need(&format!("{b} release"))?;
         let release_file = need(&format!("{b} release-file"))?;
+        let release_sha = need(&format!("{b} release-sha"))?;
         let unit = need(&format!("{b} unit"))?;
         let prop = |k: &str| unit.split_whitespace().find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
         if prop("LoadState").is_empty() || prop("ActiveState").is_empty() {
@@ -168,7 +186,9 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
             off.push(format!("{OPT}/{b}/current is not a link to an installed version"));
             None
         } else {
-            match current.strip_prefix(&format!("{OPT}/{b}/")).filter(|v| is_version(v)) {
+            // Resolved on both sides, as the play compares them: /opt/vendor-bridges may
+            // itself be a link.
+            match current.strip_prefix(&format!("{ohome}/")).filter(|v| !ohome.is_empty() && is_version(v)) {
                 Some(v) => Some(v.to_string()),
                 None => {
                     off.push(format!("{OPT}/{b}/current names {current}, which is not {OPT}/{b}/<version>"));
@@ -182,7 +202,11 @@ pub(crate) fn judge(facts: &str) -> Result<Judged, String> {
             None
         } else {
             match release_version(&home, b, &release) {
-                Some(v) => Some(v),
+                Some((sha, _)) if release_sha != sha => {
+                    off.push(format!("{RELEASES}/vendor-bridge-{b}/current names {release}, which is not a verified archive of {b}: its SHA-256 is not the name of its directory"));
+                    None
+                }
+                Some((_, v)) => Some(v),
                 None => {
                     off.push(format!("{RELEASES}/vendor-bridge-{b}/current names {release}, which is not a verified archive of {b}"));
                     None
@@ -404,7 +428,7 @@ GBVG picogrid-ecn unit LoadState=loaded ActiveState=active SubState=running Unit
     #[test]
     fn the_read_filters_the_names_with_the_plays_rule_prints_them_as_data_and_changes_nothing() {
         let cmd = read_cmd();
-        let filter = "(vendor_bridges | default({})) | list | map('string') | select('match', '^[a-z0-9]+(-[a-z0-9]+)*$') | reject('search', '[^a-z0-9-]')";
+        let filter = r"(vendor_bridges | default({})) | list | map('string') | select('match', '^[a-z0-9]+(-[a-z0-9]+)*\Z') | reject('search', '[^a-z0-9-]')";
         // The names reach the shell filtered by the play's rule, with nothing but those
         // characters (a trailing newline included), and quoted.
         assert!(cmd.starts_with(&format!("set -f; B={{{{ {filter} | join(' ') | quote }}}}; ")), "{cmd}");
