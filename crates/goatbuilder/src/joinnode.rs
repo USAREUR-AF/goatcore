@@ -5604,7 +5604,9 @@ mod tests {
         let gv = gvd.join("zagros_b_hosts/vars.yml");
         let base = format!("{}site_id: zagros-b\n", std::fs::read_to_string(&gv).unwrap());
         std::fs::create_dir_all(gvd.join("zagros_hosts")).unwrap();
-        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        // No zone for the founder: its SPIRE trust domain is not read, so SPIRE
+        // federation (D2, judged elsewhere) is not judged here.
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
         fake_model(t.path(), r#"{"netbird-dashboard": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": null}}"#);
         let o = opts("zagros-b", "core", "zagros");
         fn steps(ph: &[Phase]) -> Vec<&Phase> {
@@ -5680,7 +5682,7 @@ mod tests {
         ] {
             std::fs::write(&gv, &vars).unwrap();
             std::fs::write(all.join("zz-audience.yml"), all_vars).unwrap();
-            std::fs::write(gvd.join("zagros_hosts/vars.yml"), format!("site_id: zagros\nsite_dns_zone: zagros.example.org\n{hub_vars}")).unwrap();
+            std::fs::write(gvd.join("zagros_hosts/vars.yml"), format!("site_id: zagros\n{hub_vars}")).unwrap();
             let Err(err) = plan(t.path(), &o) else { panic!("{what}: the plan was made") };
             assert_eq!(err.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-476"), "{what}: {err}");
             let err = err.to_string();
@@ -5688,7 +5690,7 @@ mod tests {
         }
 
         std::fs::write(all.join("zz-audience.yml"), "").unwrap();
-        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
 
         // Without the flag: no step; the model's gap names it.
         std::fs::write(&gv, format!("{base}auth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n")).unwrap();
