@@ -1151,6 +1151,8 @@ impl Converge<'_> {
 /// - SIMPLE-BOUNDARY, for the simple-boundary type only, and TAP, for the
 ///   network-tap type only: node classes that are never delegable (ADR 1275
 ///   2a and 2b);
+/// - FIRST-BITE, for the first-bite type only: a node class that is never
+///   delegable, with KID's reach (ADR 1284);
 /// - VENDOR-GATEWAY, for the vendor-gateway type only: a node class that is
 ///   never delegable, for a machine that sends fabric data to vendors' systems
 ///   (ADR 1275 2f);
@@ -1162,7 +1164,7 @@ impl Converge<'_> {
 /// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
 /// reaching it, or, for a group in UNREACHED_GROUPS, no rule reaches it at
 /// all. Never PLATFORM-ADMIN or another person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("VENDOR-GATEWAY", "vendor-gateway"), ("PEERING-EDGE", "federation-boundary")];
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("FIRST-BITE", "first-bite"), ("VENDOR-GATEWAY", "vendor-gateway"), ("PEERING-EDGE", "federation-boundary")];
 
 /// The declarable groups nothing on the mesh may reach (ADR 1131 §2:
 /// "Reachable by Nothing"). Their machines are finished at a declared address
@@ -1276,7 +1278,7 @@ fn declared_groups_problems(repo: &Path, site: &str, class: &str, overlay: bool,
 /// types declare, each for one type ([`DECLARABLE_GROUPS`]). A private
 /// overlay's type may declare any other group of its site's own taxonomy, only
 /// where the site's rule intents let PLATFORM-ADMIN reach it on SSH one way.
-const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "VENDOR-GATEWAY", "PEERING-EDGE"];
+const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "FIRST-BITE", "VENDOR-GATEWAY", "PEERING-EDGE"];
 
 /// The taxonomy's tiers of people, and the capabilities and device attributes
 /// that belong to a person (ADR 1275 2e): a machine's type never joins one. The
@@ -2621,7 +2623,7 @@ mod tests {
         // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
         // neither.
         let not = declared_group_problem(t.path(), "zagros", "breakglass", false, "INFRA").unwrap();
-        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap only, VENDOR-GATEWAY for vendor-gateway only, PEERING-EDGE for federation-boundary only)"), "{not}");
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap only, FIRST-BITE for first-bite only, VENDOR-GATEWAY for vendor-gateway only, PEERING-EDGE for federation-boundary only)"), "{not}");
         assert!(declared_group_problem(t.path(), "zagros", "acme", false, "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", false, "PLATFORM-ADMIN").is_some());
         assert!(declared_group_problem(t.path(), "zagros", "obs", false, "PLATFORM-ADMIN").is_some());
