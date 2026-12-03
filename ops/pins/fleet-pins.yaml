@@ -548,8 +548,9 @@ components:
   # release.yml at the tag (`bundle: attestation`); the pin fixes the unsigned
   # SHA256SUMS by its digest. Its play is ops/ansible/first-bite-deploy.yml, found
   # by the component's name, which calls the archive's own installer. Opt-in: only a
-  # goatnet whose row lists it under `opt_in:` runs it, and then only on its
-  # first-bite machines' groups, where join-node phase 13 installs it.
+  # goatnet whose row lists it under `opt_in:` carries it, and then on its first-bite
+  # machines' groups, where join-node phase 13 installs it, and on its network taps'
+  # groups, whose type may run it (`may_run`), where join-node does not install it.
   first-bite:
     opt_in: true
     owns_state: true             # a machine keeps its settings and dictionary on a rollback

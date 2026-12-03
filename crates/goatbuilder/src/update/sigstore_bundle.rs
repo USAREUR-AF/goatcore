@@ -681,6 +681,13 @@ mod tests {
         assert_eq!(attested(amd64, FB_SHA, FB.trim_end(), &Component { tag: "v1.0.0", ..FB_C }).unwrap_err().check, "identity");
         let other = Component { signer: "https://github.com/USAREUR-AF/first-bite/.github/workflows/ci.yml", ..FB_C };
         assert_eq!(attested(amd64, FB_SHA, FB.trim_end(), &other).unwrap_err().check, "identity");
+        let other_repo = Component { repo: "example-org/first-bite", signer: "https://github.com/example-org/first-bite/.github/workflows/release.yml", ..FB_C };
+        assert_eq!(attested(amd64, FB_SHA, FB.trim_end(), &other_repo).unwrap_err().check, "identity");
+        // The arm64 archive the row names is attested by the same bundle, at its own digest.
+        let arm64 = row["release"]["files"]["arm64"].as_str().unwrap();
+        let arm64_sha = digest(arm64).unwrap();
+        let b = attested(arm64, &arm64_sha, FB.trim_end(), &FB_C).unwrap();
+        assert_eq!(b.verified.identity, format!("{}@refs/tags/v1.1.0", FB_C.signer));
     }
 
     // The vendor bridges' picogrid-ecn 0.1.0 (gate J19), signed by vendor-bridges'

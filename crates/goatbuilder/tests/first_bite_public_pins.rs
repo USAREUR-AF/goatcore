@@ -1,7 +1,8 @@
 //! first-bite, the decoder, has a row in the public pins
 //! (docs/design/goatbuilder-build-targets.md section 3.2). It is opt-in: a
 //! goatnet whose row lists it carries its pin on its first-bite machines' group
-//! and on no other group, and a goatnet that does not list it carries it nowhere. The
+//! and on its network taps' group, whose type may run it (`may_run`), and on no
+//! other group; a goatnet that does not list it carries it nowhere. The
 //! table read here is this repository's own `ops/pins/fleet-pins.yaml`, with a
 //! synthetic `goatnets:`. Both avenues render the same bytes.
 
@@ -9,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FIRST_BITE: &str = "USAREUR-AF/first-bite@v1.1.0@sha256:b8776f12584ae4bf283ca647b87c86d21b5e0835ff3ae153c4d8e7d89f4bc499";
-const GROUPS: [&str; 4] = [
+const GROUPS: [&str; 6] = [
     "zagros_hosts",
     "zagros_first_bite_hosts",
+    "zagros_network_tap_hosts",
     "example_hosts",
     "example_first_bite_hosts",
+    "example_network_tap_hosts",
 ];
 
 fn real() -> PathBuf {
@@ -34,7 +37,8 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// The public table's components, under two goatnets: zagros opts in to
-/// first-bite, example does not. Each has a core group and a first-bite group.
+/// first-bite, example does not. Each has a core group, a first-bite group and a
+/// network tap's group.
 fn tree(root: &Path) {
     let r = real();
     for d in [
@@ -60,7 +64,7 @@ fn tree(root: &Path) {
         serde_yaml::from_str(&std::fs::read_to_string(r.join("ops/pins/fleet-pins.yaml")).unwrap()).unwrap();
     assert_eq!(table["goatnets"], serde_yaml::from_str::<serde_yaml::Value>("{}").unwrap(), "the public table declares no goatnet");
     table["goatnets"] = serde_yaml::from_str(
-        "zagros:\n  members: [zagros_hosts, zagros_first_bite_hosts]\n  opt_in: [first-bite]\nexample:\n  members: [example_hosts, example_first_bite_hosts]\n",
+        "zagros:\n  members: [zagros_hosts, zagros_first_bite_hosts, zagros_network_tap_hosts]\n  opt_in: [first-bite]\nexample:\n  members: [example_hosts, example_first_bite_hosts, example_network_tap_hosts]\n",
     )
     .unwrap();
     // A row with no public image (`fleet: null`) needs each goatnet's own value; these
@@ -102,7 +106,7 @@ fn run(c: &mut Command) {
 }
 
 #[test]
-fn the_public_first_bite_row_lands_on_an_opted_in_goatnets_first_bite_group_alone() {
+fn the_public_first_bite_row_lands_on_an_opted_in_goatnets_first_bite_and_tap_groups_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (rust, py) = (dir.path().join("rust"), dir.path().join("py"));
     tree(&rust);
@@ -114,13 +118,15 @@ fn the_public_first_bite_row_lands_on_an_opted_in_goatnets_first_bite_group_alon
         .current_dir(&py)
         .arg("ops/pins/generate-pins.py"));
     for root in [&rust, &py] {
-        let fb = pins(root, "zagros_first_bite_hosts");
-        assert!(
-            fb.lines().any(|l| l == format!("first_bite_release: \"{FIRST_BITE}\"")),
-            "{}: an opted-in goatnet's first-bite group carries first-bite's pin: {fb}",
-            root.display()
-        );
-        for g in ["zagros_hosts", "example_hosts", "example_first_bite_hosts"] {
+        for g in ["zagros_first_bite_hosts", "zagros_network_tap_hosts"] {
+            let carried = pins(root, g);
+            assert!(
+                carried.lines().any(|l| l == format!("first_bite_release: \"{FIRST_BITE}\"")),
+                "{}: an opted-in goatnet's {g} carries first-bite's pin: {carried}",
+                root.display()
+            );
+        }
+        for g in ["zagros_hosts", "example_hosts", "example_first_bite_hosts", "example_network_tap_hosts"] {
             assert!(
                 !pins(root, g).contains("first_bite_release"),
                 "{}: {g} carries first-bite: {}",
