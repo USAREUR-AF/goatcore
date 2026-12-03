@@ -468,6 +468,11 @@ pub struct ImportArgs {
     /// been measured on (default <peering>_edge).
     #[arg(long, value_name = "GROUP")]
     pub edge_group: Option<String>,
+    /// Phase 11 over ipsec-fips: our per-peering IPsec CA certificate (PEM), to
+    /// check it issued the leaf the edge's result carries. Without it the import
+    /// says the leaf's chain was not checked
+    #[arg(long, value_name = "FILE")]
+    pub ipsec_ca: Option<std::path::PathBuf>,
 }
 
 /// The edge result cannot be imported (gate row B10).
@@ -1409,13 +1414,55 @@ fn phase_11_edge_result(doc: &serde_json::Value, with: &str, partner_key: &str, 
     Ok(())
 }
 
+/// What an ipsec-fips phase 11 result gave that the import reports: the
+/// partner CA's sha256, which the controller has nothing to hold to (the
+/// partner gave it for this peering, outside their package), and our leaf
+/// certificate (DER), checked against the sha256 the edge read and our
+/// peering identity.
+struct IpsecResult {
+    partner_ca: String,
+    leaf_sha256: String,
+    leaf: Vec<u8>,
+}
+
+/// The one certificate a PEM text holds, as DER: refused when it holds no
+/// PEM block, a block that is not a certificate, or more than one block.
+fn one_certificate(pem: &[u8]) -> Result<Vec<u8>, String> {
+    let blocks = x509_parser::pem::Pem::iter_from_buffer(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("it is not PEM ({e})"))?;
+    match blocks.as_slice() {
+        [b] if b.label == "CERTIFICATE" => Ok(b.contents.clone()),
+        [b] => Err(format!("it holds a {} block, not a CERTIFICATE", b.label)),
+        [] => Err("it holds no PEM block".into()),
+        _ => Err(format!("it holds {} PEM blocks, not one certificate", blocks.len())),
+    }
+}
+
+/// Whether our IPsec CA (`ca`, a PEM file) issued our leaf (DER): the CA is
+/// a CA, the leaf's issuer is its subject, and its key signed the leaf. Gives
+/// the CA's sha256 (of its DER).
+fn issued_by_our_ipsec_ca(leaf: &[u8], ca: &Path) -> Result<String, String> {
+    use x509_parser::prelude::*;
+    let text = std::fs::read(ca).map_err(|e| format!("--ipsec-ca {} cannot be read ({e})", ca.display()))?;
+    let der = one_certificate(&text).map_err(|why| format!("--ipsec-ca {}: {why}", ca.display()))?;
+    let (_, authority) = X509Certificate::from_der(&der).map_err(|e| format!("--ipsec-ca {}: its certificate does not parse ({e})", ca.display()))?;
+    let (_, cert) = X509Certificate::from_der(leaf).map_err(|e| format!("our leaf certificate does not parse ({e})"))?;
+    if !matches!(authority.basic_constraints(), Ok(Some(bc)) if bc.value.ca) {
+        return Err(format!("--ipsec-ca {} ({}) is not a CA certificate", ca.display(), authority.subject()));
+    }
+    if cert.issuer().as_raw() != authority.subject().as_raw() || cert.verify_signature(Some(authority.public_key())).is_err() {
+        return Err(format!("our leaf (issuer {}) was not issued by our IPsec CA in --ipsec-ca {} ({})", cert.issuer(), ca.display(), authority.subject()));
+    }
+    Ok(hex_sha256(&der))
+}
+
 /// Whether `doc` is phase 11's ipsec-fips edge result for `with`: the link
 /// interface the edge group declares holding our link address with its
 /// service active, the two peering identities the agreement names (`ids`:
-/// ours, the partner's), and our leaf issued to ours. Gives the partner CA's
-/// sha256, which the controller has nothing to hold to: the partner gave it
-/// for this peering, outside their package.
-fn phase_11_ipsec_result(doc: &serde_json::Value, with: &str, want: &Phase11Expect, ids: &(String, String)) -> Result<String, String> {
+/// ours, the partner's), and our leaf issued to ours: the certificate it
+/// carries is the one whose sha256 the edge read, and its subject is ours.
+fn phase_11_ipsec_result(doc: &serde_json::Value, with: &str, want: &Phase11Expect, ids: &(String, String)) -> Result<IpsecResult, String> {
     if doc["schema"] != PHASE_11_SCHEMA {
         return Err(format!("it is not a phase 11 result (schema {}, not {PHASE_11_SCHEMA})", doc["schema"]));
     }
@@ -1449,8 +1496,23 @@ fn phase_11_ipsec_result(doc: &serde_json::Value, with: &str, want: &Phase11Expe
         return Err(format!("our leaf on the edge is issued to {}, not to our peering identity {ours}", doc["leaf"]["subject_cn"]));
     }
     let hex64 = |v: &serde_json::Value| v.as_str().filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))).map(String::from);
-    if hex64(&doc["leaf"]["sha256"]).is_none() {
+    let Some(leaf_sha256) = hex64(&doc["leaf"]["sha256"]) else {
         return Err(format!("our leaf's sha256 {} is not 64 lower-case hex digits", doc["leaf"]["sha256"]));
+    };
+    let Some(pem) = doc["leaf"]["pem"].as_str() else {
+        return Err("it carries no certificate for our leaf (leaf.pem): it was written by a peering-edge.yml older than this goatbuilder".into());
+    };
+    let leaf = one_certificate(pem.as_bytes()).map_err(|why| format!("our leaf certificate (leaf.pem): {why}"))?;
+    if hex_sha256(&leaf) != leaf_sha256 {
+        return Err(format!("the leaf certificate it carries has sha256 {}, and the edge read {leaf_sha256} from our leaf", hex_sha256(&leaf)));
+    }
+    {
+        use x509_parser::prelude::*;
+        let (_, cert) = X509Certificate::from_der(&leaf).map_err(|e| format!("our leaf certificate does not parse ({e})"))?;
+        let cns: Vec<&str> = cert.subject().iter_common_name().filter_map(|a| a.as_str().ok()).collect();
+        if cns != [ours.as_str()] {
+            return Err(format!("the leaf certificate it carries is issued to {}, not to our peering identity {ours}", cert.subject()));
+        }
     }
     let Some(partner_ca) = hex64(&doc["partner_ca"]["sha256"]) else {
         return Err(format!("the partner CA's sha256 {} is not 64 lower-case hex digits", doc["partner_ca"]["sha256"]));
@@ -1465,7 +1527,7 @@ fn phase_11_ipsec_result(doc: &serde_json::Value, with: &str, want: &Phase11Expe
     if doc["carried"].as_str() != Some(want.carried.as_str()) {
         return Err(format!("it was made from a carried set with digest {}, and what this hand-off carries now has {}: the agreement changed since the stop, or it is another hand-off's result", doc["carried"], want.carried));
     }
-    Ok(partner_ca)
+    Ok(IpsecResult { partner_ca, leaf_sha256, leaf })
 }
 
 /// The WireGuard key the partner's package offers (`transport_offer.public_key`).
@@ -2119,6 +2181,9 @@ fn place(
     if !waiting {
         return Err(unimportable(format!("import: peering {} is not waiting on the edge driver at phase {}: run goatbuilder federate {} --from {} to reach its hand-off first", a.with, a.phase, a.with, a.phase)));
     }
+    if a.ipsec_ca.is_some() && a.phase != 11 {
+        return Err(unimportable(format!("import: --ipsec-ca is for phase 11 over ipsec-fips, and this is phase {}'s result: run the import without it", a.phase)));
+    }
     // Under the peering's lock, before anything is placed: phase 11 under a
     // deploy holds that plan to phase 10's baseline (GB-188 refuses).
     let mut checked = checked;
@@ -2126,13 +2191,26 @@ fn place(
         let doc: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
         let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
-        let partner_ca = phase_11_expect(&state, work, repo, &edge_group)
+        let ipsec = phase_11_expect(&state, work, repo, &edge_group)
             .and_then(|want| match &want.ipsec {
                 Some(ids) => phase_11_ipsec_result(&doc, &a.with, &want, ids).map(Some),
                 None => partner_transport_key(&counterparty(work)).and_then(|k| phase_11_edge_result(&doc, &a.with, &k, &want)).map(|()| None),
             })
             .map_err(|why| unimportable(format!("import: {} is not phase 11's edge result for {}: {why}", a.result.display(), a.with)))?;
-        if let Some(fp) = partner_ca {
+        if ipsec.is_none() && a.ipsec_ca.is_some() {
+            return Err(unimportable(format!("import: --ipsec-ca is for phase 11 over ipsec-fips, and peering {}'s agreement chose wireguard: run the import without it", a.with)));
+        }
+        if let Some(r) = ipsec {
+            checked.push(Check { name: "our-leaf".into(), ok: true, detail: format!("the leaf certificate the result carries is the one the edge holds (sha256 {}), issued to our peering identity", r.leaf_sha256), fix: None });
+            match &a.ipsec_ca {
+                Some(ca) => {
+                    let ca_sha = issued_by_our_ipsec_ca(&r.leaf, ca)
+                        .map_err(|why| unimportable(format!("import: {} is not phase 11's edge result for {}: {why}", a.result.display(), a.with)))?;
+                    checked.push(Check { name: "our-ipsec-ca".into(), ok: true, detail: format!("our leaf was issued by our IPsec CA in {} (sha256 {ca_sha})", ca.display()), fix: None });
+                }
+                None => checked.push(Check { name: "our-ipsec-ca".into(), ok: true, detail: "not checked: our leaf's chain to our IPsec CA: pass --ipsec-ca <file> with our per-peering IPsec CA certificate to check it".into(), fix: None }),
+            }
+            let fp = r.partner_ca;
             // Nothing here holds the partner's per-peering IPsec CA (it comes from the
             // partner outside their package), so the row says it was not checked,
             // which `-o json` reads as skipped, never as passed.

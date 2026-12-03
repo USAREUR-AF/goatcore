@@ -2,13 +2,15 @@
 # Phase 11's edge result for a two-driver peering (drivers: two) over ipsec-fips: what
 # the edge holds once peering-edge.yml converged, written to peering_transport_result on
 # the driver as goatbuilder.phase11-edge/v1. The controller's import checks the two
-# identities are the agreement's, our leaf is our identity's, the link service is active
-# and the link interface holds our link address, and names the partner CA's sha256 for
-# the operator to read against the partner's (docs/design/federation-two-drivers.md,
-# "Phase 11: the transport, on the edge alone").
+# identities are the agreement's, our leaf is our identity's (and, given our IPsec CA,
+# issued by it), the link service is active and the link interface holds our link
+# address, and names the partner CA's sha256 for the operator to read against the
+# partner's (docs/design/federation-two-drivers.md, "Phase 11: the transport, on the
+# edge alone").
 #
-# Only public material is read: the subject and fingerprint of our leaf certificate and
-# of the partner CA certificate. The private key is never opened.
+# Only public material is read: our leaf certificate (its subject, fingerprint and the
+# certificate itself) and the partner CA certificate's fingerprint. The private key is
+# never opened.
 - name: peering edge transport result | the peering it is for
   ansible.builtin.assert:
     that:
@@ -41,6 +43,12 @@
   ansible.builtin.command:
     argv: [openssl, x509, -in, "{{ peering_edge_cert_path }}", -noout, -fingerprint, -sha256]
   register: _petr_leaf_fp
+  changed_when: false
+
+- name: peering edge transport result | read our leaf certificate
+  ansible.builtin.command:
+    argv: [openssl, x509, -in, "{{ peering_edge_cert_path }}", -outform, PEM]
+  register: _petr_leaf_pem
   changed_when: false
 
 - name: peering edge transport result | read the partner CA's fingerprint
@@ -81,7 +89,8 @@
         'remote_id': peering_edge_remote_id,
         'leaf': {
           'subject_cn': cn,
-          'sha256': _petr_leaf_fp.stdout | trim | regex_replace('^[^=]*=', '') | replace(':', '') | lower
+          'sha256': _petr_leaf_fp.stdout | trim | regex_replace('^[^=]*=', '') | replace(':', '') | lower,
+          'pem': _petr_leaf_pem.stdout | trim
         },
         'partner_ca': {
           'sha256': _petr_ca_fp.stdout | trim | regex_replace('^[^=]*=', '') | replace(':', '') | lower

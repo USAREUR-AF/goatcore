@@ -2544,8 +2544,8 @@ fn ipsec_pki() -> &'static IpsecPki {
 
 /// Phase 11's edge result as peering-edge.yml writes it on the driver: the
 /// link's interface and service, the two peering identities, our leaf's
-/// subject, sha256 and certificate (PEM), the partner CA's sha256, the
-/// interface's addresses.
+/// subject, sha256 and certificate (PEM, trimmed as the play writes it),
+/// the partner CA's sha256, the interface's addresses.
 fn ipsec_result(peering: &str) -> serde_json::Value {
     let leaf = &ipsec_pki().leaf;
     serde_json::json!({
@@ -2557,7 +2557,7 @@ fn ipsec_result(peering: &str) -> serde_json::Value {
         "link_service": {"unit": "goat-peering-link@xab.service", "active": true},
         "local_id": "fed.xaa.xab.01",
         "remote_id": "fed.xab.xaa.01",
-        "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": leaf.sha256, "pem": leaf.pem},
+        "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": leaf.sha256, "pem": leaf.pem.trim_end()},
         "partner_ca": {"sha256": IPSEC_PARTNER_CA_SHA256},
         "addresses": ["169.254.10.0/31"],
     })

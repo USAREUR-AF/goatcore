@@ -27,6 +27,7 @@ PLAY = REPO / "ops/ansible/peering-edge.yml"
 LEAF = "11" * 32
 CA = "22" * 32
 # Our leaf certificate as `openssl x509 -outform PEM` prints it (public; a stand-in body).
+# The result holds it trimmed, with no final line break.
 LEAF_PEM = "-----BEGIN CERTIFICATE-----\nTUlJQm91cmxlYWY=\n-----END CERTIFICATE-----\n"
 
 
@@ -129,7 +130,7 @@ class EdgeTransportResult(unittest.TestCase):
             "link_service": {"unit": "goat-peering-link@xab.service", "active": True},
             "local_id": "fed.xaa.xab.01",
             "remote_id": "fed.xab.xaa.01",
-            "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": LEAF, "pem": LEAF_PEM},
+            "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": LEAF, "pem": LEAF_PEM.strip()},
             "partner_ca": {"sha256": CA},
             "addresses": ["169.254.10.0/31"],
         })
