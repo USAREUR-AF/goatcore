@@ -21,10 +21,14 @@ partner, inbound forward, listen address or SPIRE setting differs from
 what was rendered and declared for the edge, each read as the edge's play
 reads it (rendered, host_vars, the edge group's group_vars, its parent
 groups', all, the role's default, each file read as the stop's commit holds
-it; a symlinked, vaulted or unreadable vars file, a value set inline in the
-inventory, in a vars file ending .json or with no extension, in another
-group of the edge's hosts or beside the inventory is refused, naming the
-file and the key) (GB-277), and `goatbuilder federate
+it; the import reads a narrow shape of inventory and vars files and refuses
+anything else, naming the file and the key: a symlinked, vaulted or
+unreadable vars file, an anchor, alias, merge key or YAML tag, a host line
+outside a section or a host that is not a plain name, two vars files for one
+group, a value set inline in the inventory, in a vars file ending .json or
+with no extension, in another group of the edge's hosts, beside the
+inventory, in the role's vars or the play's vars, and peering_spire_enabled
+spelled other than true or false) (GB-277), and `goatbuilder federate
 <peering> --from 13` runs `peering_spire_half=core`, the tasks on our
 SPIRE server host alone, told that address. It uses an imported result
 only for the stop it was imported for: each new stop needs a new edge run

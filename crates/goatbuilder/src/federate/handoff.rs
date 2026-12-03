@@ -939,18 +939,24 @@ impl<'a> AtCommit<'a> {
     /// ansible-core finds them: `<name>` and `<name>.yml|.yaml|.json`, each a
     /// file or a folder; in a folder, files ending .yml, .yaml, .json or with
     /// no extension, in folders with no extension, skipping any name that
-    /// starts with `.` or ends with `~`. In name order.
-    fn vars_files(&self, dir: &str, name: &str) -> Vec<String> {
+    /// starts with `.` or ends with `~`. In name order. Only one of those
+    /// four may be at the commit (ansible-core loads the first and ignores the
+    /// rest): two are refused, naming both.
+    fn vars_files(&self, dir: &str, name: &str) -> Result<Vec<String>, String> {
         let skip = |c: &str| c.starts_with('.') || c.ends_with('~');
         let ext = |c: &str| Path::new(c).extension().and_then(|e| e.to_str()).map(String::from);
         let mut out = Vec::new();
+        let mut present: Vec<String> = Vec::new();
         for cand in [name.to_string(), format!("{name}.yml"), format!("{name}.yaml"), format!("{name}.json")] {
             let path = format!("{dir}/{cand}");
+            let inside = format!("{path}/");
+            if self.modes.contains_key(&path) || self.modes.keys().any(|f| f.starts_with(&inside)) {
+                present.push(path.clone());
+            }
             if self.modes.contains_key(&path) {
                 out.push(path);
                 continue;
             }
-            let inside = format!("{path}/");
             for f in self.modes.keys().filter(|f| f.starts_with(&inside)) {
                 let parts: Vec<&str> = f[inside.len()..].split('/').collect();
                 let (file, folders) = parts.split_last().expect("a path under a folder");
@@ -962,9 +968,54 @@ impl<'a> AtCommit<'a> {
                 }
             }
         }
+        if present.len() > 1 {
+            let shown: Vec<&str> = present.iter().map(|p| Self::shown(p)).collect();
+            return Err(format!("{} are each vars for {name}, and Ansible loads only the first: keep one", shown.join(" and ")));
+        }
         out.sort();
         out.dedup();
-        out
+        Ok(out)
+    }
+
+    /// The vars file `path` as a document the import reads: no anchor or
+    /// alias, no merge key and no YAML tag anywhere (a `!vault` value is a
+    /// tag), each refused naming the file (and the top-level key that holds
+    /// a tag). `key` is only for the message.
+    fn document(&self, path: &str, key: &str) -> Result<serde_yaml::Value, String> {
+        let shown = Self::shown(path);
+        let text = self.text(path)?;
+        if anchor_or_alias(&text) {
+            return Err(format!("{shown} uses a YAML anchor or alias, which the import does not read: write each value out"));
+        }
+        let ext = Path::new(path).extension().and_then(|e| e.to_str());
+        let doc: serde_yaml::Value = if ext == Some("json") {
+            let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("{shown} is not JSON, so the import cannot read {key} there"))?;
+            serde_yaml::to_value(v).map_err(|_| format!("{shown} cannot be read, so the import cannot read {key} there"))?
+        } else {
+            serde_yaml::from_str(&text).map_err(|_| format!("{shown} is not YAML, so the import cannot read {key} there"))?
+        };
+        fn odd(v: &serde_yaml::Value) -> Option<&'static str> {
+            match v {
+                serde_yaml::Value::Tagged(_) => Some("a YAML tag (a !vault value is one)"),
+                serde_yaml::Value::Mapping(m) => m.iter().find_map(|(k, v)| if k.as_str() == Some("<<") { Some("a merge key (<<)") } else { odd(k).or_else(|| odd(v)) }),
+                serde_yaml::Value::Sequence(s) => s.iter().find_map(odd),
+                _ => None,
+            }
+        }
+        if let serde_yaml::Value::Mapping(m) = &doc {
+            for (k, v) in m {
+                if let Some(what) = odd(v) {
+                    let under = k.as_str().unwrap_or("a key");
+                    return Err(format!("{shown} has {what} under {under}, which the import does not read"));
+                }
+                if k.as_str() == Some("<<") {
+                    return Err(format!("{shown} has a merge key (<<), which the import does not read"));
+                }
+            }
+        } else if let Some(what) = odd(&doc) {
+            return Err(format!("{shown} has {what}, which the import does not read"));
+        }
+        Ok(doc)
     }
 
     /// `key` in the vars file `path`, as text (a string, number or boolean),
@@ -975,14 +1026,8 @@ impl<'a> AtCommit<'a> {
     /// .json or with no extension that sets it.
     fn value(&self, path: &str, key: &str) -> Result<Option<String>, String> {
         let shown = Self::shown(path);
-        let text = self.text(path)?;
         let ext = Path::new(path).extension().and_then(|e| e.to_str());
-        let doc: serde_yaml::Value = if ext == Some("json") {
-            let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("{shown} is not JSON, so the import cannot read {key} there"))?;
-            serde_yaml::to_value(v).map_err(|_| format!("{shown} cannot be read, so the import cannot read {key} there"))?
-        } else {
-            serde_yaml::from_str(&text).map_err(|_| format!("{shown} is not YAML, so the import cannot read {key} there"))?
-        };
+        let doc = self.document(path, key)?;
         let map = match doc {
             serde_yaml::Value::Null => return Ok(None),
             serde_yaml::Value::Mapping(m) => m,
@@ -999,6 +1044,34 @@ impl<'a> AtCommit<'a> {
             _ => Err(format!("{key} in {shown} is not a plain value (a !vault value, a mapping, a list or null), which the import cannot read")),
         }
     }
+}
+
+/// Whether YAML `text` holds an anchor (`&name`) or an alias (`*name`): a
+/// `&` or `*` at the start of a value (after a space, `[`, `{` or `,`, or at
+/// the start of a line) followed by a name character. A quoted string that
+/// looks so is refused too; the import fails closed.
+fn anchor_or_alias(text: &str) -> bool {
+    text.lines().filter(|l| !l.trim_start().starts_with('#')).any(|line| {
+        let c: Vec<char> = line.chars().collect();
+        (0..c.len()).any(|i| {
+            (c[i] == '&' || c[i] == '*')
+                && (i == 0 || matches!(c[i - 1], ' ' | '\t' | '[' | '{' | ','))
+                && c.get(i + 1).is_some_and(|n| n.is_alphanumeric() || *n == '_' || *n == '-')
+        })
+    })
+}
+
+/// A plain inventory name: letters, digits, `_`, `-` and `.`; no port, range
+/// or quote.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+}
+
+/// A plain `key=value` inventory token: a variable name, `=`, and a value
+/// with no quote or backslash.
+fn plain_assignment(s: &str) -> Option<&str> {
+    let (k, v) = s.split_once('=')?;
+    (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.contains(['\'', '"', '\\'])).then_some(k)
 }
 
 /// The peering inventory at the stop's commit (inventory/peering-edges.ini
@@ -1031,38 +1104,48 @@ impl Inventory {
                 if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                     continue;
                 }
+                let odd = |what: &str| format!("{shown} has {what}, which the import does not read: write the inventory as plain [group] sections of plain host names and key=value");
                 if let Some(rest) = line.strip_prefix('[') {
-                    let name = rest.split(']').next().unwrap_or_default().trim();
-                    section = Some(match name.split_once(':') {
-                        Some((g, k)) => (g.to_string(), k.to_string()),
-                        None => (name.to_string(), String::new()),
-                    });
+                    let name = rest.strip_suffix(']').map(str::trim).unwrap_or_default();
+                    let (g, k) = name.split_once(':').unwrap_or((name, ""));
+                    if !plain_name(g) || !matches!(k, "" | "children" | "vars") {
+                        return Err(odd("a section header that is not [group], [group:children] or [group:vars]"));
+                    }
+                    section = Some((g.to_string(), k.to_string()));
                     continue;
                 }
-                let Some((g, kind)) = &section else { continue };
-                let body = line.split(" #").next().unwrap_or(line);
+                let Some((g, kind)) = &section else {
+                    return Err(odd("a line before its first section"));
+                };
+                let body = line.split(" #").next().unwrap_or(line).trim();
                 match kind.as_str() {
                     "" => {
                         let mut words = body.split_whitespace();
                         let Some(host) = words.next() else { continue };
+                        if !plain_name(host) {
+                            return Err(odd("a host that is not a plain name (a port, a range or quotes)"));
+                        }
                         inv.hosts.entry(g.clone()).or_default().push(host.to_string());
                         for w in words {
-                            if let Some((k, _)) = w.split_once('=') {
-                                inv.host_vars.push((shown.clone(), host.to_string(), k.to_string()));
-                            }
+                            let Some(k) = plain_assignment(w) else {
+                                return Err(odd("a host variable that is not a plain key=value (quotes or no =)"));
+                            };
+                            inv.host_vars.push((shown.clone(), host.to_string(), k.to_string()));
                         }
                     }
                     "children" => {
-                        if let Some(c) = body.split_whitespace().next() {
-                            inv.children.entry(g.clone()).or_default().push(c.to_string());
+                        if !plain_name(body) {
+                            return Err(odd("a child group that is not a plain name"));
                         }
+                        inv.children.entry(g.clone()).or_default().push(body.to_string());
                     }
-                    "vars" => {
-                        if let Some((k, _)) = body.split_once('=') {
-                            inv.group_vars.push((shown.clone(), g.clone(), k.trim().to_string()));
+                    _ => {
+                        let k = body.split_once('=').map(|(k, _)| k.trim()).unwrap_or_default();
+                        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            return Err(odd("a group variable that is not a plain key=value"));
                         }
+                        inv.group_vars.push((shown.clone(), g.clone(), k.to_string()));
                     }
-                    _ => {}
                 }
             }
         }
@@ -1111,6 +1194,40 @@ impl Inventory {
     }
 }
 
+/// Refuses `key` set where it outranks every vars file the import reads: in
+/// the goat-peering-spire role's vars, or in peering-spire.yml's play vars or
+/// role parameters; and a play with vars_files or vars_prompt, which may set
+/// it. Each names the file (and `key`).
+fn outranking(at: &AtCommit, key: &str) -> Result<(), String> {
+    for f in at.vars_files("ops/ansible/roles/goat-peering-spire/vars", "main")? {
+        if at.value(&f, key)?.is_some() {
+            return Err(format!("{key} is set in {}, the role's vars, which outrank group_vars and host_vars and which the import does not read", AtCommit::shown(&f)));
+        }
+    }
+    let play = "ops/ansible/peering-spire.yml";
+    if !at.modes.contains_key(play) {
+        return Ok(());
+    }
+    let shown = AtCommit::shown(play);
+    let doc = at.document(play, key)?;
+    let plays = doc.as_sequence().ok_or_else(|| format!("{shown} is not a list of plays, so the import cannot read {key} there"))?;
+    let sets = |v: Option<&serde_yaml::Value>| v.is_some_and(|v| !v.as_mapping().is_some_and(|m| !m.contains_key(key)));
+    for p in plays {
+        if p.get("vars_files").is_some() || p.get("vars_prompt").is_some() {
+            return Err(format!("{shown} has vars_files or vars_prompt, which the import does not read"));
+        }
+        if sets(p.get("vars")) {
+            return Err(format!("{key} may be set in {shown}'s play vars, which outrank group_vars and host_vars and which the import does not read"));
+        }
+        for r in p.get("roles").and_then(|r| r.as_sequence()).into_iter().flatten() {
+            if r.as_mapping().is_some_and(|m| m.contains_key(key)) || sets(r.get("vars")) {
+                return Err(format!("{key} is set as a parameter of a role in {shown}, which outranks every vars file and which the import does not read"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `key` as the edge's play reads it, highest first: what phase 9 rendered
 /// (`carry`, which the play loads with include_vars), the host_vars of the
 /// edge group's hosts, the edge group's group_vars, the group_vars of its
@@ -1125,6 +1242,7 @@ impl Inventory {
 /// the inventory; and any vars file of those that cannot be read
 /// ([`AtCommit::value`]).
 fn as_played(work: &Path, at: &AtCommit, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
+    outranking(at, key)?;
     let rendered: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.file.clone())).collect();
     let mut found: Option<(String, String)> = None;
     for (file, shown) in rendered {
@@ -1156,7 +1274,7 @@ fn as_played(work: &Path, at: &AtCommit, edge_group: &str, carry: &[Carry], key:
     let level = |dir: &str, names: &[String]| -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
         for n in names {
-            for f in at.vars_files(dir, n) {
+            for f in at.vars_files(dir, n)? {
                 if let Some(v) = at.value(&f, key)? {
                     out.push((v, AtCommit::shown(&f).to_string()));
                 }
@@ -1212,24 +1330,34 @@ fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work:
     let commit = state.phases.get(&13).map(|r| r.handoff_commit.clone()).unwrap_or_default();
     let at_commit = AtCommit::load(repo, &commit)?;
     let defaults = "ops/ansible/roles/goat-peering-spire/defaults/main.yml";
-    let value = |keys: &[&str], default: bool| -> Result<Option<String>, String> {
+    // Each value with where it was read.
+    let value = |keys: &[&str], default: bool| -> Result<Option<(String, String)>, String> {
         for k in keys {
             if let Some((v, at)) = as_played(work, &at_commit, edge_group, &carry, k)? {
                 if v.contains("{{") {
                     return Err(format!("{k} is the template {v} in {at}, which the import cannot resolve"));
                 }
-                return Ok(Some(v));
+                return Ok(Some((v, at)));
             }
         }
         if default {
+            outranking(&at_commit, keys[0])?;
             let set = if at_commit.modes.contains_key(defaults) { at_commit.value(defaults, keys[0])? } else { None };
             if let Some(v) = set.filter(|v| !v.contains("{{")) {
-                return Ok(Some(v));
+                return Ok(Some((v, AtCommit::shown(defaults).to_string())));
             }
         }
         Ok(None)
     };
-    let enabled = value(&["peering_spire_enabled"], true)?.is_some_and(|v| matches!(v.to_lowercase().as_str(), "true" | "yes" | "1"));
+    let plain = |keys: &[&str], default: bool| value(keys, default).map(|o| o.map(|(v, _)| v));
+    // The role reads it with `| bool`, which takes more spellings than YAML's
+    // true and false: the import reads only those two, and refuses another.
+    let enabled = match value(&["peering_spire_enabled"], true)? {
+        None => false,
+        Some((v, _)) if v == "true" => true,
+        Some((v, _)) if v == "false" => false,
+        Some((_, at)) => return Err(format!("peering_spire_enabled in {at} is not true or false, the only spellings the import reads")),
+    };
     if doc["enabled"] == false {
         if enabled {
             return Err("it says SPIRE is off at the edge, and peering_spire_enabled is true for the edge".into());
@@ -1237,7 +1365,7 @@ fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work:
         return Ok(());
     }
     let need = |keys: &[&str], default: bool| -> Result<String, String> {
-        value(keys, default)?.ok_or_else(|| format!("neither what phase 9 rendered nor the edge's host_vars or group_vars (its group or all) set {}", keys.join(" or ")))
+        plain(keys, default)?.ok_or_else(|| format!("neither what phase 9 rendered nor the edge's host_vars or group_vars (its group or all) set {}", keys.join(" or ")))
     };
     let partner = need(&["peering_spire_partner_id", "goat_peering_partner_sovereign"], false)?;
     if doc["partner"].as_str() != Some(partner.as_str()) {
@@ -1249,7 +1377,7 @@ fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work:
     if doc["forwards"]["in"]["listen"].as_str() != Some(want.as_str()) {
         return Err(format!("the edge's inbound forward listens on {}, and what was rendered and declared for the edge puts it on {want}", doc["forwards"]["in"]["listen"]));
     }
-    if let Some(listen) = value(&["peering_spire_outbound_listen"], false)?.filter(|v| !v.is_empty()) {
+    if let Some(listen) = plain(&["peering_spire_outbound_listen"], false)?.filter(|v| !v.is_empty()) {
         if doc["outbound_listen"].as_str() != Some(listen.as_str()) {
             return Err(format!("the edge listens for our SPIRE server on {}, and peering_spire_outbound_listen is {listen} for the edge", doc["outbound_listen"]));
         }

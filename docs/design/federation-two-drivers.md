@@ -458,16 +458,24 @@ alone, and `both`, the default, runs everything as with one driver.
   lists, each file the committed blob `git cat-file blob` gives), never the files here, so a
   gitignored, untracked or locally changed file on either side is never read
   (`phase_13s_import_never_reads_a_file_the_commit_does_not_hold`,
-  `phase_13s_import_reads_vars_as_the_commit_holds_them`); in a vars folder it takes the files
-  ansible-core loads (ending .yml, .yaml, .json or with no extension, in folders with no extension,
-  none starting with `.` or ending with `~`). What it does not read as Ansible does is refused with
-  GB-277 naming the file and the key, never the value: a symlink or submodule entry; a vars file
-  that cannot be read or is not a mapping (a whole-file vault); a value that is not plain (a
-  `!vault` value, a mapping, a list, null); the key set inline in the peering inventory for an edge
-  host or any group it belongs to, in a vars file ending .json or with no extension, in the
-  group_vars of another group of the edge's hosts (not the edge group, its parents or all), or in
-  group_vars or host_vars beside the inventory
-  (`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`).
+  `phase_13s_import_reads_vars_as_the_commit_holds_them`). It does not model all of Ansible's
+  variable rules: it reads one narrow shape and refuses anything else with GB-277 naming the file
+  (and the key, where it is set), never the value (`phase_13s_import_accepts_only_the_shape_it_reads`).
+  The shape: the peering inventory as plain `[group]`, `[group:children]` and `[group:vars]`
+  sections, every host line inside a section, each host a plain name (no port, range or quotes)
+  followed only by plain `key=value` tokens; for a group or host, at most one of `<name>`,
+  `<name>.yml`, `<name>.yaml` and `<name>.json` under group_vars or host_vars (ansible-core loads
+  the first and ignores the rest), and in a vars folder the files ansible-core loads (ending .yml,
+  .yaml, .json or with no extension, in folders with no extension, none starting with `.` or ending
+  with `~`); each vars file a mapping with no anchor, alias, merge key or YAML tag (a `!vault` value
+  is one, and a whole-file vault is not a mapping), each checked value a plain string, number or
+  boolean; and `peering_spire_enabled` spelled `true` or `false`, since the role reads it with
+  `| bool`, which takes other spellings. Refused besides: a symlink or submodule entry; the key set
+  inline in the inventory for an edge host or any group it belongs to, in a vars file ending .json
+  or with no extension, in the group_vars of another group of the edge's hosts (not the edge group,
+  its parents or all), in group_vars or host_vars beside the inventory, in the goat-peering-spire
+  role's vars, or in peering-spire.yml's play vars or role parameters; and a play with vars_files
+  or vars_prompt (`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`).
   Held so: SPIRE on at the edge when
   `peering_spire_enabled` is true; the partner it names (`peering_spire_partner_id`, else
   `goat_peering_partner_sovereign`); the inbound forward on our link address
@@ -510,7 +518,11 @@ tests
 `a_phase_13_import_that_is_gone_or_changed_gives_a_new_hand_off`,
 `phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge`,
 `phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit`,
-`phase_13s_import_reads_the_edge_groups_parent_groups` and
+`phase_13s_import_reads_the_edge_groups_parent_groups`,
+`phase_13s_import_never_reads_a_file_the_commit_does_not_hold`,
+`phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does`,
+`phase_13s_import_reads_vars_as_the_commit_holds_them`,
+`phase_13s_import_accepts_only_the_shape_it_reads` and
 `phase_13s_import_refuses_an_ipv6_listen_address` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in plays;
 `tests/test_peering_spire_halves.py` runs the real play's two halves, each against a host it must
