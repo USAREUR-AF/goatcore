@@ -101,7 +101,7 @@ def main():
             start_container()
 
         for database in ("fixture_nb", "fixture_kr", "fixture_bad", "fixture_nb_peer", "fixture_kr_peer", "kratos",
-                         "fixture_nb_role", "fixture_kr_group", "fixture_kr_sess", "fixture_nb_subj", "fixture_nb_hold"):
+                         "fixture_nb_role", "fixture_kr_group", "fixture_kr_sess", "fixture_nb_subj", "fixture_nb_hold", "fixture_nb_hold_fk"):
             sql("postgres", "CREATE DATABASE " + database + ";")
         sql("fixture_nb", """
             CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
@@ -733,6 +733,33 @@ def main():
         print("PASS an older apply turns the hold kind off; the removal step drops its guard and is idempotent", flush=True)
         sql("fixture_nb", "SELECT goat_netbird_hold('p1', ARRAY['role'], 'prob', 'fixture');", fail=True)
         print("PASS a site with no group_peers table records no hold", flush=True)
+
+        # NetBird's group writes lock the group row FOR UPDATE, then write
+        # group_peers. A hold recorded meanwhile waits for that, not deadlocks.
+        sql("fixture_nb_hold_fk", """
+            CREATE TABLE setup_keys(id text PRIMARY KEY, revoked boolean NOT NULL DEFAULT false);
+            CREATE TABLE users(id text PRIMARY KEY, blocked boolean NOT NULL DEFAULT false);
+            CREATE TABLE peers(id text PRIMARY KEY, account_id text, user_id text, peer_status_login_expired boolean NOT NULL DEFAULT false);
+            CREATE TABLE groups(id text PRIMARY KEY, account_id text);
+            CREATE TABLE group_peers(account_id text, group_id text NOT NULL REFERENCES groups(id) ON DELETE CASCADE, peer_id text NOT NULL,
+                                     PRIMARY KEY (group_id, peer_id));
+            INSERT INTO groups VALUES ('g','acct'),('q','acct');
+            INSERT INTO peers(id, account_id) VALUES ('p11','acct'),('p12','acct');
+            INSERT INTO group_peers VALUES ('acct','g','p11');
+        """)
+        sql("fixture_nb_hold_fk", guards["netbird"])
+        sql("fixture_nb_hold_fk", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        netbird_save = psql_background("fixture_nb_hold_fk", """BEGIN;
+            SELECT 1 FROM groups WHERE id='q' FOR UPDATE;
+            SELECT pg_sleep(3);
+            INSERT INTO group_peers VALUES ('acct','q','p12');
+            COMMIT;""")
+        time.sleep(1)
+        assert sql("fixture_nb_hold_fk", "SELECT goat_netbird_hold('p11', ARRAY['g'], 'q', 'fixture');") == "1"
+        assert netbird_save.wait(timeout=60) == 0, netbird_save.stderr.read()
+        check("fixture_nb_hold_fk", "(SELECT count(*) FROM group_peers WHERE group_id='q') = 2 AND NOT EXISTS (SELECT 1 FROM group_peers WHERE group_id='g')",
+              "a hold recorded during a NetBird group write did not land beside it")
+        print("PASS a hold recorded while NetBird writes the probation group waits for it instead of deadlocking", flush=True)
 
         # A second populated site has independent history before membership.
         # No session_replication_role trick copies history: exercise the actual

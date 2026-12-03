@@ -583,6 +583,13 @@ BEGIN
   IF NOT goat_revocation_kind_live('netbird.hold') THEN
     RAISE EXCEPTION 'revocation kind netbird.hold is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
   END IF;
+  -- NetBird locks a group row FOR UPDATE before writing group_peers; take
+  -- the rows of every named group first, in the same order, so recording
+  -- does not deadlock with a group write in flight.
+  IF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT 1 FROM public.groups WHERE id = ANY ($1) ORDER BY id FOR KEY SHARE'
+      USING p_groups || p_hold_group;
+  END IF;
   FOR g IN SELECT DISTINCT x FROM unnest(p_groups) x ORDER BY 1 LOOP
     PERFORM goat_revoke('netbird.hold', p_peer || '/' || g, p_actor);
     n := n + 1;
@@ -653,6 +660,12 @@ BEGIN
       -- here when the peer and the group exist, so a site that took the
       -- lane's row out before the hold arrived holds it again.
       IF goat_netbird_group_peers_exist() AND position('/+' IN p_subject) > 1 THEN
+        -- NetBird locks the group row FOR UPDATE before writing group_peers;
+        -- take the row first, in the same order, so the two do not deadlock.
+        IF to_regclass('public.groups') IS NOT NULL THEN
+          EXECUTE 'SELECT 1 FROM public.groups WHERE id = $1 FOR KEY SHARE'
+            USING substr(p_subject, position('/+' IN p_subject) + 2);
+        END IF;
         LOCK TABLE public.group_peers IN SHARE ROW EXCLUSIVE MODE;
         n := goat_netbird_hold_place(split_part(p_subject, '/+', 1), substr(p_subject, position('/+' IN p_subject) + 2));
       ELSIF goat_netbird_group_peers_exist() AND position('/' IN p_subject) > 1 THEN
