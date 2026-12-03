@@ -52,8 +52,12 @@ impl Fresh {
 pub fn command(repo: &Path) -> Cmd {
     let mut cmd = Cmd::new(repo.join("ops/scripts/fresh-source.sh"));
     cmd.args(["--repo".as_ref(), repo.as_os_str()]);
+    cmd.env(RELEASE_TAG_ENV, release_tag());
     cmd
 }
+
+/// The environment variable that names this build's release tag to the script.
+pub const RELEASE_TAG_ENV: &str = "GOAT_FRESH_SOURCE_RELEASE_TAG";
 
 /// Run the check for `repo`. `GOAT_DEPLOY_OFFLINE=1` (`--offline`) and an
 /// already-pinned `GOAT_FRESH_SOURCE_TRUNK` reach the script through the

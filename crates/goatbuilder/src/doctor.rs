@@ -337,10 +337,21 @@ fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
         }
     }
     let branch = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    // A detached HEAD exactly at this build's release tag is the release this
+    // goatbuilder is; the run's fresh-source check judges it against the tag on
+    // the trunk remote (C3).
+    let tag = crate::fresh::release_tag();
+    if branch.is_empty() {
+        let head = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).unwrap_or_default();
+        let tagged = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}^{{commit}}")]).unwrap_or_default();
+        if !head.trim().is_empty() && head.trim() == tagged.trim() {
+            return ok("checkout", format!("on the release tag {tag}, the release of this goatbuilder: a run is judged against the tag, not origin/main (C3)"));
+        }
+    }
     if branch != "main" && branch != "master" {
         return refused(
             "checkout",
-            format!("{} is on '{}': releases run from a main checkout (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
+            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
             "git checkout main && git pull --ff-only origin main",
         );
     }

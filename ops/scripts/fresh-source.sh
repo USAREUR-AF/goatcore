@@ -32,6 +32,12 @@
 #   --quiet     print nothing on success (the per-play call under a pinned trunk)
 # Prints the trunk commit it judged against on stdout (empty when there is none).
 #
+# A release checkout: when GOAT_FRESH_SOURCE_RELEASE_TAG names a tag (goatbuilder
+# sets it to goatbuilder/v<its own version>) and HEAD is exactly that tag's commit,
+# the checkout is the release that binary is, and it is judged against the tag in
+# place of <remote>/main: online the tag on <remote> must be that commit, offline
+# the local tag. Any other checkout is judged as below, and a refusal names both.
+#
 # The trunk remote: --remote, else $GOAT_ANSIBLE_TRUNK_REMOTE, else the remote
 # whose URL is the source repository the checkout declares (repo.source in
 # ops/goatbuilder/goatbuilder.yaml, read by project-setting.sh), else `origin` —
@@ -54,7 +60,7 @@ while [ $# -gt 0 ]; do
     --remote) REMOTE="$2"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --quiet) QUIET=1; shift ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -90,6 +96,36 @@ else
   FIX="git -C $REPO fetch $REMOTE main && git -C $REPO rebase $TRUNK"
 fi
 
+# --- a release checkout: HEAD exactly at the binary's own release tag -----------
+TAG="${GOAT_FRESH_SOURCE_RELEASE_TAG:-}"
+RULE=""
+if [ -n "$TAG" ]; then
+  RULE="  A run goes from a checkout exactly at $TAG (the release of this goatbuilder) or from one current with $TRUNK; HEAD $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') is neither."
+fi
+if [ -n "$TAG" ] && [ -z "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
+  HEAD_SHA="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || echo "")"
+  TAG_SHA=""
+  if [ "$OFFLINE" = 1 ]; then
+    TAG_SHA="$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" 2>/dev/null || echo "")"
+  else
+    # The tag on the remote, peeled to its commit (an annotated tag lists both lines).
+    TAG_SHA="$(GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}" \
+      git -C "$REPO" ls-remote "$REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null \
+      | awk -v t="refs/tags/$TAG" '{ c[$2] = $1 } END { if ((t "^{}") in c) print c[t "^{}"]; else print c[t] }' || echo "")"
+  fi
+  if [ -n "$HEAD_SHA" ] && [ "$HEAD_SHA" = "$TAG_SHA" ]; then
+    if [ "$QUIET" = 0 ]; then
+      if [ "$OFFLINE" = 1 ]; then
+        echo "fresh-source: OFFLINE — HEAD is the release tag $TAG (the local tag; $REMOTE not asked), the release of this goatbuilder; judged against the tag, not $TRUNK. The run is recorded as offline." >&2
+      else
+        echo "fresh-source: HEAD is the release tag $TAG on $REMOTE, the release of this goatbuilder; judged against the tag, not $TRUNK." >&2
+      fi
+    fi
+    echo "$HEAD_SHA"
+    exit 0
+  fi
+fi
+
 # --- the trunk commit to judge against ------------------------------------------
 SHA=""
 if [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
@@ -111,11 +147,16 @@ else
       echo "fresh-source: GB-065 REFUSE — could not fetch $REMOTE main, so this checkout cannot be shown current with the source of record (contract C3); refusing before any host is touched."
       echo "  fix: restore the connection to $REMOTE and re-run."
       echo "  On an islanded site, re-run with --offline: the run is then judged against the cached $TRUNK and recorded as offline."
+      [ -z "$RULE" ] || echo "$RULE"
     } >&2
     exit 1
   fi
   SHA="$(git -C "$REPO" rev-parse --verify --quiet "$TRUNK^{commit}" 2>/dev/null || echo "")"
-  [ -n "$SHA" ] || { echo "fresh-source: GB-065 REFUSE — fetched $REMOTE, but it has no main branch to judge against." >&2; exit 1; }
+  if [ -z "$SHA" ]; then
+    echo "fresh-source: GB-065 REFUSE — fetched $REMOTE, but it has no main branch to judge against." >&2
+    [ -z "$RULE" ] || echo "$RULE" >&2
+    exit 1
+  fi
 fi
 
 # --- behind: the trunk carries changes to what a deploy reads that HEAD lacks -----
@@ -131,6 +172,7 @@ if [ -n "$MISSING" ]; then
     printf '%s\n' "$MISSING" | sed -n '1,10s/^/    /p'
     if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
     echo "  A role, play or group_vars file rendered from this tree would remove on the host what those commits added, and the play would report success."
+    [ -z "$RULE" ] || echo "$RULE"
     echo "  fix: $FIX"
   } >&2
   exit 1
