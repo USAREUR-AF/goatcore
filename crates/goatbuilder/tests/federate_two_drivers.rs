@@ -3377,3 +3377,80 @@ fn phase_13s_import_reads_the_edge_groups_parent_groups() {
     let (out, _) = try_import(&w, &h, &result(7443, "192.0.2.10"));
     assert!(out.status.success(), "the edge group's own port: {}", says(&out));
 }
+
+/// Phase 13's import reads only the files the edge's clean checkout at the
+/// stop's commit holds: a gitignored group_vars file here (a local override)
+/// is never read, so the edge's result, made without it, imports.
+#[test]
+fn phase_13s_import_never_reads_a_file_the_commit_does_not_hold() {
+    let w = world();
+    federate_world::write(&w.repo.join(".gitignore"), "ops/ansible/group_vars/hello-ally_edge/local.yml\n");
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/local.yml"), "peering_spire_bundle_port: 9443\n");
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let body = stamped(&h, &good);
+    let f = w.root.path().join("ignored-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    assert!(out.status.success(), "the ignored file was read: {}", says(&out));
+}
+
+/// What phase 13's import cannot read as Ansible does is refused, never
+/// passed silently: a key it reads set inline in the inventory, for the edge
+/// host, the edge group, a parent group or all; and a group_vars or host_vars
+/// file ending .json or with no extension that sets it. Each is GB-277 naming
+/// the file and the key, with nothing placed or recorded. An inline var the
+/// import does not read (`ansible_host`) refuses nothing.
+#[test]
+fn phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does() {
+    let inv = "ops/ansible/inventory/peering-edges.ini";
+    let inline = |extra: &str| -> Box<dyn Fn(&World)> {
+        let extra = extra.to_string();
+        Box::new(move |w: &World| {
+            let p = w.repo.join(inv);
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, format!("{text}\n{extra}")).unwrap();
+        })
+    };
+    let file = |path: &'static str, body: &'static str| -> Box<dyn Fn(&World)> { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
+    let host_line = |w: &World| {
+        let p = w.repo.join(inv);
+        let text = std::fs::read_to_string(&p).unwrap().replace("edge-1 ansible_host=192.0.2.10", "edge-1 ansible_host=192.0.2.10 peering_spire_bundle_port=9443");
+        std::fs::write(&p, text).unwrap();
+    };
+    let cases: Vec<(&str, Box<dyn Fn(&World)>, &str)> = vec![
+        ("an inline host var", Box::new(host_line), "peering-edges.ini"),
+        ("the edge group's inline vars", inline("[hello-ally_edge:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
+        ("a parent group's inline vars", inline("[peering_edges:children]\nhello-ally_edge\n\n[peering_edges:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
+        ("all's inline vars", inline("[all:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
+        ("a .json group_vars file", file("ops/ansible/group_vars/hello-ally_edge/port.json", "{\"peering_spire_bundle_port\": 9443}\n"), "port.json"),
+        ("a group_vars file with no extension", file("ops/ansible/group_vars/all", "peering_spire_bundle_port: 9443\n"), "group_vars/all"),
+        ("a host_vars file with no extension", file("ops/ansible/host_vars/edge-1/port", "peering_spire_bundle_port: 9443\n"), "host_vars/edge-1/port"),
+    ];
+    for (why, setup, names) in cases {
+        let w = world();
+        setup(&w);
+        let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+        let h = at_phase_13(&w, &good);
+        let journal = w.state();
+        let body = stamped(&h, &good);
+        let f = w.root.path().join("unread-13.json");
+        std::fs::write(&f, &body).unwrap();
+        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+        let all = says(&out);
+        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
+        assert!(all.contains(names) && all.contains("peering_spire_bundle_port"), "{why}: the refusal names neither the file nor the key: {all}");
+        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
+        assert_eq!(w.state(), journal, "{why}: the journal changed");
+    }
+    // An inline var the import does not read refuses nothing.
+    let w = world();
+    inline("[hello-ally_edge:vars]\nansible_user=goat\n")(&w);
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let h = at_phase_13(&w, &good);
+    let body = stamped(&h, &good);
+    let f = w.root.path().join("other-inline-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    assert!(out.status.success(), "an inline var the import does not read: {}", says(&out));
+}
