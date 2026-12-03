@@ -27,18 +27,24 @@
     executable: /bin/bash
     cmd: |
       set -euo pipefail
-      P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # A table's or column's name is chosen by whoever made it: it travels as
+      # an oid and psql variables, never inside SQL text.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       for d in {{ pem_key_dbs | map('quote') | join(' ') }}; do
-        for t in $("${P[@]}" -d "$d" -c "SELECT DISTINCT quote_ident(nspname) || '.' || quote_ident(relname) FROM spock.tables WHERE set_name IS NOT NULL ORDER BY 1"); do
-          pk=$("${P[@]}" -d "$d" -c "SELECT coalesce(string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ord), '')
-                FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
-                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                WHERE i.indrelid = '$t'::regclass AND i.indisprimary")
-          if [ -n "$pk" ]; then expr="ROW($pk)::text"; else expr="t::text"; fi
-          "${P[@]}" -d "$d" -c "SELECT json_build_object('db', current_database(), 'table', '$t', 'pk', '$pk',
-                'rows', count(*), 'hash', md5(coalesce(string_agg(k, E'\n' ORDER BY k), '')),
-                'keys', CASE WHEN count(*) <= 500 THEN coalesce(json_agg(k ORDER BY k), '[]'::json) END)
-              FROM (SELECT $expr AS k FROM $t t) s"
+        for oid in $("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null); do
+          "${P[@]}" -d "$d" -v oid="$oid" <<'SQL'
+      SELECT format('%I.%I', n.nspname, c.relname) AS t,
+             coalesce((SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ord)
+                       FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
+                       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                       WHERE i.indrelid = c.oid AND i.indisprimary), '') AS pk
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = :'oid'::oid \gset
+      SELECT CASE WHEN :'pk' <> '' THEN 'ROW(' || :'pk' || ')::text' ELSE 't::text' END AS expr \gset
+      SELECT json_build_object('db', current_database(), 'table', :'t', 'pk', :'pk',
+            'rows', count(*), 'hash', md5(coalesce(string_agg(k, E'\n' ORDER BY k), '')),
+            'keys', CASE WHEN count(*) <= 500 THEN coalesce(json_agg(k ORDER BY k), '[]'::json) END)
+          FROM (SELECT :expr AS k FROM :t t) s;
+      SQL
         done
       done
   register: _pem_keys_raw
