@@ -290,16 +290,26 @@ def read_delay_steps(text):
     return names
 
 
-def fetch_job(job_id, token):
-    """The Actions API's record of job `job_id` in this repository: one call."""
+def actions_api(what, token):
+    """One authenticated Actions API read in this repository."""
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         raise OSError("GITHUB_REPOSITORY is not set")
-    req = urllib.request.Request(f"{api}/repos/{repo}/actions/jobs/{int(job_id)}", headers={
+    req = urllib.request.Request(f"{api}/repos/{repo}/actions/{what}", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+def fetch_job(job_id, token):
+    """The Actions API's record of job `job_id`: the first call."""
+    return actions_api(f"jobs/{int(job_id)}", token)
+
+
+def fetch_run(run_id, token):
+    """The Actions API's record of run `run_id`: the second call."""
+    return actions_api(f"runs/{int(run_id)}", token)
 
 
 def workflow_at(sha):
@@ -316,9 +326,12 @@ def workflow_at(sha):
 
 def attestation_names(a, verify, token, paths=()):
     """The names attestation `a` lets count: none unless it is well formed and,
-    with verify, the Actions API says its job is the harness workflow's job,
-    run and commit, completed and successful, and the delay step of that job
-    at that commit runs each name."""
+    with verify, two Actions API reads (the job, then its run) agree that the
+    job is the delay job of a push or dispatch of the harness workflow's path
+    in this repository on main, at the attested commit and the job's own
+    attempt, completed with its delay steps successful; the commit is on main,
+    the paths that decide a run are the same there as at HEAD, and the delay
+    step of that job at that commit runs each name."""
     if not isinstance(a, dict) or set(a) != ATTEST_KEYS or a["workflow"] != WORKFLOW \
             or a["conclusion"] != "success" or not re.fullmatch(r"[0-9a-f]{40}", str(a["head_sha"])) \
             or type(a["job_id"]) is not int or type(a["run_id"]) is not int \
@@ -332,6 +345,7 @@ def attestation_names(a, verify, token, paths=()):
         return set()
     try:
         job = fetch_job(a["job_id"], token)
+        run = fetch_run(a["run_id"], token)
         text, others = workflow_at(a["head_sha"]), other_workflows_at(a["head_sha"])
         if not text or not on_main(a["head_sha"]) or not tree_equal(a["head_sha"], paths):
             return set()
@@ -352,6 +366,15 @@ def attestation_names(a, verify, token, paths=()):
             or job.get("head_sha") != a["head_sha"] or job.get("head_branch") != "main" \
             or job.get("name") != own["job"] or job.get("workflow_name") != own["workflow"] \
             or job.get("status") != "completed" or job.get("conclusion") != "success":
+        return set()
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    head_repo = run.get("head_repository") if isinstance(run, dict) else None
+    if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] != a["run_id"] \
+            or run.get("event") not in ("push", "workflow_dispatch") or run.get("path") != WORKFLOW \
+            or not repo or not isinstance(head_repo, dict) or head_repo.get("full_name") != repo \
+            or run.get("head_branch") != "main" or run.get("head_sha") != a["head_sha"] \
+            or type(run.get("run_attempt")) is not int or type(job.get("run_attempt")) is not int \
+            or run["run_attempt"] != job["run_attempt"] or run.get("name") != job.get("workflow_name"):
         return set()
     ran = job.get("steps")
     if not isinstance(ran, list) or not all(isinstance(s, dict) for s in ran):

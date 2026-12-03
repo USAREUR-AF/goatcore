@@ -29,15 +29,7 @@ on:
       - 'ops/postgres/spock/README.md'
       - 'ops/postgres/spock/tests/partition-harness/scenarios/**'
       - '.github/workflows/partition-harness.yml'
-      # Every path the partition harness's filter names decides a delay run,
-      # so a change to one re-checks the G3 record.
-      - 'ops/postgres/spock/**'
-      - 'ops/permissions/group-permissions.yml'
-      - 'ops/pins/fleet-pins.yaml'
-      - 'ops/validation/identity-roundtrip.sh'
-      - 'ops/ansible/group_vars/zagros_dev_hosts/vars.yml'
       - 'ops/ansible/files/island-write-class-g3.json'
-      - 'ops/ansible/files/island-write-class-g3-attestations.json'
       - 'ops/postgres/spock/conf/postgresql.conf'
       - 'ops/compose/mgmt-host/monitoring/**'
       - 'crates/goatbuilder/CHANGELOG.md'
@@ -50,7 +42,6 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -113,19 +104,7 @@ jobs:
         run: python3 ops/ci/check-doc-links.py
       - name: every `path:line` citation is within its file
         run: ./ops/ci/check-doc-code-citations.sh
-      # Gate G3 per write class (gate row I4): the record the deploy guards
-      # read is the one the write inventory, the harness scenarios and lists,
-      # and partition-harness.yml's delay step give.
-      - name: install the G3 record's YAML reader
-        run: python3 -m pip install --quiet pyyaml==6.0.2
-      - name: the island write-class G3 record is current
-        env:
-          # One Actions API call per committed delay-run attestation (actions: read),
-          # on this step only.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 ops/ci/island-g3-record.py --verify
-      - name: the island write-class G3 record's tests
-        run: python3 ops/ci/test_island_g3_record.py
+      # Gate G3 per write class: .github/workflows/island-g3-record.yml.
 
       # The by-hand signature check in the documents: its cosign identity is the
       # one the release workflows sign with (read from .github/workflows).
