@@ -2760,9 +2760,17 @@ mod tests {
         let w = tempfile::tempdir().unwrap();
         let ws = w.path().display().to_string();
         let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        // Only codes and outcomes are printed: the rows also carry the
+        // certificates' readiness.
+        let codes = |rows: &[Readiness]| -> Vec<(Option<String>, String)> {
+            rows.iter()
+                .map(|x| (x.code.clone(), x.outcome.clone()))
+                .collect()
+        };
         assert!(
             rows.iter().all(|x| x.code.as_deref() != Some("GB-493")),
-            "{rows:?}"
+            "{:?}",
+            codes(&rows)
         );
         let hv = r.path().join("ops/ansible/host_vars");
         std::fs::create_dir_all(&hv).unwrap();
@@ -2771,12 +2779,11 @@ mod tests {
         let row = rows
             .iter()
             .find(|x| x.code.as_deref() == Some("GB-493"))
-            .expect("a GB-493 row");
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
         assert_eq!(row.outcome, "BLOCKED");
         assert!(
             row.detail.contains("core-b") && row.detail.contains("join_founder_site"),
-            "{}",
-            row.detail
+            "the GB-493 row does not name core-b and join_founder_site"
         );
     }
 
