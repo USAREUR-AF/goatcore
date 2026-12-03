@@ -381,7 +381,7 @@ rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
 grep -q "truncated by an earlier run of this step" "$OUT/b-reseed.txt" \
   || { ev "FAIL: B's reseed step run again did not say the tables were truncated already"; ok=0; }
 if grep -q '^GB-388' "$OUT/b-reseed.txt"; then ev "FAIL: B's reseed step run again after its truncate refused with GB-388"; ok=0; fi
-if [[ "$rc" != 0 ]] && ! grep -q "run the synced step, which waits for it; nothing was truncated in $DB" "$OUT/b-reseed.txt"; then
+if [[ "$rc" != 0 ]] && ! grep -q "run the synced step, which waits for it; $DB was truncated by an earlier run of this step and its copy is under way" "$OUT/b-reseed.txt"; then
   ev "FAIL: B's reseed step run again after its truncate failed (exit $rc) other than by sending the run to the synced step"; exit 1
 fi
 step b export --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's export step run again after the truncate"; exit 1; }
