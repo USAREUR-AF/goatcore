@@ -242,6 +242,12 @@ fi
 # The founder's role for the copy is not a superuser, so the reseed step
 # makes a copy role at A too (at B the role stays a superuser, as the guard's
 # tables need).
+# It holds what the mesh's replication role does (spock-mesh-peering):
+# the spock schema, and no table.
+for d in $DBS; do
+  q a "$d" "GRANT USAGE ON SCHEMA spock TO replicator; GRANT SELECT ON ALL TABLES IN SCHEMA spock TO replicator;
+            GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA spock TO replicator;"
+done
 q a postgres "ALTER ROLE replicator NOSUPERUSER;"
 for st in export size reseed; do
   step "$st" "${ACCEPT[@]}" || { ev "FAIL: B's $st step"; exit 1; }
