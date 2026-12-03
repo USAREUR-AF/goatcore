@@ -3,8 +3,9 @@
 With `peering_transport_result` (and `peering_transport_peering`), the IPsec play ends by
 reading back what the edge holds and writing it to that file on the driver, as
 `goatbuilder.phase11-edge/v1` with transport `ipsec-fips`: the link's interface and whether
-its service is active, the two peering identities, our leaf's subject common name and
-sha256, the partner CA's sha256, and the interface's addresses. Only public material is
+its service is active, the two peering identities, our leaf's subject common name, sha256
+and certificate (PEM, so the controller can check it against our IPsec CA), the partner
+CA's sha256, and the interface's addresses. Only public material is
 read: the certificates' subjects and fingerprints, never the key. The controller's import
 checks it against the agreement (docs/design/federation-two-drivers.md). Without the
 variable the play writes nothing, as with one driver.
@@ -25,6 +26,8 @@ REPO = Path(__file__).resolve().parents[1]
 PLAY = REPO / "ops/ansible/peering-edge.yml"
 LEAF = "11" * 32
 CA = "22" * 32
+# Our leaf certificate as `openssl x509 -outform PEM` prints it (public; a stand-in body).
+LEAF_PEM = "-----BEGIN CERTIFICATE-----\nTUlJQm91cmxlYWY=\n-----END CERTIFICATE-----\n"
 
 
 def colons(hexdigits):
@@ -59,6 +62,8 @@ class EdgeTransportResult(unittest.TestCase):
             "{ echo 'subject=CN=fed.xaa.xab.01,O=xaa'; exit 0; }",
             f"[ \"$*\" = 'x509 -in {self.cert} -noout -fingerprint -sha256' ] && "
             f"{{ echo 'sha256 Fingerprint={colons(LEAF)}'; exit 0; }}",
+            f"[ \"$*\" = 'x509 -in {self.cert} -outform PEM' ] && "
+            f"{{ printf '%s' '{LEAF_PEM}'; exit 0; }}",
             f"[ \"$*\" = 'x509 -in {self.ca} -noout -fingerprint -sha256' ] && "
             f"{{ echo 'SHA256 Fingerprint={colons(CA)}'; exit 0; }}",
         ]))
@@ -124,7 +129,7 @@ class EdgeTransportResult(unittest.TestCase):
             "link_service": {"unit": "goat-peering-link@xab.service", "active": True},
             "local_id": "fed.xaa.xab.01",
             "remote_id": "fed.xab.xaa.01",
-            "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": LEAF},
+            "leaf": {"subject_cn": "fed.xaa.xab.01", "sha256": LEAF, "pem": LEAF_PEM},
             "partner_ca": {"sha256": CA},
             "addresses": ["169.254.10.0/31"],
         })
