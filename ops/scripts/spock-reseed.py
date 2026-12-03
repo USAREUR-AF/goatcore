@@ -824,8 +824,10 @@ def copy_checks(node, site, db, members, tables, state=None):
         fire = side.q(db, f"""SELECT t.tgrelid::regclass::text, t.tgname,
                                      CASE t.tgenabled WHEN 'A' THEN 'ENABLE ALWAYS' ELSE 'ENABLE REPLICA' END
                               FROM pg_trigger t
-                              WHERE t.tgrelid IN (SELECT p.relid FROM unnest(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[]) c,
-                                                                  pg_partition_tree(c) p)
+                              WHERE (t.tgrelid = ANY(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[])
+                                     -- pg_partition_tree lists nothing for a table that is not partitioned
+                                     OR t.tgrelid IN (SELECT p.relid FROM unnest(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[]) c,
+                                                                         pg_partition_tree(c) p))
                                 AND t.tgenabled IN ('A', 'R') AND NOT t.tgisinternal ORDER BY 1, 2;""")
         if fire:
             names = ", ".join(f"{r[0]} {r[1]} ({r[2]})" for r in fire)
