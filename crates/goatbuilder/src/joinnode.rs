@@ -680,7 +680,7 @@ fn site_spire_federation_carried(repo: &Path, site_group: &str) -> Vec<String> {
         Value::Mapping(m) => !m.is_empty(),
         _ => true,
     };
-    ["spire_federation_enabled", "spire_federates_with", "spire_trust_sync_federated_edges"]
+    ["spire_federation_enabled", "spire_federates_with", "spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges_retired"]
         .into_iter()
         .filter_map(|k| {
             let (v, g) = group_value(repo, site_group, k).map(|v| (v, site_group)).or_else(|| group_value(repo, "all", k).map(|v| (v, "all")))?;
@@ -690,11 +690,13 @@ fn site_spire_federation_carried(repo: &Path, site_group: &str) -> Vec<String> {
 }
 
 /// The hosts of `group` in the base inventory (`inventory/mgmt-hosts.ini`),
-/// in its order, each with its router_role: `host_vars/<host>.yml` over its
-/// inventory line, as Ansible takes them.
+/// in its order, each with its router_role as Ansible takes it:
+/// `host_vars/<host>.yml` over its inventory line, over the group's
+/// group_vars, over `group_vars/all`.
 fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
     let a = repo.join("ops/ansible");
     let Ok(text) = std::fs::read_to_string(a.join("inventory/mgmt-hosts.ini")) else { return Vec::new() };
+    let grouped = [group, "all"].iter().find_map(|g| group_value(repo, g, "router_role")).and_then(|v| v.as_str().map(str::to_string));
     let mut section = String::new();
     let mut hosts = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -712,7 +714,7 @@ fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
         let Some(host) = words.next() else { continue };
         let inline = words.find_map(|w| w.strip_prefix("router_role=")).map(|r| r.trim_matches(['"', '\'']).to_string());
         let pinned = ["yml", "yaml"].iter().filter_map(|x| std::fs::read_to_string(a.join(format!("host_vars/{host}.{x}"))).ok()).filter_map(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).find_map(|d| d.get("router_role").and_then(|v| v.as_str()).map(str::to_string));
-        hosts.push((host.to_string(), pinned.or(inline)));
+        hosts.push((host.to_string(), pinned.or(inline).or_else(|| grouped.clone())));
     }
     hosts
 }
@@ -3944,6 +3946,15 @@ mod tests {
             assert_eq!(c, "GB-483", "{why}: {m}");
             assert!(m.contains("node-y") && m.contains("router_role"), "{why}: {m}");
         }
+        // A role the site's group_vars (else all) give every host: two A hosts, refused;
+        // the node alone with it: planned.
+        for file in ["group_vars/zagros_b_hosts/roles.yml", "group_vars/all.yml"] {
+            std::fs::write(a.join(file), "router_role: A\n").unwrap();
+            let (c, m) = code(core("[zagros_b_hosts]\nnode-y\nnode-x\n")).unwrap_or_else(|| panic!("role from {file}: not refused"));
+            assert_eq!(c, "GB-483", "role from {file}: {m}");
+            assert!(core("[zagros_b_hosts]\nnode-x\n").is_ok(), "role from {file}, one host");
+            std::fs::remove_file(a.join(file)).unwrap();
+        }
         // host_vars names the role over the inventory line.
         std::fs::write(a.join("host_vars/node-x.yml"), "router_role: A\n").unwrap();
         std::fs::write(a.join("host_vars/node-y.yml"), "router_role: B\n").unwrap();
@@ -3966,7 +3977,7 @@ mod tests {
         let gv = t.path().join("ops/ansible/group_vars");
         std::fs::write(gv.join("zagros_b_hosts/site.yml"), "site_id: zagros-b\n").unwrap();
         let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
-        let off = "spire_federation_enabled: false\nspire_federates_with: []\nspire_trust_sync_federated_edges: []\n";
+        let off = "spire_federation_enabled: false\nspire_federates_with: []\nspire_trust_sync_federated_edges: []\nspire_trust_sync_federated_edges_retired: []\n";
         std::fs::write(gv.join("zagros_b_hosts/spire.yml"), off).unwrap();
         assert!(core().unwrap().iter().any(|p| p.cmd.contains("spire-deploy.yml")), "off and empty: planned");
         for (key, text) in [
@@ -3974,6 +3985,7 @@ mod tests {
             ("spire_federation_enabled", "spire_federation_enabled: \"{{ federate | default(true) }}\"\n"),
             ("spire_federates_with", "spire_federates_with:\n  - trust_domain: partner.example.org\n    bundle_b64: \"AAAA\"\n"),
             ("spire_trust_sync_federated_edges", "spire_trust_sync_federated_edges:\n  - {name: edge-a}\n"),
+            ("spire_trust_sync_federated_edges_retired", "spire_trust_sync_federated_edges_retired:\n  - {name: edge-b}\n"),
         ] {
             for file in ["zagros_b_hosts/spire.yml", "all.yml"] {
                 // The site's own group sets nothing when `all` carries it: its value would win.
