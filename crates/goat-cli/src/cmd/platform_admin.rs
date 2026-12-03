@@ -3643,10 +3643,10 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _local = super::super::admin::revocation_retry_tests::LocalCurl::enable().await;
+        use super::super::admin::revocation_retry_tests::{KratosAdminUrl, LocalCurl};
+        let local = LocalCurl::enable().await;
         let server = MockServer::start().await;
-        let old_url = std::env::var_os("GOAT_ONBOARD_KRATOS_ADMIN_URL");
-        std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", server.uri());
+        let _url = KratosAdminUrl::set(&local, &server.uri());
         Mock::given(method("POST"))
             .and(path("/api/users/groups"))
             .respond_with(ResponseTemplate::new(502).set_body_json(serde_json::json!({"error": {
@@ -3746,10 +3746,6 @@ mod tests {
         plan.ory_reactivate = false;
         plan.ory_deactivate = true;
         let result = step_ory(&ctx, &target, &env, dir_full, &plan).await;
-        match old_url {
-            Some(v) => std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", v),
-            None => std::env::remove_var("GOAT_ONBOARD_KRATOS_ADMIN_URL"),
-        }
         assert_eq!(result.outcome, "done", "{}", result.detail);
         assert!(
             result
