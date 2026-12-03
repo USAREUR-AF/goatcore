@@ -556,8 +556,9 @@ Status: built in code; no goatnet sets the list.
   or a command; a name there counts only once a delay run is attested for it in
   `ops/ansible/files/island-write-class-g3-attestations.json`, which docs-guards checks
   with one Actions API call per attestation: the run, its commit, the job and the workflow,
-  completed and successful, and the name on the delay step at that commit), and the path
-  is safe at every site, or one
+  completed and successful, and the name on the delay step at that commit; a bump of a
+  pinned action makes the record refuse until the script's pin list is edited to match),
+  and the path is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.
   Every scenario a §11 cell names must exist and be neither pending nor failing. The
   result, only whether each class passed, is committed as
