@@ -19,11 +19,11 @@ portal-c3-offboard-at-a-edit-at-b	design §3.1 class 3 not built for org offboar
 portal-c3-grant-revoke-both-sides	written for schema version 4: it revokes by updating the grants row, which version 5 refuses (grants are insert-only; a revoke is a portal.grant ledger row); not yet ported to version 5
 portal-c5-slot-pool-init-once	inventory P36 not built: the portal bakes the slot pool at every site's boot, so a site started while cut off bakes its own copy and heal records insert_exists for every slot
 portal-c5-boot-migration-once	inventory P37 not built: the portal runs normalizeMachineCustodians at every site's boot, so two sites restarted while cut off both rewrite a legacy grant's key and heal logs each rewrite as an exception at the other site
-portal-x1-rotate-at-a-edit-at-b	inventory rule X1 not built: the API key is a column of the vendors row, not a ledger row
+portal-x1-rotate-at-a-edit-at-b	written for schema version 4: it rotates the key in the vendors row, which version 5 refuses (a key is a vendor_api_keys row); not yet ported to version 5
 portal-x6-network-admin-remove-at-a-edit-at-b	inventory rule X6 not built for the portal: no ledger kind portal.network_admin
 portal-x8-first-multipub-both-sides	inventory rule X8 not built: the org's pool handle is random, not derived from the org
 portal-x8-govern-reconcile-both-sides	inventory rule X8 not built: the nomination id is random, not derived from the org and member
 portal-x3-quota-both-sides	inventory rule X3 not built for the portal: the machine quota is not a query in a value_collisions view
 portal-x3-remove-last-admins-both-sides	inventory rule X3 not built for the portal: the last govern admin is not a query in a value_collisions view
 portal-x5-revoke-at-a-mint-at-b	inventory rule X5 not built: no ledger kind netbird.subject
-portal-x9-runtime-write-vs-rekey	inventory rule X9 not built for the portal: no portal_local table for runtime writes
+portal-x9-runtime-write-vs-rekey	written for schema version 4: it rotates the key and backfills its digest in the vendors row, which version 5 refuses (a key is a vendor_api_keys row, its digest a row of the local table vendor_api_key_digests); not yet ported to version 5
