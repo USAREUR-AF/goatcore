@@ -75,7 +75,7 @@ scorecard --local=. --checks=Pinned-Dependencies,Token-Permissions,Dangerous-Wor
 
 ## Which workflows may run on `pull_request_target`
 
-Since 2 December 2026, GitHub blocks `pull_request_target` workflows in public repositories unless a GitHub Actions event policy allows them. An organization Actions policy allows the event in this organization's public repositories for these workflow files alone:
+Since 2 December 2026, GitHub blocks `pull_request_target` workflows in public repositories unless a GitHub Actions event policy allows them. An organization Actions policy allows the event in every repository of this organization, for these workflow files alone:
 
 | Workflow file | What it reads from the pull request |
 |---|---|
