@@ -469,6 +469,9 @@ issued to two subjects.
 | `netbird-x15-enrol-both-sides-serial` | N19 | Every peer receives a network map after heal |
 | `kratos-c2-trait-edit-owner-only` | K2, K12 | The non-owner edit is refused |
 | `kratos-c2-reset-2fa-owner-only` | C46 | The non-owner reset is refused |
+| `kratos-c2-owner-edit-at-a-save-at-b` | K2, K12 | The owner's trait edit is the value at both sites after a later password change at a non-owner, which also holds at both |
+| `kratos-c2-transfer-at-a-group-remove-at-b` | K2, C43 | The hub's transfer, carried out by the owner, holds at both sites after a later group removal at the other site, which also holds |
+| `kratos-c2-reset-2fa-at-a-save-at-b` | C46 | The owner's second-factor reset holds at both sites after a later password change at a non-owner |
 | `kratos-c2-hub-edit-carried-out-by-owner` | ADR 1205 D3 | The hub's edit, issued while cut off, is carried out by the owner after heal and is the value at both sites |
 | `kratos-c2-transfer-owner-by-hub` | ADR 1205 D5 | The hub's `transfer_owner` is carried out by the current owner; both sites then hold the new `owner_site`, the login identifier still resolves, and the new owner's edit is the value at both |
 | `kratos-c2-platform-admin-grant-hub-only` | ADR 1205 D10 | A grant of `PLATFORM-ADMIN` (in `metadata_public.groups`) made at B is refused there; grants B writes anyway, by UPDATE and by INSERT, arrive at the hub without the group, the other groups kept, and are logged in `goat_ceiling_refused` with the groups as received and B's commit timestamp; the hub's own grant reaches B, except while B forwards origins, when B strips and logs it too |

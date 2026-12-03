@@ -4,7 +4,8 @@
 # container, no replication.
 #
 # The guard takes a node to be the hub only when its name is exactly
-# goat.hub_site or exactly <goat.hub_site>_<database>: never a prefix, a
+# the hub's name or exactly <hub>_<database>, the hub's name read from the
+# installer-only table goat_hub_site: never a prefix, a
 # suffix or a pattern. These cases check goat_is_hub_node, which both the
 # local and the replicated path use, and a local grant at a Spock node whose
 # name only starts with the hub's (<hub>_other), which must be refused.
@@ -51,8 +52,11 @@ check() { # check <what> <got> <want>
     fails=$((fails + 1))
   fi
 }
-is_hub() { # is_hub <goat.hub_site> <node name>  -> t|f
-  q "SET goat.hub_site = '$1'; SELECT goat_is_hub_node('$2');"
+sethub() { # sethub <hub name or empty>   as ory-narrow-repset writes goat_hub_site
+  q "DELETE FROM goat_hub_site; INSERT INTO goat_hub_site (name) SELECT '$1' WHERE '$1' <> '';" >/dev/null
+}
+is_hub() { # is_hub <hub name> <node name>  -> t|f
+  sethub "$1"; q "SELECT goat_is_hub_node('$2');"
 }
 
 echo "== goat_is_hub_node, database kratos"
@@ -69,8 +73,9 @@ check "hub zagros, node zagros_a (a prefix is not the hub)" "$(is_hub zagros zag
 check "hub unset, node zagros_a"               "$(is_hub '' zagros_a)"                  f
 check "hub unset, node _kratos"                "$(is_hub '' _kratos)"                   f
 
-grant() { # grant <goat.hub_site>  -> allowed | refused   (a local grant at this node)
-  if q "SET goat.hub_site = '$1';
+grant() { # grant <hub name>  -> allowed | refused   (a local grant at this node)
+  sethub "$1"
+  if q "
         INSERT INTO identities (metadata_public) VALUES ('{\"groups\":[\"PLATFORM-ADMIN\"]}');" >/dev/null 2>&1; then
     echo allowed
   else
@@ -97,9 +102,11 @@ echo "== owner-only edits (ADR 1205 D6), database kratos"
 q "ALTER TABLE identities ADD COLUMN traits jsonb, ADD COLUMN metadata_admin jsonb, ADD COLUMN state text DEFAULT 'active';
    CREATE TABLE identity_credentials (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
      identity_id uuid NOT NULL, identity_credential_type_id integer NOT NULL);
-   ALTER DATABASE kratos SET goat.hub_site = 'zagros_a';"
+   CREATE TABLE identity_credential_identifiers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     identity_credential_id uuid NOT NULL REFERENCES identity_credentials (id) ON DELETE CASCADE, identifier text);"
 docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q \
   -c "SET client_min_messages = warning;" -f - < "$GUARD"
+sethub zagros_a
 try() { # try <sql>  -> allowed | refused: <owner>: <what was refused>
   local err
   if err=$(q "$1" 2>&1 >/dev/null); then echo allowed; else err=${err%%$'\n'*}; err=${err#*is owned by }; echo "refused: ${err%% is refused at *}"; fi
@@ -242,6 +249,37 @@ check "unit_app: a create is stamped"  "$(q "SET ROLE unit_app; DELETE FROM iden
 check "empty search_path at a non-owner: traits" "$(try "SET search_path = ''; UPDATE public.identities SET traits = '{\"name\":\"s\"}' WHERE id = '$X';")" "refused: zagros_a: a change of traits"
 check "empty search_path at a non-owner: a credential type removed" \
   "$(try "SET search_path = ''; BEGIN; DELETE FROM public.identity_credentials WHERE identity_id = '$X' AND identity_credential_type_id = 2; COMMIT;")" "refused: zagros_a: removing a credential"
+
+echo "== the hub's name comes from goat_hub_site only"
+sethub zagros_a
+check "the setting goat.hub_site is not read" "$(q "SET goat.hub_site = 'zagros_b'; SELECT goat_is_hub_node('zagros_b');")" f
+check "a role other than the installer cannot write goat_hub_site" \
+  "$(q "SET ROLE unit_app; INSERT INTO goat_hub_site (name) VALUES ('zagros_b');" >/dev/null 2>&1 && echo written || echo refused)" refused
+
+echo "== a replicated row from a node that is not the owner (H3; the apply, sender not the owner)"
+q "SELECT pg_replication_origin_create('unit_origin') WHERE NOT EXISTS (SELECT 1 FROM pg_replication_origin WHERE roname = 'unit_origin');" >/dev/null
+rep() { # rep <sql>   run as Spock's apply does: replica role, a replication origin set up
+  q "SET session_replication_role = replica; SELECT pg_replication_origin_session_setup('unit_origin'); $1" >/dev/null
+}
+node zagros_b_kratos
+mk "$X" zagros_b
+rep "UPDATE identities SET traits = '{\"name\":\"stale\"}', metadata_admin = '{\"owner_site\":\"zagros_a\"}',
+       metadata_public = '{\"groups\":[\"g1\"],\"k\":9}', state = 'inactive' WHERE id = '$X';"
+check "traits, metadata_admin and non-group metadata_public kept; groups and state taken" \
+  "$(q "SELECT traits->>'name', metadata_admin->>'owner_site', metadata_public->>'k', metadata_public->'groups', state FROM identities WHERE id = '$X';" | tr '|' ' ')" \
+  'n zagros_b 1 ["g1"] inactive'
+mk "$X" zagros_b
+rep "DELETE FROM identity_credentials WHERE identity_id = '$X';
+     INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id) VALUES
+       ('33333333-3333-4333-8333-333333333331', '$X', 1), ('33333333-3333-4333-8333-333333333333', '$X', 3);
+     INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES
+       ('33333333-3333-4333-8333-333333333331', 'p'), ('33333333-3333-4333-8333-333333333333', 't');"
+check "a type it held is saved again; a type it lacks is dropped, with its identifier" \
+  "$(q "SELECT string_agg(c.identity_credential_type_id::text || ':' || coalesce(ci.identifier, '-'), ',' ORDER BY c.identity_credential_type_id)
+          FROM identity_credentials c LEFT JOIN identity_credential_identifiers ci ON ci.identity_credential_id = c.id
+         WHERE c.identity_id = '$X';")" "1:p"
+check "a dropped credential's identifier is not left behind" \
+  "$(q "SELECT count(*) FROM identity_credential_identifiers WHERE identifier = 't';")" 0
 
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
