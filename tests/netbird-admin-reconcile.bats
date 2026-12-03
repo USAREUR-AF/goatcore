@@ -72,6 +72,22 @@ JSON
   [ "$(role_of id-plain)" = admin ]     # admin-managed metadata promotes
 }
 
+@test "an identity id that is not a plain id never reaches SQL" {
+  cat > "$WORK/identities.json" <<'JSON'
+[
+  {"id": "id-plain' OR '1'='1", "state": "active", "traits": {"email": "odd@example.test"}, "metadata_public": {"groups": ["NETBIRD-ADMIN"]}},
+  {"id": "id-plain", "state": "active", "traits": {"email": "plain@example.test"}, "metadata_public": {"groups": ["NETBIRD-ADMIN"]}}
+]
+JSON
+  export FIXTURE_IDENTITIES="$WORK/identities.json"
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin"
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skipped identity id that is not a plain id"* ]]
+  [ "$(role_of id-plain)" = admin ]
+  [ "$(grep -c . "$WORK/updates.txt")" = 1 ]
+}
+
 @test "GHSA-9v3v: a not-yet-backfilled identity's self-editable traits.groups never grants a role" {
   cat > "$WORK/identities.json" <<'JSON'
 [

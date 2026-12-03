@@ -93,7 +93,7 @@ identities_json=$(curl -sS -m 15 "${KRATOS_ADMIN}/admin/identities?per_page=500"
 # promotes nobody rather than guessing.
 entitled_rows=$(
   ROLE_MAP="$ROLE_MAP" python3 -c '
-import json, os, sys
+import json, os, re, sys
 
 RANK = {"user": 1, "auditor": 2, "admin": 3}
 role_map = []
@@ -113,6 +113,11 @@ except Exception:
     sys.exit(0)
 for i in identities:
     if i.get("state") != "active":
+        continue
+    # The id is written into SQL by the shell below, so only a plain id
+    # (Kratos ids are UUIDs) goes on.
+    if not re.fullmatch(r"[A-Za-z0-9._:@-]{1,256}", str(i.get("id", ""))):
+        print("skipped identity id that is not a plain id: %r" % (i.get("id"),), file=sys.stderr)
         continue
     traits = i.get("traits") or {}
     meta = i.get("metadata_public") or {}
