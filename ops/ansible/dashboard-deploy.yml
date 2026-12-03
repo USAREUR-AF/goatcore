@@ -86,6 +86,20 @@
       changed_when: false
       failed_when: traefik_check.stdout == ""
 
+    # A Hydra client is a class 5 write made only at the hub
+    # (island-mode-write-inventory.md K15): a read-only dashboard's client is
+    # written there by dashboard-oidc-client-at-hub.yml, never at this site.
+    - name: "read-only | the dashboard's client is written at the hub"
+      ansible.builtin.assert:
+        that:
+          - netbird_dashboard_oidc_client_at_hub | default(false) | bool
+        fail_msg: >-
+          read_only needs netbird_dashboard_oidc_client_at_hub: true, with the
+          client written at the hub by dashboard-oidc-client-at-hub.yml. Nothing
+          was written.
+        quiet: true
+      when: netbird_dashboard_read_only | default(false) | bool
+
     # read_only needs exactly one replicated account with its owner and JWT
     # group sync off (docs/design/mesh-change-control.md §2). Read only: a
     # SELECT, nothing written. Group sync is an account setting that

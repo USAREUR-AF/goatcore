@@ -122,6 +122,9 @@ use is what that session does.
   (`netbird_dashboard_oidc_public_client`, on with the flag):
   `token_endpoint_auth_method: none` with PKCE, which Hydra enforces for public
   clients, no secret in its env, and no refresh grant or `offline_access`.
+  The client is written at the hub (`dashboard-oidc-client-at-hub.yml`, as
+  `netbird-dashboard-<site_id>`): the role and `dashboard-deploy.yml` refuse
+  `netbird_dashboard_read_only` without `netbird_dashboard_oidc_client_at_hub`.
   **Built**.
 
   The role refuses the flag together with `netbird_dashboard_split_enabled`.

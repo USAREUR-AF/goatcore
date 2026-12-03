@@ -31,6 +31,23 @@
           1Password-backed; ≥16 chars)
       See docs/operations/dashboard-bringup.md §"Pre-flight env vars".
 
+# A read-only dashboard runs at a site that is not the hub, and a Hydra client
+# is a class 5 write made only at the hub (island-mode-write-inventory.md K15):
+# its client is written there by dashboard-oidc-client-at-hub.yml, under the
+# site's own id.
+- name: "dashboard | a read-only dashboard's client is written at the hub"
+  ansible.builtin.assert:
+    that:
+      - not (netbird_dashboard_read_only | bool) or (netbird_dashboard_oidc_client_at_hub | bool)
+      - not (netbird_dashboard_oidc_client_at_hub | bool) or netbird_dashboard_oidc_client_id == 'netbird-dashboard-' ~ site_id
+    fail_msg: >-
+      {{ inventory_hostname }}: netbird_dashboard_read_only needs
+      netbird_dashboard_oidc_client_at_hub, and a client written at the hub is
+      netbird-dashboard-{{ site_id }} (netbird_dashboard_oidc_client_id is
+      {{ netbird_dashboard_oidc_client_id }}). Write it with
+      dashboard-oidc-client-at-hub.yml. Nothing was written.
+    quiet: true
+
 - name: "dashboard | a read-only dashboard runs no admin container"
   ansible.builtin.assert:
     that:

@@ -162,8 +162,9 @@
     - name: The joining site's name and zone are DNS names
       ansible.builtin.assert:
         that:
-          - _joining_site is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
-          - _joining.site_dns_zone is match('^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$')
+          # \Z, not $: $ also matches before a trailing newline.
+          - _joining_site is match('[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\Z')
+          - _joining.site_dns_zone is match('(?=.{1,253}\\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\\Z')
         fail_msg: >-
           {{ joining_site_group }}'s site_id must be one DNS label (lower-case
           letters, digits and '-') and its site_dns_zone a host name; the
@@ -213,23 +214,8 @@
       delay: 2
 
   tasks:
-    - name: Read any client of this id at the hub's Hydra
-      ansible.builtin.uri:
-        url: "{{ netbird_dashboard_hydra_admin_url }}/admin/clients/{{ netbird_dashboard_oidc_client_id }}"
-        status_code: [200, 404]
-        return_content: true
-      register: _existing
-
-    - name: A client of this id is this site's own
-      ansible.builtin.assert:
-        that:
-          - _existing.status == 404 or ((_existing.json.metadata | default({}, true)).goat_site | default('')) == _joining_site
-        fail_msg: >-
-          Hydra holds a client {{ netbird_dashboard_oidc_client_id }} that records
-          owner '{{ (_existing.json.metadata | default({}, true)).goat_site | default('') }}',
-          not {{ _joining_site }}. Nothing was written.
-        quiet: true
-
+    # The role's client tasks refuse a client of this id that records another
+    # owner, or none (netbird_dashboard_oidc_client_metadata.goat_site).
     - name: Write the client with the netbird-dashboard role's client tasks
       ansible.builtin.include_role:
         name: netbird-dashboard

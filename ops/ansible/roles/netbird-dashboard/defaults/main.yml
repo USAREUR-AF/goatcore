@@ -118,7 +118,7 @@ netbird_dashboard_oidc_redirect_uris:
 netbird_dashboard_hydra_admin_url: "http://127.0.0.1:4445"
 # The same Hydra's public endpoint: a confidential client's secret is checked
 # at its token endpoint.
-netbird_dashboard_hydra_public_url: "http://127.0.0.1:4444"
+netbird_dashboard_hydra_public_url: "http://127.0.0.1:{{ hydra_public_host_port | default(4444) }}"
 
 # -- Mesh change control: two dashboard addresses ---------------------------
 # docs/design/mesh-change-control.md §2 (ADR 1189). Off by default; a goatnet

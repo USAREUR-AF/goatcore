@@ -25,6 +25,22 @@
     return_content: true
   register: dashboard_oidc_client_check
 
+# A client that records its owning site (metadata.goat_site, set by
+# dashboard-oidc-client-at-hub.yml) is written only for that site: a client of
+# this id that records another owner, or none, is left as it is. Checked on the
+# same GET that decides between POST and PUT.
+- name: "dashboard | a client of this id belongs to this site"
+  vars:
+    _owner: "{{ netbird_dashboard_oidc_client_metadata.goat_site | default('') }}"
+    _held: "{{ ((dashboard_oidc_client_check.json | default({}, true)).metadata | default({}, true)).goat_site | default('') }}"
+  ansible.builtin.assert:
+    that:
+      - _owner == '' or dashboard_oidc_client_check.status == 404 or _held == _owner
+    fail_msg: >-
+      Hydra holds a client {{ netbird_dashboard_oidc_client_id }} that records
+      owner '{{ _held }}', not {{ _owner }}. Nothing was written.
+    quiet: true
+
 - name: "dashboard | the desired OIDC client"
   vars:
     _base:
@@ -115,6 +131,9 @@
     want: "{{ dashboard_oidc_client_body }}"
     _check: "{{ dashboard_oidc_secret_check | default({'skipped': true}) }}"
     _error: "{{ (_check.json | default({}, true)).error | default('') }}"
+    # Fields the body never sets: a PUT clears them, so any value is drift.
+    _unset: "{{ cur | dict2items | selectattr('key', 'in', ['allowed_cors_origins', 'frontchannel_logout_uri', 'backchannel_logout_uri', 'jwks', 'jwks_uri'])
+                | list + (cur | dict2items | selectattr('key', 'match', '.*_lifespan$') | list) }}"
   ansible.builtin.set_fact:
     dashboard_oidc_client_needs_update: >-
       {{
@@ -128,7 +147,8 @@
         (cur.token_endpoint_auth_method | default('')) != want.token_endpoint_auth_method or
         (cur.skip_consent | default(false)) != netbird_dashboard_oidc_skip_consent or
         (cur.access_token_strategy | default('opaque')) != netbird_dashboard_oidc_access_token_strategy or
-        (cur.metadata | default({}, true)) != want.metadata
+        (cur.metadata | default({}, true)) != want.metadata or
+        (_unset | map(attribute='value') | reject('none') | reject('equalto', '') | reject('equalto', []) | reject('equalto', {}) | list | length) > 0
       }}
     # none: a public client; held: Hydra took the secret; re-minted: it refused
     # it; unchecked: the current client signs in by a method the check cannot

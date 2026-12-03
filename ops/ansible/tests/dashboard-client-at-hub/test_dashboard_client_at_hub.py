@@ -234,7 +234,8 @@ class DashboardClientAtHub(unittest.TestCase):
     def test_a_site_id_or_zone_that_is_not_a_dns_name_is_refused(self):
         for joining in ({"site_id": "zagros-b/x"}, {"site_id": "Zagros_B"}, {"site_id": "a@b"},
                         {"site_dns_zone": "evil.example.org/#"}, {"site_dns_zone": "zagros.example.org?x"},
-                        {"site_dns_zone": "org"}):
+                        {"site_dns_zone": "org"}, {"site_id": "zagros-b\n"},
+                        {"site_dns_zone": "zagros.example.org\n"}):
             with self.subTest(joining=joining):
                 Hydra.seen = []
                 rc, out = self.run_play(joining=joining)
