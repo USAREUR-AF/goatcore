@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
@@ -55,11 +56,15 @@ func TestImport_pendingOperatorKeyFromSQLiteCannotBeDecided(t *testing.T) {
 	if _, err := pg.ExecContext(ctx, `INSERT INTO operator_key_requesters (id, requested_by) VALUES ('opk-pre', 'carol')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Import(ctx, Onboard, src2, dsn2); err == nil {
+	_, err = Import(ctx, Onboard, src2, dsn2)
+	if err == nil {
 		if _, aerr := s2.ApproveOperatorKey(ctx, "opk-pre", "onboard-runner", []string{"onboard-runner"}); aerr == nil {
 			t.Fatal("an import adopted a filer row already in the database, and the imported request was approved")
 		}
 		t.Fatal("an import into a database whose filer table holds a row was accepted")
+	}
+	if !strings.Contains(err.Error(), "operator_key_requesters") {
+		t.Fatalf("import refusal = %v, want it to name operator_key_requesters", err)
 	}
 }
 
