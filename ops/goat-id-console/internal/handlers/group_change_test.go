@@ -24,6 +24,10 @@ type kratosRevokeRoundTripper struct {
 	// held: groups the database revocation guard strips from a stored
 	// write while the PATCH response echoes the request (rule X6).
 	held map[string]bool
+	// failReadBack: every identity GET after the PATCH fails.
+	failReadBack   bool
+	patched        bool
+	getsAfterPatch int
 }
 
 func (rt *kratosRevokeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -45,8 +49,17 @@ func (rt *kratosRevokeRoundTripper) RoundTrip(req *http.Request) (*http.Response
 			_ = json.NewEncoder(w).Encode([]interface{}{})
 		}
 	case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/admin/identities/"):
+		if rt.patched {
+			rt.getsAfterPatch++
+			if rt.failReadBack {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"message":"kratos unavailable"}}`))
+				break
+			}
+		}
 		_ = json.NewEncoder(w).Encode(rt.cur)
 	case req.Method == http.MethodPatch && strings.HasPrefix(req.URL.Path, "/admin/identities/"):
+		rt.patched = true
 		var ops []map[string]interface{}
 		_ = json.NewDecoder(req.Body).Decode(&ops)
 		for _, op := range ops {
@@ -265,6 +278,65 @@ func TestApplyGroupChange_heldGroupRefused(t *testing.T) {
 		}
 		if g, _ := json.Marshal(e.After["groups"]); string(g) != `["data.view.all"]` {
 			t.Fatalf("patch_groups audit after.groups = %s, want the stored groups", g)
+		}
+	}
+	if patchEvents != 1 {
+		t.Fatalf("patch_groups audit events = %d, want 1", patchEvents)
+	}
+	// The read-back, then afterGroupChange's own read (operator keys, cache).
+	if rt.getsAfterPatch != 2 {
+		t.Fatalf("identity reads after the patch = %d, want 2: afterGroupChange did not run", rt.getsAfterPatch)
+	}
+}
+
+// TestApplyGroupChange_readBackFailureStillRevokesSessions: Kratos accepted
+// the patch and the read-back failed. A landed patch always revokes sessions;
+// the change is audited as an unverified error and answered 502, and
+// afterGroupChange still runs.
+func TestApplyGroupChange_readBackFailureStillRevokesSessions(t *testing.T) {
+	cur := map[string]interface{}{
+		"id": "id-1", "state": "active",
+		"traits":          map[string]interface{}{"email": "w@example.org", "name": "Casey"},
+		"metadata_public": map[string]interface{}{"groups": []interface{}{"IAM-ADMIN", "data.view.all"}},
+	}
+	rt := &kratosRevokeRoundTripper{cur: cur, failReadBack: true}
+	kc := kratos.NewClient("https://kratos.example.test")
+	kc.HTTP = &http.Client{Transport: rt}
+	srv := newUsersAPITestServer(t, kc)
+	srv.Cfg.OnboardOperatorAPIKeys["svc-key"] = "operator"
+	h := srv.Routes()
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"email": "w@example.org", "groups": []string{"data.view.all"}, "revoke_sessions": true,
+	})
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/users/groups", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer svc-key")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"code":"landed_unread"`) {
+		t.Fatalf("body does not carry the landed_unread code: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "reading the identity back failed") || strings.Contains(rec.Body.String(), "goat-reinstate-identity") {
+		t.Fatalf("body must say the read-back failed and name no hold: %s", rec.Body.String())
+	}
+	if rt.revokeCalls != 1 {
+		t.Fatalf("revoke calls = %d, want 1: a landed patch always revokes sessions", rt.revokeCalls)
+	}
+	if rt.getsAfterPatch != 2 {
+		t.Fatalf("identity reads after the patch = %d, want 2: afterGroupChange did not run", rt.getsAfterPatch)
+	}
+	var patchEvents int
+	for _, e := range srv.Audit.Recent(50) {
+		if e.Action != "patch_groups" {
+			continue
+		}
+		patchEvents++
+		if e.Result != "error" || e.After["verified"] != false || e.After["revoked_sessions"] != true {
+			t.Fatalf("patch_groups audit = %q after=%v, want error, verified false, revoked_sessions true", e.Result, e.After)
 		}
 	}
 	if patchEvents != 1 {

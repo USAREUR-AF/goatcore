@@ -53,6 +53,12 @@ func TestPatchGroupsReadsBackHeldGroups(t *testing.T) {
 			if errors.As(err, &held) != (tc.wantHeld != nil) {
 				t.Fatalf("held error = %v, want held %v", err, tc.wantHeld)
 			}
+			// A failed read-back after an accepted patch is unverified, and
+			// still returns Kratos's answer so the caller can finish.
+			var unverified *GroupsUnverifiedError
+			if tc.wantErr && held == nil && (!errors.As(err, &unverified) || got == nil) {
+				t.Fatalf("read-back failure = %v (identity %v), want *GroupsUnverifiedError with Kratos's answer", err, got)
+			}
 			if held == nil {
 				return
 			}
