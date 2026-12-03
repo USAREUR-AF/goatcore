@@ -997,6 +997,17 @@ def step_reseed(node, site, peers, j, a):
             raise Refused("GB-488", f"{d['db']}: {', '.join(gone)}, which an earlier run of this step truncated and the journal records for the copy, "
                           f"is no longer there (dropped or renamed): {d['db']} was truncated by that run; put the table back under its name, "
                           "or move the journal aside and rebuild from the lost step, with the export kept")
+        # The copy from the hub keeps the hub's platform admins only while the
+        # guard can tell its session by name, <sub>_copy, which Postgres cuts
+        # at 63 bytes.
+        fsub = d["founder_sub"]["sub"]
+        if ((j.get("reseed").get("copied", {}).get(d["db"]) or planned.get(d["db"])) and not copy_name_fits(fsub)
+                and has_marker(node, d["db"]) and founder_is_hub(node, d["db"], d["site_node"])):
+            raise Refused("GB-489", f"{d['db']}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
+                          "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
+                          "strip the hub's platform admins: "
+                          + (f"{d['db']} was truncated by an earlier run of this step; " if d["db"] in truncated else f"nothing was changed in {d['db']}; ")
+                          + "give the subscription a name of 58 bytes or fewer")
         if planned.get(d["db"]):
             st = f"{d['db']} was truncated by an earlier run of this step, and its copy waits for this one" if d["db"] in truncated else None
             tables = j.get("reseed").get("copied", {}).get(d["db"]) or planned[d["db"]]
@@ -1092,10 +1103,6 @@ def step_reseed(node, site, peers, j, a):
                               f"to empty them too, losing those rows, run this step again with --accept {sha({'db': db, 'emptied': added})}")
             reopen_export(j, "the truncate would empty a table the accepted export does not name")
             raise Refused("GB-388", f"{line}; run again, from the export step")
-        if copy and has_marker(node, db) and not copy_name_fits(fsub) and founder_is_hub(node, db, d["site_node"]):
-            raise Refused("GB-489", f"{db}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
-                          "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
-                          f"strip the hub's platform admins: {state or f'nothing was truncated in {db}'}; give the subscription a name of 58 bytes or fewer")
         if copy:
             # The copy runs as the subscription's roles: each side's copy role
             # is made before the truncate, so a refusal here empties nothing.
