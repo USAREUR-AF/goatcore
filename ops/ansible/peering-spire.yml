@@ -24,7 +24,7 @@
 # was given counts (ansible_play_hosts_all), so one that failed or could not be reached
 # has no entry (roles/goat-peering-spire/tasks/edge-result.yml sets it): it is named, and
 # no result is written.
-- name: Phase 13's edge result, one entry for each edge host
+- name: The edge result, one entry for each edge host
   hosts: peering_edges
   gather_facts: false
   become: false
