@@ -78,7 +78,9 @@
 # client at Hydra's token endpoint, with the method the client declares and a
 # code Hydra never issued. Hydra authenticates the client before it looks at
 # the code: a wrong secret is 401 invalid_client, the right one a 400 about
-# the grant. Any other answer stops the run before a write.
+# the grant. Any other answer stops the run before a write. No answer, or a
+# 5xx, is asked again first: Hydra's public listener can come up after its
+# admin one.
 - name: Check the Grafana client's secret at Hydra's token endpoint
   vars:
     _method: "{{ grafana_client_get.json.token_endpoint_auth_method | default('client_secret_basic') }}"
@@ -97,16 +99,24 @@
     url_username: "{{ (grafana_oidc_client_id | urlencode) if _basic else omit }}"
     url_password: "{{ (operator_idp_grafana_client_secret | urlencode) if _basic else omit }}"
     force_basic_auth: "{{ _basic }}"
-    status_code: [-1, 400, 401, 403, 404, 500, 502, 503, 504]
     return_content: true
+  # Every answer is read by the tasks below, which name it; a failure here
+  # would be censored by no_log.
+  failed_when: false
   register: grafana_client_secret_check
+  until: (grafana_client_secret_check.status | default(-1) | int) not in [-1, 500, 502, 503, 504]
+  retries: 5
+  delay: 2
   when:
     - grafana_client_get.status == 200
     - _method in ['client_secret_post', 'client_secret_basic']
   no_log: true
 
 - name: Detect drift on existing Grafana OAuth2 client
-  # Compares only what Hydra's GET returns; the secret is compared above.
+  # Compares only what Hydra's GET returns; the secret is compared above. A
+  # client an earlier version of this role wrote carries a hash of its secret
+  # in metadata.goat_secret_sha256: that is drift, and the PUT, which sends no
+  # metadata, removes it.
   vars:
     _cur: "{{ grafana_client_get.json | default({}) }}"
     _want: "{{ grafana_client_config }}"
@@ -122,7 +132,8 @@
          or (_cur.scope | default('')) != _want.scope
          or (_cur.token_endpoint_auth_method | default('')) != _want.token_endpoint_auth_method
          or (_cur.skip_consent | default(false)) != true
-         or (_cur.access_token_strategy | default('opaque')) != 'jwt' }}
+         or (_cur.access_token_strategy | default('opaque')) != 'jwt'
+         or ((_cur.metadata | default({}, true)).goat_secret_sha256 is defined) }}
     # held: Hydra took this run's secret; re-minted: it refused it;
     # unchecked: the client signs in by a method the check cannot use, and
     # the field drift above rewrites it; unknown: any other answer.

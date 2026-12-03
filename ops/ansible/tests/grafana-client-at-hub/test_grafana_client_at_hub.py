@@ -37,6 +37,7 @@ class Hydra(BaseHTTPRequestHandler):
     seen = []
     clients = {}
     token_status = None  # set to force the token endpoint's answer
+    token_error = "server_error"  # the error a forced answer carries
 
     def log_message(self, *args):
         pass
@@ -70,7 +71,7 @@ class Hydra(BaseHTTPRequestHandler):
         Hydra.seen.append(("TOKEN", self.path, {"client_id": cid, "method": method,
                                                 "grant_type": form.get("grant_type")}))
         if Hydra.token_status:
-            return self._reply(Hydra.token_status, b'{"error":"server_error"}')
+            return self._reply(Hydra.token_status, json.dumps({"error": Hydra.token_error}).encode())
         c = Hydra.clients.get(cid)
         if (c is None or c.get("token_endpoint_auth_method", "client_secret_basic") != method
                 or c.get("client_secret") != sec):
@@ -117,10 +118,11 @@ class GrafanaClientAtHub(unittest.TestCase):
         Hydra.seen = []
         Hydra.clients = {}
         Hydra.token_status = None
+        Hydra.token_error = "server_error"
 
     def run_play(self, hub=None, joining=None, all_vars=None, target="zagros_hosts",
                  joining_group="zagros_b_hosts", secret=SECRET, hub_hosts=None, ref_prefix=None,
-                 admin_override=True):
+                 admin_override=True, public=None):
         hub_vars = {"site_id": "zagros", "site_dns_zone": "zagros.example.org"}
         hub_vars.update(hub or {})
         joining_vars = {"site_id": "zagros-b", "site_dns_zone": "zagros.example.org"}
@@ -150,7 +152,7 @@ class GrafanaClientAtHub(unittest.TestCase):
             # hydra_public_host_port, set here to the stand-in's port.
             port = self.server.server_address[1]
             admin = (["-e", f"grafana_oidc_hydra_admin={self.admin}",
-                      "-e", f"grafana_oidc_hydra_public={self.admin}"] if admin_override
+                      "-e", f"grafana_oidc_hydra_public={public or self.admin}"] if admin_override
                      else ["-e", f"hydra_admin_host_port={port}", "-e", f"hydra_public_host_port={port}"])
             p = subprocess.run(["ansible-playbook", "-i", str(yml), str(PLAY),
                                 "-e", f"target={target}", "-e", f"joining_site_group={joining_group}"] + admin,
@@ -207,6 +209,66 @@ class GrafanaClientAtHub(unittest.TestCase):
         self.assertEqual(writes(), [], out)
         self.assertIn("token endpoint", out)
         self.assertNotIn(SECRET, out, "the secret is never printed")
+
+    def test_a_401_that_is_not_invalid_client_is_refused_without_a_write(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        Hydra.token_status, Hydra.token_error = 401, "access_denied"
+        rc, out = self.run_play()
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(writes(), [], out)
+        self.assertIn("answered 401 access_denied", out)
+        self.assertNotIn(SECRET, out, "the secret is never printed")
+
+    def test_an_unreachable_token_endpoint_is_retried_then_refused_without_a_write(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        # Nothing listens on port 9 of the loopback: the check gets no answer.
+        rc, out = self.run_play(public="http://127.0.0.1:9")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(writes(), [], out)
+        self.assertIn("answered -1", out)
+        self.assertIn("retries left", out)
+        self.assertNotIn(SECRET, out, "the secret is never printed")
+
+    def test_a_5xx_from_the_token_endpoint_is_retried(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.seen = []
+        Hydra.token_status = 503
+        rc, out = self.run_play()
+        self.assertNotEqual(rc, 0, out)
+        self.assertGreater(len(token_checks()), 1, out)
+        self.assertEqual(writes(), [], out)
+
+    def test_old_secret_metadata_is_drift_and_is_written_away(self):
+        # A client written by an earlier version of the role kept a hash of
+        # its secret in its metadata; the next run rewrites it without one.
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.clients["grafana-zagros-b"]["metadata"] = {"goat_secret_sha256": "0" * 64}
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        (method, _, body), = writes()
+        self.assertEqual(method, "PUT")
+        self.assertNotIn("metadata", body)
+        self.assertIn("updated (drift)", out)
+        self.assertNotIn("re-minted", out)
+
+    def test_a_client_that_signs_in_by_another_method_is_rewritten_unchecked(self):
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        Hydra.clients["grafana-zagros-b"]["token_endpoint_auth_method"] = "none"
+        Hydra.seen = []
+        rc, out = self.run_play()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(token_checks(), [], out)
+        (method, _, body), = writes()
+        self.assertEqual((method, body["token_endpoint_auth_method"]), ("PUT", "client_secret_post"))
+        self.assertIn("a method the secret check cannot use", out)
 
     def test_a_client_that_signs_in_by_basic_auth_is_checked_that_way(self):
         rc, out = self.run_play()
