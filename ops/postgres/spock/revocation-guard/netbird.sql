@@ -296,8 +296,9 @@ $$;
 -- blocking does (kind netbird.user). goat_netbird_role_report() lists every
 -- user held above a standing cap and every account without exactly one
 -- owner (a transfer to a user crossing that user's demotion leaves none: the
--- demotion stands, and the hub transfers ownership again after a
--- reinstatement).
+-- demotion stands). NetBird refuses a transfer while an account has no owner,
+-- so that repair is SQL at one site: goat_reinstate_netbird_role for the user
+-- who is to own the account, then UPDATE users SET role = 'owner'.
 CREATE OR REPLACE FUNCTION goat_netbird_sole_owner(p_id text, p_account text, p_role text) RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 BEGIN

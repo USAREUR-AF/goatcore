@@ -505,7 +505,8 @@
 # every run; the role fails when a peer records a kind this guard does not
 # accept, and when a peer cannot be read. A peer whose guard has no
 # goat_revocation_kinds_report() (older, or its role caps removed) accepts no
-# staged kind and records none.
+# staged kind and records none. Each report is named by the peer's inventory
+# host, which a refusal names.
 - name: "spock-mesh | [{{ spock_db.name }}] read the revocation kinds each peer's guard accepts and records"
   ansible.builtin.command:
     argv: [docker, exec, -u, postgres,
@@ -544,9 +545,47 @@
     stdin: >-
       SELECT array_to_string(ARRAY(SELECT kind FROM goat_revocation_kinds_live ORDER BY kind), ',');
       SELECT array_to_string(goat_revocation_kinds_reconcile('[{% for r in spock_mesh_peer_revocation_kinds.results %}{{
-      (r.stdout | trim) if r.rc == 0 else '{"accepts": [], "live": []}' }}{{ '' if loop.last else ',' }}{% endfor %}]'::jsonb), ',');
+      ((r.stdout | trim | from_json) if r.rc == 0 else {'accepts': [], 'live': []}) | combine({'site': r.item.inventory_hostname}) | to_json
+      }}{{ '' if loop.last else ',' }}{% endfor %}]'::jsonb), ',');
   register: spock_mesh_live_revocation_kinds
   changed_when: (spock_mesh_live_revocation_kinds.stdout_lines + ['', ''])[0] != (spock_mesh_live_revocation_kinds.stdout_lines + ['', ''])[1]
   when:
     - spock_mesh_revocation_guard | bool
     - spock_db.name in spock_mesh_revocation_guard_sql
+
+# A NetBird role cap (rule X6) is lifted only by an explicit reinstatement, on
+# the privileged management-host door, as for Kratos identities
+# (ory-narrow-repset). The grant paths read the role back and name this step.
+- name: "spock-mesh | [{{ spock_db.name }}] create privileged reinstatement directories"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [/usr/local/libexec, /etc/goat]
+  when:
+    - spock_mesh_revocation_guard | bool
+    - spock_db.name == 'netbird'
+
+- name: "spock-mesh | [{{ spock_db.name }}] install explicit NetBird role reinstatement helper"
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../postgres/spock/revocation-guard/reinstate_netbird_role.py"
+    dest: /usr/local/libexec/goat-reinstate-netbird-role
+    owner: root
+    group: root
+    mode: '0700'
+  when:
+    - spock_mesh_revocation_guard | bool
+    - spock_db.name == 'netbird'
+
+- name: "spock-mesh | [{{ spock_db.name }}] configure NetBird role reinstatement for this site's PostgreSQL"
+  ansible.builtin.copy:
+    content: "{{ {'postgres_container': spock_mesh_postgres_container, 'database': spock_db.name} | to_json }}"
+    dest: /etc/goat/reinstatement-netbird.json
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - spock_mesh_revocation_guard | bool
+    - spock_db.name == 'netbird'

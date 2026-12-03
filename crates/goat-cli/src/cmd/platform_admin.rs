@@ -1805,9 +1805,26 @@ async fn step_nb_role(
             };
             let r = env.nb.update_user(&u.id, role, &u.auto_groups, *blocked).await;
             audit(ctx, actor, dir, "netbird-role", &t.email, &env.name, if r.is_ok() { "ok" } else { "failed" }).await;
-            match r {
-                Ok(()) => done("netbird-role", format!("{} -> {role}{}", u.role, if *blocked { ", blocked" } else { "" })),
-                Err(e) => failed("netbird-role", format!("PUT /api/users: {e}")),
+            if let Err(e) = r {
+                return failed("netbird-role", format!("PUT /api/users: {e}"));
+            }
+            // A revocation cap (rule X6) lowers the role as NetBird writes it and the
+            // PUT still answers 200, so the role is read back rather than assumed.
+            match env.nb.list_users().await.map(|us| us.into_iter().find(|x| x.id == u.id)) {
+                Ok(Some(after)) if after.role == *role => {
+                    done("netbird-role", format!("{} -> {role}{}", u.role, if *blocked { ", blocked" } else { "" }))
+                }
+                Ok(Some(after)) => failed(
+                    "netbird-role",
+                    format!(
+                        "NetBird kept role {} where {role} was written: a revocation cap holds this user. \
+                         On a NetBird site host run `goat-reinstate-netbird-role --user {} --actor <you> \
+                         --reason <why>` (it calls goat_reinstate_netbird_role), then re-run",
+                        after.role, u.id
+                    ),
+                ),
+                Ok(None) => failed("netbird-role", "the NetBird user was not found when its role was read back"),
+                Err(e) => failed("netbird-role", format!("could not read the role back after the write: {e}")),
             }
         }
     }
@@ -3416,6 +3433,121 @@ mod tests {
             NbRoleAction::None
         );
         assert_eq!(nb_role_action(None, Direction::Grant), NbRoleAction::NoUser);
+    }
+
+    // A revocation cap (rule X6) lowers a role as NetBird writes it, and the PUT
+    // still answers 200, so the step reads the role back and fails when it was
+    // held down, naming the reinstatement step.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn netbird_role_is_read_back_after_the_write() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for (kept, outcome) in [("admin", "done"), ("user", "failed")] {
+            let server = MockServer::start().await;
+            Mock::given(method("PUT"))
+                .and(path("/api/users/u"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"id": "u", "role": "admin"})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/users"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!([{"id": "u", "role": kept}])),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = super::super::Ctx {
+                profile: crate::profile::Profile::resolve(
+                    Some(dir.path().to_str().unwrap()),
+                    Some("fixture"),
+                )
+                .unwrap(),
+                output: crate::output::OutputContext::from_env(crate::output::ColorChoice::Never),
+                narrate: false,
+                narrate_json: false,
+                uuid: false,
+            };
+            let env = Env {
+                name: "fixture".into(),
+                portal: PortalClient::new(server.uri(), "synthetic".into()),
+                nb: NetbirdClient::new(server.uri(), "synthetic".into()),
+                site_prefix: "FIXTURE".into(),
+                repo_root: None,
+                console_base: server.uri(),
+                mesh_governed: false,
+            };
+            let target = Target {
+                email: "person@example.test".into(),
+                env: "fixture".into(),
+                handle: None,
+                org_prefix: None,
+                peers: vec![],
+                no_1password: true,
+                json: true,
+            };
+            let snapshot = Snapshot {
+                ory: Ok(OryState::default()),
+                ory_status: OryStatus::default(),
+                handles: vec![],
+                github: None,
+                nb_user: Ok(Some(user("user", false))),
+                peers: vec![],
+                groups: vec![],
+                setup_key_status: AccessStatus::default(),
+                fabric_status: AccessStatus::default(),
+                sponsorship_status: AccessStatus::default(),
+                ssh_status: AccessStatus::default(),
+                ssh_rows: vec![],
+                ssh_keys: vec![],
+                ssh_grant_keys: vec![],
+                github_login_source: "none",
+                github_keys_read_ok: false,
+                github_key_count: 0,
+                console_rows_any_status: 0,
+                pubkey_files: 0,
+                github_note: None,
+                op_keys: vec![],
+                onepassword: OnePassword::NotAUser,
+                site_admins_listed: Some(false),
+                read_errors: vec![],
+                mesh_read_errors: vec![],
+            };
+            let plan = Plan::build(&snapshot, Direction::Grant, &env);
+            assert_eq!(
+                plan.nb_role,
+                NbRoleAction::Set {
+                    role: "admin",
+                    blocked: false
+                }
+            );
+            let result = step_nb_role(
+                &ctx,
+                "fixture",
+                &target,
+                &env,
+                Direction::Grant,
+                &snapshot,
+                &plan,
+            )
+            .await;
+            assert_eq!(result.outcome, outcome, "{}", result.detail);
+            if outcome == "failed" {
+                assert!(
+                    result.detail.contains("goat-reinstate-netbird-role"),
+                    "{}",
+                    result.detail
+                );
+            }
+        }
     }
 
     #[test]

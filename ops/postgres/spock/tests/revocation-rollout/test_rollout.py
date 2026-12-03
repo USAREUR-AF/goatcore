@@ -270,6 +270,29 @@ def main():
         assert role("admin-user") == "user", "a cap the reinstating site never saw was not applied on arrival"
         print("PASS only goat_reinstate_netbird_role re-grants; an unseen cap from another site still wins", flush=True)
 
+        # A replicated write the guard lowers notes no role asked for: the
+        # origin-only capture never runs for it, so a note would outlive it
+        # and decide a later local demotion of the same user in the transaction.
+        sql("fixture_nb_role", "INSERT INTO users(id, role) VALUES ('f4-user','admin');")
+        sql("fixture_nb_role", "UPDATE users SET role='auditor' WHERE id='f4-user';")
+        sql("fixture_nb_role", """BEGIN;
+            SET LOCAL session_replication_role = replica;
+            UPDATE users SET role='admin' WHERE id='f4-user';
+            SET LOCAL session_replication_role = origin;
+            UPDATE users SET role='user' WHERE id='f4-user';
+            COMMIT;""")
+        assert role("f4-user") == "user"
+        check("fixture_nb_role", "goat_revoked('netbird.user.role','f4-user')",
+              "a lowered replicated write left a note that hid a later local demotion")
+        print("PASS a lowered replicated write notes no role asked for", flush=True)
+
+        # With cluster_name unset, as at every site today, the report names no
+        # site rather than an empty one.
+        check("fixture_nb_role", "current_setting('cluster_name', true) = ''", "the fixture sets cluster_name")
+        check("fixture_nb_role", "goat_revocation_kinds_report()->'site' = 'null'::jsonb",
+              "the kinds report named an empty site")
+        print("PASS the kinds report names no site when cluster_name is unset", flush=True)
+
         sql("fixture_nb_role", "UPDATE users SET role='auditor' WHERE id='aud-user';")
         check("fixture_nb_role", "goat_revoked('netbird.user.role.auditor','aud-user') AND NOT goat_revoked('netbird.user.role','aud-user')",
               "a demotion to auditor was not captured as an auditor cap")
@@ -388,7 +411,26 @@ def main():
                 result=subprocess.run(command,text=True,capture_output=True,timeout=40)
                 assert result.returncode!=0,"deleted identity silently reinstated"
                 assert sql("kratos","SELECT count(*) FROM goat_revocations;")==before,"refused recovery appended a decision"
+
+                # The removal step above took the role kinds out of live; this site's only peer is itself.
+                sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+                sql("fixture_nb_role", "INSERT INTO users(id, role) VALUES ('helper-user','admin');")
+                sql("fixture_nb_role", "UPDATE users SET role='user' WHERE id='helper-user';")
+                config.write_text(json.dumps({"postgres_container":name,"database":"fixture_nb_role"}))
+                command = [sys.executable,str(GUARDS/"reinstate_netbird_role.py"),"--config",str(config),
+                           "--user","helper-user","--actor","fixture-operator","--reason","grant approved"]
+                result = subprocess.run(command,text=True,capture_output=True,timeout=40)
+                assert result.returncode==0,result.stdout+result.stderr
+                assert json.loads(result.stdout)=={"user":"helper-user","actor":"fixture-operator","reinstated":1}
+                assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="user","the helper wrote a role"
+                sql("fixture_nb_role","UPDATE users SET role='admin' WHERE id='helper-user';")
+                assert sql("fixture_nb_role","SELECT role FROM users WHERE id='helper-user';")=="admin","a grant after the helper was held down"
+                before=sql("fixture_nb_role","SELECT count(*) FROM goat_revocations;")
+                result=subprocess.run(command,text=True,capture_output=True,timeout=40)
+                assert result.returncode!=0 and "nothing was reinstated" in result.stderr,"a user with no cap reported as reinstated"
+                assert sql("fixture_nb_role","SELECT count(*) FROM goat_revocations;")==before,"a refused reinstatement appended a decision"
             print("PASS privileged reinstatement is attributed, activation separate and deleted recovery refused",flush=True)
+            print("PASS privileged NetBird role reinstatement lifts the cap, writes no role, and names a user with no cap",flush=True)
 
         sql("fixture_bad", f"""
             CREATE TABLE identities(id uuid PRIMARY KEY,state text NOT NULL,state_changed_at timestamptz);

@@ -97,6 +97,19 @@ JSON
   [[ "$output" != *"STRAY netbird admin"*"svc-warrant"* ]]
 }
 
+@test "a revocation cap holds the role: logged HELD with the reinstate step, never PROMOTED" {
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin,PLATFORM-ADMIN=auditor,IAM-ADMIN=auditor"
+  printf 'id-nbadmin user\n' > "$WORK/caps.txt"
+  export NB_CAPS="$WORK/caps.txt"
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(role_of id-nbadmin)" = user ]
+  [[ "$output" == *"HELD writer@example.test at user by a revocation cap (entitled to admin)"*"goat-reinstate-netbird-role --user id-nbadmin"* ]]
+  [[ "$output" != *"PROMOTED writer@example.test"* ]]
+  [ "$(metric netbird_admin_reconcile_promoted_last_run)" = 3 ]
+  [ "$(metric netbird_admin_reconcile_held_by_revocation)" = 1 ]
+}
+
 @test "metrics: entitled, auditors, pending, promoted" {
   export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin,PLATFORM-ADMIN=auditor,IAM-ADMIN=auditor"
   run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"

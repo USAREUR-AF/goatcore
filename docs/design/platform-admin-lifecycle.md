@@ -94,6 +94,16 @@ without an entitling, active Kratos identity as `STRAY` and publishes the count 
 (`ops/compose/mgmt-host/monitoring/rules/netbird-admin.yml`; ADR 1205 D10). Built. The fix for a stray
 is `revoke`.
 
+**A revoke caps the role at every site.** On a NetBird database under the revocation guard, a
+demotion records a role cap (rule X6, [`island-mode-write-inventory.md`](island-mode-write-inventory.md)),
+and the guard lowers any later write above the cap while NetBird still answers it with success.
+So both grant paths read the role back: `grant` fails its NetBird step when the role written is
+not the role asked for, and the timer logs the person as `HELD` instead of `PROMOTED` and publishes
+`netbird_admin_reconcile_held_by_revocation`. Only an explicit reinstatement lifts the cap:
+`goat-reinstate-netbird-role --user <id> --actor <name> --reason <text>`, run as root on a NetBird
+site host (installed by `spock-mesh-peering`), after which `grant` or the next tick sets the role.
+Built.
+
 ## CA operator is not part of this
 
 Holding the CA private key (an age recipient of `ca.key.age`) and operating a CA signing host are
