@@ -262,7 +262,7 @@ class Record(unittest.TestCase):
             "        if: steps.img.outputs.pulled != 'true'\n"
             "        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc\n"
             "        with:\n          context: ops/postgres/spock\n          load: true\n"
-            "          tags: postgres-spock:harness\n          cache-from: type=gha,scope=postgres-spock\n"))
+            "          tags: postgres-spock:harness\n"))
         wf = self.root / g3.WORKFLOW
         wf.write_text(wf.read_text() + "      - run: echo after\n")
         self.assertEqual(g3.compute()["1"], [])
@@ -282,7 +282,7 @@ class Record(unittest.TestCase):
         "        if: steps.img.outputs.pulled != 'true'\n"
         "        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc\n"
         "        with:\n          context: ops/postgres/spock\n          load: true\n"
-        "          tags: postgres-spock:harness\n          cache-from: type=gha,scope=postgres-spock\n")
+        "          tags: postgres-spock:harness\n")
     REAL_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n          HARNESS_DELAY_SECONDS: '15'\n"
 
     def real_shape(self, pre=None, env=None):
@@ -301,7 +301,10 @@ class Record(unittest.TestCase):
         pre = self.REAL_PRE
         cases = {
             "another build context": pre.replace("context: ops/postgres/spock", "context: elsewhere"),
-            "another cache": pre.replace("cache-from: type=gha,scope=postgres-spock", "cache-from: type=gha,scope=other"),
+            "a build cache read": pre.replace("tags: postgres-spock:harness\n",
+                                              "tags: postgres-spock:harness\n          cache-from: type=gha,scope=postgres-spock\n"),
+            "a build cache write": pre.replace("tags: postgres-spock:harness\n",
+                                               "tags: postgres-spock:harness\n          cache-to: type=gha,scope=postgres-spock\n"),
             "another tag": pre.replace("tags: postgres-spock:harness", "tags: other:harness"),
             "load off": pre.replace("load: true", "load: false"),
             "an input it does not have": pre.replace("load: true\n", "load: true\n          platforms: linux/arm64\n"),
