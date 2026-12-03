@@ -479,6 +479,33 @@ fn a_first_bite_node_joins_first_bite_alone() {
     assert!(out.contains("GB-431") && out.contains("INFRA is not a group a first-bite type may declare") && !minted(&out), "{out}");
 }
 
+/// FIRST-BITE is the first-bite type's alone (ADR 1284 decision 3): another of
+/// goatcore's own types that declares it is refused before the node changes
+/// (GB-431), and nothing is minted, even where the site has the class and a
+/// rule letting PLATFORM-ADMIN reach it.
+#[test]
+fn no_other_goatcore_type_declares_first_bite() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (class, node, from) in [("network-tap", "tap-1", "[TAP]"), ("obs", "obs-1", "[INFRA]")] {
+        let t = checkout();
+        write(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_obs_hosts]\nobs-1\n[zagros_tap_hosts]\ntap-1\n");
+        write(t.path(), "ops/ansible/netbird_acl_taxonomy.yml", "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n    - suffix: FIRST-BITE\n");
+        write(t.path(), "ops/ansible/netbird_acl_matrix.yml", "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {name: ssh, sources: [PLATFORM-ADMIN], destinations: [FIRST-BITE], protocol: tcp, ports: ['22'], action: accept, bidirectional: false}\n");
+        // Each type's own inputs, so the run reaches the group check.
+        write(t.path(), "ops/ansible/host_vars/tap-1.yml", "tap:\n  mode: inline\n  ports: [eth1, eth2]\n  management: eth0\n");
+        write(t.path(), "ops/ansible/utility-host-bootstrap.yml", "---\n");
+        write(t.path(), "ops/ansible/group_vars/zagros_obs_hosts/vars.yml", "obs_scrape_targets:\n  - {name: core-a-node, addr: \"192.0.2.10:9100\", job: node_exporter}\n");
+        let rel = format!("ops/goatbuilder/targets/{class}.yaml");
+        let own = std::fs::read_to_string(root.join(&rel)).unwrap();
+        let line = format!("\nmesh_groups: {from}\n");
+        assert!(own.contains(&line), "{class}: {own}");
+        write(t.path(), &rel, &own.replace(&line, "\nmesh_groups: [FIRST-BITE]\n"));
+        let (_, out) = run(t.path(), &join(class, node, &["--dry-run"]));
+        assert!(out.contains("GB-431") && out.contains(&format!("FIRST-BITE is not a group a {class} type may declare")), "{class}: {out}");
+        assert!(!out.split("=== Phase 10").nth(1).unwrap_or("").contains("mesh_enroll_group_names"), "{class}: nothing minted: {out}");
+    }
+}
+
 /// Without a usable declared address, a run that reaches phase 11 is refused
 /// at its first phase, before the node changes (GB-432); each case its own.
 #[test]
