@@ -10,9 +10,12 @@ change reaches the wire only when the router is recreated. This runs on the
 router host (systemd .path unit on the config, plus a timer) and recreates it:
 
   - a change that REMOVES a leaf CN from any subject (revoke, rotate,
-    reassignment, a co-publish grant revoked or expired) is a revocation: recreate as soon as --min-gap seconds have passed since the
+    reassignment, a co-publish grant revoked or expired, a carrier taken off a
+    carry-<anchor> subject when a carriage rule ends, ADR 1251) is a
+    revocation: recreate as soon as --min-gap seconds have passed since the
     last recreate;
-  - a change that only ADDS CNs (onboard, collect, machine enrol) is batched:
+  - a change that only ADDS CNs (onboard, collect, machine enrol, a new
+    carriage rule) is batched:
     recreate at most once per --interval seconds.
 
 Only after the restart command exits 0 AND the container is a new one (its id
@@ -49,8 +52,10 @@ END = "      // END: slot subjects"
 HEAD = "      // slot fragment sha256:"
 # (subject id, leaf CN) pairs: a CN that leaves ONE subject (a co-publish
 # grant revoked or expired while the slot keeps its holder, so the CN stays on
-# slot-<anchor>) is a revocation too (GHSA-rr3p review r9 F1).
-CN_RE = re.compile(r'id: "([^"]+)",\n\s*cert_common_names: \["([0-9a-f]{32}(?:\.g[1-9][0-9]*)?)"\]')
+# slot-<anchor>) is a revocation too (GHSA-rr3p review r9 F1). A carry-<anchor>
+# subject lists several CNs (ADR 1251), so every CN in a list counts.
+SUBJECT_RE = re.compile(r'id: "([^"]+)",\n\s*cert_common_names: \[([^\]]*)\]')
+LEAF_RE = re.compile(r'"([0-9a-f]{32}(?:\.g[1-9][0-9]*)?)"')
 
 
 def region(config_text):
@@ -60,6 +65,30 @@ def region(config_text):
     start = config_text.index("\n", b) + 1
     e = config_text.find(END, start)
     return None if e < 0 else config_text[start:e]
+
+
+# The role's own render where no portal fragment exists yet (a fresh standup, or a
+# joining site's router before its site has a portal): templates/config.json5.j2
+# opens the region with this line and declares every pool slot with its
+# unassigned CN alone. No portal wrote it, so there is nothing to load.
+BOOTSTRAP_MARK = "      // No slot fragment on this host (fresh standup, zenoh_slot_fragment_bootstrap):"
+UNASSIGNED_RE = re.compile(r'"[0-9a-f]{32}\.unassigned"')
+
+
+def is_bootstrap(fragment):
+    """The region is exactly the role's bootstrap render: its opening line, no
+    fragment digest anywhere, at least one subject, and every subject naming
+    one CN, its unassigned one. Anything else is not."""
+    if not fragment.startswith(BOOTSTRAP_MARK + "\n") or HEAD.strip() in fragment:
+        return False
+    subjects = SUBJECT_RE.findall(fragment)
+    if not subjects or len(subjects) != fragment.count("cert_common_names:"):
+        return False
+    for _sid, cns in subjects:
+        names = [c.strip() for c in cns.split(",") if c.strip()]
+        if len(names) != 1 or not UNASSIGNED_RE.fullmatch(names[0]):
+            return False
+    return True
 
 
 def digest_ok(fragment):
@@ -72,7 +101,7 @@ def digest_ok(fragment):
 
 def leaf_cns(fragment):
     """The (subject id, leaf CN) pairs the fragment grants."""
-    return set(CN_RE.findall(fragment or ""))
+    return {(sid, cn) for sid, cns in SUBJECT_RE.findall(fragment or "") for cn in LEAF_RE.findall(cns)}
 
 
 def inspect(container):
@@ -121,6 +150,9 @@ def main(argv):
         desired = region(fh.read())
     if desired is None:
         print(f"no slot-fragment region in {a.config}: nothing to load")
+        return 0
+    if is_bootstrap(desired):
+        print(f"slot subjects in {a.config} are the role's bootstrap render (every slot unassigned): nothing to load")
         return 0
     if not digest_ok(desired):
         print(f"slot fragment in {a.config} fails its digest: not reloading a config the portal did not write",

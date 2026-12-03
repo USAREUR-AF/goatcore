@@ -1,7 +1,8 @@
 //! goat-errors — the one error catalog goat and goatbuilder share.
 //!
 //! Design of record: docs/design/error-interpretation.md (ADR 1199). The
-//! catalog is ops/errors/catalog.yaml, compiled in at build time so a lookup
+//! catalog is ops/errors/catalog.yaml plus one file per code under
+//! ops/errors/catalog.d/ (ADR 1281), compiled in at build time so a lookup
 //! works offline. Two entry points:
 //!
 //! * [`explain`] — one code → its entry.
@@ -25,6 +26,9 @@ use std::sync::OnceLock;
 
 /// The catalog source, embedded at build time. Re-bake by rebuilding.
 pub const CATALOG_YAML: &str = include_str!("../../../ops/errors/catalog.yaml");
+
+// CATALOG_D: the per-code files of ops/errors/catalog.d/, embedded by build.rs.
+include!(concat!(env!("OUT_DIR"), "/catalog_d.rs"));
 
 /// Where `--report` writes, under the operator's home.
 pub const REPORT_DIR: &str = ".goat/error-reports";
@@ -100,7 +104,20 @@ pub struct Catalog {
 impl Catalog {
     /// Parse a catalog from YAML; every `matches:` pattern must compile.
     pub fn parse(yaml: &str) -> Result<Catalog, String> {
-        let file: CatalogFile = serde_yaml::from_str(yaml).map_err(|e| format!("catalog: {e}"))?;
+        Catalog::parse_files(yaml, &[])
+    }
+
+    /// Parse catalog.yaml's text plus the per-code files, each `(file name,
+    /// YAML of one entry)`; a file is named for its entry's code.
+    pub fn parse_files(yaml: &str, entry_files: &[(&str, &str)]) -> Result<Catalog, String> {
+        let mut file: CatalogFile = serde_yaml::from_str(yaml).map_err(|e| format!("catalog: {e}"))?;
+        for (name, text) in entry_files {
+            let e: Entry = serde_yaml::from_str(text).map_err(|err| format!("catalog: {name}: {err}"))?;
+            if name.strip_suffix(".yaml") != Some(e.code.as_str()) {
+                return Err(format!("catalog: {name} holds {}; a file is named for its code", e.code));
+            }
+            file.entries.push(e);
+        }
         if file.schema != "goat-errors/v1" {
             return Err(format!("catalog: schema {} is not goat-errors/v1", file.schema));
         }
@@ -141,7 +158,7 @@ impl Catalog {
 /// build defect the CI gate refuses; here it is a panic with the reason.
 pub fn catalog() -> &'static Catalog {
     static CAT: OnceLock<Catalog> = OnceLock::new();
-    CAT.get_or_init(|| Catalog::parse(CATALOG_YAML).expect("the embedded error catalog must parse"))
+    CAT.get_or_init(|| Catalog::parse_files(CATALOG_YAML, CATALOG_D).expect("the embedded error catalog must parse"))
 }
 
 /// `profile-missing` → `E_PROFILE_MISSING`; `gb-7` → `GB-007`; `x-ssh-1` → `X-SSH-001`.
@@ -379,8 +396,9 @@ pub fn interpret_with(cat: &Catalog, text: &str) -> Interpretation {
 // The entries' prose (title, what, each cause) localizes; codes, fixes (the
 // commands an operator types), read paths, exit codes, labels and every JSON
 // field never do (docs/design/goat-cli-i18n.md §"The error catalog"). The
-// English arbiter is generated from ops/errors/catalog.yaml into
-// i18n/en/errors.ftl; the locales are filled by ops/scripts/translate-ftl.py.
+// English arbiter is the catalog itself (ops/errors/catalog.yaml); no English
+// .ftl is kept, and ops/scripts/translate-ftl.py renders one from the catalog
+// when it fills the locales.
 // A non-English render is bilingual: the localized line, then `(en: …)` with
 // the binding English, as goat renders its own errors (ADR 1024 decision 7).
 
@@ -400,12 +418,15 @@ pub fn set_language(tag: &str) {
     let _ = LANG.set(tag.to_string());
 }
 
-/// The locales this build carries a translation of the catalog for.
+/// The locales this build renders the catalog in: English (the entries
+/// themselves) and every locale it carries a translation for.
 pub fn locales() -> Vec<String> {
     let mut v: Vec<String> = Locales::iter()
         .filter_map(|p| p.strip_suffix("/errors.ftl").map(str::to_string))
         .collect();
+    v.push("en".to_string());
     v.sort();
+    v.dedup();
     v
 }
 
@@ -596,6 +617,35 @@ mod tests {
         }
     }
 
+    /// A per-code file of ops/errors/catalog.d/ joins catalog.yaml's entries;
+    /// a file named for another code, or a code both carry, is refused. (Codes
+    /// are built with format! so the catalog gate does not read them as cited.)
+    #[test]
+    fn per_code_files_join_the_catalog() {
+        let base = "schema: goat-errors/v1\nentries:\n  - {code: E_BASE_ONE, tool: goat, title: t, what: w, causes: [c], fixes: [f], read: r}\n";
+        let code = format!("GB-{}", 901);
+        let name = format!("{code}.yaml");
+        let one = format!("code: {code}\ntool: goatbuilder\ntitle: t\nwhat: w\ncauses: [c]\nfixes: [f]\nread: r\nmatches: [\"{code}: \"]\n");
+        let c = Catalog::parse_files(base, &[(name.as_str(), one.as_str())]).unwrap();
+        assert_eq!(c.codes(), vec!["E_BASE_ONE", code.as_str()]);
+        assert_eq!(c.get(&code).unwrap().title, "t");
+        let other = format!("GB-{}.yaml", 902);
+        let e = Catalog::parse_files(base, &[(other.as_str(), one.as_str())]).err().unwrap();
+        assert!(e.contains("named for its code"), "{e}");
+        let twice = one.replace(&code, "E_BASE_ONE");
+        let e = Catalog::parse_files(base, &[("E_BASE_ONE.yaml", twice.as_str())]).err().unwrap();
+        assert!(e.contains("appears twice"), "{e}");
+    }
+
+    #[test]
+    fn embedded_catalog_carries_every_per_code_file() {
+        let c = catalog();
+        for (name, _) in CATALOG_D {
+            let code = name.strip_suffix(".yaml").unwrap();
+            assert!(c.get(code).is_some(), "{name} is not in the embedded catalog");
+        }
+    }
+
     #[test]
     fn exact_code_in_any_form() {
         assert_eq!(explain("profile-missing").unwrap().code, "E_PROFILE_MISSING");
@@ -660,6 +710,63 @@ mod tests {
         assert_eq!(i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>(), vec!["GB-369"]);
         assert_eq!(i.hits[0].layer, Layer::Pattern);
         assert!(i.hits[0].evidence.contains("OWNER_EMAIL"), "{}", i.hits[0].evidence);
+        // The shell named by its path, and bash 3.2, which leaves out the line.
+        for t in ["/bin/bash: line 1: OWNER_EMAIL: unbound variable\n", "bash: OWNER_EMAIL: unbound variable\n"] {
+            assert!(interpret(t).hits.iter().any(|h| h.code == "GB-369"), "{t}");
+        }
+    }
+
+    /// A start-up file's own `unbound variable` is not the phase's command: a
+    /// bash that sshd starts reads /etc/bash.bashrc, whose PS1 test under -u
+    /// prints it on every phase, so whatever stopped the phase is what to read.
+    #[test]
+    fn a_start_up_files_unbound_variable_is_not_gb_369() {
+        for rc in ["/etc/bash.bashrc: line 7: PS1: unbound variable", "/home/operator/.bashrc: line 3: PS1: unbound variable"] {
+            let text = format!("{rc}\n[ERROR]: Specified inventory, host pattern and/or --limit leaves us with no hosts to target.\n");
+            let i = interpret(&text);
+            assert!(!i.hits.iter().any(|h| h.code == "GB-369"), "{text}: {:?}", i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>());
+            // With the phase's own unbound variable beside it, that one is read.
+            let both = format!("{rc}\nbash: line 1: OWNER_EMAIL: unbound variable\n");
+            let i = interpret(&both);
+            let h = i.hits.iter().find(|h| h.code == "GB-369").expect("GB-369");
+            assert!(h.evidence.contains("OWNER_EMAIL"), "{}", h.evidence);
+        }
+    }
+
+    /// A NetBird management 404 (a token that control plane does not know) is
+    /// X-NETBIRD-003, never X-GH-001: the 404 did not come from GitHub, and
+    /// GitHub's fix sends the reader to the wrong system (#1526).
+    #[test]
+    fn a_netbird_service_identity_404_is_not_github() {
+        let text = "NetBird service identities: zagros (https://netbird.zagros.example.org), group_vars/zagros_hosts\n\
+                    identity     required             service user   token variable        state\n\
+                    peer-sync    yes: peer inventory  svc-peer-sync  NETBIRD_SYNC_TOKEN    UNVERIFIED, token does not authenticate (HTTP 404)\n\
+                    \n\
+                    FAIL: a required identity is missing or unverified. Create what is missing with\n  \
+                    ops/scripts/netbird-service-identities.py zagros --mint\n";
+        let i = interpret(text);
+        let codes: Vec<&str> = i.hits.iter().map(|h| h.code.as_str()).collect();
+        assert!(!codes.contains(&"X-GH-001"), "{codes:?}");
+        assert_eq!(codes, vec!["X-NETBIRD-003"]);
+        assert_eq!(i.hits[0].layer, Layer::Pattern);
+        assert!(i.hits[0].evidence.contains("HTTP 404"), "{}", i.hits[0].evidence);
+        assert!(i.hits[0].entry.fixes.iter().any(|f| f.contains("netbird-service-identities.py")), "{:?}", i.hits[0].entry.fixes);
+    }
+
+    /// The gh CLI's own 404 lines still read as X-GH-001.
+    #[test]
+    fn a_gh_cli_404_is_still_x_gh_001() {
+        for t in [
+            "HTTP 404: Not Found (https://api.github.com/repos/example-org/example-repo/releases/tags/v9.9.9)",
+            "gh: Not Found (HTTP 404)",
+            "GraphQL: Could not resolve to a Repository with the name 'example-org/example-repo'. (repository)",
+        ] {
+            let i = interpret(t);
+            assert_eq!(i.hits.first().map(|h| h.code.as_str()), Some("X-GH-001"), "{t}: {:?}", i.hits.iter().map(|h| &h.code).collect::<Vec<_>>());
+            assert_eq!(i.hits[0].layer, Layer::Pattern, "{t}");
+        }
+        // A bare 404 that names no GitHub is not GitHub's.
+        assert!(!interpret("GET /api/groups: HTTP 404").hits.iter().any(|h| h.code == "X-GH-001"));
     }
 
     #[test]
@@ -712,7 +819,7 @@ mod tests {
     fn every_locale_resolves_every_entry_without_a_raw_key() {
         let cat = catalog();
         let locs = locales();
-        assert!(locs.contains(&"en".to_string()), "the English arbiter is embedded");
+        assert!(locs.contains(&"en".to_string()), "English is always a locale");
         for tag in locs.iter().filter(|t| t.as_str() != "en") {
             let b = load_bundle(tag).unwrap_or_else(|| panic!("{tag}: catalog does not load"));
             for e in cat.codes() {

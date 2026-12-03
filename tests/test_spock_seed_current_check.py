@@ -29,7 +29,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
@@ -75,7 +74,10 @@ if "local_node" in sql:
     print("founder_node")
     sys.exit(0)
 if "sub_show_status" in sql:
-    print(f"spk_{db}_founder_node_sub_founder_node_to_joiner_node")
+    # A query for replicating subscriptions only (the before-phase probe of a
+    # resume) is answered for the databases the state says replicate.
+    if "status = 'replicating'" not in sql or db in state.get("replicating", []):
+        print(f"spk_{db}_founder_node_sub_founder_node_to_joiner_node")
     sys.exit(0)
 if "wait_slot_confirm_lsn" in sql:
     sys.exit(3 if state.get("never_catches_up") else 0)
@@ -89,6 +91,31 @@ class SeedCurrentCheck(unittest.TestCase):
         seed = yaml.safe_load(SEED_PLAY.read_text())[0]["vars"]["seed_databases"]
         ours = yaml.safe_load(PLAY.read_text())[0]["vars"]["seed_databases"]
         self.assertEqual(ours, seed)
+
+    def test_a_column_stamped_on_use_is_left_out_of_the_checksum(self):
+        """NetBird stamps a token's last_used on every API call, and the join calls
+        the API between the seed and the check: that column is not a founder write."""
+        compare = (ROOT / "ops/ansible/tasks/spock-seed-compare.yml").read_text()
+        # The default lives in the compare file: both plays that include it get it.
+        self.assertEqual(compare.count("seed_check_usage_columns | default({'personal_access_tokens': ['last_used']})"), 2)
+        self.assertEqual(compare.count("(to_jsonb(x){% for c in _seed_usage[t] %} - '{{ c }}'{% endfor %})::text"), 4,
+                         "both sides, in the checksum and in its ordering")
+        for play in (PLAY, SEED_PLAY):
+            self.assertNotIn("seed_check_usage_columns", play.read_text())
+
+    def test_the_seed_play_passes_every_variable_the_comparison_reads(self):
+        """site-seed-from-peer.yml includes the same comparison for a populated
+        node; a variable only the check play declared stopped a resumed join."""
+        import re
+        compare = (ROOT / "ops/ansible/tasks/spock-seed-compare.yml").read_text()
+        code = "\n".join(l for l in compare.split("\n") if not l.lstrip().startswith("#"))
+        read = set(re.findall(r"\bseed_check_[a-z_]+", code))
+        made = set(re.findall(r"^\s+(seed_check_[a-z_]+):", compare, re.M)) | {"seed_check_usage_columns"}
+        made |= set(re.findall(r"register: (seed_check_[a-z_]+)", compare))
+        seed = yaml.safe_load(SEED_PLAY.read_text())[0]
+        inc = [t for t in seed["tasks"] if "spock-seed-compare" in str(t.get("ansible.builtin.include_tasks", ""))][0]
+        given = set(inc["vars"]) | set(seed.get("vars", {}))
+        self.assertEqual(sorted(read - made - given), [])
 
     @unittest.skipUnless(shutil.which("ansible-playbook") or os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1",
                          "ansible-playbook is not installed (CI sets GOAT_TEST_REQUIRE_ANSIBLE=1)")
@@ -148,6 +175,15 @@ class SeedCurrentCheck(unittest.TestCase):
              {"lag_once": {"identities": "id2|new@example.org"}}, 0),
             ("after", "a lost write that never arrives: refused", changed, base, None, 2),
             ("after", "a subscription that never catches up: refused", base, base, {"never_catches_up": True}, 2),
+            # A resumed join-node (--from 13) on a joiner pass 3 already wired runs the
+            # before check. A database replicating from the founder is past its seed and
+            # read as after; one with no subscription must still equal the founder.
+            ("before", "resume: a replicating database's write in flight arrives: passes", changed, base,
+             {"replicating": ["kratos"], "lag_once": {"identities": "id2|new@example.org"}}, 0),
+            ("before", "resume: every database replicating and equal: passes", base, base,
+             {"replicating": ["netbird", "kratos", "hydra"]}, 0),
+            ("before", "resume: a database not yet subscribed differs since the seed: refused", changed, base,
+             {"replicating": ["netbird", "hydra"]}, 2),
         ]
         for phase, what, founder, joiner, state, want in cases:
             with self.subTest(phase=phase, case=what):
@@ -158,10 +194,14 @@ class SeedCurrentCheck(unittest.TestCase):
                 else:
                     self.assertNotEqual(rc, 0, printed[-3000:])
                     self.assertIn(CODE + ":", printed, printed[-3000:])
-                if "lost write" in what or "since the seed" in what:
+                if "lost write" in what or "since the seed" in what or "not yet subscribed" in what:
                     # Names the table and its two counts, and nothing of the rows.
                     self.assertIn("identities", printed)
                     self.assertRegex(printed, r"identities: founder 2 rows, joiner 1")
+                if "not yet subscribed" in what:
+                    self.assertIn("Re-seed first", printed, printed[-3000:])
+                if "since the seed" in what and "resume" not in what:
+                    self.assertIn("Re-seed first", printed, printed[-3000:])
                 if "never catches up" in what:
                     self.assertIn("did not catch up", printed)
                 for leak in (secret, "me@example.org", "new@example.org"):

@@ -310,7 +310,10 @@ def main(argv=None):
     offers = bool(m and m.group(1).strip().strip(","))
     receives = bool(re.search(r'^\s*accept_(hz|bytes_per_message|distinct_keys)\s*=', decl_text, re.M))
 
-    if static:
+    # The declaration is the controller's: every check that reads it (this one, the
+    # republisher inventory, core-ports, ingress-stores) is a core check, and phase 1's
+    # hand-off carries nothing to the edge driver (docs/design/federation-two-drivers.md).
+    if static and on("core"):
         # 1 — the declaration. init reads it and refuses without it, but it refuses
         #     AFTER printing a template, which reads like an error rather than a
         #     first step. Saying it here, first, is the difference.
@@ -352,13 +355,13 @@ def main(argv=None):
         #     these two files; without them phase 3 cannot start.
         cert, roots = ctx / "mtls.cert.pem", ctx / "ca-roots.pem"
         if not cert.is_file():
-            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("profile certificate", f"none at {cert}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         elif b"-----BEGIN CERTIFICATE-----" not in cert.read_bytes():
             bad("profile certificate", f"{cert} is not a PEM certificate", code="GB-144")
         else:
             ok("profile certificate", str(cert))
         if not roots.is_file():
-            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first.", "GB-144")
+            bad("CA root bundle", f"none at {roots}", "Run `goat profile init <bundle.cbor>` first, or name the context that holds one: GOAT_CONTEXT=<name> (a goatlite's is its goatnet's name, made by ops/scripts/create-founder-identity.sh).", "GB-144")
         else:
             ok("CA root bundle", str(roots))
 

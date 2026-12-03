@@ -133,6 +133,18 @@ pub struct Paths {
     pub rotation: PathBuf,
 }
 
+/// After phase 6 passes: keep a copy of the package the agreement was
+/// composed from, `<work>/ours.composed.json`, beside the agreement. Phase 3
+/// rewrites ours.canonical.json on every run, so the offer the applied
+/// agreement holds is read from this copy (goat-federation `init`, the
+/// measured_mtu cross-check after phase 11). Written whole, then renamed.
+pub fn keep_composed(p: &Paths) -> std::io::Result<()> {
+    let to = p.work.join("ours.composed.json");
+    let tmp = p.work.join(".ours.composed.json.tmp");
+    std::fs::copy(&p.ours, &tmp)?;
+    std::fs::rename(&tmp, &to)
+}
+
 fn env_or(name: &str, default: String) -> String {
     crate::federate::runenv::var(name)
         .ok()
@@ -542,6 +554,16 @@ impl Run {
     pub(super) fn start(&mut self, p: &Phase) {
         let id = self.id.clone();
         self.state.log(&id, p.n, "start", "");
+        self.save();
+    }
+
+    /// Journal what a hand-off's stop at phase `n` binds the edge's result
+    /// to: the commit its object names and the digest of what it carries.
+    pub(super) fn bind_handoff(&mut self, n: u32, commit: &str, carried: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_commit = commit.to_string();
+            rec.handoff_carried = carried.to_string();
+        }
         self.save();
     }
 

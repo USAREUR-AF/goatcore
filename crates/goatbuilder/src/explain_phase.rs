@@ -220,12 +220,12 @@ pub fn dispatch(input: &[String], report: bool, format: OutputFormat) -> Option<
         return None;
     }
     if report {
-        eprintln!(
+        crate::progress::human(&format!(
             "goatbuilder: --report writes a report of an error explain interpreted; `explain {}` answers from the phase catalog and has none to write. Run it without --report",
             input.join(" ")
-        );
+        ));
         // Two requests that exclude each other: the command line's own code.
-        eprintln!("  (GB-242 — goatbuilder explain GB-242)");
+        crate::progress::human("  (GB-242 — goatbuilder explain GB-242)");
         return Some(2);
     }
     let exit = match answer(&input[0], input.get(1).map(String::as_str), format) {
@@ -234,10 +234,10 @@ pub fn dispatch(input: &[String], report: bool, format: OutputFormat) -> Option<
             0
         }
         Answer::Refused(text) => {
-            eprintln!("goatbuilder: {text}");
+            crate::progress::human(&format!("goatbuilder: {text}"));
             match format {
                 OutputFormat::Table => {
-                    eprintln!("  ({NO_SUCH_PHASE} — goatbuilder explain {NO_SUCH_PHASE})")
+                    crate::progress::human(&format!("  ({NO_SUCH_PHASE} — goatbuilder explain {NO_SUCH_PHASE})"))
                 }
                 _ => {
                     let interp = goat_errors::interpret_coded(NO_SUCH_PHASE, &text);
@@ -729,6 +729,25 @@ mod tests {
         // With no known error, the phase's own guidance is the fix, once.
         let f = failed_phase("federate", "12", "something odd happened\nexit 2\n", None).unwrap();
         assert!(!f.detail().contains(&f.fix), "{}", f.detail());
+    }
+
+    /// join-node phase 3 on a joining site whose secrets store is 1Password and
+    /// whose vault is not set: newsite-secrets.sh refuses before minting the
+    /// site's own values. That refusal is a known error with its fix, not
+    /// "No known error in its output".
+    #[test]
+    fn join_node_s_unset_vault_is_a_known_error_naming_the_variable() {
+        let out = "newsite-secrets: set GOAT_SECRET_VAULT or pass --vault; no vault is assumed\n\
+                   join-site-secrets: newsite-secrets.sh did not mint the site's own values\n";
+        let f = failed_phase("join-node", "3", out, None).unwrap();
+        let code = f.code.clone().unwrap_or_else(|| panic!("no code: {f:?}"));
+        let e = goat_errors::explain(&code).unwrap();
+        assert!(
+            e.fixes.iter().any(|x| x.contains("GOAT_SECRET_VAULT")),
+            "{code}: {:?}",
+            e.fixes
+        );
+        assert!(!f.detail().contains("No known error"), "{}", f.detail());
     }
 
     /// Output that names no known error gets the phase catalog's own guidance,

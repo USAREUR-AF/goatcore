@@ -8,6 +8,9 @@
 //! deployed where, the post-deploy verify reached and its verdict, and the run
 //! record the run leaves.
 
+#[path = "common/signed_intent.rs"]
+mod signed_intent;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -110,7 +113,7 @@ fn world(row: &str) -> World {
     );
     w(
         "ops/pins/fleet-pins.yaml",
-        &format!("goatnets:\n  dev:\n    members: [{GROUP}]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{PORTAL_REF}\"\n"),
+        &format!("goatnets:\n  dev:\n    members: [{GROUP}]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"{PORTAL_REF}\"\n"),
     );
     w(
         "ops/ansible/portal-deploy.yml",
@@ -136,6 +139,8 @@ fn world(row: &str) -> World {
     )
     .unwrap();
     exec(&netbird);
+    signed_intent::prepare(&repo, &[GROUP]);
+    signed_intent::sign(&repo);
     World { root, repo }
 }
 

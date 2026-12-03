@@ -167,3 +167,16 @@ port_sets:
       - { src: EFFECTOR-CUE, dst: INFRA }
       - { src: EFFECTOR-ARBITER, dst: INFRA }
       - { src: CONTROL, dst: INFRA }
+
+  - name: feed-delivery
+    purpose: >
+      Delivery port for fabric feeds (ADR 1259): goat-feeds on the goatnet's core
+      node sends an approved feed (a radar's tracks, a fused picture) over UDP to
+      this port on a console or control system that takes its data that way. One
+      way, from the core node to the receiving system.
+    owner: platform-admin
+    members:
+      - { protocol: udp, ports: ["7005"] }
+    # No required_by: feed delivery is a grant a deployment makes when it
+    # delivers feeds, to the consoles it delivers them to. Nothing breaks on a
+    # goatnet that grants it to nobody.

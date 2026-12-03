@@ -148,6 +148,12 @@ pub struct PhaseRecord {
     /// One line on why it stopped or failed, with its catalog code.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// At a two-driver hand-off's stop: the commit its object names and the
+    /// digest of what it carries, which the import holds the edge's result to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub handoff_commit: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub handoff_carried: String,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -156,10 +162,12 @@ pub struct PhaseRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Confirmation {
     /// `operator-step` (a by-hand phase declared done with `--from`),
-    /// `plan`, `keys`, `agreement` or `admission`.
+    /// `plan`, `keys`, `agreement`, `admission`, `partner-package`, or
+    /// `partner-package-recorded` (written by the build, `how: migration`).
     pub kind: String,
     pub phase: u32,
-    /// `terminal` (typed by a person) or `flag` (given on the command line).
+    /// `terminal` (typed by a person), `flag` (given on the command line), or
+    /// `migration` (recorded by the build, not confirmed by a person).
     pub how: String,
     pub at: String,
     pub run: String,
@@ -223,6 +231,17 @@ pub struct State {
     /// so a build that cannot read it can say which one did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub written_by: String,
+    /// The record of the edge keys a two-driver phase 8 signed for this
+    /// peering, once one has: a later phase 8 that finds no record there is
+    /// refused rather than started fresh. Empty before the first signing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub edge_key_record: String,
+    /// The record's length and sha256 when that phase 8 finished: the record
+    /// must still begin with exactly those bytes (the helper only appends).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_key_record_len: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub edge_key_record_sha256: String,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -258,6 +277,9 @@ impl State {
             owned: Vec::new(),
             attempts: Vec::new(),
             written_by: String::new(),
+            edge_key_record: String::new(),
+            edge_key_record_len: None,
+            edge_key_record_sha256: String::new(),
             extra: Extra::new(),
         }
     }
@@ -439,6 +461,8 @@ impl State {
                 run: run.into(),
                 attempts,
                 detail,
+                handoff_commit: String::new(),
+                handoff_carried: String::new(),
                 extra: Extra::new(),
             },
         );
@@ -477,6 +501,37 @@ impl State {
 
     /// The confirmation of `kind` at `phase` that is bound to `bound_to`.
     #[cfg_attr(not(test), allow(dead_code))]
+    /// A record the build makes itself, not a person's confirmation: the
+    /// partner's package held for a peering confirmed before the build
+    /// recorded it (ADR 1229 migration). Journaled as `how: migration`.
+    pub fn record_migration(
+        &mut self,
+        run: &str,
+        phase: u32,
+        kind: &str,
+        bound_to: &str,
+        values: BTreeMap<String, String>,
+    ) {
+        self.confirmations
+            .retain(|c| !(c.kind == kind && c.phase == phase));
+        self.confirmations.push(Confirmation {
+            kind: kind.into(),
+            phase,
+            how: "migration".into(),
+            at: now(),
+            run: run.into(),
+            bound_to: bound_to.into(),
+            values,
+            extra: Extra::new(),
+        });
+        self.log(
+            run,
+            phase,
+            "migrated",
+            format!("{kind} recorded by this build, not confirmed by a person, for {bound_to}"),
+        );
+    }
+
     pub fn confirmed(&self, kind: &str, phase: u32, bound_to: &str) -> Option<&Confirmation> {
         self.confirmations
             .iter()

@@ -264,7 +264,7 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
             v.push(Input::new("mesh_dns_zone_dir_name", m.dir.clone(), zone_rule()));
             v.push(Input::new("mesh_coredns_smoke_test_name", m.first_name.clone(), zone_rule()));
             v.push(Input::new("netbird_nameserver_group_name", m.group_name.clone(), site_rule("<site>-mesh-dns, the site's own nameserver group (ADR 1235)")));
-            v.push(Input::new("netbird_api", m.api.clone(), Source::derived("site_dns_zone of the founder (else this site's)", "https://<zone>/api, the founder's management: the one writer")));
+            v.push(Input::new("netbird_api", m.api.clone(), Source::derived("public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's)", "https://<that name>/api, the founder's management: the one writer")));
             v.push(Input::new("mesh_dns_api_token_var", m.token.clone(), Source::derived("join_founder_site (above)", "<FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13")));
             v.push(Input::new("mesh_dns_peer_replica_group", m.peer_group.clone(), Source::derived("join_founder_site (above)", "<founder, - as _>_hosts: its first host is the second replica")));
         }
@@ -358,6 +358,11 @@ pub fn inputs(repo: &Path, o: &Options, env: Env) -> Vec<Input> {
             true,
             "phase 13 (a joiner's core node): the founder's management API token, which registers the site's mesh DNS nameserver group",
         ));
+        reads.push((
+            format!("{upper}_SPIRE_DB_PASS"),
+            true,
+            "phase 13 (a joiner's core node): the site's own SPIRE datastore role (ADR 1164); minted in phase 3 when missing (join-site-secrets.py)",
+        ));
     }
     let reads: Vec<(String, bool, &str)> = reads.into_iter().skip(usize::from(phone)).collect();
     // Asked for these names only: the probe's answer is kept in the run record.
@@ -434,7 +439,7 @@ mod tests {
         let cfg = d.path().join("ops/goatbuilder/goatbuilder.yaml");
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         let none = |_: &str| None;
-        let o = Options {
+        let o = Options { ack: "",
             env: "zagros",
             site: "zagros-b",
             node: "mgmt-zagros-b-02",
@@ -444,7 +449,7 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true,
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
         };
         let src = |text: &str| {
             std::fs::write(&cfg, text).unwrap();
@@ -482,7 +487,7 @@ mod tests {
             let repo = checkout(joiner);
             for class in crate::targets::load(&repo).unwrap().names() {
                 for via in joinnode::VIAS {
-                    let o = Options {
+                    let o = Options { ack: "",
                         env: "zagros",
                         site: "zagros-b",
                         node: "mgmt-zagros-b-02",
@@ -492,7 +497,7 @@ mod tests {
                         via,
                         from: 1,
                         to: 15,
-                        dry_run: true,
+                        parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
                     };
                     let inputs = inputs(&repo, &o, &env);
                     let mut missing = Vec::new();
@@ -526,7 +531,7 @@ mod tests {
     fn join_node_values_name_their_line_and_hold_no_credential() {
         let repo = checkout(true);
         let env = |k: &str| (k == "ZAGROS_B_NODE_PASS").then(|| "hunter2".to_string());
-        let o = Options {
+        let o = Options { ack: "",
             env: "zagros",
             site: "zagros-b",
             node: "mgmt-zagros-b-02",
@@ -536,7 +541,7 @@ mod tests {
             via: "mesh",
             from: 1,
             to: 15,
-            dry_run: true,
+            parallel: false, graph: crate::standup::GraphView::Main, dry_run: true, bundle: None,
         };
         let inputs = inputs(&repo, &o, &env);
         let render = |n: &str| {

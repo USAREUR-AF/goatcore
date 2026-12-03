@@ -147,6 +147,15 @@ fn site(prepared: bool) -> Site {
         "ops/ansible/time-health-deploy.yml",
         "ops/ansible/consistency-health-deploy.yml",
         "ops/ansible/fabric-crawler-deploy.yml",
+        // The core type's site services (phase 13).
+        "ops/ansible/decoy-deploy.yml",
+        "ops/ansible/deadman-watch-deploy.yml",
+        "ops/ansible/traefik-compression-metrics-deploy.yml",
+        "ops/ansible/node-exporter-deploy.yml",
+        "ops/ansible/budget-notify-deploy.yml",
+        "ops/ansible/names-collector-deploy.yml",
+        "ops/ansible/oci-substrate-deploy.yml",
+        "ops/ansible/host-net-publish-deploy.yml",
         // The real phone scripts and the class's declarations.
         "ops/scripts/phone-node-ssh.sh",
         // Phase 1: the phone answers over USB.
@@ -469,8 +478,14 @@ fn goatbuilder(s: &Site, args: &[&str]) -> (Output, serde_json::Value) {
         .env("HOME", &s.root)
         .env("GOAT_SECRET_STORE", "env")
         .env("DELTA_PG_PASS", "pg-stand-in")
+        .env("DELTA_SPIRE_DB_PASS", "spire-db-stand-in")
+        // The platform-admin roster the host baseline seeds (GB-477 refuses an empty one).
+        .env("PLATFORM_ADMIN_SSH_PUBKEYS", "ssh-ed25519 stand-in-key admin@example.org")
         // The founder's management API token, which the mesh DNS step reads.
         .env("ALPHA_NB_API_TOKEN", "api-token-stand-in")
+        // The other secrets phase 13 passes through lookup("env") (GB-478 refuses one that would be empty).
+        .env("DELTA_NB_ENCKEY", "enckey-stand-in")
+        .env("DELTA_BKP_KEY", "bkp-stand-in")
         .env("GOAT_NO_FUN", "1")
         // The phone script's waits, which are for a real phone.
         .env("PHONE_NODE_NAP", "0")
@@ -794,7 +809,7 @@ fn a_phone_joins_over_usb_from_phase_1_to_15() {
     assert!(
         lines.contains(
             &format!(
-                "ssh operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer",
+                "ssh operator@{} sudo systemctl unmask apt-daily.timer apt-daily-upgrade.timer && sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer",
                 s.mesh
             )
             .as_str()
@@ -1009,8 +1024,8 @@ fn a_shim_takes_the_executable_tool_and_not_an_earlier_file_of_its_name() {
 
 /// The joiner's end state, as phase 15 hands it to the rows: the four admin
 /// surfaces are declared and not yet built at a second site (gate rows I1,
-/// I4), nor is the site's own SPIRE server and agent (ADR 1164), and the
-/// real runner's plan against that model reads their rows as gaps (SKIPPED
+/// I4); the site's own SPIRE server and agent are built (ADR 1164), so they
+/// are no gap; and the real runner's plan against that model reads their rows as gaps (SKIPPED
 /// in a run, with the gap's words) and exits 0.
 fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
     let run = log
@@ -1030,7 +1045,7 @@ fn the_joiners_gaps_are_the_admin_surfaces(env: &str, log: &str) {
         .collect();
     assert_eq!(
         gaps,
-        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal", "spire", "spire-agent"]
+        ["id-admin-console", "netbird-dashboard", "onboard-runner", "portal"]
             .into_iter()
             .collect(),
         "{doc}"
