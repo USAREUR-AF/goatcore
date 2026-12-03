@@ -1467,6 +1467,20 @@ def self_test():
             raise AssertionError("an export file whose rows do not give its digest was kept")
         except RuntimeError as err:
             assert "digest" in str(err), err
+        # So does the replay step.
+        jt.put("export", ok=True, export=side_file(B, ".export.json"), digest=accept_digest(exported))
+        try:
+            step_replay(None, None, {}, jt, B)
+            raise AssertionError("the replay step wrote back an export whose rows do not give its digest")
+        except RuntimeError as err:
+            assert "digest" in str(err) or "not the export" in str(err), err
+        # An export file written again over one with another digest keeps the
+        # older beside it: after a truncate it may be the only copy of the
+        # node's rows.
+        older = keep_older_export(side_file(B, ".export.json"), "new-digest")
+        assert older and os.path.exists(older) and older != side_file(B, ".export.json"), older
+        with open(older) as f:
+            assert json.load(f)["databases"]["kratos"]["site_only"]["t"]["replay"][-1] == {"key": "(9)"}
         jt.put("export", ok=False, code="GB-388", line="x", digest="another")
         try:
             step_export(None, None, {}, jt, B)

@@ -321,27 +321,31 @@ for side in b a; do
   [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent WHERE site = 'b-island';")" == "$B_PARENTS" ]] \
     || { ev "FAIL: B's reseed emptied a table before refusing with GB-485 (row-level security at $side)"; ok=0; }
 done
-# The reseed step stops after its truncate, with parent marked for the copy
-# and child not, before the subscription from the founder is enabled again
-# (here: the statement that marks the second table fails, as a lost
-# connection would make it). While it is stopped, A writes to nets, which was
-# the same on A and B and so was not truncated. Run again, the step resumes
-# the copy: it marks child only, does not truncate again, does not copy nets
-# (its change from A arrives through the subscription), and does not send the
-# run to a synced step that would wait on a disabled subscription.
-FAILER="$OUT/node-psql-fails-at-second-mark"
-cat > "$FAILER" <<EOF
+# A node-psql command for <site> whose second spock.sub_resync_table fails,
+# as a lost connection would make it: the reseed step stops after its
+# truncate with one table marked for the copy and the subscription from the
+# founder still disabled.
+failer() { # failer <site> <file>
+  cat > "$2" <<EOF
 #!/usr/bin/env bash
 in="\$(cat)"
 case "\$in" in *sub_resync_table*)
-  if [ -e "$FAILER.marked" ]; then echo 'ERROR:  the connection to the server was lost' >&2; exit 2; fi
-  : > "$FAILER.marked" ;;
+  if [ -e "$2.marked" ]; then echo 'ERROR:  the connection to the server was lost' >&2; exit 2; fi
+  : > "$2.marked" ;;
 esac
-printf '%s\n' "\$in" | docker exec -i $PFX-b psql -U postgres "\$@"
+printf '%s\n' "\$in" | docker exec -i $PFX-$1 psql -U postgres "\$@"
 EOF
-chmod 700 "$FAILER"
+  chmod 700 "$2"
+}
+# B's reseed step stops so. While it is stopped, A writes to nets, which was
+# the same on A and B and so was not truncated, and then A's new slot for B's
+# subscription from A is lost too (the subscription is disabled, so nothing
+# reads it). Run again, the step drops and creates that subscription again,
+# so the change to nets is in no slot: the step must copy nets as well as
+# the tables its first run truncated, all of them again.
+failer b "$OUT/node-psql-b-fails-at-second-mark"
 rc=0
-python3 "$HELPER" reseed --node-psql "$FAILER" --site-psql "$(psql_of a)" --peer-psql "c=$(psql_of c)" \
+python3 "$HELPER" reseed --node-psql "$OUT/node-psql-b-fails-at-second-mark" --site-psql "$(psql_of a)" --peer-psql "c=$(psql_of c)" \
   --journal "$OUT/b-journal.json" --wait 300 --accept "$DIGEST" > "$OUT/b-reseed.txt" 2>&1 || rc=$?
 sed "s/^/  b reseed (second mark fails): /" "$OUT/b-reseed.txt" >> "$EV"
 ev "b step reseed, the second mark failing: exit $rc"
@@ -352,13 +356,21 @@ fi
 [[ "$(q b "$DB" "SELECT sub_enabled FROM spock.subscription WHERE sub_name = 'sub_a_to_b';")" == f ]] \
   || { ev "FAIL: the subscription from the founder is not left disabled by the failing mark"; exit 1; }
 q a "$DB" "INSERT INTO nets VALUES (2, 'written at A while B copies');"
+rounds=0
+until lost a spk_netbird_site_a_sub_a_to_b; do
+  rounds=$((rounds + 1))
+  [[ "$rounds" -le 60 ]] || { ev "FAIL: A's new slot for B was not lost after 60 rounds of WAL"; exit 1; }
+  q a "$DB" "INSERT INTO load (pad) SELECT (SELECT string_agg(md5(random()::text || g::text || i::text), '') FROM generate_series(1, 256) i)
+             FROM generate_series(1, 2000) g;"
+  q a postgres "CHECKPOINT;"
+done
+ev "A's new slot for B lost after $rounds rounds, while B's reseed was stopped"
 rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
-cp "$OUT/b-reseed.txt" "$OUT/b-reseed-resumed.txt"
-if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB: the copy an earlier run of this step started is resumed: parent already marked for it; marked now: child$" "$OUT/b-reseed-resumed.txt"; then
-  ev "FAIL: B's reseed step run again with the subscription disabled after the truncate did not resume the copy (exit $rc)"; exit 1
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-recreated.txt"
+if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB the node's sub_a_to_b: created again" "$OUT/b-reseed-recreated.txt" \
+   || ! grep -q "^reseed: $DB: truncated here in repair mode (not replicated): child, nets, parent" "$OUT/b-reseed-recreated.txt"; then
+  ev "FAIL: B's reseed step run again after its subscription from A was created again did not copy nets with the tables it truncated (exit $rc)"; exit 1
 fi
-! grep -q "^reseed: $DB: truncated here" "$OUT/b-reseed-resumed.txt" \
-  || { ev "FAIL: B's reseed step resumed the copy by truncating again"; ok=0; }
 # The reseed step run again after its truncate, as a run that stopped there
 # would be: the node no longer holds its own rows, so the accepted export must
 # stand (no GB-388), and while the copy is under way the step must stop before
@@ -397,7 +409,33 @@ ev "detector on C: exit $rc"
 # made there, only on C.
 q a postgres "ALTER ROLE replicator SUPERUSER;"
 R0="$(date +%s)"
-for st in lost caught-up export size reseed synced replay converged; do
+for st in lost caught-up export size; do
+  step c "$st" --peer-psql "b=$(psql_of b)" || { ev "FAIL: C's $st step"; exit 1; }
+done
+# C's reseed step stops after its truncate with parent marked and child not.
+# While it is stopped, A writes to nets, which was the same on A and C and so
+# was not truncated; C's subscription from A keeps its slot. Run again, the
+# step resumes the copy: it marks child only, does not truncate again, and
+# does not copy nets, whose change from A arrives through the subscription.
+failer c "$OUT/node-psql-c-fails-at-second-mark"
+rc=0
+python3 "$HELPER" reseed --node-psql "$OUT/node-psql-c-fails-at-second-mark" --site-psql "$(psql_of a)" --peer-psql "b=$(psql_of b)" \
+  --journal "$OUT/c-journal.json" --wait 300 > "$OUT/c-reseed.txt" 2>&1 || rc=$?
+sed "s/^/  c reseed (second mark fails): /" "$OUT/c-reseed.txt" >> "$EV"
+ev "c step reseed, the second mark failing: exit $rc"
+cp "$OUT/c-reseed.txt" "$OUT/c-reseed-first.txt"
+if [[ "$rc" != 2 ]] || ! grep -q "^reseed: $DB: truncated here" "$OUT/c-reseed-first.txt"; then
+  ev "FAIL: C's reseed step with the second mark failing did not stop after its truncate (exit $rc)"; exit 1
+fi
+q a "$DB" "INSERT INTO nets VALUES (3, 'written at A while C copies');"
+rc=0; step c reseed --peer-psql "b=$(psql_of b)" || rc=$?
+cp "$OUT/c-reseed.txt" "$OUT/c-reseed-resumed.txt"
+if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB: the copy an earlier run of this step started is resumed: parent already marked for it; marked now: child$" "$OUT/c-reseed-resumed.txt"; then
+  ev "FAIL: C's reseed step run again with the subscription disabled after the truncate did not resume the copy (exit $rc)"; exit 1
+fi
+! grep -q "^reseed: $DB: truncated here" "$OUT/c-reseed-resumed.txt" \
+  || { ev "FAIL: C's reseed step resumed the copy by truncating again"; ok=0; }
+for st in synced replay converged; do
   step c "$st" --peer-psql "b=$(psql_of b)" || { ev "FAIL: C's $st step"; exit 1; }
 done
 ev "C rebuilt in $(( $(date +%s) - R0 ))s"
@@ -434,9 +472,9 @@ for side in node founder; do
 done
 grep -q "the copy is over, at the node: role spock_reseed_copy_.* dropped" "$OUT/c-synced.txt" \
   || { ev "FAIL: C's synced step did not drop the copy role on C"; ok=0; }
-grep -q "for the copy, at the node: role spock_reseed_copy_" "$OUT/c-reseed.txt" \
+grep -q "for the copy, at the node: role spock_reseed_copy_" "$OUT/c-reseed-first.txt" \
   || { ev "FAIL: C's reseed step made no copy role on C"; ok=0; }
-! grep -q "for the copy, at the founder" "$OUT/c-reseed.txt" \
+! grep -q "for the copy, at the founder" "$OUT/c-reseed-first.txt" "$OUT/c-reseed-resumed.txt" \
   || { ev "FAIL: C's reseed step made a copy role at A, where the replication role is a superuser"; ok=0; }
 
 # Every site writes once more; each write reaches the other two.
@@ -451,7 +489,7 @@ for s in $SITES; do
   [[ "$(q "$s" "$DB" "SELECT count(*) FROM parent WHERE id = '$DELETED';")" == 0 ]] || { ev "FAIL: A's deleted parent is back on $s"; ok=0; }
   [[ "$(q "$s" "$DB" "SELECT v FROM parent WHERE id = '$CHANGED';")" == "$CHANGED_V" ]] || { ev "FAIL: the changed parent on $s does not read A's version"; ok=0; }
   [[ "$(q "$s" "$DB" "SELECT count(*) FROM parent WHERE site LIKE '%-after';")" == 3 ]] || { ev "FAIL: site $s does not hold the three writes made after the rebuild"; ok=0; }
-  [[ "$(q "$s" "$DB" "SELECT count(*) FROM nets;")" == 2 ]] || { ev "FAIL: site $s does not hold the two nets (A's second written while B's copy was stopped)"; ok=0; }
+  [[ "$(q "$s" "$DB" "SELECT count(*) FROM nets;")" == 3 ]] || { ev "FAIL: site $s does not hold the three nets (A wrote two while B's and C's copies were stopped)"; ok=0; }
 done
 for s in b c; do
   other=c; [[ "$s" == c ]] && other=b
