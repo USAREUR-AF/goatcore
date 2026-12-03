@@ -783,7 +783,8 @@ impl Converge<'_> {
                 ev.push(p13("SKIP", &label, format!("echo {}", sh_quote(&format!(">> {label}")))));
             }
         }
-        self.site_storage(ev, &l)
+        self.site_storage(ev, &l)?;
+        self.admin_surfaces(ev)
     }
 
     /// The site's own object store and audit writer (gate row I3, #725), after
@@ -819,12 +820,78 @@ impl Converge<'_> {
                 return Err(goat_errors::coded("GB-463", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
             }
         }
+        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, "GB-462", "the site's storage", "[site storage]")?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[site storage] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+        }
+        Ok(())
+    }
+
+    /// The admin surfaces of a joining site (gate rows I3 and I4): the portal,
+    /// the id console and the onboard-runner, each one
+    /// the end-state model marks present at the site with no gap, which it
+    /// does once the goatnet opens a write class (`island_write_classes`;
+    /// design island-mode-multi-writer.md §9.2). Their plays' admin-write
+    /// guard then installs them on a node that declares its site, and each
+    /// surface away from the hub refuses every write whose class is not open.
+    /// So the run refuses (GB-479) before any phase when the goatnet opens no
+    /// class, the node declares no `goatnet_site` or the goatnet no
+    /// `goatnet_hub_site`: the guard would skip or refuse the node, and the
+    /// surface would not be built. Each credential their plays read is
+    /// required in phase 3 (GB-480).
+    fn admin_surfaces(&self, ev: &mut Vec<Phase>) -> Result<()> {
+        let Converge { repo, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let built = |s: &serde_json::Value| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && here(s);
+        let present: Vec<(&str, &str)> = ADMIN_SURFACES.iter().copied().filter(|(name, _)| services.get(*name).is_some_and(built)).collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let names = present.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+        let targets = targets::load(repo)?;
+        let Some(t) = targets.get(self.o.class) else { return Ok(()) };
+        let open = targets::list_entries(repo, t, site, node, "island_write_classes")?.is_some_and(|(n, _)| n > 0);
+        let mut missing = Vec::new();
+        if !open {
+            missing.push("a write class open at every site (island_write_classes, in the goatnet's group_vars)".to_string());
+        }
+        if !targets::resolves(repo, t, site, node, "goatnet_site")? {
+            missing.push(format!("the node's site name (goatnet_site, in host_vars/{node}: the Spock node name of {site})"));
+        }
+        if !targets::resolves(repo, t, site, node, "goatnet_hub_site")? {
+            missing.push("the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string());
+        }
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-479", format!("the end-state model marks {names} present at {site}, and an admin surface is built at a joining site only where the admin-write guard installs it: {node} lacks {}. Declare {}, or declare the surface absent at {site} (its switch false in group_vars/{site_group}/, or a deviation in ops/pins/fleet-pins.yaml) with its reason. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
+        }
+        let absent: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
+        if !absent.is_empty() {
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
+        }
+        self.require_credentials(ev, &present, &admin_ledger, "GB-480", "the site's admin surfaces", "[admin surfaces]")?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
+        }
+        Ok(())
+    }
+
+    /// Each credential the plays of `present` read, required by name (never by
+    /// value) through the declared secrets posture in phase 3, before phase 4
+    /// changes the node: one gate per variable, refusing with `code`. A name
+    /// that is not a variable name is refused before any command is built.
+    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, code: &str, reader: &str, tag: &str) -> Result<()> {
+        let Converge { repo, r, site_group, .. } = *self;
+        let site = self.o.site;
         // Each credential the plays read, by name, never by value: required
         // through the declared secrets posture before phase 4 changes the node.
         let groups = vec!["all".to_string(), site_group.to_string()];
         let mut needed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for (name, play) in &present {
-            let ledger = if *name == "minio" { "minio" } else { "audit-subscriber" };
+        for (name, play) in present {
+            let ledger = ledger_of(name);
             needed.extend(crate::doctor::secrets_needed(repo, &groups, name, ledger, &repo.join("ops/ansible").join(play)).into_values());
         }
         // Every name, each alternative too, is a plain environment variable
@@ -852,7 +919,7 @@ impl Converge<'_> {
                         None => format!("the roles' defaults, or ops/ansible/group_vars/{site_group}/"),
                     },
                 };
-                return Err(goat_errors::coded("GB-462", format!("{at} names {bad:?} as the environment variable holding a credential the site's storage reads, and that is not a variable name (letters, digits and underscores, not starting with a digit): join-node requires each such credential by name before the node changes, and builds no command from a name that is not one. Correct the name in {at}")).into());
+                return Err(goat_errors::coded(code, format!("{at} names {bad:?} as the environment variable holding a credential {reader} reads, and that is not a variable name (letters, digits and underscores, not starting with a digit): join-node requires each such credential by name before the node changes, and builds no command from a name that is not one. Correct the name in {at}")).into());
             }
         }
         let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
@@ -862,15 +929,12 @@ impl Converge<'_> {
             // `A|B`: either name serves; the first that holds a value is used.
             let alts: Vec<&str> = env.split('|').collect();
             let cmd = if alts.len() == 1 {
-                format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-462 {} {}", sh_word(env), sh_quote(&what))
+                format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' {code} {} {}", sh_word(env), sh_quote(&what))
             } else {
                 let any = alts.iter().map(|a| format!("[ -n \"${{{a}:-}}\" ]")).collect::<Vec<_>>().join(" || ");
-                format!("'{r}/ops/scripts/with-secrets' bash -c {}", sh_quote(&format!("{any} || '{r}/ops/scripts/require-secret.sh' GB-462 {} {}", sh_word(alts[0]), sh_quote(&what))))
+                format!("'{r}/ops/scripts/with-secrets' bash -c {}", sh_quote(&format!("{any} || '{r}/ops/scripts/require-secret.sh' {code} {} {}", sh_word(alts[0]), sh_quote(&what))))
             };
-            ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("[site storage] {env} resolves under the secrets posture, before the node changes: {what}"), cmd, writes: Vec::new() });
-        }
-        for (name, play) in present {
-            ev.push(p13("A", &format!("[site storage] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+            ev.insert(at + i, Phase { n: 3, kind: "GATE", label: format!("{tag} {env} resolves under the secrets posture, before the node changes: {what}"), cmd, writes: Vec::new() });
         }
         Ok(())
     }
@@ -1532,8 +1596,8 @@ fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result
 /// The site facts an obs machine's own plays read: the client it enrols with
 /// (netbird-client-pin does nothing without it), where it enrols and against
 /// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
-/// role's registry row and secret names). The name of its LUKS passphrase
-/// variable, or the router_role it is built from, is checked beside them.
+/// role's registry row and secret names). Its LUKS entries carry their own
+/// passphrases, which mgmt-host-luks.yml checks, so no LUKS name is a site fact.
 const OBS_SITE_FACTS: &[&str] = &["netbird_version", "mesh_enrollment_url", "site_id", "site_dns_zone", "site_enrollment_dns", "join_founder_site"];
 
 /// GB-454: an obs machine at a joining site sits in its own group, not under
@@ -1552,11 +1616,6 @@ fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<(
         if !targets::resolves(repo, t, o.site, o.node, key)? {
             missing.push(*key);
         }
-    }
-    // mgmt-host-luks.yml names the LUKS passphrase variable from router_role, a
-    // management host's line fact, unless the machine declares the name itself.
-    if !targets::resolves(repo, t, o.site, o.node, "luks_passphrase_envvar")? && !targets::resolves(repo, t, o.site, o.node, "router_role")? {
-        missing.push("luks_passphrase_envvar, or router_role on the machine's line");
     }
     if missing.is_empty() {
         return Ok(());
@@ -1687,6 +1746,27 @@ const PUBLISHERS: [(&str, &str); 9] = [
 /// the audit subscriber writes into MinIO. End-state catalog names.
 const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("audit-subscriber", "audit-subscriber-deploy.yml")];
 
+/// The admin surfaces join-node deploys at a joining site's core node once the
+/// goatnet opens a write class (gate rows I3, I4), in the order it runs them:
+/// the portal and the id console before the onboard-runner, which works for
+/// both. These three refuse a write whose class is not open, and their plays
+/// are the ones the admin-write guard installs away from the admin writer.
+/// End-state catalog names.
+const ADMIN_SURFACES: [(&str, &str); 3] = [
+    ("portal", "portal-deploy.yml"),
+    ("id-admin-console", "id-admin-console-deploy.yml"),
+    ("onboard-runner", "onboard-runner-deploy.yml"),
+];
+
+/// An admin surface's ledger name, as the end-state catalog gives it.
+fn admin_ledger(name: &str) -> &'static str {
+    match name {
+        "portal" => "goat-zenoh-portal",
+        "id-admin-console" => "id-admin-console",
+        _ => "onboard-runner",
+    }
+}
+
 /// The health publishers a joining site declares (gate row I3): each one the
 /// end-state model marks present at the site, never one marked absent or left
 /// undecided. A present one whose play is not in the checkout is refused here
@@ -1714,8 +1794,11 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 10] = [
+const BUILDERS: [(&str, &[&str]); 13] = [
     ("minio-bootstrap.yml", &["minio"]),
+    ("portal-deploy.yml", &["portal"]),
+    ("id-admin-console-deploy.yml", &["id-admin-console"]),
+    ("onboard-runner-deploy.yml", &["onboard-runner"]),
     ("audit-subscriber-deploy.yml", &["audit-subscriber"]),
     ("ory-deploy.yml", &["ory", "kratos-selfservice-ui"]),
     ("signal-federation-transport.yml", &["federation-proxy"]),
@@ -2618,7 +2701,9 @@ mod tests {
         for k in OBS_SITE_FACTS {
             assert!(e.contains(k), "{k} named: {e}");
         }
-        assert!(e.contains("luks_passphrase_envvar, or router_role on the machine's line"), "{e}");
+        // The LUKS play checks each entry's own passphrase, so no variable name
+        // or router_role is a site fact the machine must carry.
+        assert!(!e.contains("luks_passphrase_envvar") && !e.contains("router_role"), "{e}");
         assert!(e.contains("group_vars/zagros_b_obs_hosts"), "{e}");
         // Five in the group, the sixth in the machine's own host_vars: nothing missing.
         std::fs::write(
@@ -2626,10 +2711,6 @@ mod tests {
             "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\nnetbird_version: \"0.75.1\"\nmesh_enrollment_url: \"https://netbird.example.net:443\"\nsite_enrollment_dns: netbird.example.net\njoin_founder_site: zagros\nsite_dns_zone: zagros.example.org\n",
         )
         .unwrap();
-        let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
-        assert!(e.contains("does not resolve site_id, luks_passphrase_envvar, or router_role on the machine's line:"), "the two left: {e}");
-        // The LUKS passphrase variable's name, or the router_role it is built from.
-        std::fs::write(ogv.join("vars.yml"), format!("{}luks_passphrase_envvar: ZAGROS_B_OBS_LUKS_PASS\n", std::fs::read_to_string(ogv.join("vars.yml")).unwrap())).unwrap();
         let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
         assert!(e.contains("does not resolve site_id:"), "only the one left: {e}");
         std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
@@ -3557,6 +3638,67 @@ mod tests {
         let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
         assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
         assert!(e.to_string().contains("minio (ops/ansible/minio-bootstrap.yml)"), "{e}");
+    }
+
+    /// Gate rows I3 and I4: once the goatnet opens a write class, the end-state
+    /// model marks the portal, the id console and the onboard-runner present
+    /// at a joining site with no gap, and its core node gets each one in
+    /// phase 13, in that order, limited to the node, each credential its play
+    /// reads required in phase 3 (GB-480); none is then named as a service no
+    /// step builds. The run is refused before any phase (GB-479) when the
+    /// goatnet opens no class, the node declares no site or the goatnet no
+    /// hub, since the admin-write guard would then skip or refuse the node; a
+    /// missing play is GB-463. While the model names them as gaps, no step.
+    #[test]
+    fn a_joiners_core_node_runs_its_admin_surfaces_once_a_write_class_opens() {
+        let t = joiner_checkout();
+        let a = t.path().join("ops/ansible");
+        for play in ["portal-deploy.yml", "id-admin-console-deploy.yml", "onboard-runner-deploy.yml"] {
+            std::fs::write(a.join(play), "---\n").unwrap();
+        }
+        std::fs::write(a.join("id-admin-console-deploy.yml"), "---\n# id_admin_console_kratos_admin_token\n").unwrap();
+        let gv = a.join("group_vars/zagros_b_hosts/island.yml");
+        let island = "island_write_classes: [1]\ngoatnet_hub_site: zagros_a\nid_admin_console_kratos_admin_token: \"{{ lookup('env', 'ZAGROS_B_KRATOS_ADMIN_TOKEN') }}\"\n";
+        std::fs::write(&gv, island).unwrap();
+        std::fs::create_dir_all(a.join("host_vars")).unwrap();
+        std::fs::write(a.join("host_vars/node-x.yml"), "goatnet_site: zagros_b\n").unwrap();
+        let surfaces = r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "onboard-runner": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#;
+        // Still gaps in the model (no class open): no admin step.
+        fake_model(t.path(), r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "w"}}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": {"row": "I1, I4", "why": "w"}}}"#);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(ph.iter().all(|p| !p.label.starts_with("[admin surfaces]")), "{:#?}", ph.iter().map(|p| &p.label).collect::<Vec<_>>());
+        // Present, with no gap: the three, in order, limited to the node.
+        fake_model(t.path(), surfaces);
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let at = |play: &str| ph.iter().position(|p| p.n == 13 && p.cmd.ends_with(&format!("{play} -e target=zagros_b_hosts -l node-x"))).unwrap_or_else(|| panic!("{play} not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
+        let (portal, console, runner) = (at("portal-deploy.yml"), at("id-admin-console-deploy.yml"), at("onboard-runner-deploy.yml"));
+        assert!(portal < console && console < runner, "portal, then the console, then the runner");
+        assert_eq!(ph[console].kind, "A");
+        assert!(ph[console].label.starts_with("[admin surfaces] id-admin-console (id-admin-console-deploy.yml)"), "{}", ph[console].label);
+        let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("require-secret.sh' GB-480 ZAGROS_B_KRATOS_ADMIN_TOKEN ")).unwrap_or_else(|| panic!("no GB-480 gate: {:#?}", ph.iter().filter(|p| p.kind == "GATE").map(|p| &p.cmd).collect::<Vec<_>>()));
+        assert_eq!(g.n, 3);
+        assert!(g.label.starts_with("[admin surfaces] ZAGROS_B_KRATOS_ADMIN_TOKEN"), "{}", g.label);
+        let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
+        assert!(!rows.iter().any(|d| d.starts_with("portal ") || d.starts_with("id-admin-console ") || d.starts_with("onboard-runner ")), "{rows:#?}");
+        // Each missing piece the guard needs: refused before any phase (GB-479).
+        let refused = |why: &str| {
+            let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().unwrap_or_else(|| panic!("{why}: not refused"));
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-479"), "{why}: {e}");
+            e.to_string()
+        };
+        std::fs::write(a.join("host_vars/node-x.yml"), "router_role: B\n").unwrap();
+        assert!(refused("no site").contains("goatnet_site, in host_vars/node-x"));
+        std::fs::write(a.join("host_vars/node-x.yml"), "goatnet_site: zagros_b\n").unwrap();
+        std::fs::write(&gv, island.replace("island_write_classes: [1]", "island_write_classes: []")).unwrap();
+        assert!(refused("no class").contains("island_write_classes"));
+        std::fs::write(&gv, island.replace("goatnet_hub_site: zagros_a\n", "")).unwrap();
+        assert!(refused("no hub").contains("goatnet_hub_site"));
+        std::fs::write(&gv, island).unwrap();
+        // Declared, and no play in the checkout: GB-463.
+        std::fs::remove_file(a.join("onboard-runner-deploy.yml")).unwrap();
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-463"), "{e}");
+        assert!(e.to_string().contains("onboard-runner (ops/ansible/onboard-runner-deploy.yml)"), "{e}");
     }
 
     /// A health publisher join-node deploys runs with its own leaf, which
