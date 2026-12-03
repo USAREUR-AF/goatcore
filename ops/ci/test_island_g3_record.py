@@ -31,6 +31,9 @@ def inventory(paths, verdicts, total=None):
     )
 
 
+DELAY_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
+
+
 class Record(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -70,7 +73,7 @@ class Record(unittest.TestCase):
             "jobs:\n  harness-cut:\n    steps:\n"
             "      - name: across a cut\n        run: >-\n          run.sh\n          cut-only-x\n"
             "  harness:\n    steps:\n"
-            "      - name: inside a delay\n        env:\n          IMAGE: x\n          HARNESS_MODE: delay\n"
+            "      - name: inside a delay\n        env:\n          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
             "        run: >-\n          ops/postgres/spock/tests/partition-harness/run.sh\n"
             + "".join(f"          {n}\n" for n in delay)
             + "      - name: after\n        run: echo done\n")
@@ -152,7 +155,7 @@ class Record(unittest.TestCase):
         wf = self.root / g3.WORKFLOW
         wf.parent.mkdir(parents=True, exist_ok=True)
         wf.write_text(top + "jobs:\n  harness-delay:\n" + job + "    steps:\n" + before
-                      + "      - name: inside a delay\n        env:\n          HARNESS_MODE: delay\n" + step)
+                      + "      - name: inside a delay\n        env:\n" + DELAY_ENV + step)
 
     def test_the_delay_step_counts_only_names_the_shell_passes_to_run_sh(self):
         # Re-check A: each of these runs portal-c1-a outside the delay, or not
@@ -206,16 +209,14 @@ class Record(unittest.TestCase):
         # The step's env holds only the harness's own variables.
         wf = self.root / g3.WORKFLOW
         self.delay_step(run)
-        wf.write_text(wf.read_text().replace("          HARNESS_MODE: delay\n",
-                                             "          HARNESS_MODE: delay\n          BASH_ENV: f\n"))
+        wf.write_text(wf.read_text().replace(DELAY_ENV, DELAY_ENV + "          BASH_ENV: f\n"))
         with self.assertRaises(g3.Refused, msg="a step BASH_ENV"):
             g3.compute()
         # The shape partition-harness.yml has passes.
         self.delay_step("        run: ops/postgres/spock/tests/partition-harness/run.sh portal-c1-a\n",
                         "    runs-on: ubuntu-24.04\n    timeout-minutes: 40\n    permissions:\n      contents: read\n",
                         "name: h\non: push\nconcurrency: x\npermissions:\n  contents: read\n")
-        wf.write_text(wf.read_text().replace("          HARNESS_MODE: delay\n",
-                                             "          IMAGE: x\n          HARNESS_MODE: delay\n          HARNESS_DELAY_SECONDS: '15'\n"))
+        wf.write_text(wf.read_text().replace(DELAY_ENV, DELAY_ENV + "          HARNESS_DELAY_SECONDS: '15'\n"))
         self.assertEqual(g3.compute()["1"], [])
 
     def test_a_step_before_the_delay_step_only_prepares_the_harness(self):
@@ -288,7 +289,7 @@ class Record(unittest.TestCase):
         run = "        run: ops/postgres/spock/tests/partition-harness/run.sh portal-c1-a\n"
         self.delay_step(run, before=self.REAL_PRE if pre is None else pre)
         wf = self.root / g3.WORKFLOW
-        wf.write_text(wf.read_text().replace("          HARNESS_MODE: delay\n", self.REAL_ENV if env is None else env))
+        wf.write_text(wf.read_text().replace(DELAY_ENV, self.REAL_ENV if env is None else env))
 
     def test_a_step_before_the_delay_step_is_the_workflows_own_step_exactly(self):
         # Each action is the one the workflow pins, with exactly its inputs and
