@@ -304,6 +304,7 @@ func TestApplyGroupChange_readBackFailureStillRevokesSessions(t *testing.T) {
 	kc.HTTP = &http.Client{Transport: rt}
 	srv := newUsersAPITestServer(t, kc)
 	srv.Cfg.OnboardOperatorAPIKeys["svc-key"] = "operator"
+	mail := captureMail(t, srv)
 	h := srv.Routes()
 
 	body, _ := json.Marshal(map[string]interface{}{
@@ -341,5 +342,16 @@ func TestApplyGroupChange_readBackFailureStillRevokesSessions(t *testing.T) {
 	}
 	if patchEvents != 1 {
 		t.Fatalf("patch_groups audit events = %d, want 1", patchEvents)
+	}
+	// The stored groups are unknown: no access-change email states them.
+	for _, e := range srv.Audit.Recent(50) {
+		if e.Action == "access_change_email" {
+			t.Fatalf("an access-change email was sent for an unverified change: %+v", e)
+		}
+	}
+	select {
+	case m := <-mail:
+		t.Fatalf("an access-change email was sent for an unverified change: %.200s", m)
+	default:
 	}
 }

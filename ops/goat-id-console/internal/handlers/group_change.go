@@ -235,7 +235,11 @@ func (s *Server) applyGroupChange(w http.ResponseWriter, r *http.Request, idpKey
 	// Role-change email (best-effort): the person whose access changed gets an
 	// upgrade-framed, complete reference for their new role — never a
 	// new-provisioning welcome, never silence. No-op on an effective no-change.
-	s.sendAccessChangeEmail(r, idpKey, before, newGroups)
+	// Not when the read-back failed: the stored groups are unknown, and the
+	// email would state the requested ones as the person's access.
+	if unverified == nil {
+		s.sendAccessChangeEmail(r, idpKey, before, newGroups)
+	}
 
 	if landed {
 		// The callers run afterGroupChange only on success; the part of the
