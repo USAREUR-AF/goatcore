@@ -26,6 +26,13 @@ import (
 // goat.hub_site ("" leaves it unset), and returns its DSN too.
 func openWithHub(t *testing.T, hub string) (*registry.Registry, string) {
 	t.Helper()
+	return openWithHubEpoch(t, hub, "")
+}
+
+// openWithHubEpoch is openWithHub that also writes goat.hub_epoch ("" leaves
+// it unset).
+func openWithHubEpoch(t *testing.T, hub, epoch string) (*registry.Registry, string) {
+	t.Helper()
 	dsn := registrytest.DSN(t)
 	if hub != "" {
 		db, err := sql.Open("pgx", dsn)
@@ -39,6 +46,12 @@ func openWithHub(t *testing.T, hub string) (*registry.Registry, string) {
 		if _, err := db.ExecContext(t.Context(),
 			`ALTER DATABASE "`+strings.ReplaceAll(name, `"`, `""`)+`" SET goat.hub_site = '`+hub+`'`); err != nil {
 			t.Fatal(err)
+		}
+		if epoch != "" {
+			if _, err := db.ExecContext(t.Context(),
+				`ALTER DATABASE "`+strings.ReplaceAll(name, `"`, `""`)+`" SET goat.hub_epoch = '`+epoch+`'`); err != nil {
+				t.Fatal(err)
+			}
 		}
 		_ = db.Close()
 	}

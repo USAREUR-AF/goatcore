@@ -261,8 +261,13 @@ echo "  replicating: ${DBS[*]}"
 # setting goat.hub_site, written as ory-narrow-repset writes it from
 # goatnet_hub_site; never a replicated row. Set after the subscriptions, so
 # the scenarios also show that running apply workers read it after a reload.
+# The hub epoch (goatnet_hub_epoch, 128 bits of random hex, new at every hub
+# move) the same way: the portal registry's re-stamps of a slot's enrolment
+# record carry it (schema version 10). One value per run, at both sites.
+HUB_EPOCH="$(openssl rand -hex 16)"
 for s in a b; do
-  printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" "SELECT pg_reload_conf();" \
+  printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" \
+    "SET goat.hub_epoch = '';" "ALTER SYSTEM SET goat.hub_epoch = '$HUB_EPOCH';" "SELECT pg_reload_conf();" \
     | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
 done
 sleep 1

@@ -85,7 +85,7 @@ func TestStartFillsDoNotRunAwayFromTheHub(t *testing.T) {
 }
 
 func TestStartFillsRunAtTheHubOnceOnly(t *testing.T) {
-	r, _ := openWithHub(t, "site_a")
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
 	anchor := legacyRows(t, r)
 	if err := r.SetSite(ctx, "site_a"); err != nil {
@@ -149,5 +149,27 @@ func TestStartFillsWaitWhileTheSitesDisagreeOnTheHub(t *testing.T) {
 	}
 	if fid, cust, _ := state(t, r); fid != "" || cust != "erin-ops" {
 		t.Fatalf("rows changed: fidelity %q, custodian %q", fid, cust)
+	}
+}
+
+// The custody stamps are part of a slot's enrolment record (schema version
+// 10): the hub rekeys them as re-stamps, which need the hub epoch. Without one
+// it rekeys the grants and leaves the stamps.
+func TestStartFillsLeaveStampsWithoutAnEpoch(t *testing.T) {
+	r, _ := openWithHub(t, "site_a")
+	ctx := t.Context()
+	legacyRows(t, r)
+	if err := r.SetSite(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHub(ctx, "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.RunStartFills(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Grants != 1 || n.Stamps != 0 {
+		t.Fatalf("start fills at a hub with no epoch = %+v, want the grant rekeyed and no stamp", n)
 	}
 }

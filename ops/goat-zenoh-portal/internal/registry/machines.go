@@ -33,6 +33,10 @@ var (
 	// ErrSlotNotEnrollable means the target slot is unknown, unassigned, or
 	// revoked — nothing to stamp a custody edge onto.
 	ErrSlotNotEnrollable = errors.New("slot is not assigned (cannot record machine enrollment)")
+	// ErrSlotRestamped is an enrolment of a slot whose current assignment the
+	// hub has re-stamped (schema version 10, design island-mode-multi-writer.md
+	// §5.2): a new enrolment needs a new assignment of the slot.
+	ErrSlotRestamped = errors.New("the hub re-stamped this slot's enrolment record")
 	// ErrInvalidWorkload rejects a PLATFORM sub-workload declaration outside the
 	// function-workload taxonomy, or workloads on a non-PLATFORM node-class.
 	ErrInvalidWorkload = errors.New("invalid platform workload")
@@ -544,6 +548,24 @@ func (r *Registry) MachineQuotaFor(ctx context.Context, custodian string) (*Mach
 // the SPIRE role registers SVIDs from (ADR 1098, Option B) — the portal records
 // the composition, SPIRE owns the SVIDs.
 func (r *Registry) RecordMachineEnrollment(ctx context.Context, slotID, custodian, nodeClass, autonomy, affiliation string, workloads []string) error {
+	return r.recordEnrolment(ctx, slotID, custodian, nodeClass, autonomy, affiliation, workloads, "")
+}
+
+// RestampMachineCustody is the operator's custody re-stamp of an existing slot
+// (PUT /api/slots/{anchor}/custody): the same checks as RecordMachineEnrollment,
+// written as a re-stamp, which runs only at the hub and is captured for the
+// slot's current assignment (schema version 10, design §5.2). Within that
+// assignment it overrides the owning site's enrolment.
+func (r *Registry) RestampMachineCustody(ctx context.Context, slotID, custodian, nodeClass, autonomy, affiliation string, workloads []string, actor string) error {
+	if actor == "" {
+		actor = "operator"
+	}
+	return r.recordEnrolment(ctx, slotID, custodian, nodeClass, autonomy, affiliation, workloads, actor)
+}
+
+// recordEnrolment checks and writes a slot's enrolment record: an enrolment at
+// the owning site when restampBy is empty, otherwise the hub's re-stamp.
+func (r *Registry) recordEnrolment(ctx context.Context, slotID, custodian, nodeClass, autonomy, affiliation string, workloads []string, restampBy string) error {
 	if slotID == "" || custodian == "" {
 		return errors.New("slot id and custodian handle required")
 	}
@@ -621,10 +643,19 @@ func (r *Registry) RecordMachineEnrollment(ctx context.Context, slotID, custodia
 		return ErrQuotaExhausted
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE slots SET enrolled_by = $1, node_class = $2, autonomy = $3, affiliation = $4, workloads = $5, enrolled_at = $6
-		 WHERE slot_id = $7`,
-		custodian, nodeClass, autonomy, affiliation, strings.Join(workloads, ","), time.Now().Unix(), slotID); err != nil {
+	// portal_enrol_slot / portal_restamp_slot (schema version 10): the record
+	// is an owner-site column class, written only through these.
+	if restampBy == "" {
+		_, err = tx.ExecContext(ctx, `SELECT portal_enrol_slot($1, $2, $3, $4, $5, $6)`,
+			slotID, custodian, nodeClass, autonomy, affiliation, strings.Join(workloads, ","))
+	} else {
+		_, err = tx.ExecContext(ctx, `SELECT portal_restamp_slot($1, $2, $3, $4, $5, $6, $7)`,
+			slotID, custodian, nodeClass, autonomy, affiliation, strings.Join(workloads, ","), restampBy)
+	}
+	if err != nil {
+		if err = mapSiteError(err); errors.Is(err, ErrNotFound) {
+			return ErrSlotNotEnrollable
+		}
 		return fmt.Errorf("stamp machine enrollment: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

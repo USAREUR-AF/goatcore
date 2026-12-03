@@ -372,6 +372,37 @@ registry joins a replication set.
   (`held_site`), one open hold is allowed per entity per site, and the entity is on
   probation while any hold is open. An entity with more than one open hold is listed in
   `value_collisions`; the operator closes all but one, each with a record.
+- **Version 10, a slot's enrolment record at its owning site.** The record
+  (`enrolled_by`, `node_class`, `autonomy`, `affiliation`, `workloads`, `enrolled_at`)
+  is guarded as one unit, the local half of the owner-site column class. At a portal
+  with a site name, a trigger on `slots` refuses (`GP001`) any local change of the
+  record outside these functions; a change that comes with a new `assignment_id` (an
+  allocation) starts a new record and is allowed:
+  - `portal_enrol_slot`, an enrolment, only at the site that owns the slot (as version 5
+    decides it; elsewhere the portal answers 409 `not_owner_site`);
+  - `portal_restamp_slot`, the custody re-stamp (`PUT /api/slots/{anchor}/custody`,
+    `Registry.RestampMachineCustody`), the affiliation repair of a live slot, and the
+    hub's start rekey of custody stamps (version 7): only at the hub, and only with
+    `goat.hub_epoch` set (128 bits of hex; no role writes it yet, so until one does a
+    re-stamp at a portal with a site is refused and the start rekey changes the grants
+    and leaves the stamps). Each is captured as an insert-only row of
+    `portal_slot_restamps` (replicated) with the slot's `assignment_id`, the values, the
+    actor, the site and the epoch. Within that assignment the re-stamp overrides the
+    owner: the owner's later enrolment of it is refused (`GP004`, 409 `not_owner_site`)
+    until the slot is assigned again;
+  - `portal_end_custody`, the end of an anchor's custody of the machines it enrolled
+    when the anchor's holder ends (offboard, allocation, hand-over, reissue,
+    GHSA-fghv). It runs at any site: it only removes authority, and the anchor's slot and
+    its machines' slots can belong to different sites.
+
+  Not built: the half at Spock's apply. A record that arrives from a site that neither
+  owns the slot nor is the hub with a matching `portal_slot_restamps` row is still
+  applied, last write wins per row, and a re-stamp's row is not applied on arrival. So a
+  re-stamp and an enrolment made on two sides of a cut, or a re-stamp of an assignment
+  the owner has since replaced, are decided by the later write
+  (`portal-c2-custody-restamp-by-hub`, `portal-c2-restamp-after-reallocation`, listed
+  as expected to fail). That check must also accept a custody end from the site that
+  ended the custodian's anchor.
 
 ---
 

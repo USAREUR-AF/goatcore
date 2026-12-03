@@ -258,6 +258,7 @@ var ReplicatedTables = []string{
 	"slot_ranges",
 	"slot_collections",
 	"portal_hub_views",
+	"portal_slot_restamps",
 }
 
 // LocalTables hold one site's own state and are never replicated (design

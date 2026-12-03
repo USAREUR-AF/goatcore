@@ -23,6 +23,7 @@ const (
 	sqlstateNotOwnerSite = "GP001"
 	sqlstateAlreadyDone  = "GP002"
 	sqlstateStale        = "GP003"
+	sqlstateRestamped    = "GP004"
 	sqlstateNoData       = "P0002"
 )
 
@@ -46,7 +47,7 @@ func (e siteError) Is(target error) bool { return target == e.sentinel }
 
 // mapSiteError turns the schema functions' SQLSTATEs into the registry's
 // errors: GP001 is ErrNotOwnerSite, GP002 ErrAlreadyDone, GP003
-// ErrStaleGeneration, P0002 ErrNotFound.
+// ErrStaleGeneration, GP004 ErrSlotRestamped, P0002 ErrNotFound.
 // Any other error is returned unchanged.
 func mapSiteError(err error) error {
 	var pgErr *pgconn.PgError
@@ -64,6 +65,8 @@ func mapSiteError(err error) error {
 		return siteError{sentinel: ErrAlreadyDone, msg: msg}
 	case sqlstateStale:
 		return siteError{sentinel: ErrStaleGeneration, msg: msg}
+	case sqlstateRestamped:
+		return siteError{sentinel: ErrSlotRestamped, msg: msg}
 	case sqlstateNoData:
 		return siteError{sentinel: ErrNotFound, msg: msg}
 	}
