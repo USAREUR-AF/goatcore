@@ -13,7 +13,10 @@
 # after heal, and the refusal B's store gives names the owner; B's
 # self-service profile edit is refused after heal; A's edit reaches B (the
 # owner's change applies by replication); the name and groups agree at both
-# sites. A login at B for A's identity still succeeds.
+# sites. A login at B for A's identity still succeeds, and so do the writes a
+# non-owner keeps: the person's own password change at B and a deactivation
+# at B (a revocation), on an identity Kratos created without metadata, whose
+# metadata columns it saves back as jsonb null.
 
 EMAIL="k2-$RUN@harness.test"
 EXPECT=""
@@ -70,6 +73,14 @@ check() {
     "http://127.0.0.1:4433/self-service/settings?flow=$sf" | jq -r '.state // .error.code // "none"')
   if [[ "$out" == success ]]; then fail "b: a self-service profile edit was accepted"
   else ok "b: a self-service profile edit is refused ($out)"; fi
+  sf=$(kpub b -H "X-Session-Token: $tok" http://127.0.0.1:4433/self-service/settings/api | jq -r .id)
+  out=$(kpub b -H "X-Session-Token: $tok" \
+    -d '{"method":"password","password":"harness-Passw0rd-2-not-secret"}' \
+    "http://127.0.0.1:4433/self-service/settings?flow=$sf" | jq -r '.state // .error.code // "none"')
+  expect_eq "b: the person's own password change" "$out" success
+  code=$(kcode b PATCH "/admin/identities/$id" '[{"op":"replace","path":"/state","value":"inactive"}]')
+  if [[ "$code" == 2* ]]; then ok "b: a deactivation is accepted ($code)"; else fail "b: a deactivation was refused ($code)"; fi
+  expect_eq "b: state" "$(kr b "SELECT state FROM identities WHERE id = '$id';")" inactive
   for s in a b; do
     expect_eq "$s: name" "$(kname "$s" "$id")" "K2 set by the owner"
     expect_eq "$s: groups" "$(kr "$s" "SELECT coalesce(metadata_public->'groups', '[]'::jsonb) FROM identities WHERE id = '$id';")" "[]"

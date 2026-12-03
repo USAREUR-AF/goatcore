@@ -153,6 +153,74 @@ check "hub, owner zagros_b: traits"                    "$(try "UPDATE identities
 mk "$X" ""
 check "hub, no owner_site: traits"                     "$(try "UPDATE identities SET traits = '{\"name\":\"h\"}' WHERE id = '$X';")" allowed
 
+echo "== owner-only: SQL NULL, jsonb null and {} metadata read alike"
+# Kratos reads an absent metadata column as JSON null and writes it back as
+# jsonb 'null' on its next save of the row, so a column goes SQL NULL ->
+# 'null' with no change made.
+mkm() { # mkm <id> <metadata_public sql> <metadata_admin sql>   written as the apply would
+  q "SET session_replication_role = replica;
+     DELETE FROM identity_credentials WHERE identity_id = '$1'; DELETE FROM identities WHERE id = '$1';
+     INSERT INTO identities (id, traits, metadata_public, metadata_admin) VALUES ('$1', '{\"name\":\"n\"}', $2, $3);" >/dev/null
+}
+node zagros_b_kratos
+mkm "$X" "'null'" "'{\"owner_site\":\"zagros_a\"}'"
+check "non-owner, metadata_public null: state changed (a revocation)" \
+  "$(try "UPDATE identities SET state = 'inactive' WHERE id = '$X';")" allowed
+mkm "$X" NULL "'{\"owner_site\":\"zagros_a\"}'"
+check "non-owner, metadata_public NULL saved as null" \
+  "$(try "UPDATE identities SET metadata_public = 'null' WHERE id = '$X';")" allowed
+mkm "$X" "'null'" "'{\"owner_site\":\"zagros_a\"}'"
+check "non-owner, metadata_public null saved as {}" \
+  "$(try "UPDATE identities SET metadata_public = '{}' WHERE id = '$X';")" allowed
+check "non-owner, metadata_public null: a group added" \
+  "$(try "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\"]}' WHERE id = '$X';")" "refused: zagros_a: adding a group"
+mkm "$X" NULL NULL
+check "non-owner, legacy metadata_admin NULL saved as null (the hub's)" \
+  "$(try "UPDATE identities SET metadata_admin = 'null', metadata_public = 'null' WHERE id = '$X';")" allowed
+mkm "$X" NULL "'null'"
+check "non-owner, metadata_admin null saved as {}" \
+  "$(try "UPDATE identities SET metadata_admin = '{}' WHERE id = '$X';")" allowed
+check "non-owner, metadata_admin null: an owner_site written" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';")" "refused: zagros_a: a change of metadata_admin"
+
+echo "== owner-only: groups hold strings only"
+mkm "$X" "'{\"groups\":[{\"a\":1,\"b\":2}]}'" "'{\"owner_site\":\"zagros_a\"}'"
+check "non-owner: an object element narrowed" \
+  "$(try "UPDATE identities SET metadata_public = '{\"groups\":[{\"a\":1}]}' WHERE id = '$X';")" "refused: zagros_a: a change of metadata_public"
+mkm "$X" "'{\"groups\":[[\"X\",\"Y\"]]}'" "'{\"owner_site\":\"zagros_a\"}'"
+check "non-owner: an array element narrowed" \
+  "$(try "UPDATE identities SET metadata_public = '{\"groups\":[[\"X\"]]}' WHERE id = '$X';")" "refused: zagros_a: a change of metadata_public"
+
+echo "== owner_site moves only by goat_transfer_owner (D5)"
+q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$N';" >/dev/null
+q "INSERT INTO identities (id, traits, metadata_admin) VALUES ('$N', '{}', '{\"owner_site\":\"zagros_c\",\"k\":1}');"
+check "a local create naming another owner is stamped with this site" \
+  "$(q "SELECT metadata_admin->>'owner_site' || ' ' || (metadata_admin->>'k') FROM identities WHERE id = '$N';")" "zagros_b 1"
+q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$N';" >/dev/null
+q "INSERT INTO identities (id, traits, metadata_admin) VALUES ('$N', '{}', '{\"owner_site\":\"\"}');"
+check "a local create with an empty owner_site is stamped" \
+  "$(q "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$N';")" zagros_b
+mk "$X" zagros_b
+check "owner: metadata_admin dropped (a PUT without it) keeps owner_site" \
+  "$(try "UPDATE identities SET metadata_admin = NULL WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$X';")" "allowed zagros_b"
+check "owner: owner_site emptied keeps it" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"\",\"k\":2}' WHERE id = '$X';") $(q "SELECT (metadata_admin->>'owner_site') || ' ' || (metadata_admin->>'k') FROM identities WHERE id = '$X';")" "allowed zagros_b 2"
+check "owner: another metadata_admin key changed" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\",\"k\":3}' WHERE id = '$X';")" allowed
+check "owner: owner_site changed by an update" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_c\"}' WHERE id = '$X';")" "refused: zagros_b: moving owner_site to zagros_c"
+check "owner: goat_transfer_owner moves it" \
+  "$(try "SELECT goat_transfer_owner('$X', 'zagros_c');") $(q "SELECT (metadata_admin->>'owner_site') || ' ' || (metadata_admin->>'k') FROM identities WHERE id = '$X';")" "allowed zagros_c 3"
+check "non-owner: goat_transfer_owner refused" \
+  "$(try "SELECT goat_transfer_owner('$X', 'zagros_b');")" "refused: zagros_c: a change of metadata_admin"
+mk "$X" ""
+node zagros_a
+check "hub, no owner_site: owner_site written as the hub's own name" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_a\"}' WHERE id = '$X';")" allowed
+mk "$X" ""
+check "hub, no owner_site: owner_site written as another site" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';")" "refused: zagros_a: moving owner_site to zagros_b"
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1
