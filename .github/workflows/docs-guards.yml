@@ -30,6 +30,7 @@ on:
       - 'ops/postgres/spock/tests/partition-harness/scenarios/**'
       - '.github/workflows/partition-harness.yml'
       - 'ops/ansible/files/island-write-class-g3.json'
+      - 'ops/ansible/files/island-write-class-g3-attestations.json'
       - 'ops/postgres/spock/conf/postgresql.conf'
       - 'ops/compose/mgmt-host/monitoring/**'
       - 'crates/goatbuilder/CHANGELOG.md'
@@ -42,6 +43,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -108,9 +110,12 @@ jobs:
       # read is the one the write inventory, the harness scenarios and lists,
       # and partition-harness.yml's delay step give.
       - name: the island write-class G3 record is current
+        env:
+          # One Actions API call per committed delay-run attestation (actions: read).
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 -m pip install --quiet pyyaml==6.0.2
-          python3 ops/ci/island-g3-record.py
+          python3 ops/ci/island-g3-record.py --verify
           python3 ops/ci/test_island_g3_record.py
 
       # The by-hand signature check in the documents: its cosign identity is the

@@ -37,9 +37,12 @@ tasks/assert-admin-write-host.yml and `goatbuilder join-node` read it (GB-475).
     island-g3-record.py --explain what holds each class back
 """
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -49,6 +52,10 @@ INVENTORY = "docs/design/island-mode-write-inventory.md"
 SCENARIOS = "ops/postgres/spock/tests/partition-harness/scenarios"
 RECORD = "ops/ansible/files/island-write-class-g3.json"
 WORKFLOW = ".github/workflows/partition-harness.yml"
+# Each delay run that counts: committed beside the record, checked by --verify.
+ATTESTATIONS = "ops/ansible/files/island-write-class-g3-attestations.json"
+ATTEST_KEYS = {"workflow", "job", "job_id", "run_id", "head_sha", "conclusion", "names"}
+UNVERIFIED = 0
 CLASSES = ["1", "2", "3", "4", "5"]
 # Design §9.2: the classes a path of a §8 rule is gated under.
 X_CLASSES = {"X9": ["2"], "X3": ["4"], "X6": ["2", "3"], "X11": ["3"], "X13": []}
@@ -187,7 +194,17 @@ PRE_RUN_KEYS = {"name", "id", "run"}
 
 
 def read_delay_names():
-    """The scenarios the workflow's HARNESS_MODE: delay steps pass to run.sh.
+    """The scenarios the workflow's HARNESS_MODE: delay steps pass to run.sh."""
+    try:
+        text = (ROOT / WORKFLOW).read_text()
+    except OSError as e:
+        raise Refused(f"{WORKFLOW} cannot be read: {e}")
+    return set().union(*read_delay_steps(text).values())
+
+
+def read_delay_steps(text):
+    """{job id: the scenarios its HARNESS_MODE: delay steps pass to run.sh} in
+    the workflow `text`.
 
     A delay step may hold only a name, an id, the harness's own environment
     (IMAGE, HARNESS_MODE, HARNESS_DELAY_SECONDS) and a run: that is exactly
@@ -201,10 +218,10 @@ def read_delay_names():
     Anything else is refused, so a name counted here is one the step passes to
     run.sh under the runner's default shell, as the commit holds it."""
     try:
-        doc = yaml.safe_load((ROOT / WORKFLOW).read_text())
-    except (OSError, yaml.YAMLError) as e:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
         raise Refused(f"{WORKFLOW} cannot be read: {e}")
-    names, found = set(), False
+    names, found = {}, False
     if not isinstance(doc, dict):
         raise Refused(f"{WORKFLOW} is not a workflow")
     jobs = doc.get("jobs")
@@ -245,9 +262,89 @@ def read_delay_names():
             if not args or args[0] != HARNESS_RUN or "\n" in run.strip() \
                     or not all(re.fullmatch(r"[a-z0-9-]+", a) for a in args[1:]):
                 raise Refused(f"{where} must run exactly {HARNESS_RUN} followed by scenario names")
-            names.update(args[1:])
+            names.setdefault(job_id, set()).update(args[1:])
     if not found:
         raise Refused(f"{WORKFLOW} has no HARNESS_MODE: delay step")
+    return names
+
+
+def fetch_job(job_id, token):
+    """The Actions API's record of job `job_id` in this repository: one call."""
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo:
+        raise OSError("GITHUB_REPOSITORY is not set")
+    req = urllib.request.Request(f"{api}/repos/{repo}/actions/jobs/{int(job_id)}", headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def workflow_at(sha):
+    """The harness workflow as commit `sha` holds it, fetched once if this
+    checkout lacks it; empty when it cannot be read."""
+    show = ["git", "-C", str(ROOT), "show", f"{sha}:{WORKFLOW}"]
+    r = subprocess.run(show, capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "--depth=1", "origin", sha],
+                       capture_output=True, text=True)
+        r = subprocess.run(show, capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def attestation_names(a, verify, token):
+    """The names attestation `a` lets count: none unless it is well formed and,
+    with verify, the Actions API says its job is the harness workflow's job,
+    run and commit, completed and successful, and the delay step of that job
+    at that commit runs each name."""
+    if not isinstance(a, dict) or set(a) != ATTEST_KEYS or a["workflow"] != WORKFLOW \
+            or a["conclusion"] != "success" or not re.fullmatch(r"[0-9a-f]{40}", str(a["head_sha"])) \
+            or not isinstance(a["job_id"], int) or not isinstance(a["run_id"], int) \
+            or not isinstance(a["names"], list) \
+            or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9-]+", n) for n in a["names"]):
+        return set()
+    names = set(a["names"])
+    if not verify:
+        return names
+    if not token:
+        return set()
+    try:
+        job = fetch_job(a["job_id"], token)
+    except Exception:  # an API, network or decoding error verifies nothing
+        return set()
+    text = workflow_at(a["head_sha"])
+    if not text:
+        return set()
+    try:
+        steps = read_delay_steps(text)
+        name = (yaml.safe_load(text) or {}).get("name")
+    except (Refused, yaml.YAMLError, AttributeError):
+        return set()
+    if not isinstance(job, dict) or job.get("id") != a["job_id"] or job.get("run_id") != a["run_id"] \
+            or job.get("head_sha") != a["head_sha"] or job.get("name") != a["job"] \
+            or job.get("workflow_name") != name or job.get("status") != "completed" \
+            or job.get("conclusion") != "success":
+        return set()
+    return names if names <= steps.get(a["job"], set()) else set()
+
+
+def attested_names(verify, token):
+    """Every name a committed attestation lets count (see attestation_names)."""
+    global UNVERIFIED
+    try:
+        doc = json.loads((ROOT / ATTESTATIONS).read_text())
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        raise Refused(f"{ATTESTATIONS} cannot be read: {e}")
+    entries = doc.get("attestations") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        raise Refused(f"{ATTESTATIONS} has no attestations list")
+    names = set()
+    for a in entries:
+        names |= attestation_names(a, verify, token)
+    if not verify:
+        UNVERIFIED = len(entries)
     return names
 
 
@@ -324,6 +421,8 @@ def path_blocker(pid, row, ctx):
         return f"{pid}: not measured inside the replication delay"
     if scen not in ctx.delay:
         return f"{pid}: {scen} is not on the delay step of {WORKFLOW}"
+    if scen not in ctx.attested:
+        return f"{pid}: no verified delay run attests {scen} ({ATTESTATIONS})"
     verdict = plain(row["Verdict (designed)"])
     if re.fullmatch(r"every site(, [^?]+)?", verdict):
         return None
@@ -343,8 +442,8 @@ def one_site_only(pid, refused, ctx):
 
 
 class Context:
-    def __init__(self, pending, failing, delay):
-        self.pending, self.failing, self.delay = pending, failing, delay
+    def __init__(self, pending, failing, delay, attested):
+        self.pending, self.failing, self.delay, self.attested = pending, failing, delay, attested
 
     def unmeasured(self, pid, names, what):
         for n in names:
@@ -356,7 +455,9 @@ class Context:
         return None
 
 
-def compute():
+def compute(verify=False, token=None):
+    global UNVERIFIED
+    UNVERIFIED = 0
     secs = sections((ROOT / INVENTORY).read_text())
     paths = read_paths(secs)
     verdicts = read_verdicts(secs)
@@ -369,7 +470,7 @@ def compute():
             raise Refused(f"{INVENTORY}: §11 gives {pid} class {said}, §3 to §7 give {paths[pid]}")
     pending, failing = read_tsv("pending.tsv"), read_tsv("expected-failing.tsv")
     unpassed = pending | failing
-    ctx = Context(pending, failing, read_delay_names())
+    ctx = Context(pending, failing, read_delay_names(), attested_names(verify, token))
     classes = {}
     for c in CLASSES:
         blocking = []
@@ -397,8 +498,9 @@ def render(classes):
 
 
 def main(argv):
+    verify = "--verify" in argv
     try:
-        classes = compute()
+        classes = compute(verify, os.environ.get("GITHUB_TOKEN"))
         text = render(classes)
     except Refused as e:
         print(f"island-g3-record: {e}", file=sys.stderr)
@@ -419,6 +521,9 @@ def main(argv):
         return 1
     passed = [c for c, ok in json.loads(text)["passed"].items() if ok]
     print(f"island-g3-record: {RECORD} is current; classes passed: {', '.join(passed) or 'none'}")
+    if UNVERIFIED:
+        print(f"island-g3-record: unverified: {UNVERIFIED} attestation(s) not checked against the Actions API; "
+              f"CI checks each with --verify")
     return 0
 
 

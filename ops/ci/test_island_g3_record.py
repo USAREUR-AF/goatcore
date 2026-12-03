@@ -161,7 +161,9 @@ class Record(unittest.TestCase):
 
     def delay_step(self, step, job="", top="", before=""):
         """A workflow whose one delay step is `step` (YAML lines at step indent),
-        after the steps `before` (whole step items)."""
+        after the steps `before` (whole step items). The scenario these tests
+        run, portal-c1-a, is attested."""
+        self.attest(["portal-c1-a"])
         wf = self.root / g3.WORKFLOW
         wf.parent.mkdir(parents=True, exist_ok=True)
         wf.write_text(top + "jobs:\n  harness-delay:\n" + job + "    steps:\n" + before

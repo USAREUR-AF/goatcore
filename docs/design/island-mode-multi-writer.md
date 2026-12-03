@@ -553,7 +553,11 @@ Status: built in code; no goatnet sets the list.
   defaults, needs, matrix, container, condition or env of their own, running the image the
   job builds with the workflow's delay, after only steps that prepare the harness, each
   exactly as the script lists it: an action at its commit with its inputs and condition,
-  or a command), and the path is safe at every site, or one
+  or a command; a name there counts only once a delay run is attested for it in
+  `ops/ansible/files/island-write-class-g3-attestations.json`, which docs-guards checks
+  with one Actions API call per attestation: the run, its commit, the job and the workflow,
+  completed and successful, and the name on the delay step at that commit), and the path
+  is safe at every site, or one
   site only with its refusal at a second site measured by a named scenario that passes.
   Every scenario a §11 cell names must exist and be neither pending nor failing. The
   result, only whether each class passed, is committed as
