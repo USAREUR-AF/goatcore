@@ -281,6 +281,18 @@ check "a type it held is saved again; a type it lacks is dropped, with its ident
 check "a dropped credential's identifier is not left behind" \
   "$(q "SELECT count(*) FROM identity_credential_identifiers WHERE identifier = 't';")" 0
 
+echo "== owner_epoch: moved only by goat_transfer_owner"
+node zagros_b_kratos
+mk "$X" zagros_b
+check "a transfer stamps owner_epoch 1" \
+  "$(try "SELECT goat_transfer_owner('$X', 'zagros_b');") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 1"
+check "a second transfer stamps owner_epoch 2" \
+  "$(try "SELECT goat_transfer_owner('$X', 'zagros_b');") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
+check "owner: an update dropping owner_epoch keeps it" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
+check "owner: an update changing owner_epoch keeps it" \
+  "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\",\"owner_epoch\":7}' WHERE id = '$X';") $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed 2"
+
 if (( fails > 0 )); then
   echo "== $fails case(s) failed"
   exit 1
