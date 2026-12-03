@@ -44,10 +44,11 @@ WORKFLOW_TOP = ("name: partition harness\non:\n  pull_request:\n    paths:\n" + 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
        "-c", "core.hooksPath=/dev/null"]
 def glob_re(pattern):
-    """A workflow paths-filter pattern as a regex: ** any path, * one name."""
+    """A workflow paths-filter pattern as a regex: **/ any directories or none,
+    ** any path, * one name."""
     out = ""
-    for part in re.split(r"(\*\*|\*)", pattern):
-        out += {"**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+    for part in re.split(r"(\*\*/|\*\*|\*)", pattern):
+        out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
     return re.compile(out)
 
 
@@ -95,6 +96,7 @@ class Record(unittest.TestCase):
         a = {"workflow": g3.WORKFLOW, "job": "harness", "job_id": 11, "run_id": 22,
              "head_sha": "a" * 40, "conclusion": "success", "names": sorted(names)}
         a.update(over)
+        (self.root / ATTESTATIONS).parent.mkdir(parents=True, exist_ok=True)
         (self.root / ATTESTATIONS).write_text(json.dumps({"attestations": [a]}))
         return a
 
@@ -398,7 +400,7 @@ class Record(unittest.TestCase):
         self.assertEqual(g3.compute()["1"], [])
 
     def verified(self, job=None, at=None, token="t", others=None, on_main=True, tree=True, real_git=False,
-                 run=None):
+                 run=None, links=None):
         """compute(verify=True) with the Actions API answering `job` for the
         attested job id, the workflow at the attested sha as `at`, the other
         workflow files there as `others` ({path: text}), the sha on main or
@@ -430,7 +432,7 @@ class Record(unittest.TestCase):
                 raise OSError("HTTP 500")
             return real_run
 
-        seams = ("fetch_job", "fetch_run", "workflow_at", "other_workflows_at", "on_main", "tree_equal")
+        seams = ("fetch_job", "fetch_run", "workflow_at", "other_workflows_at", "on_main", "tree_equal", "symlinks_at")
         old = {s: getattr(g3, s, None) for s in seams}
         g3.fetch_job, g3.fetch_run = fetch_job, fetch_run
         if not real_git:
@@ -438,6 +440,7 @@ class Record(unittest.TestCase):
             g3.other_workflows_at = lambda sha: {} if others is None else others
             g3.on_main = lambda sha: on_main
             g3.tree_equal = lambda sha, paths: tree
+            g3.symlinks_at = lambda rev, paths: (links or {}).get(rev, [])
         import os
         from unittest import mock
         try:
@@ -620,7 +623,9 @@ class Record(unittest.TestCase):
         self.assertTrue("-e GOWORK=off" in (h / "admin-stores.sh").read_text(),
                         "the helper's build reads no go.work")
         self.assertGreater(len(read), 20)
-        read.add(".gitattributes")  # checkout applies it to every file the filter holds
+        # Checkout applies the .gitattributes of every directory above a file.
+        read |= {"/".join(p.split("/")[:i] + [".gitattributes"]) for p in list(read)
+                 for i in range(p.count("/") + 1)}
         self.assertEqual(sorted(p for p in read if not covered(p, filt, (repo / p).is_dir())), [])
         # A directory is covered only whole: one level, or parts, is not enough.
         portal = "ops/goat-zenoh-portal"
@@ -706,11 +711,97 @@ class Record(unittest.TestCase):
             wf = yaml.safe_load((repo / name).read_text())
             for job in wf["jobs"].values():
                 for s in job["steps"]:
-                    calls += [(name, m.group(1)) for m in re.finditer(r"\bpython3?\s+(\S+)", s.get("run", ""))]
+                    calls += [(name, m.group(1)) for m in re.finditer(r"\bpython[0-9.]*\s+(\S+)", s.get("run", ""))]
         self.assertGreater(len(calls), 4)
+        self.assertTrue(re.search(r"\bpython[0-9.]*\s+(\S+)", "python3.12 -m pip"), "python3.12 is a python call")
         self.assertEqual([c for c in calls if c[1] != "-I" and not re.fullmatch(r"[\w./-]+\.py", c[1])], [])
         self.assertIn("python3 -I -m pip install pyyaml==6.0.2", g3.PRE_RUNS)
         self.assertNotIn("python3 -m pip install pyyaml==6.0.2", g3.PRE_RUNS)
+
+    def test_python_the_harness_scripts_run_from_stdin_ignores_the_working_directory(self):
+        lib = HERE.parent.parent / "ops/postgres/spock/tests/lib"
+        bare = [f"{f.name}:{n}" for f in sorted(lib.glob("*.sh"))
+                for n, line in enumerate(f.read_text().splitlines(), 1) if re.search(r"\bpython[0-9.]*\s+-(\s|$)", line)]
+        self.assertEqual(bare, [])
+
+    def test_a_symlink_where_the_filter_reads_passes_nothing(self):
+        # git compares a symlink by its target's name, so a file or directory
+        # under the filter that is a symlink could run what lies outside it.
+        import os
+        import subprocess
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        lib = self.root / "ops/postgres/spock/tests/lib"
+        lib.mkdir(parents=True)
+        (lib / "two-site.sh").write_text("one\n")
+        tools = self.root / "tools/lib"
+        tools.mkdir(parents=True)
+        (tools / "two-site.sh").write_text("one\n")
+        (self.root / "tools/x.sh").write_text("one\n")
+        (self.root / g3.ATTESTATIONS).unlink()
+
+        def git(*args):
+            return subprocess.run(GIT + ["-C", str(self.root)] + list(args), check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(why):
+            git("add", "-A")
+            git("commit", "-q", "-m", why)
+            sha = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", sha)
+            return sha
+
+        def verified_at(sha):
+            self.attest(["portal-c1-a"], head_sha=sha)
+            return self.verified(job={"head_sha": sha}, run={"head_sha": sha}, real_git=True)[0]
+
+        def held(sha):
+            try:
+                return bool(verified_at(sha)["1"])
+            except g3.Refused:
+                return True
+
+        filt = g3.decisive_paths((self.root / g3.WORKFLOW).read_text())
+
+        git("init", "-q")
+        base = commit("base")
+        self.assertEqual(verified_at(base)["1"], [])
+        self.assertEqual(g3.symlinks_at(base, filt), [])
+        scenario = self.root / g3.SCENARIOS / "portal-c1-a.sh"
+        for why, make, path in (
+            ("a scenario that is a symlink", lambda: (scenario.unlink(),
+                                                      os.symlink("../../../../../../tools/x.sh", scenario)),
+             g3.SCENARIOS + "/portal-c1-a.sh"),
+            ("a directory that is a symlink", lambda: (subprocess.run(["rm", "-r", str(lib)], check=True),
+                                                       os.symlink("../../../../tools/lib", lib)),
+             "ops/postgres/spock/tests/lib"),
+        ):
+            make()
+            sha = commit(why)
+            self.assertEqual(g3.symlinks_at(sha, filt), [path], why)
+            self.assertTrue(held(sha), why)
+            git("reset", "-q", "--hard", base)
+            git("update-ref", "refs/remotes/origin/main", base)
+        # A filter directory itself, or a directory above one, that is a symlink.
+        for why, path, target in (
+            ("a directory the filter names whole", "ops/goat-zenoh-portal/internal/pgstore", "../../../tools/lib"),
+            ("a directory above a filter path", "ops/goat-zenoh-portal/internal", "../../tools"),
+        ):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, self.root / path)
+            sha = commit(why)
+            self.assertEqual(g3.symlinks_at(sha, filt), [path], why)
+            git("reset", "-q", "--hard", base)
+            git("update-ref", "refs/remotes/origin/main", base)
+        # The attested commit's own symlinks hold it, whatever HEAD holds.
+        self.attest(["portal-c1-a"])
+        self.assertEqual(self.verified(links={"HEAD": []})[0]["1"], [])
+        self.assertTrue(self.verified(links={"a" * 40: ["x"]})[0]["1"], "a symlink at the attested commit")
+        # A symlink at HEAD where the filter reads refuses the record outright.
+        os.symlink("../../../../../../tools/x.sh", self.root / g3.SCENARIOS / "extra.sh")
+        commit("a symlink after the attested commit")
+        with self.assertRaises(g3.Refused):
+            verified_at(base)
 
     def test_write_and_explain_say_unverified_too(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
