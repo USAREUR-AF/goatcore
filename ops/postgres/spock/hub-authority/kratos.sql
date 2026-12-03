@@ -99,8 +99,10 @@ BEGIN
 END $$;
 
 -- This site's own Spock node name, or NULL where Spock has no node here.
+-- SECURITY DEFINER, owned by the installer: every identity write runs it,
+-- and the role Kratos writes as needs no access to schema spock.
 CREATE OR REPLACE FUNCTION goat_local_node() RETURNS text
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE
   node text;
 BEGIN
@@ -246,7 +248,7 @@ ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_platform_admin_ceiling;
 -- Installed where Kratos's tables carry the columns read here.
 
 CREATE OR REPLACE FUNCTION goat_is_this_node(name text) RETURNS boolean
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
   SELECT coalesce(me = name OR me = name || '_' || current_database(), false)
     FROM (SELECT goat_local_node() AS me) s;
 $$;
@@ -254,21 +256,21 @@ $$;
 -- A metadata column as an object: SQL NULL, jsonb null and any non-object
 -- read as {}.
 CREATE OR REPLACE FUNCTION goat_meta_object(md jsonb) RETURNS jsonb
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public AS $$
   SELECT CASE WHEN jsonb_typeof(md) = 'object' THEN md ELSE '{}'::jsonb END;
 $$;
 
 -- The owner of an identity with metadata_admin md: its owner_site, else the
 -- hub, else NULL.
 CREATE OR REPLACE FUNCTION goat_identity_owner(md jsonb) RETURNS text
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
   SELECT coalesce(nullif(md ->> 'owner_site', ''), nullif(current_setting('goat.hub_site', true), ''));
 $$;
 
 -- This site's name as an owner_site holds it: its node name here, without
 -- the _<database> suffix ory-narrow-repset adds.
 CREATE OR REPLACE FUNCTION goat_this_site() RETURNS text
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
   SELECT CASE WHEN right(me, length(current_database()) + 1) = '_' || current_database()
               THEN left(me, length(me) - length(current_database()) - 1)
               ELSE me END
@@ -276,7 +278,7 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION goat_owner_refusal(p_identity uuid, p_owner text, p_what text) RETURNS void
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN
   IF p_owner IS NULL THEN
     RAISE EXCEPTION 'identity % has no owner_site and goat.hub_site is not set at %; set goatnet_hub_site and run the ory-narrow-repset role', p_identity, goat_local_node()
@@ -287,6 +289,27 @@ BEGIN
     USING ERRCODE = 'insufficient_privilege';
 END $$;
 
+-- Refuses, naming the owner, unless this site owns the identity (or has no
+-- Spock node). goat_identity_resave (revocation-guard/kratos.sql) calls it:
+-- a resave re-issues the whole identity, so only its owner may make one.
+CREATE OR REPLACE FUNCTION goat_owner_assert(p_identity uuid, p_what text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  owner text;
+BEGIN
+  IF goat_local_node() IS NULL THEN
+    RETURN;
+  END IF;
+  SELECT goat_identity_owner(goat_meta_object(metadata_admin::jsonb)) INTO owner
+    FROM public.identities WHERE id = p_identity;
+  IF NOT FOUND THEN
+    RETURN;  -- not here: the caller reports it
+  END IF;
+  IF owner IS NULL OR NOT goat_is_this_node(owner) THEN
+    PERFORM goat_owner_refusal(p_identity, owner, p_what);
+  END IF;
+END $$;
+
 DO $$
 BEGIN
   IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.identities'::regclass AND NOT attisdropped
@@ -295,7 +318,7 @@ BEGIN
   END IF;
 
   CREATE OR REPLACE FUNCTION goat_owner_stamp() RETURNS trigger
-  LANGUAGE plpgsql AS $f$
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
   BEGIN
     IF goat_local_node() IS NULL THEN
       RETURN NEW;  -- no Spock node here: a goatnet of one site
@@ -309,7 +332,7 @@ BEGIN
     FOR EACH ROW EXECUTE FUNCTION goat_owner_stamp();
 
   CREATE OR REPLACE FUNCTION goat_owner_only() RETURNS trigger
-  LANGUAGE plpgsql AS $f$
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
   DECLARE
     owner  text;
     op     jsonb := goat_meta_object(OLD.metadata_public::jsonb);
@@ -375,7 +398,7 @@ BEGIN
   -- the current owner to carry out the hub's transfer_owner directive; at any
   -- other site goat_owner_only refuses it as a change of metadata_admin.
   CREATE OR REPLACE FUNCTION goat_transfer_owner(p_identity uuid, p_site text) RETURNS void
-  LANGUAGE plpgsql AS $f$
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
   BEGIN
     IF nullif(p_site, '') IS NULL THEN
       RAISE EXCEPTION 'goat_transfer_owner: identity %: no site to transfer it to', p_identity
@@ -401,7 +424,7 @@ BEGIN
     RETURN;
   END IF;
   CREATE OR REPLACE FUNCTION goat_owner_creds() RETURNS trigger
-  LANGUAGE plpgsql AS $f$
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
   DECLARE
     md    jsonb;
     owner text;
