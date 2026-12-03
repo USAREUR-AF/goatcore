@@ -1845,6 +1845,25 @@ def self_test():
         assert all("DELETE FROM public.goat_reseed_copy" in x and "sub_enabled" not in x for _, x in swept), swept
     finally:
         globals().update(saved)
+    # In a database the lost step finds to rebuild, its sweep keeps the
+    # marker of that database's subscription from the founder while its copy
+    # is under way; in one it does not, nothing.
+    lost_stubs = {"spock_dbs": lambda side: ["kratos", "other"], "has_marker": lambda side, db: True,
+                  "left_copy_roles": lambda side: [],
+                  "local_node": lambda side, db: None if db == "other" else ("zagros_a" if side is fs else "zagros_b"),
+                  "subs_all": lambda side, db: [{"sub": "sub_a_to_b", "provider": "zagros_a", "slot": "spk_a_b"}],
+                  "subs_from": lambda side, db, origin: [], "slot_state": lambda side, slot: ("lost", "")}
+    saved = {k: globals()[k] for k in lost_stubs}
+    ns, fs = MarkSide(), MarkSide()
+    globals().update(lost_stubs)
+    try:
+        out = step_lost(ns, fs, {}, Journal(None), argparse.Namespace())
+        assert [d["db"] for d in out["dbs"]] == ["kratos"], out
+        swept = {db: " ".join(x.split()) for db, x in ns.sql if "goat_reseed_copy" in x}
+        assert "s.sub_name = 'sub_a_to_b'" in swept["kratos"] and "s.sub_enabled" in swept["kratos"], swept
+        assert "sub_enabled" not in swept["other"], swept
+    finally:
+        globals().update(saved)
     print("spock-reseed: self-test ok")
     return 0
 
