@@ -446,41 +446,58 @@ fn capture(repo: &Path, cmd: &str) -> Result<String, i32> {
 struct Rules {
     /// The role's goat_zenoh_config_path, as the core machine resolves it.
     cfg: String,
-    /// The dry run's diff of it, this partner's hunks apart from the rest.
-    diff: super::admit_role::DryRunDiff,
-    /// Every (sovereign, CN) the staged and the declared lists name.
-    known: Vec<(String, String)>,
+    /// What the dry run changes in it, by entry.
+    changes: super::acl_entries::Changes,
+    /// Every certificate CN the staged and the declared lists give, with
+    /// its sovereign.
+    cns: BTreeMap<String, String>,
     /// Whether the staged `zenoh_sovereign_peerings` differs from what the
-    /// group declares now: then the dry run must show this partner's rules.
-    changes: bool,
+    /// group declares now: then the dry run must change this partner's entries.
+    list_changes: bool,
 }
 
-/// A slot-pool role core's dry run, read ([`super::admit_role::dry_run_diff`]),
-/// and refused as well when it shows no change to this partner's rules while
-/// the admission changes the list (a diff Ansible did not print, or a render
-/// that did not run). "No change" holds only when the staged list is the
-/// declared one.
+/// One read of a slot-pool role core's dry run: the live configuration
+/// fetched from the core host (`<dir>/role-live-<tag>.json5`), the role's
+/// dry run `cmd` (its diff of `cfg` kept in `<dir>/role-dry-run-<tag>.diff`),
+/// and what it changes, by entry ([`super::acl_entries::changes`]). Refused
+/// as well when it changes none of this partner's entries while the
+/// admission changes the list. "No change" holds only when the staged list is
+/// the declared one.
+#[allow(clippy::too_many_arguments)]
 fn read_rules(
-    out: &str,
+    repo: &Path,
+    r: &super::admit_role::RoleCore,
     cfg: &str,
+    cmd: &str,
     them: &str,
-    known: &[(String, String)],
-    changes: bool,
-) -> Result<super::admit_role::DryRunDiff, String> {
-    let d = super::admit_role::dry_run_diff(out, cfg, them, known)?;
-    if d.partner.is_empty() && changes {
+    cns: &BTreeMap<String, String>,
+    list_changes: bool,
+    dir: &Path,
+    tag: &str,
+) -> Result<super::acl_entries::Changes, String> {
+    let live = dir.join(format!("role-live-{tag}.json5"));
+    let _ = std::fs::remove_file(&live);
+    capture(repo, &r.fetch_cmd(repo, cfg, &live)).map_err(|rc| {
+        format!("the live configuration {cfg} could not be read from the core host (exit {rc})")
+    })?;
+    let before = std::fs::read_to_string(&live)
+        .map_err(|e| format!("the live configuration fetched to {} cannot be read ({e})", live.display()))?;
+    let out = capture(repo, cmd).map_err(|rc| format!("the role's dry run failed (exit {rc})"))?;
+    let diff = super::admit_role::render_diff(&out, cfg)?;
+    let _ = std::fs::write(dir.join(format!("role-dry-run-{tag}.diff")), &diff);
+    let c = super::acl_entries::changes(&before, &diff, them, cns)?;
+    if c.partner_changed == 0 && list_changes {
         return Err(format!(
-            "the dry run shows no change to {them}'s rules in {cfg}, yet this admission changes {them}'s zenoh_sovereign_peerings entry, so what the core would load cannot be shown"
+            "the dry run changes none of {them}'s entries in {cfg}, yet this admission changes {them}'s zenoh_sovereign_peerings entry, so what the core would load cannot be shown"
         ));
     }
-    Ok(d)
+    Ok(c)
 }
 
 /// On a slot-pool role core, the rules it will load: the role's dry run with
 /// the staged peerings.yml's `zenoh_sovereign_peerings` as extra variables
 /// (`<dir>/role-dry-run-vars.json`, that list alone) and Ansible's diff size
-/// limit raised, read by [`read_rules`]. Its whole diff of the role's
-/// goat_zenoh_config_path is kept in `<dir>/role-dry-run.diff`.
+/// limit raised, read by entry ([`read_rules`]).
 fn role_rules(
     repo: &Path,
     r: &super::admit_role::RoleCore,
@@ -502,6 +519,15 @@ fn role_rules(
         .unwrap_or_default();
     let declared_text =
         std::fs::read_to_string(super::admit_role::peerings_file(repo, &r.group)).unwrap_or_default();
+    for (text, which) in [(&staged_text, "staged"), (&declared_text, "declared")] {
+        super::admit_role::check_peerings(text, them).map_err(|e| {
+            fail(
+                "GB-194",
+                format!("the {which} zenoh_sovereign_peerings of [{}] cannot be admitted on a slot-pool core: {e}", r.group),
+                "write every sovereign id as 2 to 16 of a-z, 0-9 and '-', and every CN with A-Z, a-z, 0-9, '.' and '-' only",
+            )
+        })?;
+    }
     let list_of = |text: &str| {
         serde_yaml::from_str::<serde_yaml::Value>(text)
             .ok()
@@ -510,11 +536,18 @@ fn role_rules(
             .unwrap_or_else(|| serde_yaml::Value::Sequence(Vec::new()))
     };
     let list = list_of(&staged_text);
-    let changes = list != list_of(&declared_text);
-    let mut known = super::admit_role::peerings_in(&staged_text);
-    for k in super::admit_role::peerings_in(&declared_text) {
-        if !known.contains(&k) {
-            known.push(k);
+    let list_changes = list != list_of(&declared_text);
+    let mut cns: BTreeMap<String, String> = BTreeMap::new();
+    for (cn, s) in super::admit_role::peering_cns(&staged_text)
+        .into_iter()
+        .chain(super::admit_role::peering_cns(&declared_text))
+    {
+        if let Some(o) = cns.insert(cn.clone(), s.clone()).filter(|o| *o != s) {
+            return Err(fail(
+                "GB-194",
+                format!("the CN {cn} is given to both {o} and {s} in zenoh_sovereign_peerings of [{}]", r.group),
+                "give each sovereign its own CN",
+            ));
         }
     }
     let vars = dir.join("role-dry-run-vars.json");
@@ -530,15 +563,7 @@ fn role_rules(
             )
         })?;
     let cmd = r.check_cmd_with_vars(repo, &vars);
-    let out = capture(repo, &cmd).map_err(|rc| {
-        fail(
-            "GB-195",
-            format!("the core router's dry run with this admission failed before approval (exit {rc}); nothing on the core changed"),
-            format!("run it by hand to read why: {cmd}"),
-        )
-    })?;
-    let _ = std::fs::write(dir.join("role-dry-run.diff"), super::admit_role::file_diff(&out, &cfg));
-    let diff = read_rules(&out, &cfg, them, &known, changes).map_err(|why| {
+    let changes = read_rules(repo, r, &cfg, &cmd, them, &cns, list_changes, dir, "approved").map_err(|why| {
         fail(
             "GB-195",
             format!("the core router's dry run before approval cannot be approved: {why}; nothing on the core changed"),
@@ -547,9 +572,9 @@ fn role_rules(
     })?;
     Ok(Rules {
         cfg,
-        diff,
-        known,
         changes,
+        cns,
+        list_changes,
     })
 }
 
@@ -874,7 +899,10 @@ pub fn admit(
     // declarations (config.json5.j2), the partner's rules from
     // zenoh_sovereign_peerings: there is no org fragment to fetch, merge,
     // assemble or place, and the role's dry run shows the rules it admits.
-    let slot_pool = core.org.is_none() && core.role.as_ref().is_some_and(|r| r.slot_pool(repo));
+    // The mode as the core machines resolve it; when their variables cannot
+    // be read, the run says so (`inventory`) and the group's files decide.
+    let (role_mode, inventory_note) = core.role.as_ref().map(|r| r.mode(repo)).unwrap_or((false, None));
+    let slot_pool = core.org.is_none() && role_mode;
     if let (true, Some(r)) = (slot_pool, &core.role) {
         if core.seed.is_some() || core.out.is_some() {
             return fail(
@@ -1125,10 +1153,11 @@ pub fn admit(
         },
         _ => None,
     };
-    // Only this partner's hunks are bound: the others are a fresh render's
-    // churn (slots the portal assigned), which the admission does not decide.
+    // Only this partner's entries are bound: the other changes are a fresh
+    // render's churn (slots the portal assigned), which the admission does not
+    // decide; their digest is checked again before placing and after.
     if let Some(r) = &rules {
-        parts.push(("role-dry-run".into(), r.diff.bound().into_bytes()));
+        parts.push(("role-dry-run".into(), r.changes.bound.clone().into_bytes()));
     }
     let refs: Vec<(&str, &[u8])> = parts
         .iter()
@@ -1140,19 +1169,32 @@ pub fn admit(
     let mut sum = match (&rules, &core.role) {
         (Some(rl), Some(r)) => {
             let indent = |s: &str| s.lines().map(|l| format!("    {l}\n")).collect::<String>();
-            let other = rl.diff.other_text();
+            let other = rl.changes.other_text();
+            let entries: String = rl
+                .changes
+                .bound
+                .lines()
+                .map(|l| {
+                    let mut f = l.splitn(3, '\t');
+                    let (k, st, v) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
+                    format!("    {k} ({st}): {v}\n")
+                })
+                .collect();
             format!(
-                "What our core will admit for {them}\n\n  The access-control rules our core will load for {them}. [{}] runs the goat-zenoh role in\n  {} mode: the role renders the whole access control from its declarations,\n  this partner's rules from its zenoh_sovereign_peerings entry (peerings.yml below), and\n  keeps no org fragment. The role's dry run with that entry, as it changes {}:\n{}\n  Other changes in {}: {} hunk(s), applied by this restart, not part of this admission\n  ({}, not bound by the approval):\n{}\n  The agreement's access-control fragment (the rules agreed with the partner; this core\n  does not load it, it loads the rules above):\n{}",
+                "What our core will admit for {them}\n\n  The access-control rules our core will load for {them}. [{}] runs the goat-zenoh role in\n  {} mode: the role renders the whole access control from its declarations,\n  this partner's rules from its zenoh_sovereign_peerings entry (peerings.yml below), and\n  keeps no org fragment. The role's dry run with that entry changes {} of {them}'s entries\n  (rules, subjects, policies and stores, read by id and CN) in {}:\n{}\n  {them}'s entries as {} will hold them (bound by the approval):\n{}\n  Other changes in {}: {} hunk(s), applied by this restart, not part of this admission\n  ({}, not bound by the approval; checked again before placing and after):\n{}\n  The agreement's access-control fragment (the rules agreed with the partner; this core\n  does not load it, it loads the rules above):\n{}",
                 r.group,
                 super::admit_role::SLOT_POOL,
+                rl.changes.partner_changed,
                 rl.cfg,
-                if rl.diff.partner.is_empty() {
+                if rl.changes.partner_hunks.is_empty() {
                     format!("    (no change: {} already holds these rules)\n", rl.cfg)
                 } else {
-                    indent(&rl.diff.shown())
+                    indent(&rl.changes.partner_hunks.concat())
                 },
                 rl.cfg,
-                rl.diff.other.len(),
+                entries,
+                rl.cfg,
+                rl.changes.other_hunks.len(),
                 sha256(other.as_bytes()),
                 indent(&other),
                 fragment_text(&fragment)
@@ -1177,6 +1219,19 @@ pub fn admit(
         sum.push_str(&format!("  Plan:              {plan_hash}\n"));
     }
     sum.push_str(&format!("  Approval digest:   {digest}\n"));
+
+    if let Some(n) = &inventory_note {
+        sum.push_str(&format!("\n  Note: {n}.\n"));
+    }
+
+    // The other changes a slot-pool core's restart applies are not bound,
+    // but the ones shown are the ones applied: what a summary showed is kept,
+    // and an approval by flag must find the same.
+    let other_sha = rules.as_ref().map(|rl| sha256(rl.changes.other_text().as_bytes()));
+    let other_file = paths.work.join("admission/role-other-changes.sha256");
+    if let (Some(sha), None) = (&other_sha, &s.admission.approve) {
+        let _ = std::fs::write(&other_file, sha);
+    }
 
     // The decision.
     let interactive = s.values.ask && s.asker().interactive();
@@ -1224,6 +1279,20 @@ pub fn admit(
         }
     };
 
+    if let (Some(sha), "flag") = (&other_sha, how) {
+        let shown = std::fs::read_to_string(&other_file).unwrap_or_default();
+        if shown.trim() != sha {
+            return fail(
+                "GB-194",
+                format!(
+                    "the other changes the core's restart would apply are not the ones the summary showed ({} then, {sha} now); nothing on the core changed",
+                    if shown.trim().is_empty() { "no summary read here" } else { shown.trim() }
+                ),
+                "read the summary again (run without --approve-admission), then approve the digest it shows",
+            );
+        }
+    }
+
     // Confirmation 1 has to be done for the agreement in place.
     if st.confirmed("agreement", 6, &agreement_digest).is_none() {
         return fail(
@@ -1243,10 +1312,11 @@ pub fn admit(
             ("plan".to_string(), plan_hash.clone()),
         ]),
     );
-    let mut rows = vec![ok(
+    let mut rows: Vec<Check> = inventory_note.iter().map(|n| ok("inventory", n.clone())).collect();
+    rows.extend(vec![ok(
         "confirm",
         format!("admission approved ({how}): {digest}"),
-    )];
+    )]);
 
     // The plan is read again and its inputs compared right before anything
     // is placed: approval at a terminal can wait.
@@ -1319,33 +1389,32 @@ pub fn admit(
             let cfg = &rl.cfg;
             let r = core.role.as_ref().expect("a slot-pool core is a role core");
             let cmd = r.check_cmd_full_diff(repo);
-            match capture(repo, &cmd) {
-                Err(rc) => {
-                    let back = back_all(&backups);
-                    return fail(
-                        "GB-195",
-                        format!("the core router's dry run failed (exit {rc}); {back}"),
-                        format!("run it by hand to read why: {cmd}"),
-                    );
-                }
-                Ok(out) => {
-                    let _ = std::fs::write(dir.join("role-dry-run-placed.diff"), super::admit_role::file_diff(&out, cfg));
-                    let why = match read_rules(&out, cfg, &them, &rl.known, rl.changes) {
-                        Err(why) => Some(why),
-                        Ok(d) if d.bound() != rl.diff.bound() => Some(format!("it changes {them}'s rules in {cfg} otherwise than the dry run that was approved ({} and {})", dir.join("role-dry-run.diff").display(), dir.join("role-dry-run-placed.diff").display())),
-                        Ok(_) => None,
-                    };
-                    if let Some(why) = why {
-                        let back = back_all(&backups);
-                        return fail(
-                            "GB-195",
-                            format!("the core router's dry run with the admission placed: {why}; {back}"),
-                            format!("compare the two, then run it again to read and approve what the role renders now: {again}"),
-                        );
-                    }
-                    rows.push(ok("dry-run", format!("the core router's dry run passed, changing {them}'s rules in {cfg} exactly as approved")));
-                }
+            let placed = read_rules(repo, r, cfg, &cmd, &them, &rl.cns, rl.list_changes, &dir, "placed");
+            let why = match placed {
+                Err(why) => Some(why),
+                Ok(c) if c.bound != rl.changes.bound => Some(format!(
+                    "it changes {them}'s entries in {cfg} otherwise than the dry run that was approved ({} and {})",
+                    dir.join("role-dry-run-approved.diff").display(),
+                    dir.join("role-dry-run-placed.diff").display()
+                )),
+                Ok(c) if Some(sha256(c.other_text().as_bytes())) != other_sha => Some(format!(
+                    "the other changes it applies are not the ones the summary showed ({} then, {} now; {} and {})",
+                    other_sha.as_deref().unwrap_or(""),
+                    sha256(c.other_text().as_bytes()),
+                    dir.join("role-dry-run-approved.diff").display(),
+                    dir.join("role-dry-run-placed.diff").display()
+                )),
+                Ok(_) => None,
+            };
+            if let Some(why) = why {
+                let back = back_all(&backups);
+                return fail(
+                    "GB-195",
+                    format!("the core router's dry run with the admission placed: {why}; {back}"),
+                    format!("compare the two, then run it again to read and approve what the role renders now: {again}"),
+                );
             }
+            rows.push(ok("dry-run", format!("the core router's dry run passed, changing {them}'s entries in {cfg} exactly as approved, and nothing else than the summary showed")));
         }
         Some(cmd) => {
             if let Err(rc) = bash(repo, &cmd) {

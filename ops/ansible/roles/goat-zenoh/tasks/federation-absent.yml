@@ -150,8 +150,9 @@
         _pb_rows: >-
           {%- set out = _pb_rows -%}
           {%- set pid = peering_backout_id -%}
+          {%- set rid = pid | regex_escape -%}
           {%- set cn = peering_backout_core_partner_cn | default('') -%}
-          {%- set pat = '"sovereign(-' ~ pid ~ '(-(w|r|rp-r|rp-w)(-interest)?|-republisher)?|_from_' ~ pid ~ ')"' -%}
+          {%- set pat = '"sovereign(-' ~ rid ~ '(-(w|r|rp-r|rp-w)(-interest)?|-republisher)?|_from_' ~ rid ~ ')"' -%}
           {%- if _pbs_raw.content is not defined -%}
           {%-   set _ = out.append({'component': 'core admission', 'resource': 'live configuration ' ~ _pbs_live, 'state': 'unknown', 'action': 'kept',
                                     'note': 'not readable: ' ~ (_pbs_raw.msg | default('slurp failed')) ~ '; whether the router still loads the rules of ' ~ pid ~ ' is unknown'}) -%}

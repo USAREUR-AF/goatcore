@@ -1093,14 +1093,192 @@ fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
     );
 }
 
+/// The goat-zenoh role's play, standing in for `ops/scripts/ansible-preflight.sh`
+/// on a slot-pool core: `render <peerings source> <side>` prints a core
+/// configuration built from a `zenoh_sovereign_peerings` list (a JSON
+/// extra-variables file or a peerings.yml); as the play, a `--check` run
+/// prints Ansible's output with the unified diff of that render against the
+/// live configuration on the stand-in core host, and a deploy writes it there.
+/// `<root>/mode` holds words that change the run: skip (a diff Ansible
+/// skipped), none (a change and no diff printed), unrendered (the render task
+/// skipped), otherpath (the render changes another file), churn / churn2 (the
+/// operator subject's CN, the same in every run), churn-moves (that CN differs
+/// between the run with extra variables and the one after placing), foreign
+/// (xac's write rule widened); `<root>/drift` widens xab's write rule in the
+/// run after placing.
+const FAKE_ROLE: &str = r##"#!/usr/bin/env python3
+import difflib, json, os, re, sys
+ROOT, LOG, LIVE, PF = "{root}", "{log}", "{live}", "{pf}"
+CFG = "/etc/xaa-zenoh/config.json5"
+
+def log(s):
+    with open(LOG, "a") as f:
+        f.write(s + "\n")
+
+def mode():
+    try:
+        return open(ROOT + "/mode").read().split()
+    except OSError:
+        return []
+
+def yaml_list(path):
+    try:
+        text = open(path).read()
+    except OSError:
+        return []
+    out, cur, key = [], None, None
+    for l in text.splitlines():
+        item = re.match(r"^ +- +(.*)$", l)
+        if item and not re.match(r"^ *- +[a-z_]+:", l) and cur is not None and key and isinstance(cur.get(key), list):
+            cur[key].append(item.group(1).strip().strip("'\""))
+            continue
+        m = re.match(r"^ *(- |  )([a-z_]+):\s*(.*)$", l)
+        if not m:
+            continue
+        if m.group(1) == "- ":
+            cur = {}
+            out.append(cur)
+        k, v = m.group(2), m.group(3).strip()
+        if v.startswith("["):
+            v = [x.strip().strip("'\"") for x in v[1:-1].split(",") if x.strip()]
+        elif v == "":
+            v = []
+        else:
+            v = v.strip("'\"")
+        cur[k] = v
+        key = k
+    return out
+
+def peers(src):
+    if src.endswith(".json"):
+        return json.load(open(src))["zenoh_sovereign_peerings"]
+    return yaml_list(src)
+
+def q(xs):
+    return ", ".join('"%s"' % x for x in xs)
+
+def render(ps, side):
+    md = mode()
+    op = "unassigned"
+    if side != "live":
+        if "churn" in md:
+            op = "slot-assigned"
+        if "churn2" in md:
+            op = "slot-other"
+        if "churn-moves" in md:
+            op = "slot-a" if side == "vars" else "slot-b"
+    stores = rules = subjects = policies = ""
+    for p in ps:
+        s, rel, rp = p["sovereign"], p.get("release_key_exprs") or [], p.get("republisher_cn", "")
+        w = ["from/%s/**" % s]
+        if side == "placed" and s == "xab" and os.path.exists(ROOT + "/drift"):
+            w.append("drift/**")
+        if side != "live" and s == "xac" and "foreign" in md:
+            w.append("from/xac/extra/**")
+        stores += '        "sovereign_from_%s": {\n          key_expr: "from/%s/**",\n          time_to_live: 86400000,\n        },\n' % (s, s)
+        def rule(i, k):
+            return ('      {\n        id: "sovereign-%s%s",\n        messages: ["put", "delete"],\n        flows: ["ingress"],\n'
+                    '        permission: "allow",\n        key_exprs: [%s],\n      },\n') % (s, i, q(k))
+        rules += rule("-w", w) + rule("-w-interest", w)
+        names = ["sovereign-%s-w" % s, "sovereign-%s-w-interest" % s]
+        if rel:
+            rules += rule("-r", rel) + rule("-r-interest", rel)
+            names += ["sovereign-%s-r" % s, "sovereign-%s-r-interest" % s]
+        subjects += '      {\n        id: "sovereign-%s",\n        cert_common_names: ["%s"],\n      },\n' % (s, p["cn"])
+        policies += '      { rules: [%s], subjects: ["sovereign-%s"] },\n' % (q(names), s)
+        if rp:
+            subjects += '      // its republisher\n      {\n        id: "sovereign-%s-republisher",\n        cert_common_names: ["%s"],\n      },\n' % (s, rp)
+    return ('// zenoh config (test render)\n{\n  plugins: {\n    storage_manager: {\n      storages: {\n'
+            '        audit: {\n          key_expr: "ops/audit/**",\n        },\n' + stores +
+            '      },\n    },\n  },\n  access_control: {\n    enabled: true,\n    rules: [\n'
+            '      {\n        id: "operator-w-ops",\n        messages: ["put"],\n        flows: ["ingress"],\n'
+            '        permission: "allow",\n        key_exprs: ["ops/**"],\n      },\n' + rules +
+            '    ],\n    subjects: [\n      {\n        id: "operator",\n        cert_common_names: ["' + op + '"],\n      },\n'
+            + subjects + '    ],\n    policies: [\n      { rules: ["operator-w-ops"], subjects: ["operator"] },\n'
+            + policies + '    ],\n  },\n}\n')
+
+a = sys.argv[1:]
+if a and a[0] == "render":
+    sys.stdout.write(render(peers(a[1]), a[2]))
+    sys.exit(0)
+log("play " + (a[-1] if a else ""))
+vars_ = None
+for i, x in enumerate(a):
+    if x == "-e" and i + 1 < len(a) and a[i + 1].startswith("@"):
+        vars_ = a[i + 1][1:]
+if "zenoh-deploy.yml" in a and "--check" in a:
+    log("role dry run with vars" if vars_ else "role dry run")
+    log("diff size " + os.environ.get("ANSIBLE_MAX_DIFF_SIZE", "unset"))
+    md = mode()
+    after = render(peers(vars_ or PF), "vars" if vars_ else "placed")
+    before = open(LIVE).read()
+    d = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
+    tmp = "+++ after: /tmp/ansible-local-%d/config.json5.j2" % os.getpid()
+    out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Deliver the router leaf] ****",
+           "--- before: /etc/xaa-zenoh/tls/router-cert.pem", "+++ after: /w/core.pem", "@@ -1 +1 @@", "-a", "+b", "",
+           "changed: [xaa-core]", "", "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****"]
+    if "unrendered" in md:
+        out += ["skipping: [xaa-core]"]
+    elif "skip" in md:
+        out += ["diff skipped: source file size is greater than 104448", "changed: [xaa-core]"]
+    elif "none" in md:
+        out += ["changed: [xaa-core]"]
+    elif "otherpath" in md:
+        out += ["--- before: /etc/other/config.json5", tmp] + d + ["", "changed: [xaa-core]"]
+    elif d:
+        out += ["--- before: " + CFG, tmp] + d + ["", "changed: [xaa-core]"]
+    else:
+        out += ["ok: [xaa-core]"]
+    out += ["", "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****", "changed: [xaa-core]", "", "PLAY RECAP ****"]
+    print("\n".join(out))
+elif "zenoh-deploy.yml" in a:
+    with open(LIVE, "w") as f:
+        f.write(render(peers(PF), "placed"))
+"##;
+
+/// `ansible-inventory --host`, standing in on PATH: logs how it was called,
+/// fails when `<root>/inventory-fails` exists, and prints the machine's plain
+/// variables from `group_vars/all`, the group_vars of each group the
+/// inventory lists it under, and `host_vars/<machine>.yml`, in that order.
+const FAKE_INVENTORY: &str = r##"#!/usr/bin/env python3
+import glob, json, os, re, sys
+with open("{log}", "a") as f:
+    f.write("ansible-inventory " + " ".join(sys.argv[1:]) + " in " + os.getcwd() + "\n")
+if os.path.exists("{root}/inventory-fails"):
+    sys.exit(1)
+a = sys.argv[1:]
+host, inv = a[a.index("--host") + 1], a[a.index("-i") + 1]
+groups, cur = [], None
+for l in open(inv):
+    l = l.strip()
+    if l.startswith("[") and l.endswith("]"):
+        cur = l[1:-1]
+    elif l and not l.startswith(("#", ";")) and cur and l.split()[0] == host:
+        groups.append(cur)
+vals = {}
+def load(p):
+    for l in open(p):
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", l.rstrip("\n"))
+        if m and m.group(2) and not m.group(2).startswith(("[", "{")):
+            v = m.group(2).strip()
+            if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1]
+            vals[m.group(1)] = v
+for g in ["all"] + groups:
+    for p in sorted(glob.glob("group_vars/%s.yml" % g) + glob.glob("group_vars/%s/*.yml" % g)):
+        load(p)
+for p in glob.glob("host_vars/%s.yml" % host):
+    load(p)
+print(json.dumps(vals))
+"##;
+
 /// A goat-zenoh role core in per-uuid-slot-pool mode: the role renders the
 /// whole access control from its declarations, so no org fragment is on the
-/// host. The role's play stands in as a dry run that prints a diff of the
-/// core configuration built from the `zenoh_sovereign_peerings` it is given
-/// (the extra-variables file before approval, the placed peerings.yml after),
-/// among other output. Returns the diff the pre-approval dry run prints, and
-/// a file whose presence makes the dry run after placing print another one.
-fn slot_pool_core(w: &World) -> (std::path::PathBuf, String, std::path::PathBuf) {
+/// host. The role's play stands in as [`FAKE_ROLE`], `ansible-inventory` as
+/// [`FAKE_INVENTORY`], and the core host holds a live configuration rendered
+/// from the group's declared peerings ([`seed_live`]). Returns the stand-in
+/// bin folder and the drift file.
+fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
     let bin = role_core(w);
     let r = w.root.path();
     let a = w.repo.join("ops/ansible");
@@ -1108,49 +1286,41 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, String, std::path::PathBuf)
     std::fs::remove_file(r.join("remote/etc/xaa-zenoh/acl-org-fragment.json5")).unwrap();
     federate_world::write(&a.join("roles/goat-zenoh/defaults/main.yml"), "zenoh_router_image: \"x\"\nzenoh_stack: \"{{ site_id }}-zenoh\"\nzenoh_identity_model: \"per-vendor\"\ngoat_zenoh_config_path: \"/etc/{{ zenoh_stack }}/config.json5\"\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\nzenoh_sovereign_peerings: []\n");
     federate_world::write(&a.join("group_vars/core_router/zenoh.yml"), "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: xaa\nzenoh_identity_model: per-uuid-slot-pool\n");
-    let drift = r.join("drift");
-    // `<root>/mode` holds words that change what the dry run prints: skip (a
-    // diff Ansible skipped), none (no diff of the configuration), unrendered
-    // (the render task skipped on the host), churn (another hunk, which
-    // differs between the two dry runs), foreign (a hunk adding another
-    // sovereign's rule), extra (one more line in the partner's hunk).
-    let script = r#"#!/bin/sh
-for a; do last=$a; done
-vars=''; prev=''
-for a; do [ "$prev" = -e ] && case $a in @*) vars=${a#@};; esac; prev=$a; done
-echo "play $last" >> '{log}'
-mode=$(cat '{mode}' 2>/dev/null)
-has() { case " $mode " in *" $1 "*) return 0;; esac; return 1; }
-case " $* " in *' zenoh-deploy.yml --check '*)
-  if [ -n "$vars" ]; then echo 'role dry run with vars' >> '{log}'; src=$vars; else echo 'role dry run' >> '{log}'; src='{pf}'; fi
-  echo "diff size ${ANSIBLE_MAX_DIFF_SIZE:-unset}" >> '{log}'
-  printf 'PLAY [core_router] ****\n\nTASK [goat-zenoh : Deliver the router leaf] ****\n--- before: /etc/xaa-zenoh/tls/router-cert.pem\n+++ after: /w/core.pem\n@@ -1 +1 @@\n-a\n+b\n\nchanged: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n'
-  if has unrendered; then printf 'skipping: [xaa-core]\n\n'
-  elif has skip; then printf 'diff skipped: source file size is greater than 104448\nchanged: [xaa-core]\n\n'
-  elif has none; then printf 'ok: [xaa-core]\n\n'
-  else
-    printf -- '--- before: /etc/xaa-zenoh/config.json5\n+++ after: /tmp/ansible-local-%s/config.json5.j2\n@@ -7,2 +7,3 @@\n       subjects: [\n' "$$"
-    grep -o 'fed\.[a-z0-9.]*' "$src" | sed 's/^/+        { cert_common_names: ["/; s/$/"] },/'
-    [ -z "$vars" ] && [ -e '{drift}' ] && echo '+        { id: "drifted" },'
-    has extra && echo '+        { id: "sovereign-xab-extra" },'
-    printf '       ],\n'
-    if has churn; then [ -n "$vars" ] && n=4 || n=5; printf '@@ -900,1 +901,1 @@\n-      slot: 3\n+      slot: %s\n' "$n"; fi
-    has foreign && printf '@@ -930,1 +931,2 @@\n       rules: [\n+        { id: "sovereign-xac-w" },\n'
-    printf '\nchanged: [xaa-core]\n\n'
-  fi
-  printf 'RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\nchanged: [xaa-core]\n\nPLAY RECAP ****\n'
-;; esac
-exit 0
-"#
-    .replace("{log}", &w.log.display().to_string())
-    .replace("{mode}", &r.join("mode").display().to_string())
-    .replace("{pf}", &a.join("group_vars/core_router/peerings.yml").display().to_string())
-    .replace("{drift}", &drift.display().to_string());
-    federate_world::exe(&w.repo.join("ops/scripts/ansible-preflight.sh"), &script);
-    // Ansible names the rendered side by a temporary path that differs on
-    // every run (the stand-in prints its process id): it is not part of the diff.
-    let diff = "--- before: /etc/xaa-zenoh/config.json5\n+++ after\n@@ -7,2 +7,3 @@\n       subjects: [\n+        { cert_common_names: [\"fed.xab.xaa.01\"] },\n       ],\n".to_string();
-    (bin, diff, drift)
+    let fill = |t: &str| {
+        t.replace("{root}", &r.display().to_string())
+            .replace("{log}", &w.log.display().to_string())
+            .replace("{live}", &r.join("remote/etc/xaa-zenoh/config.json5").display().to_string())
+            .replace("{pf}", &a.join("group_vars/core_router/peerings.yml").display().to_string())
+    };
+    federate_world::exe(&w.repo.join("ops/scripts/ansible-preflight.sh"), &fill(FAKE_ROLE));
+    federate_world::exe(&bin.join("ansible-inventory"), &fill(FAKE_INVENTORY));
+    seed_live(w, None);
+    (bin, r.join("drift"))
+}
+
+/// The core host's live configuration: the stand-in role's render of
+/// `peerings` (a peerings.yml text), else of the group's declared peerings.yml.
+fn seed_live(w: &World, peerings: Option<&str>) {
+    let r = w.root.path();
+    let src = match peerings {
+        Some(t) => {
+            let f = r.join("live-peerings.yml");
+            federate_world::write(&f, t);
+            f
+        }
+        None => w.repo.join("ops/ansible/group_vars/core_router/peerings.yml"),
+    };
+    let out = std::process::Command::new("python3")
+        .arg(w.repo.join("ops/scripts/ansible-preflight.sh"))
+        .args(["render", &src.display().to_string(), "live"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    federate_world::write(&r.join("remote/etc/xaa-zenoh/config.json5"), &String::from_utf8(out.stdout).unwrap());
+}
+
+fn declare(w: &World, peerings: &str) {
+    federate_world::write(&w.repo.join("ops/ansible/group_vars/core_router/peerings.yml"), peerings);
 }
 
 fn role_run(w: &World, bin: &Path, extra: &[&str]) -> (std::process::Output, serde_json::Value) {
@@ -1171,27 +1341,48 @@ fn role_run_env(w: &World, bin: &Path, extra: &[&str], env: &[(&str, &Path)]) ->
     (out, v)
 }
 
+fn digest_of(w: &World) -> String {
+    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
+    review.split("--approve-admission ").nth(1).unwrap().split_whitespace().next().unwrap().to_string()
+}
+
+fn review(w: &World, bin: &Path, plan: &str) -> (std::process::Output, String) {
+    let (out, _) = role_run(w, bin, &["deploy", "hello-ally", "--approve-plan", plan, "--review-in-pr"]);
+    let text = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap_or_default();
+    (out, text)
+}
+
 /// Issue 1921: on a slot-pool role core phase 10 fetches no org fragment
 /// (there is none) and places none. The summary shows, as the rules our core
-/// will load, exactly the diff the role's dry run prints of the core
-/// configuration with this admission's zenoh_sovereign_peerings, and labels
-/// the agreement's fragment as the agreed rules. The approval binds to that
-/// diff; the entry is then placed, the dry run repeated and the role's play
-/// restarts the router.
+/// will load, the partner's entries of the core configuration as the role's
+/// dry run renders them with this admission's zenoh_sovereign_peerings, read
+/// against the live configuration fetched from the core host; the approval
+/// binds those entries. The entry is then placed, the dry run repeated and
+/// the role's play restarts the router.
 #[test]
 fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_fragment() {
     let w = world();
-    let (bin, diff, _) = slot_pool_core(&w);
+    let (bin, _) = slot_pool_core(&w);
     let plan = ready(&w, true);
     w.clear_log();
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+    let (out, review) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
-    let shown: String = diff.lines().map(|l| format!("    {l}\n")).collect();
-    assert!(review.contains(&shown), "the summary shows the dry run's diff, line for line:\n{review}");
-    let kept: Vec<_> = walk(&w.work.join("admission")).into_iter().filter(|p| p.ends_with("role-dry-run.diff")).collect();
+    for k in [
+        "rule sovereign-xab-w (added)",
+        "rule sovereign-xab-w-interest (added)",
+        "subject sovereign-xab (added): {\"id\":\"sovereign-xab\",\"cert_common_names\":[\"fed.xab.xaa.01\"]}",
+        "policy sovereign-xab (added)",
+        "storage sovereign_from_xab (added)",
+    ] {
+        assert!(review.contains(k), "{k}: {review}");
+    }
+    assert!(review.contains("changes 5 of xab's entries"), "{review}");
+    assert!(review.contains("+        cert_common_names: [\"fed.xab.xaa.01\"],"), "the partner's hunks are shown: {review}");
+    assert!(review.contains(": 0 hunk(s), applied by this restart, not part of this admission"), "{review}");
+    let kept: Vec<_> = walk(&w.work.join("admission")).into_iter().filter(|p| p.ends_with("role-dry-run-approved.diff")).collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), diff, "exactly the dry run's diff, and nothing else it printed");
+    let diff = std::fs::read_to_string(&kept[0]).unwrap();
+    assert!(diff.starts_with("--- before: /etc/xaa-zenoh/config.json5\n+++ after\n@@ "), "only the configuration's diff: {diff}");
     assert!(!review.contains("router-cert.pem\n+++"), "another file's diff is not the rules: {review}");
     assert!(
         review.contains("The agreement's access-control fragment (the rules agreed with the partner; this core\n  does not load it")
@@ -1200,27 +1391,24 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
     );
     assert!(!review.contains("acl-org-fragment.json5"), "no org fragment is staged or placed: {review}");
     let log = w.log();
-    assert!(!log.contains("ansible.builtin"), "nothing fetched from or copied to the core host: {log}");
+    assert!(log.contains("ansible.builtin.fetch -a src=/etc/xaa-zenoh/config.json5"), "the live configuration is read: {log}");
+    assert!(!log.contains("acl-org-fragment") && !log.contains("ansible.builtin.copy"), "nothing else fetched, nothing copied: {log}");
+    assert!(
+        log.contains(&format!("ansible-inventory -i inventory/core-router.ini --playbook-dir . --host xaa-core in {}", w.repo.join("ops/ansible").display())),
+        "the mode comes from the inventory, from ops/ansible: {log}"
+    );
     assert!(log.contains("role dry run with vars"), "{log}");
     assert!(log.contains("diff size 16777216") && !log.contains("diff size unset"), "Ansible's diff size limit is raised: {log}");
-    assert!(
-        review.contains("applied by this restart, not part of this admission") && review.contains(": 0 hunk(s), applied by this restart"),
-        "the other hunks are counted in their summary line: {review}"
-    );
     assert!(!log.contains("play zenoh-deploy.yml"), "nothing restarted before approval: {log}");
-    assert!(
-        !w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(),
-        "nothing placed before approval"
-    );
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "nothing placed before approval");
     // The extra variables hold the list alone, never a key.
     let vars: Vec<_> = walk(&w.work.join("admission")).into_iter().filter(|p| p.ends_with("role-dry-run-vars.json")).collect();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&vars[0]).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!({"zenoh_sovereign_peerings": [{"sovereign": "xab", "cn": "fed.xab.xaa.01"}]}));
     // The same inputs give the same digest.
-    let digest = review.split("--approve-admission ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+    let digest = digest_of(&w);
+    let (out, again) = self::review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    let again = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
     assert!(again.contains(&format!("--approve-admission {digest}")), "{again}");
 
     w.clear_log();
@@ -1234,71 +1422,56 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
         log.find("play zenoh-deploy.yml").unwrap(),
     );
     assert!(pre < post && post < restart, "dry run with the entry, placed, dry run, restart: {log}");
-    assert!(!log.contains("ansible.builtin"), "{log}");
     let peerings = std::fs::read_to_string(w.repo.join("ops/ansible/group_vars/core_router/peerings.yml")).unwrap();
     assert!(peerings.contains("sovereign: xab") && peerings.contains("cn: fed.xab.xaa.01"), "{peerings}");
-    assert!(
-        rows(&v, "dry-run").iter().any(|d| d.contains("exactly as approved")),
-        "{}",
-        says(&out)
-    );
+    assert!(rows(&v, "dry-run").iter().any(|d| d.contains("exactly as approved")), "{}", says(&out));
 }
 
-/// The dry run after placing changes the core configuration otherwise than
-/// the one approved (a declaration changed meanwhile): nothing restarts and
-/// the entry placed is taken back.
+/// The dry run after placing changes this partner's entries otherwise than
+/// the one approved (a declaration changed meanwhile): nothing restarts, the
+/// entry placed is taken back, and so is the router leaf.
 #[test]
 fn a_slot_pool_dry_run_that_differs_from_the_approved_one_restarts_nothing() {
     let w = world();
-    let (bin, _, drift) = slot_pool_core(&w);
+    let (bin, drift) = slot_pool_core(&w);
     let plan = ready(&w, true);
-    // The router leaf the core held before: admission replaces it, and the
-    // refusal puts it back.
     let (cert, key) = (w.root.path().join("leaf/router-cert.pem"), w.root.path().join("leaf/router-key.pem"));
     federate_world::write(&cert, "the leaf before\n");
     federate_world::write(&key, "the key before\n");
     let env: [(&str, &Path); 2] = [("FED_CORE_CERT", &cert), ("FED_CORE_KEY", &key)];
     let (out, _) = role_run_env(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"], &env);
     assert!(out.status.success(), "{}", says(&out));
-    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
-    let digest = review.split("--approve-admission ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+    let digest = digest_of(&w);
     std::fs::write(&drift, "").unwrap();
     w.clear_log();
     let (out, _) = role_run_env(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest], &env);
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-195") && says(&out).contains("otherwise than the dry run that was approved"), "{}", says(&out));
     assert!(!w.log().contains("play zenoh-deploy.yml"), "nothing restarted: {}", w.log());
-    assert!(
-        !w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(),
-        "the entry placed is taken back"
-    );
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "the entry placed is taken back");
     assert_ne!(std::fs::read(w.work.join("pki/core.pem")).unwrap(), b"the leaf before\n", "admission would place another leaf");
     assert_eq!(std::fs::read_to_string(&cert).unwrap(), "the leaf before\n", "the router leaf is put back");
     assert_eq!(std::fs::read_to_string(&key).unwrap(), "the key before\n", "its key is put back");
 }
 
-fn digest_of(w: &World) -> String {
-    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
-    review.split("--approve-admission ").nth(1).unwrap().split_whitespace().next().unwrap().to_string()
-}
-
-/// Review finding: a dry run whose diff of the core configuration Ansible did
-/// not print (over its diff size limit, or no block at all while the entry
-/// changes, or the render skipped on the host) is refused before approval,
-/// and nothing is placed.
+/// A dry run whose diff of the core configuration cannot be read (Ansible
+/// skipped it, the render reports a change and prints none, the render task
+/// was skipped, or the render changes another file) is refused before
+/// approval, and nothing is placed.
 #[test]
 fn a_slot_pool_dry_run_that_shows_no_rules_is_refused_before_anything_is_placed() {
     for (mode, why) in [
         ("skip", "diff skipped"),
-        ("none", "shows no change to xab's rules"),
+        ("none", "printed no diff"),
         ("unrendered", "skipped rendering"),
+        ("otherpath", "/etc/other/config.json5"),
     ] {
         let w = world();
-        let (bin, _, _) = slot_pool_core(&w);
+        let (bin, _) = slot_pool_core(&w);
         std::fs::write(w.root.path().join("mode"), mode).unwrap();
         let plan = ready(&w, true);
         w.clear_log();
-        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+        let (out, _) = review(&w, &bin, &plan);
         assert!(!out.status.success(), "{mode}: {}", says(&out));
         assert!(says(&out).contains("GB-195") && says(&out).contains(why), "{mode}: {}", says(&out));
         assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "{mode}: nothing placed");
@@ -1306,60 +1479,144 @@ fn a_slot_pool_dry_run_that_shows_no_rules_is_refused_before_anything_is_placed(
     }
 }
 
-/// Review finding: only this partner's hunks are bound. Another hunk (a fresh
-/// render's churn) is shown and counted, labelled as applied by the restart,
-/// and may differ after placing; a hunk that adds another sovereign's rules is
-/// refused, naming it; and a different partner hunk gives a different digest.
+/// Only this partner's entries are bound. Another change (the operator
+/// subject's CN here, as a portal's slot assignment would be) is shown and
+/// counted, labelled as applied by the restart, and not bound; but the one
+/// shown must be the one applied, both when the approval is given by flag
+/// and after placing.
 #[test]
-fn a_slot_pool_approval_binds_this_partners_hunks_only() {
-    // The digest also covers the world's own keys and paths, so each
-    // comparison is between two reviews in one world.
+fn a_slot_pool_approval_binds_this_partners_entries_and_checks_the_other_changes() {
     let w = world();
-    let (bin, _, _) = slot_pool_core(&w);
+    let (bin, _) = slot_pool_core(&w);
     let plan = ready(&w, true);
-    let review_run = |mode: &str| {
-        std::fs::write(w.root.path().join("mode"), mode).unwrap();
-        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
-        assert!(out.status.success(), "{mode}: {}", says(&out));
-        digest_of(&w)
-    };
-    let base = review_run("");
-    // Another line in the partner's hunk: another digest.
-    assert_ne!(review_run("extra"), base, "the partner's hunks are bound");
-    // Churn elsewhere: shown, counted, not bound, and changing between the
-    // two dry runs fails nothing.
-    let digest = review_run("churn");
-    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
-    assert!(review.contains(": 1 hunk(s), applied by this restart, not part of this admission"), "{review}");
-    assert!(review.contains("    +      slot: 4"), "the other hunk is shown: {review}");
-    assert_eq!(digest, base, "another hunk is not bound");
-    let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
-    assert!(out.status.success(), "the churn differs after placing and fails nothing: {}", says(&out));
+    let set = |m: &str| std::fs::write(w.root.path().join("mode"), m).unwrap();
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let base = digest_of(&w);
+    set("churn");
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(text.contains(": 1 hunk(s), applied by this restart, not part of this admission"), "{text}");
+    assert!(text.contains("+        cert_common_names: [\"slot-assigned\"],"), "the other hunk is shown: {text}");
+    assert_eq!(digest_of(&w), base, "another change is not bound");
+    // What the summary showed changed before the approval: refused.
+    set("churn2");
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-194") && says(&out).contains("not the ones the summary showed"), "{}", says(&out));
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    // It changes between the dry run approved and the one after placing:
+    // refused, and taken back.
+    set("churn-moves");
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-195") && says(&out).contains("not the ones the summary showed"), "{}", says(&out));
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    // The same change shown and applied: admitted.
+    set("churn");
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    assert!(out.status.success(), "{}", says(&out));
     assert!(rows(&v, "dry-run").iter().any(|d| d.contains("exactly as approved")), "{}", says(&out));
     assert!(w.log().contains("play zenoh-deploy.yml"), "{}", w.log());
-
-    // Another sovereign's rule added: refused by name, nothing placed.
-    let w = world();
-    let (bin, _, _) = slot_pool_core(&w);
-    std::fs::write(w.root.path().join("mode"), "foreign").unwrap();
-    let plan = ready(&w, true);
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
-    assert!(!out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("GB-195") && says(&out).contains("rules of xac") && says(&out).contains("another admission's change"), "{}", says(&out));
-    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
 }
 
-/// Review finding: a slot-pool role core renders its whole configuration from
-/// the role, so FED_CORE_ACL_SEED and FED_CORE_ACL_OUT are refused; and its
-/// group must hold exactly the one machine whose dry run is shown.
+/// ADV1: the partner's release set lives in its -r rules, whose key_exprs line
+/// names no sovereign. A re-admission that changes it is the partner's change:
+/// shown, bound (another release set, another digest), and admitted.
+#[test]
+fn a_partners_release_set_is_bound_wherever_its_lines_are() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    seed_live(&w, Some("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: [from/xaa/rel-old/**]\n"));
+    let plan = ready(&w, true);
+    let mut digests = Vec::new();
+    for rel in ["rel-a", "rel-b"] {
+        declare(&w, &format!("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: [from/xaa/{rel}/**]\n"));
+        let (out, text) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{rel}: {}", says(&out));
+        assert!(text.contains("rule sovereign-xab-r (changed)") && text.contains(&format!("from/xaa/{rel}/**")), "{rel}: {text}");
+        assert!(text.contains(": 0 hunk(s), applied by this restart"), "{rel}: not another change: {text}");
+        digests.push(digest_of(&w));
+    }
+    assert_ne!(digests[0], digests[1], "the release set is bound");
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digests[1]]);
+    assert!(out.status.success(), "{}", says(&out));
+}
+
+/// ADV2: the partner's republisher subject's CN is the partner's entry too.
+#[test]
+fn a_partners_republisher_cn_is_bound() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    seed_live(&w, Some("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.01\n"));
+    let plan = ready(&w, true);
+    let mut digests = Vec::new();
+    for n in ["02", "03"] {
+        declare(&w, &format!("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.{n}\n"));
+        let (out, text) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{n}: {}", says(&out));
+        assert!(text.contains("subject sovereign-xab-republisher (changed)"), "{n}: {text}");
+        digests.push(digest_of(&w));
+    }
+    assert_ne!(digests[0], digests[1], "the republisher CN is bound");
+}
+
+/// Another sovereign's entries that differ between the live configuration
+/// and the render are another admission's change: refused, by name, whatever
+/// line of the entry changes.
+#[test]
+fn another_sovereigns_pending_change_is_refused_by_name() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    declare(&w, "zenoh_sovereign_peerings:\n- sovereign: xac\n  cn: fed.xac.xaa.01\n");
+    seed_live(&w, None);
+    std::fs::write(w.root.path().join("mode"), "foreign").unwrap();
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-195") && says(&out).contains("rules of xac") && says(&out).contains("another admission's change"), "{}", says(&out));
+    let declared = std::fs::read_to_string(w.repo.join("ops/ansible/group_vars/core_router/peerings.yml")).unwrap();
+    assert!(!declared.contains("xab"), "nothing placed: {declared}");
+}
+
+/// ADV3 and ADV4: a sovereign id outside 2 to 16 of a-z, 0-9 and '-' (an
+/// uppercase one), or a CN with any other character (a JSON5 escape that
+/// loads as another sovereign's CN), is refused before the dry run.
+#[test]
+fn a_bad_sovereign_id_or_cn_in_the_peerings_is_refused() {
+    for (decl, bad) in [
+        ("zenoh_sovereign_peerings:\n- sovereign: Xac\n  cn: fed.xac.xaa.01\n", "'Xac'"),
+        ("zenoh_sovereign_peerings:\n- sovereign: xac\n  cn: 'fed\\u002exab.xaa.01'\n", "u002exab.xaa.01"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        declare(&w, decl);
+        let plan = ready(&w, true);
+        w.clear_log();
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{bad}: {}", says(&out));
+        assert!(says(&out).contains("GB-194") && says(&out).contains(bad), "{bad}: {}", says(&out));
+        assert!(!w.log().contains("role dry run"), "{bad}: refused before the dry run: {}", w.log());
+    }
+}
+
+/// A slot-pool role core renders its whole configuration from the role, so
+/// FED_CORE_ACL_SEED and FED_CORE_ACL_OUT are refused; and its group must
+/// hold exactly the one machine whose dry run is shown, also when only
+/// another machine resolves to slot-pool mode.
 #[test]
 fn a_slot_pool_core_refuses_an_acl_seed_or_out_and_more_than_one_machine() {
     let w = world();
-    let (bin, _, _) = slot_pool_core(&w);
+    let (bin, _) = slot_pool_core(&w);
     let plan = ready(&w, true);
     // (Either alone is refused before this, as on any core: they are set together.)
     let (seed, out_cfg) = (w.root.path().join("seed.json5"), w.root.path().join("out/config.json5"));
     federate_world::write(&seed, "{}\n");
+    w.clear_log();
     let (out, _) = role_run_env(
         &w,
         &bin,
@@ -1369,12 +1626,33 @@ fn a_slot_pool_core_refuses_an_acl_seed_or_out_and_more_than_one_machine() {
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-194") && says(&out).contains("unset FED_CORE_ACL_SEED and FED_CORE_ACL_OUT"), "{}", says(&out));
     assert!(!w.log().contains("role dry run"), "refused before the dry run: {}", w.log());
-    federate_world::write(
-        &w.repo.join("ops/ansible/inventory/core-router.ini"),
-        "[core_router]\nxaa-core ansible_host=192.0.2.11 ansible_user=goat\nxaa-core2 ansible_host=192.0.2.12 ansible_user=goat\n",
-    );
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+    // Two machines; the group's files say per-vendor, the second machine's
+    // host_vars say slot-pool.
+    let a = w.repo.join("ops/ansible");
+    federate_world::write(&a.join("inventory/core-router.ini"), "[core_router]\nxaa-core ansible_host=192.0.2.11 ansible_user=goat\nxaa-core2 ansible_host=192.0.2.12 ansible_user=goat\n");
+    federate_world::write(&a.join("group_vars/core_router/zenoh.yml"), "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: xaa\n");
+    federate_world::write(&a.join("host_vars/xaa-core2.yml"), "zenoh_identity_model: per-uuid-slot-pool\n");
+    w.clear_log();
+    let (out, _) = review(&w, &bin, &plan);
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-236") && says(&out).contains("holds 2 machines"), "{}", says(&out));
+    assert!(w.log().contains("--host xaa-core2"), "each machine is asked: {}", w.log());
     assert!(!w.log().contains("role dry run"), "no dry run on two machines: {}", w.log());
+}
+
+/// When the inventory cannot be read, the group's own files decide, and the
+/// run says so.
+#[test]
+fn when_the_inventory_cannot_be_read_the_run_says_so() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    std::fs::write(w.root.path().join("inventory-fails"), "").unwrap();
+    let plan = ready(&w, true);
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(
+        text.contains("Note: the core machine's variables could not be read (ansible-inventory --host xaa-core exited 1); the group's own files and the role's defaults decide."),
+        "{text}"
+    );
+    assert!(text.contains("per-uuid-slot-pool mode"), "{text}");
 }

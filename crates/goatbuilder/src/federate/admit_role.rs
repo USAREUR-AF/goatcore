@@ -94,168 +94,57 @@ pub fn file_diff(output: &str, path: &str) -> String {
 /// slot-pool core's configuration renders larger than that.
 pub const MAX_DIFF_SIZE: &str = "16777216";
 
-/// The core configuration's diff from a slot-pool role core's dry run, split
-/// into the hunks that change this partner's rules and every other hunk.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DryRunDiff {
-    /// The `--- before` / `+++ after` lines.
-    pub header: String,
-    /// The hunks whose changed lines name this partner (`sovereign-<them>`,
-    /// `sovereign_from_<them>`, or its CN).
-    pub partner: Vec<String>,
-    /// Every other hunk: what a fresh render of the role changes besides this
-    /// admission (slots the portal assigned since the last deploy, say).
-    pub other: Vec<String>,
-}
-
-impl DryRunDiff {
-    /// The partner's hunks as the approval binds them: each `@@ -a,b +c,d @@`
-    /// line kept as `@@`, so a hunk moved by another change elsewhere in the
-    /// file is the same hunk.
-    pub fn bound(&self) -> String {
-        let at = regex::Regex::new(r"^@@ [^@]* @@").expect("regex");
-        self.partner
-            .iter()
-            .map(|h| {
-                h.lines()
-                    .map(|l| format!("{}\n", at.replace(l, "@@")))
-                    .collect::<String>()
-            })
-            .collect()
-    }
-
-    /// The header and the partner's hunks, as the summary shows them.
-    pub fn shown(&self) -> String {
-        if self.partner.is_empty() {
-            return String::new();
-        }
-        format!("{}{}", self.header, self.partner.concat())
-    }
-
-    /// The other hunks, as the summary shows them.
-    pub fn other_text(&self) -> String {
-        self.other.concat()
-    }
-}
-
-/// The sovereign ids a line names: in a rule, subject or store id
-/// (`sovereign-<id>`, `sovereign-<id>-w`, `sovereign_from_<id>` ...), each
-/// resolved to the longest of `known` it starts with (so `sovereign-xa-b-w`
-/// is `xa-b`, not `xa`, when both are known), and as a CN of `known`.
-fn sovereigns_in(line: &str, known: &[(String, String)]) -> BTreeSet<String> {
-    let re = regex::Regex::new(r"sovereign(?:-|_from_)([a-z0-9][a-z0-9-]*)").expect("regex");
-    let suffixes = [
-        "-w-interest",
-        "-w",
-        "-r-interest",
-        "-r",
-        "-rp-r-interest",
-        "-rp-r",
-        "-rp-w-interest",
-        "-rp-w",
-        "-republisher",
-    ];
-    let mut out = BTreeSet::new();
-    for c in re.captures_iter(line) {
-        let tail = &c[1];
-        let id = known
-            .iter()
-            .map(|(s, _)| s.as_str())
-            .filter(|s| tail == *s || tail.starts_with(&format!("{s}-")))
-            .max_by_key(|s| s.len())
-            .map(String::from)
-            .unwrap_or_else(|| {
-                suffixes
-                    .iter()
-                    .find_map(|x| tail.strip_suffix(x))
-                    .unwrap_or(tail)
-                    .to_string()
-            });
-        out.insert(id);
-    }
-    for (s, cn) in known {
-        if !cn.is_empty() && line.contains(&format!("\"{cn}\"")) {
-            out.insert(s.clone());
-        }
-    }
-    out
-}
-
-/// A slot-pool role core's dry run, read: the diff of `path` split into this
-/// partner's hunks and the others ([`DryRunDiff`]). `known` is every
-/// (sovereign, CN) the staged and the declared `zenoh_sovereign_peerings`
-/// name, `them` among them. Refused, with the reason: a diff Ansible skipped
-/// ("diff skipped"), the role's render of the configuration skipped on the
-/// host, and a hunk that adds or removes another sovereign's rules, which is
-/// another admission's change and never carried in this one.
-pub fn dry_run_diff(
-    output: &str,
-    path: &str,
-    them: &str,
-    known: &[(String, String)],
-) -> Result<DryRunDiff, String> {
+/// The diff of `path` from a slot-pool role core's dry run ([`file_diff`]),
+/// read from the role's render task. Refused, with the reason: a diff Ansible
+/// skipped ("diff skipped"), the render task skipped on the host, a render
+/// that changes a file other than `path`, and a render that reports a change
+/// but prints no diff of `path`.
+pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
     let colour = regex::Regex::new("\x1b\\[[0-9;]*m").expect("regex");
     let clean = colour.replace_all(output, "");
     // The render task's own output: from its `TASK [` line to the next task.
     let mut render = false;
+    let mut seen = false;
+    let mut changed = false;
     for l in clean.lines() {
         if l.starts_with("TASK [") || l.starts_with("RUNNING HANDLER [") || l.starts_with("PLAY ") {
             render = l.starts_with("TASK [") && l.contains("Render zenoh config.json5");
-        } else if render && l.contains("diff skipped") {
+            seen |= render;
+        } else if !render {
+            continue;
+        } else if l.contains("diff skipped") {
             return Err(format!(
                 "Ansible printed no diff of {path} ('{}'), so what the core would load cannot be shown",
                 l.trim()
             ));
-        } else if render && l.starts_with("skipping: [") {
+        } else if l.starts_with("skipping: [") {
             return Err(format!(
                 "the role skipped rendering {path} on the core host ('{}'), so it would not load these rules",
                 l.trim()
             ));
+        } else if let Some(p) = l.strip_prefix("--- before: ") {
+            if p.trim_end() != path {
+                return Err(format!(
+                    "the role's render changes {} where the core's configuration is {path}",
+                    p.trim_end()
+                ));
+            }
+        } else if l.starts_with("changed: [") {
+            changed = true;
         }
+    }
+    if !seen {
+        return Err(format!(
+            "the role's dry run ran no task rendering {path} (\"Render zenoh config.json5\")"
+        ));
     }
     let diff = file_diff(output, path);
-    let mut header = String::new();
-    let mut hunks: Vec<String> = Vec::new();
-    for l in diff.lines() {
-        if l.starts_with("@@") {
-            hunks.push(String::new());
-        }
-        match hunks.last_mut() {
-            Some(h) => {
-                h.push_str(l);
-                h.push('\n');
-            }
-            None => {
-                header.push_str(l);
-                header.push('\n');
-            }
-        }
+    if changed && diff.is_empty() {
+        return Err(format!(
+            "the role's render of {path} reports a change but Ansible printed no diff of it"
+        ));
     }
-    let (mut partner, mut other) = (Vec::new(), Vec::new());
-    for h in hunks {
-        let named: BTreeSet<String> = h
-            .lines()
-            .filter(|l| l.starts_with('+') || l.starts_with('-'))
-            .flat_map(|l| sovereigns_in(l, known))
-            .collect();
-        let others: Vec<&String> = named.iter().filter(|s| s.as_str() != them).collect();
-        if !others.is_empty() {
-            return Err(format!(
-                "the dry run also adds or removes the rules of {}, which is another admission's change and never carried in this one",
-                others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-            ));
-        }
-        if named.contains(them) {
-            partner.push(h);
-        } else {
-            other.push(h);
-        }
-    }
-    Ok(DryRunDiff {
-        header,
-        partner,
-        other,
-    })
+    Ok(diff)
 }
 
 /// The core router as the goat-zenoh role's declarations give it.
@@ -518,31 +407,66 @@ impl RoleCore {
     }
 
     /// Whether the role runs this core in per-uuid-slot-pool mode
-    /// (`zenoh_identity_model` as the machine resolves it, [`Self::resolved`]).
-    /// Such a core keeps no org fragment: the role renders its whole access
-    /// control from config.json5.j2, each partner's rules from
-    /// `zenoh_sovereign_peerings`. A value that does not resolve to a plain
-    /// one is not taken to be this mode.
+    /// ([`Self::mode`]).
     pub fn slot_pool(&self, repo: &Path) -> bool {
-        self.resolved(repo, "zenoh_identity_model")
-            .is_ok_and(|v| v.trim().trim_matches(['"', '\'']) == SLOT_POOL)
+        self.mode(repo).0
+    }
+
+    /// Whether the role runs this core in per-uuid-slot-pool mode: on any of
+    /// the group's machines, `zenoh_identity_model` as that machine resolves
+    /// it ([`Self::host_vars`], else the role's default). Such a core keeps no
+    /// org fragment: the role renders its whole access control from
+    /// config.json5.j2, each partner's rules from `zenoh_sovereign_peerings`.
+    /// A value that does not resolve to a plain one is not taken to be this
+    /// mode. When the inventory cannot be read for a machine, the group's own
+    /// files decide for it, and the second value says why, for the run to
+    /// show.
+    pub fn mode(&self, repo: &Path) -> (bool, Option<String>) {
+        let is = |v: Result<String, String>| {
+            v.is_ok_and(|v| v.trim().trim_matches(['"', '\'']) == SLOT_POOL)
+        };
+        let hosts = self.hosts(repo);
+        let mut note = None;
+        let mut any = false;
+        for h in &hosts {
+            match self.host_vars(repo, h) {
+                Ok(vars) => any |= is(self.value_in(repo, &vars, "zenoh_identity_model")),
+                Err(e) => {
+                    any |= is(self.role_value(repo, "zenoh_identity_model"));
+                    note.get_or_insert(e);
+                }
+            }
+        }
+        if hosts.is_empty() {
+            any = is(self.role_value(repo, "zenoh_identity_model"));
+            note = Some(format!(
+                "[{}] in {} lists no machine for ansible-inventory --host",
+                self.group, self.inventory
+            ));
+        }
+        (any, note.map(|e| format!("the core machine's variables could not be read ({e}); the group's own files and the role's defaults decide")))
+    }
+
+    /// The group's machines, by their inventory names.
+    pub fn hosts(&self, repo: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(repo.join("ops/ansible").join(&self.inventory))
+            .unwrap_or_default();
+        super::site_hosts::groups(&text)
+            .into_iter()
+            .filter(|(g, _)| *g == self.group)
+            .flat_map(|(_, ms)| ms.into_iter().map(|m| m.name))
+            .collect()
     }
 
     /// The group's one machine, by its inventory name.
     pub fn host(&self, repo: &Path) -> Option<String> {
-        let text = std::fs::read_to_string(repo.join("ops/ansible").join(&self.inventory)).ok()?;
-        let ms: Vec<String> = super::site_hosts::groups(&text)
-            .into_iter()
-            .filter(|(g, _)| *g == self.group)
-            .flat_map(|(_, ms)| ms.into_iter().map(|m| m.name))
-            .collect();
-        match ms.as_slice() {
+        match self.hosts(repo).as_slice() {
             [one] => Some(one.clone()),
             _ => None,
         }
     }
 
-    /// The machine's variables as Ansible's inventory resolves them, from
+    /// A machine's variables as Ansible's inventory resolves them, from
     /// `ops/ansible`: `ansible-inventory -i <inventory> --playbook-dir .
     /// --host <machine>` (host_vars, the group_vars of every group it is in,
     /// `all`, and the inventory's own). Unit tests give them through
@@ -550,22 +474,17 @@ impl RoleCore {
     pub fn host_vars(
         &self,
         repo: &Path,
+        host: &str,
     ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
         #[cfg(test)]
         {
-            let _ = repo;
+            let _ = (repo, host);
             TEST_HOST_VARS
                 .with(|t| t.borrow().clone())
                 .unwrap_or_else(|| Err("no inventory in a unit test".into()))
         }
         #[cfg(not(test))]
         {
-            let host = self.host(repo).ok_or_else(|| {
-                format!(
-                    "[{}] in {} does not hold exactly one machine",
-                    self.group, self.inventory
-                )
-            })?;
             let out = crate::federate::runenv::command("ansible-inventory")
                 .args([
                     "-i",
@@ -573,12 +492,12 @@ impl RoleCore {
                     "--playbook-dir",
                     ".",
                     "--host",
-                    host.as_str(),
+                    host,
                 ])
                 .current_dir(repo.join("ops/ansible"))
                 .stderr(std::process::Stdio::null())
                 .output()
-                .map_err(|e| format!("ansible-inventory could not start ({e})"))?;
+                .map_err(|e| format!("ansible-inventory could not start: {e}"))?;
             if !out.status.success() {
                 return Err(format!(
                     "ansible-inventory --host {host} exited {}",
@@ -595,13 +514,14 @@ impl RoleCore {
     /// A variable as the core machine resolves it: the inventory's value for
     /// it ([`Self::host_vars`]), else the role's default, with
     /// `{{ zenoh_stack }}` and `{{ site_id }}` put in (`site_id` is the one the
-    /// play passes). Anything else templated is not guessed. When the
-    /// inventory cannot be read (no ansible-inventory, a vault it cannot
-    /// open), the group's own files decide, as [`Self::role_value`].
+    /// play passes). Anything else templated is not guessed. When the group
+    /// holds more than one machine, or the inventory cannot be read, the
+    /// group's own files decide, as [`Self::role_value`] ([`Self::mode`] says
+    /// so).
     pub fn resolved(&self, repo: &Path, key: &str) -> Result<String, String> {
-        match self.host_vars(repo) {
-            Ok(vars) => self.value_in(repo, &vars, key),
-            Err(_) => self.role_value(repo, key),
+        match self.host(repo).map(|h| self.host_vars(repo, &h)) {
+            Some(Ok(vars)) => self.value_in(repo, &vars, key),
+            _ => self.role_value(repo, key),
         }
     }
 
@@ -940,14 +860,18 @@ pub fn declaring_file(repo: &Path, group: &str, them: &str) -> Option<PathBuf> {
     })
 }
 
-/// `zenoh_sovereign_peerings` as `text` (a peerings.yml) holds it: each
-/// entry's (sovereign, cn). Empty when the text sets none.
-pub fn peerings_in(text: &str) -> Vec<(String, String)> {
+fn peering_list(text: &str) -> Vec<serde_yaml::Value> {
     serde_yaml::from_str::<serde_yaml::Value>(text)
         .ok()
         .and_then(|d| d.get("zenoh_sovereign_peerings").cloned())
         .and_then(|l| l.as_sequence().cloned())
         .unwrap_or_default()
+}
+
+/// `zenoh_sovereign_peerings` as `text` (a peerings.yml) holds it: each
+/// entry's (sovereign, cn). Empty when the text sets none.
+pub fn peerings_in(text: &str) -> Vec<(String, String)> {
+    peering_list(text)
         .iter()
         .filter_map(|e| {
             Some((
@@ -959,6 +883,56 @@ pub fn peerings_in(text: &str) -> Vec<(String, String)> {
             ))
         })
         .collect()
+}
+
+/// Every certificate CN `text`'s `zenoh_sovereign_peerings` gives a
+/// sovereign (`cn` and `republisher_cn`), with that sovereign.
+pub fn peering_cns(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for e in peering_list(text) {
+        let Some(s) = e.get("sovereign").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        for k in ["cn", "republisher_cn"] {
+            if let Some(cn) = e.get(k).and_then(|v| v.as_str()).filter(|c| !c.is_empty()) {
+                out.push((cn.to_string(), s.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Refused unless `them` and every entry of `text`'s
+/// `zenoh_sovereign_peerings` hold a sovereign id of 2 to 16 of a-z, 0-9 and
+/// '-', and every `cn` and `republisher_cn` only A-Z, a-z, 0-9, '.' and '-':
+/// the rules of a sovereign are found by its id and CN, so another shape
+/// could not be told apart.
+pub fn check_peerings(text: &str, them: &str) -> Result<(), String> {
+    use super::acl_entries::{valid_cn, valid_sovereign};
+    if !valid_sovereign(them) {
+        return Err(format!(
+            "the partner id '{them}' is not 2 to 16 of a-z, 0-9 and '-'"
+        ));
+    }
+    for e in peering_list(text) {
+        let s = e.get("sovereign").and_then(|v| v.as_str()).unwrap_or("");
+        if !valid_sovereign(s) {
+            return Err(format!(
+                "a zenoh_sovereign_peerings entry's sovereign '{s}' is not 2 to 16 of a-z, 0-9 and '-'"
+            ));
+        }
+        for k in ["cn", "republisher_cn"] {
+            if let Some(v) = e.get(k) {
+                let cn = v.as_str().unwrap_or("");
+                if !valid_cn(cn) {
+                    return Err(format!(
+                        "the {k} '{cn}' of sovereign {s} is not only A-Z, a-z, 0-9, '.' and '-'"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The CN the group's files declare for `them` in `zenoh_sovereign_peerings`.
@@ -1806,104 +1780,80 @@ mod tests {
         );
     }
 
-    /// A check run printing the config diff `hunks` (each an `@@` line and
-    /// its body) under the slot-pool render task.
-    fn check_run(hunks: &str) -> String {
-        format!("PLAY [core_router] ****\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/xaa-zenoh/config.json5\n+++ after: /tmp/ansible-local-1/config.json5.j2\n{hunks}\nchanged: [xaa-core]\n\nPLAY RECAP ****\n")
+    /// A check run printing `body` under the slot-pool render task.
+    fn check_run(body: &str) -> String {
+        format!("PLAY [core_router] ****\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n{body}\nPLAY RECAP ****\n")
     }
 
     const CFG: &str = "/etc/xaa-zenoh/config.json5";
 
-    fn known() -> Vec<(String, String)> {
-        vec![
-            ("xab".into(), "fed.xab.xaa.01".into()),
-            ("xab-two".into(), "fed.xab-two.xaa.01".into()),
-            ("xac".into(), "fed.xac.xaa.01".into()),
-        ]
-    }
-
     #[test]
-    fn the_dry_run_splits_this_partners_hunks_from_the_others() {
-        let partner = "@@ -7,2 +7,3 @@\n       subjects: [\n+        { id: \"sovereign-xab\", cert_common_names: [\"fed.xab.xaa.01\"] },\n       ],\n";
-        let churn = "@@ -900,1 +901,1 @@\n-      slot: 3\n+      slot: 4\n";
-        let d = dry_run_diff(
-            &check_run(&format!("{partner}{churn}")),
-            CFG,
-            "xab",
-            &known(),
-        )
-        .unwrap();
-        assert_eq!(d.partner, vec![partner.to_string()]);
-        assert_eq!(d.other, vec![churn.to_string()]);
+    fn the_render_tasks_diff_of_the_configuration_is_read_or_refused() {
+        let hunk =
+            "@@ -7,2 +7,3 @@\n       subjects: [\n+        { id: \"sovereign-xab\" },\n       ],\n";
+        let ok = check_run(&format!(
+            "--- before: {CFG}\n+++ after: /tmp/ansible-local-1/config.json5.j2\n{hunk}\nchanged: [xaa-core]\n"
+        ));
         assert_eq!(
-            d.shown(),
-            format!("--- before: {CFG}\n+++ after\n{partner}")
+            render_diff(&ok, CFG).unwrap(),
+            format!("--- before: {CFG}\n+++ after\n{hunk}")
         );
-        // The partner's hunk is bound without its line numbers: a change
-        // elsewhere that moves it leaves the binding as it was.
-        let moved = partner.replace("@@ -7,2 +7,3 @@", "@@ -9,2 +9,3 @@");
-        let d2 =
-            dry_run_diff(&check_run(&format!("{moved}{churn}")), CFG, "xab", &known()).unwrap();
-        assert_eq!(d.bound(), d2.bound());
-        assert!(!d.bound().contains("slot"), "other hunks are not bound");
-        // A rule id of a partner whose name starts with this one's is that
-        // partner's, never this one's.
-        let longer = "@@ -20,1 +20,2 @@\n+      { id: \"sovereign-xab-two-w\" },\n";
-        let e = dry_run_diff(
-            &check_run(&format!("{partner}{longer}")),
-            CFG,
-            "xab",
-            &known(),
-        )
-        .unwrap_err();
-        assert!(
-            e.contains("xab-two") && e.contains("another admission"),
-            "{e}"
+        // No change: nothing to read, and nothing refused.
+        assert_eq!(
+            render_diff(&check_run("ok: [xaa-core]\n"), CFG).unwrap(),
+            ""
         );
-    }
-
-    #[test]
-    fn a_hunk_that_adds_or_removes_another_sovereigns_rules_is_refused_by_name() {
-        let partner = "@@ -7,2 +7,3 @@\n+        { id: \"sovereign-xab\" },\n";
-        for other in [
-            "@@ -30,2 +31,1 @@\n-        { id: \"sovereign-xac-w\" },\n",
-            "@@ -30,1 +31,2 @@\n+        { cert_common_names: [\"fed.xac.xaa.01\"] },\n",
-            "@@ -50,1 +51,2 @@\n+        \"sovereign_from_xad\": {\n",
+        for (body, why) in [
+            (
+                "diff skipped: source file size is greater than 104448\nchanged: [xaa-core]\n".to_string(),
+                "diff skipped",
+            ),
+            ("skipping: [xaa-core]\n".to_string(), "skipped rendering"),
+            ("changed: [xaa-core]\n".to_string(), "printed no diff"),
+            (
+                format!("--- before: /etc/other/config.json5\n+++ after: /tmp/x\n{hunk}\nchanged: [xaa-core]\n"),
+                "/etc/other/config.json5",
+            ),
         ] {
-            let e = dry_run_diff(
-                &check_run(&format!("{partner}{other}")),
-                CFG,
-                "xab",
-                &known(),
-            )
-            .unwrap_err();
-            assert!(e.contains("another admission's change"), "{e}");
-            assert!(
-                e.contains("xac") || e.contains("xad"),
-                "names the other sovereign: {e}"
-            );
+            let e = render_diff(&check_run(&body), CFG).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
         }
-        // A context line naming another sovereign is no change to it.
-        let ctx = "@@ -30,2 +31,3 @@\n         { id: \"sovereign-xac-w\" },\n+      slot: 5\n";
-        let d = dry_run_diff(&check_run(&format!("{partner}{ctx}")), CFG, "xab", &known()).unwrap();
-        assert_eq!(d.other.len(), 1);
+        // Under another task, a skipped diff is not the configuration's.
+        let elsewhere = format!(
+            "TASK [goat-zenoh : Deliver a binary] ****\ndiff skipped: source file appears to be binary\nchanged: [xaa-core]\n\n{}",
+            check_run("ok: [xaa-core]\n")
+        );
+        assert!(render_diff(&elsewhere, CFG).is_ok());
+        // No render task at all.
+        assert!(render_diff("TASK [x] ****\nok: [xaa-core]\n", CFG)
+            .unwrap_err()
+            .contains("no task rendering"));
     }
 
     #[test]
-    fn a_skipped_diff_or_a_skipped_render_is_refused() {
-        let skipped = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\ndiff skipped: source file size is greater than 104448\nchanged: [xaa-core]\n";
-        let e = dry_run_diff(skipped, CFG, "xab", &known()).unwrap_err();
-        assert!(e.contains("diff skipped"), "{e}");
-        // Under another task, a skipped diff is not the configuration's.
-        let elsewhere = "TASK [goat-zenoh : Deliver a binary] ****\ndiff skipped: source file appears to be binary\nchanged: [xaa-core]\n";
-        assert!(dry_run_diff(elsewhere, CFG, "xab", &known()).is_ok());
-        let not_rendered = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\nskipping: [xaa-core]\n\nTASK [goat-zenoh : Restart] ****\nok: [xaa-core]\n";
-        let e = dry_run_diff(not_rendered, CFG, "xab", &known()).unwrap_err();
-        assert!(e.contains("skipped rendering"), "{e}");
-        // Another task skipped is not the render skipped.
-        let other = "TASK [goat-zenoh : Something else] ****\nskipping: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\nok: [xaa-core]\n";
-        let d = dry_run_diff(other, CFG, "xab", &known()).unwrap();
-        assert!(d.partner.is_empty() && d.other.is_empty());
+    fn peering_ids_and_cns_are_checked_and_read() {
+        let text = "zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.01\n- sovereign: xac\n  cn: fed.xac.xaa.01\n";
+        assert!(check_peerings(text, "xab").is_ok());
+        assert_eq!(
+            peering_cns(text),
+            vec![
+                ("fed.xab.xaa.01".to_string(), "xab".to_string()),
+                ("fed.xaa.xab.republisher.01".to_string(), "xab".to_string()),
+                ("fed.xac.xaa.01".to_string(), "xac".to_string()),
+            ]
+        );
+        assert!(check_peerings(text, "Xab").unwrap_err().contains("'Xab'"));
+        assert!(
+            check_peerings(&text.replace("sovereign: xac", "sovereign: Xac"), "xab")
+                .unwrap_err()
+                .contains("'Xac'")
+        );
+        assert!(check_peerings(
+            &text.replace("cn: fed.xac.xaa.01", "cn: \"fed\\\\.xac\""),
+            "xab"
+        )
+        .unwrap_err()
+        .contains("cn"));
     }
 
     #[test]
