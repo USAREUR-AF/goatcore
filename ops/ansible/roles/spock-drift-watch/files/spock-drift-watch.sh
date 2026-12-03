@@ -300,6 +300,7 @@ if jq -e --arg db "$NBROLE_DB" 'any(.[]; .db == $db)' <<<"$SPOCK_DRIFT_TABLES" >
     labels="site=\"${SPOCK_DRIFT_SITE}\",peer=\"${peer_name}\",db=\"${NBROLE_DB}\""
     access=$(peer_sql "$peer_json" "$NBROLE_DB" "$NBROLE_ACCESS_SQL")
     if [[ "$access" == "ERR" ]]; then
+      emit "spock_netbird_role_report_readable{${labels}} 0"
       fail=$((fail + 1))
       continue
     fi

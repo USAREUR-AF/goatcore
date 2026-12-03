@@ -101,7 +101,9 @@ stands for 2h, which means the guard at that peer is not acting.
 `NetBirdRoleReportUnreadable` (warning) fires when drift-watch's user cannot run
 a peer's report for 2h, since the other two cannot fire for that peer then. Two
 owners (two sites each repaired the account) clear by a transfer between them in
-the NetBird dashboard.
+the NetBird dashboard. `NetBirdRoleCapsMissing` (warning) fires when one peer
+has no role caps for 2h while another peer has them: no site records a role
+demotion until every peer has them.
 
 ## Losses a heal hides
 

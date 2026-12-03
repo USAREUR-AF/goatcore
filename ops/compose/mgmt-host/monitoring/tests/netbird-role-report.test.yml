@@ -86,3 +86,31 @@ tests:
               summary: "drift-watch cannot read peer site_b's NetBird role report"
               description: "At peer site_b, the user spock-drift-watch connects as needs EXECUTE on goat_netbird_role_report() and the functions it calls, and SELECT on users and goat_revocations, in the netbird database. Until then NetBirdAccountOwnerCount and NetBirdRoleHeldAboveCap cannot fire for that peer."
               runbook_url: "https://github.com/usareur-af/goatcore/blob/main/ops/ansible/roles/spock-drift-watch/README.md"
+
+  # One peer without the role caps while another has them: the staged role
+  # kinds cannot go live, and that peer records no demotion.
+  - interval: 1m
+    input_series:
+      - series: 'spock_netbird_role_caps_installed{site="zagros-a",peer="site_a",db="netbird"}'
+        values: '1x300'
+      - series: 'spock_netbird_role_caps_installed{site="zagros-a",peer="site_b",db="netbird"}'
+        values: '1x59 0x200'
+      - series: 'spock_netbird_role_caps_installed{site="zagros-c",peer="site_c",db="netbird"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 170m
+        alertname: NetBirdRoleCapsMissing
+        exp_alerts: []
+      - eval_time: 185m
+        alertname: NetBirdRoleCapsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: spock
+              site: zagros-a
+              peer: site_b
+              db: netbird
+            exp_annotations:
+              summary: "Peer site_b has no NetBird role caps while another peer has them"
+              description: "At peer site_b the netbird database has no goat_netbird_role_report(): its guard is older or its role caps were removed (netbird-role-caps-remove.sql). While any peer lacks them, no site records a role demotion (the staged kinds are not live). Run spock-mesh-peering for that peer, or finish the rollback at every peer."
+              runbook_url: "https://github.com/usareur-af/goatcore/blob/main/ops/ansible/roles/spock-drift-watch/README.md"

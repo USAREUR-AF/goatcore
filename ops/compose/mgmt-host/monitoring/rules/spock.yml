@@ -277,6 +277,22 @@ groups:
           description: "At peer {{ $labels.peer }}, the user spock-drift-watch connects as needs EXECUTE on goat_netbird_role_report() and the functions it calls, and SELECT on users and goat_revocations, in the netbird database. Until then NetBirdAccountOwnerCount and NetBirdRoleHeldAboveCap cannot fire for that peer."
           runbook_url: "https://github.com/usareur-af/goatcore/blob/main/ops/ansible/roles/spock-drift-watch/README.md"
 
+      # One peer without the NetBird role caps while another peer of the same
+      # drift-watch site has them. A goatnet with the guard off everywhere
+      # reports 0 at every peer and stays silent.
+      - alert: NetBirdRoleCapsMissing
+        expr: |
+          spock_netbird_role_caps_installed == 0
+            and on (site) (max by (site) (spock_netbird_role_caps_installed) == 1)
+        for: 2h
+        labels:
+          severity: warning
+          component: spock
+        annotations:
+          summary: "Peer {{ $labels.peer }} has no NetBird role caps while another peer has them"
+          description: "At peer {{ $labels.peer }} the netbird database has no goat_netbird_role_report(): its guard is older or its role caps were removed (netbird-role-caps-remove.sql). While any peer lacks them, no site records a role demotion (the staged kinds are not live). Run spock-mesh-peering for that peer, or finish the rollback at every peer."
+          runbook_url: "https://github.com/usareur-af/goatcore/blob/main/ops/ansible/roles/spock-drift-watch/README.md"
+
       # A heal replaced a row by last-write-wins: two sites wrote different
       # rows under one key while cut off, and one site's row is gone at both.
       # The row compare above reports such a table equal; this reads Spock's
