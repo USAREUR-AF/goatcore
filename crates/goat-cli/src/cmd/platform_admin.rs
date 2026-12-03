@@ -1695,6 +1695,9 @@ async fn step_ory(
 ) -> StepResult {
     let email = t.email.trim();
     let mut notes = Vec::new();
+    // A groups failure is reported after the rest of the step has run: a
+    // full revoke still deactivates the login when the groups leg failed.
+    let mut groups_failed: Option<String> = None;
     if plan.ory_reactivate {
         let r = env.portal.patch_user_state(email, "active").await;
         super::admin::emit_vendor_audit(&ctx.profile, "user.role.reactivate", email, r.is_ok())
@@ -1740,37 +1743,35 @@ async fn step_ory(
                 let landed_unread = e.error_code() == Some("landed_unread");
                 let msg = super::vendor::map_onboard_err(&env.portal, e).to_string();
                 if landed_unread {
-                    return match read_ory(ctx, &env.name, email).await {
-                        Ok(after) if after.groups == *groups => done(
-                            "ory",
-                            format!(
-                                "login groups [{}]: landed; the console's read-back failed, this read shows \
-                                 exactly this set",
-                                after.groups.join(", ")
-                            ),
-                        ),
-                        Ok(after) => failed(
-                            "ory",
-                            format!(
+                    match read_ory(ctx, &env.name, email).await {
+                        Ok(after) if after.groups == *groups => notes.push(format!(
+                            "login groups [{}]: landed; the console's read-back failed, this read shows \
+                             exactly this set",
+                            after.groups.join(", ")
+                        )),
+                        Ok(after) => {
+                            groups_failed = Some(format!(
                                 "landed, read-back failed at the console; the identity now reads [{}], not [{}]: {msg}",
                                 after.groups.join(", "),
                                 groups.join(", ")
-                            ),
-                        ),
-                        Err(re) => failed(
-                            "ory",
-                            format!("landed, read-back failed: {msg}; this read failed too: {re}"),
-                        ),
-                    };
-                }
-                match read_ory(ctx, &env.name, email).await {
-                    Ok(after) if after.groups == *groups => notes.push(format!(
-                        "login groups [{}] (the console call returned `{}`, but the identity \
-                         reads back with exactly this set — the write landed)",
-                        after.groups.join(", "),
-                        msg.lines().next().unwrap_or(&msg),
-                    )),
-                    _ => return failed("ory", format!("set groups: {msg}")),
+                            ))
+                        }
+                        Err(re) => {
+                            groups_failed = Some(format!(
+                                "landed, read-back failed: {msg}; this read failed too: {re}"
+                            ))
+                        }
+                    }
+                } else {
+                    match read_ory(ctx, &env.name, email).await {
+                        Ok(after) if after.groups == *groups => notes.push(format!(
+                            "login groups [{}] (the console call returned `{}`, but the identity \
+                             reads back with exactly this set — the write landed)",
+                            after.groups.join(", "),
+                            msg.lines().next().unwrap_or(&msg),
+                        )),
+                        _ => groups_failed = Some(format!("set groups: {msg}")),
+                    }
                 }
             }
         }
@@ -1780,15 +1781,29 @@ async fn step_ory(
         super::admin::emit_vendor_audit(&ctx.profile, "user.role.deactivate", email, r.is_ok())
             .await;
         if let Err(e) = r {
+            let deactivate = format!(
+                "deactivate: {}",
+                super::vendor::map_onboard_err(&env.portal, e)
+            );
             return failed(
                 "ory",
-                format!(
-                    "deactivate: {}",
-                    super::vendor::map_onboard_err(&env.portal, e)
-                ),
+                match groups_failed {
+                    Some(g) => format!("{g}; {deactivate}"),
+                    None => deactivate,
+                },
             );
         }
         notes.push("login deactivated".to_string());
+    }
+    if let Some(g) = groups_failed {
+        return failed(
+            "ory",
+            if notes.is_empty() {
+                g
+            } else {
+                format!("{g}; also done: {}", notes.join("; "))
+            },
+        );
     }
     if notes.is_empty() {
         nochange("ory", "already correct")
@@ -3591,13 +3606,29 @@ mod tests {
                 read_errors: vec![],
                 mesh_read_errors: vec![],
             };
-            let mut plan = Plan::build(&snapshot, Direction::Grant, &env);
+            // A full revoke deactivates the login whatever the groups leg says.
+            Mock::given(method("POST"))
+                .and(path("/api/users/state"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"id": "id-1", "email": "person@example.test", "state": "inactive"})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let dir_full = Direction::Revoke { full: true };
+            let mut plan = Plan::build(&snapshot, dir_full, &env);
             plan.ory_groups = Some(vec!["PLATFORM-ADMIN".into()]);
             plan.ory_reactivate = false;
-            plan.ory_deactivate = false;
-            let result = step_ory(&ctx, &target, &env, Direction::Grant, &plan).await;
+            plan.ory_deactivate = true;
+            let result = step_ory(&ctx, &target, &env, dir_full, &plan).await;
             assert_eq!(result.outcome, "failed", "{}", result.detail);
             assert!(result.detail.contains(needle), "{}", result.detail);
+            assert!(
+                result.detail.contains("login deactivated"),
+                "{}",
+                result.detail
+            );
             if code == "landed_unread" {
                 assert!(!result.detail.contains("set groups:"), "{}", result.detail);
             }
