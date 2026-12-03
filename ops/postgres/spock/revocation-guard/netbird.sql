@@ -46,19 +46,26 @@
 -- machine cut acts through the NetBird API on the peers and keys its own
 -- site lists, so a key minted or a peer enrolled for the same person or
 -- machine at another site while the sites were cut off has ids no row-keyed
--- kind names. goat_revoke_netbird_subject(stem, actor) records kind
--- netbird.subject against a name stem: a peer or setup key belongs to the
--- subject when its name is the stem or starts with the stem and '-' (an
--- operator's stem is peer-<handle>[-<org tag>]-<goatnet>, the anchor the
--- revoke selector uses, ops/identity/peer-name-grammar.yaml; a portal
--- machine's is its anchor). Recording, and the row landing at any site,
--- deletes the subject's peers and revokes its keys there. While the subject
--- stands, a local new key or peer of the subject, or a rename into it, is
--- refused; a replicated key of the subject is stored revoked and a
+-- kind names. goat_revoke_netbird_subject(subject, actor) records kind
+-- netbird.subject. A subject is one of three forms, checked on every ledger
+-- row however it arrives: an operator stem peer-<handle>[-<org tag>]-<goatnet>
+-- (the anchor the revoke selector uses, ops/identity/peer-name-grammar.yaml)
+-- or a machine key stem machine-<handle> (the portal's key name), each
+-- matching a name that is the stem or starts with the stem and '-'; or
+-- =<name>, matching that exact name (a machine renamed to its bare handle).
+-- The recording step records every form a principal's names take (both the
+-- tagged and the untagged stem when the tag is the handle). Recording, and
+-- the row landing at any site, waits for peers and keys being written there
+-- to commit, then deletes the subject's peers and revokes its keys there.
+-- While it stands, a local new key or peer of the subject, or a rename into
+-- it, is refused; a replicated key of the subject is stored revoked and a
 -- replicated peer of it dropped, so every site ends with no usable key and
--- no peer of the subject. goat_reinstate('netbird.subject', stem, actor) is
--- the re-grant. A site whose peers and setup_keys have no name column
--- installs without the subject guard and records no subject.
+-- no peer of the subject. goat_reinstate('netbird.subject', subject, actor)
+-- is the re-grant. The guard stands down at a site whose apply no longer
+-- acts on the kind (an older copy installed over this one), since that site
+-- can no longer take a reinstatement of it. A site whose peers and
+-- setup_keys have no name column installs without the subject guard and
+-- records no subject.
 --
 -- Rollout: a kind added after the first release of this file is staged. A
 -- site records a staged kind only while it is live there:
@@ -415,25 +422,39 @@ CREATE OR REPLACE FUNCTION goat_netbird_subject_of(p_name text) RETURNS text
 LANGUAGE sql STABLE AS $$
   SELECT r.subject_id FROM public.goat_revocations r
    WHERE p_name IS NOT NULL AND r.kind = 'netbird.subject' AND r.action = 'revoke'
-     AND r.subject_id = ANY (goat_netbird_name_stems(p_name))
+     AND r.subject_id = ANY (goat_netbird_name_stems(p_name) || ('=' || p_name))
      AND goat_revoked('netbird.subject', r.subject_id)
    ORDER BY length(r.subject_id) DESC LIMIT 1
 $$;
--- A stem names one principal: no blank, no leading or trailing '-', and an
--- operator stem carries a handle and a goatnet (peer-<handle>-<goatnet>).
-CREATE OR REPLACE FUNCTION goat_netbird_subject_valid(p_stem text) RETURNS boolean
+-- A subject names one principal, in one of three forms: an operator stem
+-- with a handle and a goatnet, a machine key stem, or an exact name.
+CREATE OR REPLACE FUNCTION goat_netbird_subject_valid(p_subject text) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
-  SELECT p_stem ~ '^[^[:space:]-]([^[:space:]]*[^[:space:]-])?$'
-     AND p_stem <> 'peer' AND p_stem !~ '^peer-[^-]+$'
+  SELECT coalesce(p_subject ~ '^peer-[^-[:space:]]+(-[^-[:space:]]+)+$'
+               OR p_subject ~ '^machine-[^-[:space:]]+(-[^-[:space:]]+)*$'
+               OR p_subject ~ '^=[^[:space:]]+$', false)
 $$;
+-- Whether a name belongs to a subject.
+CREATE OR REPLACE FUNCTION goat_netbird_name_in_subject(p_name text, p_subject text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN left(p_subject, 1) = '=' THEN p_name = substr(p_subject, 2)
+              ELSE p_name = p_subject OR left(p_name, length(p_subject) + 1) = p_subject || '-' END
+$$;
+-- A subject row names one principal, however it arrives (local, replicated
+-- or imported): a row naming 'peer' would cut every operator. NOT VALID, as
+-- the kind check.
+ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_subject_check;
+ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_subject_check
+  CHECK (kind <> 'netbird.subject' OR goat_netbird_subject_valid(subject_id)) NOT VALID;
+
 -- Records the subject's revocation, once, and cuts its peers and keys at
--- this site. Recording a standing subject again re-runs the cut. Returns rows
--- changed.
+-- this site. Recording a standing subject again re-runs the cut. Returns 1
+-- when it recorded the subject, 0 when the subject already stood.
 CREATE OR REPLACE FUNCTION goat_revoke_netbird_subject(p_stem text, p_actor text) RETURNS integer
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF NOT coalesce(goat_netbird_subject_valid(p_stem), false) THEN
-    RAISE EXCEPTION 'NetBird subject % names no one principal: give the full stem (peer-<handle>[-<org tag>]-<goatnet>, or a machine anchor)', quote_literal(coalesce(p_stem, ''));
+  IF NOT goat_netbird_subject_valid(p_stem) THEN
+    RAISE EXCEPTION 'NetBird subject % names no one principal: give peer-<handle>[-<org tag>]-<goatnet>, machine-<handle>, or =<exact name>', quote_literal(coalesce(p_stem, ''));
   END IF;
   IF NOT goat_netbird_names_exist() THEN
     RAISE EXCEPTION 'peers and setup_keys have no name column here; no subject can be recorded';
@@ -444,9 +465,10 @@ BEGIN
   IF NOT goat_revoked('netbird.subject', p_stem) THEN
     PERFORM goat_revoke('netbird.subject', p_stem, p_actor);
     -- The ledger insert's trigger has cut the subject here.
-    RETURN 0;
+    RETURN 1;
   END IF;
-  RETURN goat_revocation_apply('netbird.subject', p_stem);
+  PERFORM goat_revocation_apply('netbird.subject', p_stem);
+  RETURN 0;
 END $$;
 
 -- Apply one revocation to this site's copy. Returns rows changed.
@@ -484,11 +506,14 @@ BEGIN
       END IF;
     WHEN 'netbird.subject' THEN
       IF goat_netbird_names_exist() THEN
-        EXECUTE 'DELETE FROM public.peers WHERE name = $1 OR left(name, length($1) + 1) = $1 || ''-'''
+        -- Wait for peers and keys being written to commit, and hold new ones
+        -- off until this commits; the guard then sees the subject.
+        LOCK TABLE public.peers, public.setup_keys IN SHARE ROW EXCLUSIVE MODE;
+        EXECUTE 'DELETE FROM public.peers WHERE goat_netbird_name_in_subject(name, $1)'
           USING p_subject;
         GET DIAGNOSTICS n = ROW_COUNT;
         EXECUTE 'UPDATE public.setup_keys SET revoked = true
-                  WHERE (name = $1 OR left(name, length($1) + 1) = $1 || ''-'') AND NOT revoked'
+                  WHERE goat_netbird_name_in_subject(name, $1) AND NOT revoked'
           USING p_subject;
         GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
       END IF;
@@ -684,7 +709,8 @@ BEGIN
   LANGUAGE plpgsql AS $f$
   DECLARE s text;
   BEGIN
-    IF NOT EXISTS (SELECT 1 FROM public.goat_revocations WHERE kind = 'netbird.subject') THEN
+    IF NOT EXISTS (SELECT 1 FROM public.goat_revocations WHERE kind = 'netbird.subject')
+       OR NOT goat_revocation_kind_applies('netbird.subject') THEN
       RETURN NEW;
     END IF;
     s := goat_netbird_subject_of(NEW.name);

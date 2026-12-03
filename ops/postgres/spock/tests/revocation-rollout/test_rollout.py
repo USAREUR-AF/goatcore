@@ -48,6 +48,18 @@ def main():
             "-v", "ON_ERROR_STOP=1", "-tAXq", input=statement,
         )
 
+    def psql_background(database, statement):
+        if cluster:
+            argv = [str(Path(bindir) / "psql"), "-X", "-h", str(cluster), "-p", "5432", "-U", "postgres",
+                    "-d", database, "-v", "ON_ERROR_STOP=1", "-tAXq"]
+        else:
+            argv = ["docker", "exec", "-i", name, "psql", "-X", "-U", "postgres", "-d", database,
+                    "-v", "ON_ERROR_STOP=1", "-tAXq"]
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdin.write(statement)
+        proc.stdin.close()
+        return proc
+
     def sql(database, statement, fail=False):
         result = psql(database, statement)
         if fail:
@@ -437,9 +449,10 @@ def main():
                                peer_status_login_expired boolean NOT NULL DEFAULT false);
             INSERT INTO setup_keys(id, name) VALUES ('ada-key','peer-ada-acme-zagros-2026-12-01'),
                 ('adam-key','peer-adam-acme-zagros-2026-12-01'),('ada-other-site','peer-ada-acme-nova-2026-12-01'),
-                ('hm1-key','hm1'),('hm10-key','hm10'),('bob-key','peer-bob-zagros-2026-12-01');
+                ('hm1-key','machine-hm1'),('hm10-key','machine-hm10'),('bob-key','peer-bob-zagros-2026-12-01');
             INSERT INTO peers(id, name) VALUES ('ada-peer','peer-ada-acme-zagros-2026-12-01-laptop'),
-                ('adam-peer','peer-adam-acme-zagros-2026-12-01-laptop'),('hm1-peer','hm1-b'),('hm10-peer','hm10'),
+                ('adam-peer','peer-adam-acme-zagros-2026-12-01-laptop'),('hm1-peer','machine-hm1-b'),('hm10-peer','machine-hm10'),
+                ('hm1-bare','hm1'),('hm1-bare-host','hm1-host'),
                 ('bob-peer','peer-bob-zagros-2026-12-01-phone');
         """)
         sql("fixture_nb_subj", guards["netbird"])
@@ -451,7 +464,7 @@ def main():
         check("fixture_nb_subj", "goat_revocation_kind_live('netbird.subject')", "the subject kind is not live once every peer accepts it")
         print("PASS a staged subject kind records nothing until it is live", flush=True)
 
-        for bad in ("", "peer", "peer-ada", "ada-", "-ada", "peer-ada acme-zagros"):
+        for bad in ("", "peer", "peer-ada", "ada-", "-ada", "peer-ada acme-zagros", "x", "machine", "machine-", "hm1", "=", "= x"):
             sql("fixture_nb_subj", "SELECT goat_revoke_netbird_subject('" + bad + "','fixture');", fail=True)
         assert subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';") == "0"
         print("PASS a subject stem that names no one principal is refused", flush=True)
@@ -484,6 +497,20 @@ def main():
         check("fixture_nb_subj", "peer_status_login_expired FROM peers WHERE id='adam-peer'", "a replicated write of another principal's peer was dropped")
         print("PASS a replicated key of a revoked subject is stored revoked and its peer dropped", flush=True)
 
+        # A mint and an enrolment still in flight when the subject is recorded
+        # are cut once they commit: the recording waits for them.
+        inflight = psql_background("fixture_nb_subj", """BEGIN;
+            INSERT INTO setup_keys(id, name) VALUES ('dan-inflight','peer-dan-zagros-2026-12-03');
+            INSERT INTO peers(id, name) VALUES ('dan-inflight-peer','peer-dan-zagros-2026-12-03-x');
+            SELECT pg_sleep(3);
+            COMMIT;""")
+        time.sleep(1)
+        subj("SELECT goat_revoke_netbird_subject('peer-dan-zagros','fixture');")
+        assert inflight.wait(timeout=60) == 0, inflight.stderr.read()
+        check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='dan-inflight'", "a key minted in flight survived the subject's recording")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='dan-inflight-peer')", "a peer enrolled in flight survived the subject's recording")
+        print("PASS a key or peer still in flight when the subject is recorded is cut when it commits", flush=True)
+
         # The ledger row arriving from the other site re-runs the cut here.
         subj("""SET session_replication_role=replica;
                 INSERT INTO goat_revocations(kind, subject_id, action, actor, site)
@@ -491,17 +518,27 @@ def main():
                 SET session_replication_role=origin;""")
         check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='bob-key'", "an arriving subject revocation left its key usable")
         check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='bob-peer')", "an arriving subject revocation left its peer")
-        subj("SELECT goat_revoke_netbird_subject('hm1','fixture');")
+        assert subj("SELECT goat_revoke_netbird_subject('machine-hm1','fixture');") == "1", "a new subject was not reported recorded"
+        assert subj("SELECT goat_revoke_netbird_subject('=hm1','fixture');") == "1"
         check("fixture_nb_subj", "revoked FROM setup_keys WHERE id='hm1-key' AND NOT (SELECT revoked FROM setup_keys WHERE id='hm10-key')",
               "a machine anchor's key, or a longer anchor's, was handled wrongly")
-        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id='hm1-peer') AND EXISTS (SELECT 1 FROM peers WHERE id='hm10-peer')",
-              "a machine anchor's peer, or a longer anchor's, was handled wrongly")
+        check("fixture_nb_subj", "NOT EXISTS (SELECT 1 FROM peers WHERE id IN ('hm1-peer','hm1-bare')) "
+                                 "AND EXISTS (SELECT 1 FROM peers WHERE id='hm10-peer') AND EXISTS (SELECT 1 FROM peers WHERE id='hm1-bare-host')",
+              "a machine's key stem or exact name matched wrongly")
+        sql("fixture_nb_subj", "INSERT INTO peers(id, name) VALUES ('hm1-again','hm1');", fail=True)
         n_events = subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';")
-        subj("SELECT goat_revoke_netbird_subject('hm1','fixture');")
+        assert subj("SELECT goat_revoke_netbird_subject('machine-hm1','fixture');") == "0", "a standing subject was reported recorded again"
         assert subj("SELECT count(*) FROM goat_revocations WHERE kind='netbird.subject';") == n_events, \
             "recording a standing subject again added an event"
         assert subj("SELECT goat_revocation_sweep();") == "0", "the sweep changed a converged site"
-        print("PASS an arriving subject revocation re-runs the cut; a machine anchor matches itself and its suffixes only", flush=True)
+        for bad in ("peer", "x"):
+            sql("fixture_nb_subj", "SET session_replication_role=replica; INSERT INTO goat_revocations(kind, subject_id, action, actor, site) "
+                                   "VALUES ('netbird.subject','" + bad + "','revoke','site-b-operator','site-b');", fail=True)
+        sql("fixture_nb_subj", """SELECT goat_revocations_merge(jsonb_build_array(jsonb_build_object('id', gen_random_uuid(),
+            'kind', 'netbird.subject', 'subject_id', 'peer', 'action', 'revoke', 'at', now(), 'actor', 'b', 'site', 'b', 'cancels', null)));""", fail=True)
+        check("fixture_nb_subj", "EXISTS (SELECT 1 FROM peers WHERE id='adam-peer')", "a stem naming no one principal cut a peer")
+        print("PASS an arriving subject revocation re-runs the cut; a machine matches its key stem or exact name only; "
+              "a ledger row naming no one principal is refused however it arrives", flush=True)
 
         subj("SELECT goat_reinstate('netbird.subject','peer-ada-acme-zagros','fixture');")
         subj("INSERT INTO setup_keys(id, name) VALUES ('ada-back','peer-ada-acme-zagros-2026-12-04');")
@@ -518,13 +555,17 @@ def main():
                 LANGUAGE plpgsql AS $$ BEGIN RETURN 0; END $$;""")
         check("fixture_nb_subj", "NOT goat_revocation_kind_live('netbird.subject')", "the subject kind stays live under an apply without it")
         sql("fixture_nb_subj", "SELECT goat_revoke_netbird_subject('peer-carl-zagros','fixture');", fail=True)
+        # The site can no longer take a reinstatement of the kind, so its guard
+        # stands down: a standing subject's key is minted as usual.
+        subj("INSERT INTO setup_keys(id, name) VALUES ('hm1-under-old','machine-hm1-x');")
+        check("fixture_nb_subj", "NOT revoked FROM setup_keys WHERE id='hm1-under-old'", "the subject guard kept enforcing under an apply without the kind")
         subj(guards["netbird"])
         subj("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
         check("fixture_nb_subj", "goat_revocation_kind_live('netbird.subject')", "reinstalling the guard did not bring the subject kind back")
         subj((GUARDS / "netbird-subject-remove.sql").read_text())
         check("fixture_nb_subj", "NOT goat_revocation_kind_live('netbird.subject')", "the removal step left the subject kind live")
         assert subj("SELECT count(*) FROM pg_trigger WHERE tgname = 'goat_guard_subject';") == "0", "the removal step left the subject guard"
-        subj("INSERT INTO setup_keys(id, name) VALUES ('hm1-after-remove','hm1-after');")
+        subj("INSERT INTO setup_keys(id, name) VALUES ('hm1-after-remove','machine-hm1-after');")
         subj(guards["netbird"])
         print("PASS an older apply turns the subject kind off; the removal step drops its guard", flush=True)
         sql("fixture_nb", "SELECT goat_revoke_netbird_subject('peer-ada-acme-zagros','fixture');", fail=True)
