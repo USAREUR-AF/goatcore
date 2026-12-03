@@ -71,6 +71,7 @@
         mode: "0755"
 
     - name: site-tunnel-watch | render env
+      diff: false
       ansible.builtin.template:
         src: site-tunnel-watch.env.j2
         dest: /etc/goat/site-tunnel-watch.env
