@@ -3750,7 +3750,7 @@ mod tests {
         let task = relay_play.split("- name: Prove unattended renewal actually works (certbot --dry-run)").nth(1).unwrap().split("- name:").next().unwrap();
         assert!(task.contains("not (relay_renewal_proof_later | default(false) | bool)"), "{task}");
         let proof_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-renewal-proof.yml")).unwrap();
-        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("certbot renew --dry-run --non-interactive"), "{proof_play}");
+        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("certbot renew --dry-run --non-interactive"), "{proof_play}"); // oss-allow: shared relay inventory group name, as main relay-server.yml:31
 
         // The script avenue: the same start after the relay tier and the same join.
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();

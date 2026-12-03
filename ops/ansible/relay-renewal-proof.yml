@@ -15,7 +15,7 @@
 #   ansible-playbook -i inventory/hosts-<site>.ini relay-renewal-proof.yml
 
 - name: Prove the relay's unattended renewal
-  hosts: relay_servers
+  hosts: relay_servers  # oss-allow: shared relay inventory group name, as main relay-server.yml:31
   become: true
   gather_facts: false
 
