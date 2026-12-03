@@ -1506,7 +1506,7 @@ def self_test():
         stale = os.path.join(d, "s.json")
         with open(f"{stale}.{os.getpid()}.tmp", "w") as f:
             f.write("{}")
-        os.chmod(f"{stale}.{os.getpid()}.tmp", 0o644)
+        os.chmod(f"{stale}.{os.getpid()}.tmp", 0o660)
         write_private(stale, {"x": 1})
         assert os.stat(stale).st_mode & 0o777 == 0o600
         # The journal is written 0600 too.
@@ -1540,7 +1540,8 @@ def self_test():
         assert out["export"] == side_file(B, ".export.json") and out["digest"] == accept_digest(exported), out
         assert out["rows_digest"] == rows_digest(exported) and out["db_digests"] == {"kratos": rows_digest({"kratos": exported["kratos"]})}, out
         # A file whose rows no longer give the digest written in it is not kept.
-        doc = json.load(open(side_file(B, ".export.json")))
+        with open(side_file(B, ".export.json")) as f:
+            doc = json.load(f)
         doc["databases"]["kratos"]["site_only"]["t"]["replay"].append({"key": "(9)"})
         write_private(side_file(B, ".export.json"), doc)
         try:
