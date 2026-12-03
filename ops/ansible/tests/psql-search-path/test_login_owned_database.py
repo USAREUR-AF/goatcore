@@ -829,6 +829,32 @@ COMMIT;
     attempt("digest raced by a view put under the table's name", lambda: R.digest(side, db, "public.items2"), want_refused=True)
     ls.stdin.close()
     ls.wait(timeout=60)
+    # the schema renamed, and a table made under the old name, while a read that
+    # has checked the table waits: the read gives the checked table's rows
+    psql(PG, "CREATE SCHEMA app; CREATE TABLE app.st (id int); INSERT INTO app.st VALUES (1), (2);", db=db, user=login)
+    rename = """\\set ON_ERROR_STOP on
+DO $w$ BEGIN
+  FOR i IN 1..400 LOOP
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.relation OPERATOR(pg_catalog.=) 'app.st'::pg_catalog.regclass
+                      AND l.pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid() AND l.granted);
+    PERFORM pg_catalog.pg_sleep(0.02);
+  END LOOP;
+  PERFORM pg_catalog.pg_sleep(0.5);
+END $w$;
+ALTER SCHEMA app RENAME TO app_old;
+CREATE SCHEMA app;
+CREATE TABLE app.st (id int);
+INSERT INTO app.st SELECT pg_catalog.generate_series(1, 7);
+"""
+    lr = subprocess.Popen(["docker", "exec", "-i", "-e", f"PGPASSWORD={PW}", PG, "psql", "-X", "-q", "-tA",
+                           "-h", "127.0.0.1", "-U", login, "-d", db],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    lr.stdin.write(rename)
+    lr.stdin.close()
+    attempt("count read while the table's schema is renamed and its name made again",
+            lambda: side.read(db, "app.st", "SELECT 1 FROM pg_catalog.pg_sleep(3) s WHERE s::text = 'x';\n"
+                                            "SELECT pg_catalog.count(*) FROM ONLY app.st;")[0][0], want="2")
+    lr.wait(timeout=60)
     # a copy role made and dropped with every name and the comment bound as values
     role = "spock_reseed_copy_t_" + psql(PG, f"SELECT oid FROM pg_catalog.pg_database WHERE datname = '{db}'")
 
