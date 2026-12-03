@@ -2133,7 +2133,10 @@ fn place(
             })
             .map_err(|why| unimportable(format!("import: {} is not phase 11's edge result for {}: {why}", a.result.display(), a.with)))?;
         if let Some(fp) = partner_ca {
-            checked.push(Check { name: "partner-ca".into(), ok: true, detail: format!("the partner CA this edge trusts for the peering has sha256 {fp}: read it against the fingerprint the partner gave for it, which is not in their package"), fix: None });
+            // Nothing here holds the partner's per-peering IPsec CA (it comes from the
+            // partner outside their package), so the row says it was not checked,
+            // which `-o json` reads as skipped, never as passed.
+            checked.push(Check { name: "partner-ca".into(), ok: true, detail: format!("not checked: the partner CA this edge trusts for the peering was NOT compared with anything here: its sha256 is {fp}; read it against the fingerprint the partner gave for it, which is not in their package"), fix: None });
         }
         if let Some(row) = phase_11_plan_holds(&state, work, repo, &a.with)? {
             checked.push(row);

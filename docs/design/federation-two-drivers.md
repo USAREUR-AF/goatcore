@@ -441,8 +441,9 @@ reads and holds:
   address from the agreement's `link_subnet`; and `commit` and `carried` as for wireguard.
   Anything else is GB-277, nothing placed or recorded. The controller holds no copy of the
   partner's per-peering IPsec CA (it comes from the partner outside their package), so the
-  import prints its sha256 in a `partner-ca` row, for the operator to read against the
-  fingerprint the partner gave.
+  import prints its sha256 in a `partner-ca` row that reads "not checked", for the operator to
+  read against the fingerprint the partner gave; `-o json` marks the row skipped, so no reader
+  takes the partner CA as checked.
 - **Rotation.** `goatbuilder federate rotate <partner> ipsec-leaf|ipsec-ca` passes the
   rotation into phase 11's play, and the edge driver's command is the plain transport run,
   which carries none: on a two-driver peering it is refused before the rotation's record is
