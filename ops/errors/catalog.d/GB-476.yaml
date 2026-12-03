@@ -1,0 +1,16 @@
+code: GB-476
+tool: goatbuilder
+title: a joining site runs the read-only NetBird dashboard, and its client cannot be written at the hub
+what: "A joining site whose group_vars set netbird_dashboard_read_only runs the read-only NetBird dashboard (docs/design/mesh-change-control.md section 2; gate rows I3 and I1). Its OAuth2 client is a Hydra client, a write only the goatnet's hub makes, so join-node writes it at the hub's Hydra under the site's own id, with the site's management audience, before it deploys the dashboard on the node. That needs a hub that one group of the inventory is, a hub other than the joining site, and the site's auth_audience. The plan was refused before any phase ran. The message names what the node lacks."
+causes:
+  - "the goatnet's group_vars declare no goatnet_hub_site, or no <site_id>_hosts group of the inventory is that Spock node"
+  - "the joining site is the goatnet's hub, which runs the full dashboard"
+  - "the site's group_vars declare no auth_audience"
+fixes:
+  - "declare goatnet_hub_site once in the goatnet's group_vars, and auth_audience in group_vars/<site>_hosts/"
+  - "or turn netbird_dashboard_read_only off at the site; the dashboard is then a named gap there"
+  - "goatbuilder endstate <env> shows what the model marks present at each site"
+read: docs/design/mesh-change-control.md
+exit: 1
+matches:
+  - "^GB-476: "

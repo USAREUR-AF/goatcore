@@ -125,7 +125,9 @@ use is what that session does.
   The client is written at the hub (`dashboard-oidc-client-at-hub.yml`, as
   `netbird-dashboard-<site_id>`): the role and `dashboard-deploy.yml` refuse
   `netbird_dashboard_read_only` without `netbird_dashboard_oidc_client_at_hub`.
-  **Built**.
+  **Built**. `goatbuilder join-node` runs both plays in phase 13 at a joining
+  site that sets the flag, the hub play first (GB-476 before any phase when it
+  cannot); built on the fixture, not measured on a joined site.
 
   The role refuses the flag together with `netbird_dashboard_split_enabled`.
   The dashboard's audience (`netbird_dashboard_oidc_audience`, default the

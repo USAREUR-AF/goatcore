@@ -638,6 +638,62 @@ fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     Ok(())
 }
 
+/// A joining site's read-only NetBird dashboard (gate rows I3, I1;
+/// docs/design/mesh-change-control.md §2). A site whose group_vars set
+/// `netbird_dashboard_read_only: true` runs the dashboard alone, reading
+/// management through its read-only route, and the end-state model then marks
+/// the dashboard present at the site with no gap. Its OAuth2 client is a
+/// public Hydra client, a write only the goatnet's hub makes (write inventory
+/// K15): written first at the hub's Hydra under the site's own id,
+/// `netbird-dashboard-<site_id>`, with the site's management audience
+/// (`dashboard-oidc-client-at-hub.yml`), then `dashboard-deploy.yml` runs on
+/// the node, read-only, with the client at the hub. No secret is read: the
+/// client is public. The run is refused before any phase (GB-476) when the
+/// goatnet names no hub that a group of the inventory is, the site declares
+/// no `auth_audience`, or the site is the hub: there the hub play would
+/// refuse, or the dashboard would not be read-only.
+fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+    let Converge { repo, r, gv, site_group, pre, inv, .. } = *cx;
+    let (site, node) = (cx.o.site, cx.o.node);
+    if !gv_matches(gv, "netbird_dashboard_read_only", "true") {
+        return Ok(());
+    }
+    let Ok(services) = model_services(repo, site) else { return Ok(()) };
+    let on_node = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_none_or(|h| h.is_empty() || h.iter().any(|n| n.as_str() == Some(node)));
+    let declared = services.get("netbird-dashboard").is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && on_node(s));
+    if !declared {
+        return Ok(());
+    }
+    let targets = targets::load(repo)?;
+    let Some(t) = targets.get(cx.o.class) else { return Ok(()) };
+    let hub = targets::value_of(repo, t, site, node, "goatnet_hub_site")?;
+    let hub_at = hub.as_deref().and_then(|h| hub_group(repo, h));
+    let mut missing = Vec::new();
+    match (&hub, &hub_at) {
+        (_, Some(g)) if g == site_group => missing.push(format!("a hub other than {site}: {site} is the goatnet's hub ({}), and the hub runs the full dashboard", hub.as_deref().unwrap_or(""))),
+        (_, Some(_)) => {}
+        (Some(h), None) => missing.push(format!("a hub that a group of the inventory is: goatnet_hub_site is {h}, and no <site_id>_hosts group is that Spock node")),
+        (None, None) => missing.push("the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string()),
+    }
+    if !targets::resolves(repo, t, site, node, "auth_audience")? {
+        missing.push(format!("the site's management audience (auth_audience, in group_vars/{site_group}/), which the dashboard's client is written with"));
+    }
+    if !missing.is_empty() {
+        return Err(goat_errors::coded("GB-476", format!("group_vars/{site_group}/ sets netbird_dashboard_read_only, and the read-only dashboard's client is written at the goatnet's hub: {node} lacks {}. Declare {}, or turn netbird_dashboard_read_only off at {site}. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
+    }
+    let (Some(hub), Some(hub_group)) = (hub, hub_at) else { return Ok(()) };
+    let p = |label: String, cmd: String| Phase { n: 13, kind: "A", label, cmd, writes: Vec::new() };
+    ev.push(p(
+        format!("[read-only dashboard] {site}'s NetBird dashboard client, netbird-dashboard-<site_id>, a public client with {site}'s management audience, written at the goatnet's hub ({hub}, {hub_group}'s Hydra; dashboard-oidc-client-at-hub.yml): a Hydra client is a write only the hub makes, and it replicates to {site}'s Hydra"),
+        format!("cd '{r}/ops/ansible' && {pre} {inv} dashboard-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={site_group}"),
+    ));
+    ev.push(p(
+        "[read-only dashboard] the NetBird dashboard on the core node (dashboard-deploy.yml), limited to the node, read-only: it reaches management only through the read-only route, and signs in with the client the hub holds; the play writes none and reads no secret".to_string(),
+        format!("cd '{r}/ops/ansible' && {pre} {inv} dashboard-deploy.yml -e target={site_group} -l {node} -e netbird_dashboard_read_only=true -e netbird_dashboard_oidc_client_at_hub=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{{{ site_id }}}}' -e 'netbird_dashboard_oidc_audience={{{{ auth_audience }}}}'"),
+    ));
+    Ok(())
+}
+
 /// The inventory group of the goatnet's hub: the site group
 /// (`<site_id>_hosts`) whose site's Spock node name, derived as
 /// spock-mesh-peering derives it (`site_id` with `-` as `_`, and `_a` for an
@@ -696,6 +752,8 @@ impl Converge<'_> {
             "mesh-dns" => mesh_dns(ev, repo, gv, site, founder_site, node, pre, inv)?,
             // A single-host site's observability stack (gate row I3).
             "single-host-obs" => single_host_obs(self, ev)?,
+            // A joining site's read-only NetBird dashboard (gate rows I3, I1).
+            "read-only-dashboard" => read_only_dashboard(self, ev)?,
             "founder-bootstrap" => self.founder_bootstrap(ev),
             // An obs node of a founder site runs the utility play, which is
             // not in a public clone: refused when the plan is made.
@@ -1854,7 +1912,7 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 13] = [
+const BUILDERS: [(&str, &[&str]); 14] = [
     ("minio-bootstrap.yml", &["minio"]),
     ("portal-deploy.yml", &["portal"]),
     ("id-admin-console-deploy.yml", &["id-admin-console"]),
@@ -1866,6 +1924,7 @@ const BUILDERS: [(&str, &[&str]); 13] = [
     ("lan-traefik-routes.yml", &["traefik"]),
     ("zenoh-deploy.yml", &["zenoh-router"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
+    ("dashboard-deploy.yml", &["netbird-dashboard"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node; Grafana too, unless the step turns it
     // off (built_by).
@@ -4108,6 +4167,64 @@ mod tests {
         assert_eq!(steps.len(), 1, "{:#?}", steps.iter().map(|p| &p.label).collect::<Vec<_>>());
         assert!(steps[0].cmd.contains("-e grafana_enabled=false") && !ph.iter().any(|p| p.cmd.contains("grafana-oidc-client-at-hub.yml")), "{}", steps[0].cmd);
         assert!(!ph.iter().any(|p| p.label.contains("GRAFANA_OIDC_CLIENT_SECRET")));
+    }
+
+    /// Gate rows I3 and I1: a joining site that runs the read-only NetBird
+    /// dashboard (`netbird_dashboard_read_only`; mesh-change-control.md §2).
+    /// The end-state model then marks the dashboard present with no gap, and
+    /// the core run writes the site's public client, `netbird-dashboard-<site_id>`,
+    /// at the hub's Hydra (a Hydra client is a hub-only write, write inventory
+    /// K15), then runs `dashboard-deploy.yml` on the node, read-only, with the
+    /// client at the hub and the site's management audience. It reads no
+    /// secret. The run is refused before any phase (GB-476) when the goatnet
+    /// names no hub a group of the inventory is, the site declares no
+    /// `auth_audience`, or the site is the hub.
+    #[test]
+    fn a_read_only_joiner_takes_its_dashboard_client_from_the_hub() {
+        let t = joiner_checkout();
+        let gvd = t.path().join("ops/ansible/group_vars");
+        let gv = gvd.join("zagros_b_hosts/vars.yml");
+        let base = format!("{}site_id: zagros-b\n", std::fs::read_to_string(&gv).unwrap());
+        std::fs::create_dir_all(gvd.join("zagros_hosts")).unwrap();
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        fake_model(t.path(), r#"{"netbird-dashboard": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": null}}"#);
+        let o = opts("zagros-b", "core", "zagros");
+        fn steps(ph: &[Phase]) -> Vec<&Phase> {
+            ph.iter().filter(|p| p.n == 13 && p.label.starts_with("[read-only dashboard]")).collect()
+        }
+        let ro = format!("{base}netbird_dashboard_read_only: true\nauth_audience: zagros-b-mgmt\n");
+
+        // The hub is zagros: the client at its Hydra, then the dashboard, read-only.
+        std::fs::write(&gv, format!("{ro}goatnet_hub_site: zagros\n")).unwrap();
+        let ph = plan(t.path(), &o).unwrap();
+        let st = steps(&ph);
+        assert_eq!(st.len(), 2, "{:#?}", st.iter().map(|p| &p.label).collect::<Vec<_>>());
+        assert!(st[0].cmd.ends_with("dashboard-oidc-client-at-hub.yml -e target=zagros_hosts -e joining_site_group=zagros_b_hosts"), "{}", st[0].cmd);
+        assert!(st[0].label.contains("hub (zagros") && st[0].label.contains("netbird-dashboard-<site_id>"), "{}", st[0].label);
+        assert!(
+            st[1].cmd.contains("dashboard-deploy.yml -e target=zagros_b_hosts -l node-x -e netbird_dashboard_read_only=true -e netbird_dashboard_oidc_client_at_hub=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{ site_id }}' -e 'netbird_dashboard_oidc_audience={{ auth_audience }}'"),
+            "{}",
+            st[1].cmd
+        );
+        assert!(!ph.iter().any(|p| p.cmd.contains("DASHBOARD_OIDC_CLIENT_SECRET") || p.label.contains("DASHBOARD_OIDC_CLIENT_SECRET")), "a public client reads no secret");
+        assert!(not_run_rows(t.path(), &o).iter().all(|d| !d.starts_with("netbird-dashboard ")), "{:#?}", not_run_rows(t.path(), &o));
+
+        // Refused before any phase: no hub a group is, no audience, the site is the hub.
+        for (vars, what) in [
+            (format!("{ro}goatnet_hub_site: elsewhere\n"), "goatnet_hub_site"),
+            (format!("{base}netbird_dashboard_read_only: true\ngoatnet_hub_site: zagros\n"), "auth_audience"),
+            (format!("{ro}goatnet_hub_site: zagros_b\n"), "is the goatnet's hub"),
+        ] {
+            std::fs::write(&gv, &vars).unwrap();
+            let Err(err) = plan(t.path(), &o) else { panic!("{what}: the plan was made") };
+            assert_eq!(err.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-476"), "{what}: {err}");
+            let err = err.to_string();
+            assert!(err.contains(what) && err.contains("Nothing on the node was changed"), "{what}: {err}");
+        }
+
+        // Without the flag: no step; the model's gap names it.
+        std::fs::write(&gv, format!("{base}auth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n")).unwrap();
+        assert!(steps(&plan(t.path(), &o).unwrap()).is_empty());
     }
 
     /// A model that does not place the node on any host (an inventory that does
