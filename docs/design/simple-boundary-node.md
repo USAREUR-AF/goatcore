@@ -41,6 +41,10 @@ release/<set>/** on the fabric ──► simple-bn ──► encoder (ASTERIX CA
 **Detail.**
 
 - Code: [`ops/simple-bn/simple_bn_sender.py`](../../ops/simple-bn/simple_bn_sender.py), Python standard library only.
+- **Independent feed initialization (built).** Generated `Feed`, `RelayFeed` and `FabricFeed` initialize their own state
+  and share transport, counters and status through `_FeedOperations`. Relay and fabric inputs do not initialize notional
+  targets. Scene radars retain the generated feed's random draws before clearing its discarded target list, preserving
+  the seeded scene sequence.
 - **One socket per feed, from a fixed source port.** Each feed declares `src_port` (1024-65535, unique) in its
   profile and always sends from it, so a receiver's firewall can allowlist our address and those ports. Each feed also
   has its own ASTERIX source identity (SAC/SIC), so a receiver, a packet capture and the monitor can each tell the
@@ -78,6 +82,8 @@ feed's `src_port` (`--relay-dest`). That hop is on the goatnet mesh, which encry
 the receiver. The session is a zenoh client with the machine's own goat context (`profile.toml`, `mtls.cert.pem`,
 `mtls.key.pem`, `ca-roots.pem`), so the router's grants decide what it can read. The role installs the pinned
 `eclipse-zenoh` in its own virtual environment and hands the context to the service as systemd credentials.
+Both fabric-only and mixed-scene startup retain the subscription handles in `main` for the sender's lifetime.
+The `_unused_subscribers` binding makes that lifetime-only reference explicit; it needs no later reads.
 
 **One scene, several radars, fused tracks (built).** With `scene: {reference: [lat, lon]}` the notional feeds share
 one air picture instead of each inventing its own targets (`ops/simple-bn/scene.py`). Each feed whose profile has a
