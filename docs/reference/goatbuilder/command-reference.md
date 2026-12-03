@@ -20,6 +20,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 | `--color <COLOR>` | Color the table's ok/FAIL glyph and verdict (auto\|always\|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored | `auto` |
 | `--verbose, -v` | Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json\|yaml stays a clean document at every level. RUST_LOG still sets the trace filter |  |
 | `--quiet, -q` | Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level |  |
+| `--progress <PROGRESS>` | How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way | `text` |
 | `--timeout <TIMEOUT>` | Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT |  |
 
 **Subcommands**
@@ -55,6 +56,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder assay`](#goatbuilder-assay) — Check that a goatnet was built correctly, layer by layer: every acceptance check that applies to the site, including the checks an operator runs with the goat CLI. The standup's acceptance phase as its own command. Reads only; exit 3 while any check fails or cannot answer
 - [`goatbuilder endstate`](#goatbuilder-endstate) — Check that a goatnet is in its declared end state: every service its own declarations say it runs is deployed, running, healthy and doing its job, with its zero-trust edges wired, and nothing runs that it does not declare. Reads only; exit 3 while anything is off
 - [`goatbuilder survey`](#goatbuilder-survey) — How consistent the software is inside each goatnet and across the ladder's goatnets, read in one parallel pass. Reads only
+- [`goatbuilder labels`](#goatbuilder-labels) — Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
 - [`goatbuilder update`](#goatbuilder-update) — Replace this binary with the release its goatnet serves at `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already current: one row, exit 0. `--check` reads only (exit 3 when behind). The surface: `GOATBUILDER_UPDATE_URL`, else `--site` from its group_vars, else the one the last update used
 - [`goatbuilder completion`](#goatbuilder-completion) — Print a shell completion script to stdout (`goatbuilder completion zsh >> ~/.zshrc`). For live candidates a static script cannot know — the sites, components and goatnets this checkout declares — wire a hook to `goatbuilder _complete` (see the generated script's header)
 - [`goatbuilder docs`](#goatbuilder-docs) — The command reference: `goatbuilder docs` points at it; `--markdown` emits the whole thing, walked from the live command tree so it can never drift from `--help`
@@ -1066,6 +1068,27 @@ Inside a goatnet: main's declared ref against each host's newest ledger row and 
 | `--intra` | Only the findings inside each goatnet |  |
 | `--inter` | Only the findings across goatnets, and the matrix |  |
 | `--html <HTML>` | Also write a self-contained HTML report to this file (or `survey.html` in this directory) |  |
+
+## `goatbuilder labels`
+
+Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
+
+A front, a top and a box label for each machine of an inventory group, with its name, its role in words, its rung, site and location, its persistent port and that port's MAC (a blank line until `goat_mac` is declared), and on the box its model and serial. One self-contained HTML file per paper size; print it from a browser. Every name is held to ADR 1282 first (GB-473), and a label that cannot be filled is refused (GB-474); nothing is written then.
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<GROUP>` | The inventory group whose machines are labelled, directly or through its child groups (a site's group, e.g. `zagros_site`) |
+
+**Options**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--inventory <INVENTORY>` | The INI inventory [default: ops/ansible/inventory/mgmt-hosts.ini of the checkout] |  |
+| `--group-vars <GROUP_VARS>` | The group_vars directory [default: the inventory's ../group_vars] |  |
+| `--paper <PAPER>` | The paper size of the sheet | `both` |
+| `--out <OUT>` | The directory the sheet is written to | `.` |
 
 ## `goatbuilder update`
 
