@@ -2751,7 +2751,7 @@ fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> Str
 
 /// Stand-in plays that log their arguments; the one given
 /// `peering_spire_result=<file>` writes `body` there, as phase 13's edge half
-/// does.
+/// does. While `<root>/fail-core-13` exists, phase 13's core half fails.
 fn plays_writing_phase_13(w: &World, body: &str) {
     let r = w.root.path();
     federate_world::write(&w.repo.join("ops/ansible/roles/goat-peering-spire/defaults/main.yml"), "peering_spire_bundle_port: 8443\n");
@@ -2759,9 +2759,10 @@ fn plays_writing_phase_13(w: &World, body: &str) {
     federate_world::exe(
         &w.repo.join("ops/scripts/ansible-preflight.sh"),
         &format!(
-            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_spire_result=*) f=${{a#peering_spire_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; esac; done\nexit 0\n",
+            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_spire_half=core) [ -e '{fail}' ] && exit 2;; esac; done\nfor a; do case $a in peering_spire_result=*) f=${{a#peering_spire_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; esac; done\nexit 0\n",
             log = w.log.display(),
             body = r.join("phase13.json").display(),
+            fail = r.join("fail-core-13").display(),
         ),
     );
 }
@@ -3232,7 +3233,7 @@ fn a_new_phase_13_stop_never_runs_on_an_earlier_stops_import() {
     // After the core half failed.
     let w = world();
     imported_at_13(&w, &good);
-    federate_world::exe(&w.repo.join("ops/scripts/ansible-preflight.sh"), &format!("#!/bin/sh\necho \"play failing args: $*\" >> '{}'\nexit 2\n", w.log.display()));
+    std::fs::write(w.root.path().join("fail-core-13"), "").unwrap();
     let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
     assert!(!out.status.success(), "the core half was to fail: {}", says(&out));
     assert_eq!(w.state()["phases"]["13"]["outcome"], "failed", "{}", w.state());
