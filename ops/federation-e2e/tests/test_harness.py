@@ -337,7 +337,6 @@ table inet goat_host_firewall {
 
 def hostfw_checks():
     """lib/hostfw.sh: the edge's other-tcp override admits a side's own driver to its probe ports."""
-    import re
     with open(os.path.join(ROOT, "lib", "engine.sh"), encoding="utf-8") as fh:
         engine = fh.read()
     helpers = []
@@ -395,7 +394,6 @@ def hostfw_checks():
         check(not (want & tcp("10.77.1.99")), "hostfw: an address the values do not name reaches the probe ports")
 def launcher_key_mode_checks():
     """A launcher folder's private keys stay 0600; only certificates are opened to 0644."""
-    import re
     for unit in ("bilateral.sh", "onecmd.sh", "nohand-loop.sh"):
         text = pathlib.Path(os.path.join(ROOT, "units", unit)).read_text(encoding="utf-8")
         check(not re.search(r'chmod 0644 "\$pl"/\*(\s|;|$)', text, re.M),
