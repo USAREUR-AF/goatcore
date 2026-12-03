@@ -3052,3 +3052,54 @@ fn phase_13s_result_is_bound_to_the_commit_and_files_of_its_stop() {
     assert!(!w.work.join("handoff/13/edge.json").exists(), "placed after the rendered files changed");
     assert_eq!(w.state(), journal, "the journal changed");
 }
+
+/// An imported phase 13 result is used by `--from 13` only while phase 13 is
+/// the stop it was imported for: the stop is still waiting, the checkout is
+/// still at the stop's commit, and what phase 9 rendered for the edge group
+/// is still what it carried. When a rendered file changed after the import,
+/// or phase 13 already passed on it, `--from 13` runs no play: it makes a new
+/// hand-off, bound to what is here now.
+#[test]
+fn an_imported_phase_13_result_is_used_only_for_the_stop_it_was_imported_for() {
+    let import_and_edit = |after_pass: bool| {
+        let w = world();
+        let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+        let h = at_phase_13(&w, &good);
+        let edge_work = w.root.path().join("edge-work");
+        carry_to(&w, &h, &edge_work);
+        let (out, v) = run_edge_command(&w, &h, &edge_work);
+        assert!(out.status.success(), "{}", says(&out));
+        let written = edge_work.join("handoff/13/edge.json");
+        let code = v["handoff"]["confirm_code"].as_str().unwrap().to_string();
+        let a = argv_of(&h, "import", written.to_str().unwrap(), &code);
+        let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+        let (out, _) = w.run(&rest);
+        assert!(out.status.success(), "the import: {}", says(&out));
+        if after_pass {
+            let (out, _) = w.run(&["hello-ally", "--from", "13", "--to", "13"]);
+            assert!(out.status.success(), "then: {}", says(&out));
+            assert_eq!(w.state()["phases"]["13"]["outcome"], "passed", "{}", w.state());
+        }
+        let g = w.work.join("applied/ops/ansible/group_vars/hello-ally_edge");
+        let first = std::fs::read_dir(&g).unwrap().next().unwrap().unwrap().path();
+        let mut text = std::fs::read_to_string(&first).unwrap();
+        text.push_str("# changed after the import\n");
+        std::fs::write(&first, text).unwrap();
+        (w, h)
+    };
+    for (why, after_pass) in [("a rendered file changed after the import", false), ("phase 13 passed, then a rendered file changed", true)] {
+        let (w, old) = import_and_edit(after_pass);
+        w.clear_log();
+        let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+        let all = says(&out);
+        assert!(!w.log().contains("play "), "{why}: a play ran on the old result: {}", w.log());
+        assert!(out.status.success(), "{why}: {all}");
+        let h = &v["handoff"];
+        assert_eq!(h["phase"], 13, "{why}: no new hand-off: {all}");
+        assert_eq!(h["run_on"], "edge", "{why}: {h}");
+        assert_ne!(carried_digest(h), carried_digest(&old), "{why}: the new hand-off carries the old files: {h}");
+        let st = w.state();
+        assert_eq!(st["phases"]["13"]["outcome"], "stopped", "{why}: {st}");
+        assert_eq!(st["phases"]["13"]["handoff_carried"], carried_digest(h).as_str(), "{why}: {st}");
+    }
+}
