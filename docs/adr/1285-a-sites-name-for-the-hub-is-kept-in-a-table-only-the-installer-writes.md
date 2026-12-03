@@ -35,8 +35,9 @@ ADR 1240) and the owner rule (D6), which treats an identity with no
   installer (`SECURITY DEFINER`, fixed `search_path`). No check reads
   `goat.hub_site`.
 - `ory-narrow-repset` writes the row from `goatnet_hub_site` after it installs
-  the file, empties it when `goatnet_hub_site` is unset, and resets the old
-  server setting.
+  the file and empties it when `goatnet_hub_site` is unset. It still writes
+  the server setting `goat.hub_site`, which the portal registry reads
+  (island-mode-multi-writer.md, schema version 6); no Kratos check reads it.
 - Everything else in D8 and ADR 1240 holds: the name comes from the site's own
   configuration, it is matched exactly (`<hub>` or `<hub>_<database>`), and a
   site that names no hub trusts no platform-admin grant.
