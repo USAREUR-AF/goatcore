@@ -291,13 +291,19 @@ if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe' "$OUT/b-reseed-refused
 q b "$DB" "DROP TRIGGER guard_probe ON parent; DROP FUNCTION guard_probe();"
 step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's reseed step"; exit 1; }
 cp "$OUT/b-reseed.txt" "$OUT/b-reseed-first.txt"
-# The reseed step run again after its truncate: the node no longer holds its
-# own rows, so the accepted export must stand (no GB-388), and the export step
-# run again must keep the export file the replay step reads.
+# The reseed step run again after its truncate, as a run that stopped there
+# would be: the node no longer holds its own rows, so the accepted export must
+# stand (no GB-388), and while the copy is under way the step must stop before
+# truncating again and send the run to the synced step. The export step run
+# again must keep the export file the replay step reads.
 EXPORT_SHA="$(sha256sum < "$EXPORT")"
-step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's reseed step run again after its truncate"; exit 1; }
+rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
 grep -q "truncated by an earlier run of this step" "$OUT/b-reseed.txt" \
   || { ev "FAIL: B's reseed step run again did not say the tables were truncated already"; ok=0; }
+if grep -q '^GB-388' "$OUT/b-reseed.txt"; then ev "FAIL: B's reseed step run again after its truncate refused with GB-388"; ok=0; fi
+if [[ "$rc" != 0 ]] && ! grep -q "run the synced step, which waits for it; nothing was truncated in $DB" "$OUT/b-reseed.txt"; then
+  ev "FAIL: B's reseed step run again after its truncate failed (exit $rc) other than by sending the run to the synced step"; exit 1
+fi
 step b export --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's export step run again after the truncate"; exit 1; }
 [[ "$(sha256sum < "$EXPORT")" == "$EXPORT_SHA" ]] || { ev "FAIL: B's export file was written again after the truncate"; ok=0; }
 for st in synced replay converged; do

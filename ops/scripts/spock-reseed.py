@@ -822,6 +822,17 @@ def step_reseed(node, site, peers, j, a):
         with open(j.get("export")["export"]) as f:
             planned = {db: e.get("plan", {}).get("copy", []) for db, e in json.load(f).get("databases", {}).items()}
     for d in dbs:
+        # A copy an earlier run of this step started is still under way: a
+        # truncate now would empty what it has copied. The synced step waits
+        # for it.
+        if d["db"] in truncated:
+            busy = node.q(d["db"], f"""SELECT ls.sync_nspname || '.' || ls.sync_relname FROM spock.local_sync_status ls
+                                       JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                                       WHERE s.sub_name = {lit(d['founder_sub']['sub'])} AND ls.sync_relname IS NOT NULL
+                                         AND ls.sync_status <> 'r' ORDER BY 1;""")
+            if busy:
+                raise RuntimeError(f"{d['db']}: the copy an earlier run of this step started is not over for {', '.join(r[0] for r in busy)}: "
+                                   f"run the synced step, which waits for it; nothing was truncated in {d['db']}")
         if planned.get(d["db"]):
             copy_checks(node, site, d["db"], copy_members(node, site, d["db"], d["founder_sub"]["sub"]), planned[d["db"]])
     byname = {}
