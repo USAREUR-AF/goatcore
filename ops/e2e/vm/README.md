@@ -39,6 +39,7 @@ modules, the type's own phase 13 and `doctor --target`, and nothing else.
 | example-overlay-tag | a synthetic overlay's type whose source is pinned by a signed tag (gate J26): its play in a synthetic repository whose tag is signed with an SSH key made for the run, the type naming the tag and that key's public half. Phases 1, 2, 4, 5, 6 and 13; phase 13 runs the play from the commit the tag names and the run reads back the file it wrote. Then each refused before its play (GB-420), the machine unchanged: the tag's name signed by another key; after the signer moves the tag to a later commit, whose play phase 13 runs, a kept copy of that commit changed afterwards, and the first tag served again under the name. Its type file, keys and repository are written by `type_tree` |
 | goat-processors | phases 1, 2, 4, 5, 6 and 13: the runner's public opt-in row, which the synthetic goatnet lists, installs its published release, verified against its Sigstore bundle; its fabric router is a container on this machine. Then the conformance vectors the package carries are compared with the repository's at the release's commit, and the runner's `selftest` must reproduce every one; a second phase 13 passes |
 | example-services | a synthetic overlay type whose `services:` list one component of each kind (gate J27): an image whose play is in the tree, an image whose play is in a synthetic repository at a full commit, the public opt-in image node-exporter and the public opt-in release goat-processors-runner (its fabric router a container on this machine). Phases 1, 2, 4, 5, 6 and 13; phase 13 deploys each to the machine with `goatbuilder deploy --node`, which verifies the synthetic goatnet's intent, signed here with a key made for the run; `doctor --target --live` reads all four converged; the containers run their pinned images, node_exporter answers on the machine and the runner's package is the release's; a second phase 13 restarts no container; and with the goatnet no longer opting in to node-exporter, phase 13 is refused before it changes anything (GB-384). Its type file and repository are written into the clone by `type_tree` |
+| vendor-gateway | phases 1, 2, 4, 5, 6 and 13: the bridge's public opt-in row, which the synthetic goatnet lists, installs vendor-bridges' picogrid-ecn 0.1.0, its SHA256SUMS verified against its Sigstore bundle, by `vendor-bridge-deploy.yml` with the archive's own `install.sh`; its fabric router is a container on this machine. First the goatnet supplies no configuration for the bridge, and phase 13 is refused before anything is installed (GB-469); then the bridge is installed, its configuration files are root's and read by its group, a weather-station position record published on the fabric reaches the gateway's CoT destination (a UDP listener on the machine), and a second phase 13 leaves the bridge's process as it was. Not run: the picogrid-ecn destination, which needs the vendor's service and credentials |
 
 ## A prepared image
 
@@ -132,15 +133,37 @@ wire between them is the only path from one to the other: 192.0.2.11 and
 `ops/federation-e2e/live.sh` scenario 1 against them, to phase 14's strict
 acceptance from both sides.
 
-- **The router image.** It is private, and this run holds no token. The image
-  is saved from this machine's docker, which must already hold it at live.sh's
-  pinned digest, and loaded into each machine's docker. The loaded id must be
-  that digest. The run then uses `live.sh --images-present`.
+- **The router image.** It is public, and this run holds no token. The image
+  is pulled by live.sh's pinned digest into this machine's docker, saved from
+  there, and loaded into each machine's docker. The loaded id must be that
+  digest. The run then uses `live.sh --images-present`.
 - **The binaries** are shipped to the machines, so they must run on Ubuntu
-  24.04: the `federation-live-binaries` artifact of a `federation-e2e` run.
+  24.04: built on an Ubuntu 24.04 runner, or the `federation-live-binaries`
+  artifact of a `federation-e2e` run.
 - **Not like a real goatnet.** live.sh puts each sovereign's core router and
   SPIRE server on its edge machine. Neither machine is enrolled in a mesh.
-- **Where it runs.** It runs locally only. A CI job would need a read secret
-  for the private image.
+- **Where it runs.** In CI, the `fed-peering (amd64)` job of `vm-types.yml`:
+  it builds goat and goatbuilder on the runner, pulls the image anonymously and
+  runs scenario 1. It also runs locally.
 - **`--machines-only`** stops before live.sh: the two machines and the wire,
   which need no image.
+
+## Two goatnets with a wire between their boxes
+
+`two-goatnets.sh --work DIR --image GOATLITE.qcow2 --record DIR` stands up two
+goatnets at once, `zagros` and `pasture` (`--names A,B`), each by `founder.sh
+--phase-11-stand-in --keep` from its own overlay of the controller in `DIR`, so each
+has its own checkout, secrets posture and goat context. Each founder gets its own
+laptop port and LAN segment from `--port-base` (default 2400). The two boxes share
+one wire, `wire0`, at 192.0.2.1 and 192.0.2.2 with no route; the run passes when
+both founders pass and each box pings the other over it. `--keep` leaves the six
+VMs up and writes `kept.txt`; without it they are stopped by their recorded pids.
+
+It is the environment for a peering between two goatnets stood up apart, the
+fallback run for gate rows B9 and C2's tutorial 3: synthetic goatnets on one
+machine, driven by one party. It is not two standing goatnets run by two parties,
+and its `result.json` says so.
+
+`founder.sh` takes the two settings it needs: `FOUNDER_NET` names the goatnet
+(default `zagros`), and `FOUNDER_BOX_WIRE="<local udp port>:<remote udp port>
+<address>/<prefix>"` gives the box the wire. Unset, a run is as before.
