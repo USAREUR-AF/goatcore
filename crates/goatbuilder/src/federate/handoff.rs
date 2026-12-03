@@ -233,8 +233,8 @@ pub fn carried_digest(pairs: &[(String, String)]) -> String {
     hex_sha256(lines.concat().as_bytes())
 }
 
-/// The folder phase 11's play reads whole on the edge (its pre-task loads
-/// every file there, tasks/peering-applied-vars.yml).
+/// The folder phase 11's and phase 13's plays read whole on the edge (their
+/// pre-task loads every file there, tasks/peering-applied-vars.yml).
 fn phase_11_folder(edge_group: &str) -> String {
     format!("applied/ops/ansible/group_vars/{edge_group}")
 }
@@ -279,9 +279,9 @@ pub fn edge_run(
         return Err(not_the_controllers(format!("the edge driver's checkout is at {commit}, and the controller's hand-off names {expect}: check out that commit, then run the same command again")));
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
-    // Phases 11 and 14 read what they carry from <work>: every carried file must be
-    // named, and checked there.
-    let from_work = matches!(from, 11 | 14);
+    // Phases 11, 13 and 14 read what they carry from <work>: every carried file
+    // must be named, and checked there.
+    let from_work = matches!(from, 11 | 13 | 14);
     if from_work && a.expect.is_empty() {
         return Err(not_the_controllers(format!("--side edge --from {from} needs every carried file named with --expect <file>=<sha256>, as the hand-off's command names them")));
     }
@@ -306,8 +306,9 @@ pub fn edge_run(
             return Err(not_the_controllers(format!("--expect {file}: a carried file is a path under <work> or the checkout, as the hand-off names it")));
         }
         let want = want.trim().trim_start_matches("sha256:").to_lowercase();
-        // Phase 11's play and phase 14's edge-trace.sh read their carried files from
-        // <work> alone, so a copy in the checkout does not stand in for one missing there.
+        // Phase 11's and 13's plays and phase 14's edge-trace.sh read their carried
+        // files from <work> alone, so a copy in the checkout does not stand in for one
+        // missing there.
         let places = if from_work { vec![work.join(rel)] } else { vec![work.join(rel), repo.join(rel)] };
         let at = places.into_iter().find(|p| p.is_file());
         let Some(at) = at else {
@@ -325,19 +326,19 @@ pub fn edge_run(
         }
         pairs.push((file.to_string(), want));
     }
-    // Phase 11's play loads every file in the folder of its edge group's
-    // rendered values (fed_edge_group is this run's edge group), so that folder
-    // holds exactly what was carried, both ways: every carried file there is in
-    // it, it holds nothing else (no other file, folder, link or dot-file), and
-    // no carried group_vars file is for another group.
-    if from == 11 {
+    // Phase 11's and 13's plays load every file in the folder of their edge
+    // group's rendered values (fed_edge_group is this run's edge group), so that
+    // folder holds exactly what was carried, both ways: every carried file there
+    // is in it, it holds nothing else (no other file, folder, link or dot-file),
+    // and no carried group_vars file is for another group.
+    if matches!(from, 11 | 13) {
         let folder = phase_11_folder(edge_group);
         let carried: std::collections::BTreeSet<&str> = pairs.iter().map(|(f, _)| f.as_str()).collect();
         if let Some((f, _)) = pairs.iter().find(|(f, _)| f.starts_with("applied/ops/ansible/group_vars/") && Path::new(f).parent() != Some(Path::new(&folder))) {
             return Err(not_the_controllers(format!("--expect {f} is not in {folder}, the folder this run's edge group ({edge_group}) reads: run the hand-off's command as printed, with its --edge-group")));
         }
         if !carried.iter().any(|f| f.starts_with(&format!("{folder}/"))) {
-            return Err(not_the_controllers(format!("--side edge --from 11 carries no file of {folder}, what phase 9 rendered for this run's edge group ({edge_group}), and phase 11's play reads it")));
+            return Err(not_the_controllers(format!("--side edge --from {from} carries no file of {folder}, what phase 9 rendered for this run's edge group ({edge_group}), and phase {from}'s play reads it")));
         }
         let dir = work.join(&folder);
         let entries = std::fs::read_dir(&dir).map_err(|e| not_the_controllers(format!("{} cannot be read ({e})", dir.display())))?;
@@ -347,7 +348,7 @@ pub fn edge_run(
             let rel = format!("{folder}/{name}");
             let plain = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
             if !plain || !carried.contains(rel.as_str()) {
-                return Err(not_the_controllers(format!("{} holds {name}, which the hand-off did not carry, and phase 11's play reads every file there: remove it (the folder must hold exactly the carried files), then run the same command again", dir.display())));
+                return Err(not_the_controllers(format!("{} holds {name}, which the hand-off did not carry, and phase {from}'s play reads every file there: remove it (the folder must hold exactly the carried files), then run the same command again", dir.display())));
             }
         }
     }
@@ -364,8 +365,8 @@ pub fn edge_run(
 /// confirm code, which `import` carries filled in; and the text, which names
 /// the same argvs.
 pub fn way_back(with: &str, n: u32, e: &EdgeRun) -> anyhow::Result<Stop> {
-    if n == 11 {
-        stamp_phase_11(e)?;
+    if matches!(n, 11 | 13) {
+        stamp_bound(e)?;
     }
     let bytes = std::fs::read(&e.result).map_err(|err| {
         goat_errors::coded(
@@ -587,9 +588,9 @@ pub fn counterparty(work: &Path) -> PathBuf {
         .unwrap_or_else(|| work.join("theirs.canonical.json"))
 }
 
-/// Phase 11's result, as the play wrote it, with what binds it to this
+/// Phase 11's or 13's result, as the play wrote it, with what binds it to this
 /// hand-off: the commit the edge ran at and the digest of what it was carried.
-fn stamp_phase_11(e: &EdgeRun) -> anyhow::Result<()> {
+fn stamp_bound(e: &EdgeRun) -> anyhow::Result<()> {
     let unwritten = |why: String| goat_errors::coded("GB-321", format!("the edge result {} {why}", e.result.display()));
     let text = std::fs::read(&e.result).map_err(|err| unwritten(format!("was not written ({err})")))?;
     let mut doc: serde_json::Value = serde_json::from_slice(&text).map_err(|err| unwritten_json(&e.result, err))?;
@@ -816,6 +817,29 @@ pub fn phase_13_not_built() -> Check {
         detail: format!("{NOT_BUILT}: phase 13 of a two-driver peering (drivers: two) is built for its one play as the plan writes it, peering-spire.yml, and this run's phase 13 is not that play (docs/design/federation-two-drivers.md). Nothing of phase 13 ran; the phases of this run before it did (the rows above)"),
         fix: Some(ONE_DRIVER.into()),
     }
+}
+
+/// Phase 13's result held to its stop, read on the controller under the
+/// peering's lock: the commit and carried digest the stop journaled, and what
+/// phase 9 rendered for the edge group still that carried set. Anything else
+/// is the reason it is not this hand-off's result.
+fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &Path, edge_group: &str) -> Result<(), String> {
+    let rec = state.phases.get(&13).ok_or("no phase 13 is journaled here")?;
+    if rec.handoff_commit.is_empty() || rec.handoff_carried.is_empty() {
+        return Err("phase 13's stop journaled no commit and carried set to hold the result to: run goatbuilder federate <peering> --from 13 again for a new hand-off".into());
+    }
+    let carry = phase_13_carry(work, edge_group).map_err(|c| c.detail)?;
+    let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+    if carried_digest(&pairs) != rec.handoff_carried {
+        return Err("what phase 9 rendered for the edge group changed here since phase 13's stop: run --from 13 again for a new hand-off".into());
+    }
+    if doc["commit"].as_str() != Some(rec.handoff_commit.as_str()) {
+        return Err(format!("it was made at commit {}, and phase 13's stop names {}: it is not this hand-off's result", doc["commit"], rec.handoff_commit));
+    }
+    if doc["carried"].as_str() != Some(rec.handoff_carried.as_str()) {
+        return Err(format!("it was made from a carried set with digest {}, and phase 13's stop carried {}: it is another hand-off's result", doc["carried"], rec.handoff_carried));
+    }
+    Ok(())
 }
 
 /// Whether `doc` is phase 13's edge result for `with`, and where the edge
@@ -1617,6 +1641,15 @@ fn place(
         if let Some(row) = phase_11_plan_holds(&state, work, repo, &a.with)? {
             checked.push(row);
         }
+    }
+    // Phase 13's result is held to the commit and carried set its stop
+    // journaled, under the same lock.
+    if a.phase == 13 {
+        let doc: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
+        let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
+        phase_13_bound(&doc, &state, work, &edge_group)
+            .map_err(|why| unimportable(format!("import: {} is not phase 13's edge result for {}: {why}", a.result.display(), a.with)))?;
     }
     let rel = result_of(a.phase);
     let dest = work.join(&rel);

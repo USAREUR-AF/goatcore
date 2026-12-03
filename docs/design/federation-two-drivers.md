@@ -423,9 +423,13 @@ alone, and `both`, the default, runs everything as with one driver.
   two link addresses the forwards use. The bundle files `ours.spiffe-bundle` and
   `theirs.spiffe-bundle` are not carried: only the tasks on our SPIRE server host read them, and
   those are the core half. A missing file gives no object and runs nothing of phase 13 (GB-344). A
-  phase 13 that is not that one play is refused as not built (GB-267).
+  phase 13 that is not that one play is refused as not built (GB-267). The stop journals the
+  commit and the digest of the carried set, as phase 11's does.
 - **`command`** (`--side edge --from 13 --to 13`) checks the commit and every carried file
-  (GB-278), then runs the play with `peering_spire_half=edge`,
+  (GB-278), each named with `--expect` and read under the edge driver's `<work>` alone (a copy in
+  the checkout does not stand in for one), and the rendered folder there holding exactly the
+  carried files, since the play loads every file in it (GB-278, as phase 11). Then it runs the play
+  with `peering_spire_half=edge`,
   `peering_spire_result=<work>/handoff/13/edge.json` and `peering_spire_peering=<peering>`
   (`handoff::phase_13_half`). The edge half runs the forwards (their units, sockets and the
   refusal of another peering's forward on the same address) and nothing on our SPIRE server host.
@@ -433,11 +437,14 @@ alone, and `both`, the default, runs everything as with one driver.
   address the edge listens on for our SPIRE server (`peering_spire_outbound_listen`, read from the
   edge's route when not set), and each forward socket's unit, listen address and whether
   `systemctl is-active` says it is active (`goatbuilder.phase13-edge/v1`). With SPIRE off on the
-  edge (`peering_spire_enabled: false`), the result says so and nothing else.
+  edge (`peering_spire_enabled: false`), the result says so and nothing else. The edge driver's
+  goatbuilder stamps the result with the commit it ran at and the digest of what it was carried.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
   schema, the peering, the edge side, and either SPIRE off, or both forwards active, the listen
-  address an IP address and the outbound forward listening on it. Anything else is GB-277, and
-  nothing is placed or recorded. Phase 13 does not pass at the import.
+  address an IP address and the outbound forward listening on it. Under the peering's lock it
+  holds the result to the stop: the commit and carried digest the stop journaled, and what phase 9
+  rendered for the edge group still that carried set. Anything else is GB-277, and nothing is
+  placed or recorded. Phase 13 does not pass at the import.
 - **`then`** (`--from 13`) hashes the imported file again, reads it again, and runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
   no facts in the core half, and every task it runs is delegated to our SPIRE server host or runs
@@ -449,12 +456,14 @@ alone, and `both`, the default, runs everything as with one driver.
   stops. Phase 13 passes when the core half does.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
-`phase_13_edge_result`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
+`phase_13_edge_result`, `phase_13_bound`; `federate/mod.rs`; `roles/goat-peering-spire/tasks/main.yml`; tests
 `phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads`,
 `the_edge_driver_runs_phase_13s_forwards_and_the_controller_the_spire_server_tasks`,
 `a_phase_13_edge_result_that_does_not_hold_is_not_imported`,
-`a_phase_13_edge_with_spire_off_imports_and_the_core_half_names_no_address` and
-`phase_13_with_nothing_rendered_hands_off_nothing` in
+`a_phase_13_edge_with_spire_off_imports_and_the_core_half_names_no_address`,
+`phase_13_with_nothing_rendered_hands_off_nothing`,
+`the_edge_drivers_phase_13_runs_only_on_what_it_was_carried` and
+`phase_13s_result_is_bound_to_the_commit_and_files_of_its_stop` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in plays;
 `tests/test_peering_spire_halves.py` runs the real play's two halves, each against a host it must
 not reach, with stand-in `docker` and `systemctl`, the edge half in check mode). Not measured: the

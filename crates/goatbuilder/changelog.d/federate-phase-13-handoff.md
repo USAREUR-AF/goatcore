@@ -9,10 +9,13 @@ that carries, by sha256, what phase 9 rendered for the edge group, and no
 SPIRE bundle file. The edge driver runs the hand-off's command, which runs
 `peering-spire.yml` with `peering_spire_half=edge`: the bundle forwards on
 the edge alone, writing where the edge listens for our SPIRE server and
-whether each forward socket is active. On the controller, `goatbuilder
-federate import <peering> 13 <file> --sha256 <code>` refuses a result for
-another peering, a forward that is not active, or a listen address that is
-not an IP address (GB-277), and `goatbuilder federate <peering> --from 13`
+whether each forward socket is active. It needs every carried file named
+with `--expect`, reads them under its own `<work>` only, and refuses a
+file in the rendered folder that was not carried (GB-278). On the
+controller, `goatbuilder federate import <peering> 13 <file> --sha256
+<code>` refuses a result for another peering, a forward that is not
+active, a listen address that is not an IP address, or a result made at
+another commit or from other carried files than the stop's (GB-277), and `goatbuilder federate <peering> --from 13`
 runs `peering_spire_half=core`, the tasks on our SPIRE server host alone,
 told that address. With one driver, `peering_spire_half` defaults to
 `both` and phase 13 runs as before.
