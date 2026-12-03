@@ -4428,6 +4428,63 @@ mod tests {
         t
     }
 
+    /// A network-jump machine gets an agent-only SPIRE node that attests to
+    /// its own site's server (ADR 1164). The site declares the path the
+    /// attestation port is reached on: a LAN address by default, or the
+    /// server's mesh address by switch; with neither, the plan is refused
+    /// (GB-490). Before the agent attests, the live NetBird policy is checked:
+    /// on the mesh path, the one site-scoped rule; on the LAN path, no such
+    /// rule left (GB-491).
+    #[test]
+    fn a_network_jump_machine_attests_to_its_sites_server_on_a_declared_path() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::create_dir_all(&inv).unwrap();
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b router_role=A ansible_host=192.0.2.20\n").unwrap();
+        let spire = t.path().join("ops/ansible/group_vars/zagros_b_hosts/spire.yml");
+        let nj = || plan(t.path(), &opts("zagros-b", "network-jump", "zagros"));
+        let refused = || nj().err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string()))).expect("refused");
+        // Neither path declared, or only loopback or every interface: refused.
+        for body in [None, Some("spire_server_bind_address: 127.0.0.1\n"), Some("spire_server_bind_address: 0.0.0.0\n"), Some("spire_server_bind_on_mesh: false\n")] {
+            match body {
+                Some(b) => std::fs::write(&spire, b).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&spire);
+                }
+            }
+            let (c, m) = refused();
+            assert_eq!(c, "GB-490", "{body:?}: {m}");
+            assert!(m.contains("spire_server_bind_address") && m.contains("spire_server_bind_on_mesh") && m.contains("group_vars/zagros_b_hosts"), "{m}");
+        }
+        // The LAN path: the gate checks that no mesh rule is left, then the
+        // agent attests to the site's A host, before the type's own play.
+        std::fs::write(&spire, "spire_server_bind_address: 192.0.2.20\n").unwrap();
+        let ph = nj().unwrap();
+        let gate = ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("spire-mesh-rule-check.py")).expect("the rule gate");
+        let g = &ph[gate].cmd;
+        assert!(g.contains("with-secrets") && g.contains("--token-env ZAGROS_NB_API_TOKEN") && g.contains("--url https://zagros.example.org ") && g.contains(" --absent"), "{g}");
+        assert!(g.contains("--host node-x") && g.contains("--host core-b") && g.contains("inventory/mgmt-hosts-mesh.ini"), "the mesh addresses are read at run time: {g}");
+        let agent = ph.iter().position(|p| p.kind == "A" && p.cmd.contains(" spire-agent-deploy.yml ")).expect("the agent step");
+        let a = &ph[agent].cmd;
+        assert!(a.contains("-l node-x") && a.contains("-e spire_agent_ca_holder=core-b"), "{a}");
+        assert!(a.contains("spire_agent_server_address={{ hostvars[\"core-b\"].spire_server_bind_address }}"), "{a}");
+        let herd = ph.iter().position(|p| p.cmd.contains("herd-connector-deploy.yml")).expect("the type's play");
+        assert!(ph[gate].n == 13 && gate < agent && agent < herd, "gate {gate}, agent {agent}, herd {herd}");
+        // The mesh path: the rule itself is checked, not its absence.
+        std::fs::write(&spire, "spire_server_bind_address: \"{{ mesh_ip_a }}\"\nspire_server_bind_on_mesh: true\n").unwrap();
+        let ph = nj().unwrap();
+        let g = &ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("spire-mesh-rule-check.py")).expect("the rule gate").cmd;
+        assert!(!g.contains("--absent"), "{g}");
+        // The site's server is its one router_role A host, or its one host
+        // when none sets router_role; anything else is refused (GB-483).
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b ansible_host=192.0.2.20\n").unwrap();
+        assert!(nj().unwrap().iter().any(|p| p.cmd.contains("-e spire_agent_ca_holder=core-b")));
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b ansible_host=192.0.2.20\ncore-c ansible_host=192.0.2.21\n").unwrap();
+        assert_eq!(refused().0, "GB-483");
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b router_role=A\ncore-c router_role=A\n").unwrap();
+        assert_eq!(refused().0, "GB-483");
+    }
+
     fn host_vars(t: &tempfile::TempDir, body: &str) {
         let hv = t.path().join("ops/ansible/host_vars");
         std::fs::create_dir_all(&hv).unwrap();
