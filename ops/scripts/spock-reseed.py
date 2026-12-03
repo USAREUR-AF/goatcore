@@ -53,12 +53,16 @@ Steps, in order; each refuses with its catalog code and exit 1:
              in one statement in repair mode (not replicated), copied again
              (spock.sub_resync_table without its own truncate, which cascades
              to the tables that reference the one copied, and those are not
-             copied again), and the subscription is enabled
+             copied again), and the subscription is enabled. The copy runs as
+             the roles the subscription's connection strings name, so each is
+             first granted what the copy needs and it lacks, recorded in the
+             journal
   synced     every table of the subscription from the founder reads 'r' in
              spock.local_sync_status and it reads replicating, no slot on the
-             node reads lost (GB-348); the disabled subscriptions are enabled
-             again, and they and the founder's re-created subscription from the
-             node read replicating
+             node reads lost (GB-348); the grants made for the copy are
+             revoked; the disabled subscriptions are enabled again, and they
+             and the founder's re-created subscription from the node read
+             replicating
   replay     each row to replay is written again here, parents before
              children, each in its own statement; it then replicates to the
              founder. A row already here as exported is counted, not written.
@@ -557,6 +561,63 @@ def recreate(sub_side, prov_side, db, s, label):
         print(f"reseed: {db} {label} {sub}: created again with replication sets {','.join(s['sets'])}, no initial copy")
 
 
+# Spock's sync worker copies a table as the roles of the subscription's
+# connection strings, not as a superuser: on the node, the role of its own
+# interface, which sets up a replication origin and session_replication_role
+# around the copy, writes the rows in with COPY FROM and records where the
+# copy left off in spock.progress; at the founder, the role of the provider's interface, which
+# reads the table with COPY. The replication role spock-mesh-peering creates
+# holds none of these. The reseed step grants what the roles lack, and the
+# synced step revokes exactly that once every table is copied.
+ORIGIN_FUNCTIONS = (
+    "pg_catalog.pg_replication_origin_session_setup(text)",
+    "pg_catalog.pg_replication_origin_session_reset()",
+    "pg_catalog.pg_replication_origin_xact_setup(pg_lsn, timestamp with time zone)",
+    "pg_catalog.pg_replication_origin_xact_reset()",
+)
+
+
+def dsn_role(side, db, sub, interface):
+    """The role a subscription's connection string names (`interface` is
+    sub_target_if or sub_origin_if), or '' when it names none. Only the user
+    is read out of it; the string is not kept or printed."""
+    dsn = side.one(db, f"""SELECT i.if_dsn FROM spock.subscription s
+                           JOIN spock.node_interface i ON i.if_id = s.{interface}
+                           WHERE s.sub_name = {lit(sub)};""")
+    m = re.search(r"(?:^|\s)user\s*=\s*'?([^'\s]+)'?", dsn)
+    return m[1] if m else ""
+
+
+def copy_grants(node, site, db, fsub, tables):
+    """The grants the copy of `tables` over the subscription `fsub` needs and
+    its roles lack, each {side, db, grant, revoke}. Nothing for a superuser."""
+    out = []
+
+    def add(side_name, grant):
+        revoke = grant.replace("GRANT", "REVOKE", 1).replace(" TO ", " FROM ")
+        out.append({"side": side_name, "db": db, "grant": grant, "revoke": revoke})
+
+    role = dsn_role(node, db, fsub, "sub_target_if")
+    if role and node.one(db, f"SELECT rolsuper FROM pg_roles WHERE rolname = {lit(role)};") != "true":
+        for f in ORIGIN_FUNCTIONS:
+            if node.one(db, f"SELECT has_function_privilege({lit(role)}, {lit(f)}, 'EXECUTE');") != "true":
+                add("node", f"GRANT EXECUTE ON FUNCTION {f} TO {qi(role)};")
+        if node.one(db, f"SELECT has_parameter_privilege({lit(role)}, 'session_replication_role', 'SET');") != "true":
+            add("node", f"GRANT SET ON PARAMETER session_replication_role TO {qi(role)};")
+        for t in tables:
+            if node.one(db, f"SELECT has_table_privilege({lit(role)}, {lit(t)}, 'INSERT');") != "true":
+                add("node", f"GRANT INSERT ON TABLE {t} TO {qi(role)};")
+        for priv in ("INSERT", "UPDATE"):
+            if node.one(db, f"SELECT has_table_privilege({lit(role)}, 'spock.progress', {lit(priv)});") != "true":
+                add("node", f"GRANT {priv} ON TABLE spock.progress TO {qi(role)};")
+    role = dsn_role(node, db, fsub, "sub_origin_if")
+    if role and site.one(db, f"SELECT rolsuper FROM pg_roles WHERE rolname = {lit(role)};") != "true":
+        for t in tables:
+            if site.one(db, f"SELECT has_table_privilege({lit(role)}, {lit(t)}, 'SELECT');") != "true":
+                add("site", f"GRANT SELECT ON TABLE {t} TO {qi(role)};")
+    return out
+
+
 def step_reseed(node, site, peers, j, a):
     dbs = lost_dbs(j)
     quiet(node, [d["db"] for d in dbs])
@@ -568,6 +629,7 @@ def step_reseed(node, site, peers, j, a):
         j.put("export", ok=False, code="GB-388", line="the rows only the node holds changed after the export step")
         raise Refused("GB-388", f"the rows only the node holds changed after the export step (digest {digest_}, accepted {accepted or 'none'}): nothing was truncated; run again, from the export step")
     paused = j.get("reseed").get("paused", [])
+    grants = j.get("reseed").get("grants", [])
     byname = {}
     for p in peers.values():
         for d in dbs:
@@ -583,7 +645,7 @@ def step_reseed(node, site, peers, j, a):
             if s["enabled"] and key not in paused:
                 node.q(db, f"SELECT spock.sub_disable({lit(s['sub'])}, immediate := true);")
                 paused.append(key)
-                j.put("reseed", ok=False, paused=paused)
+                j.put("reseed", ok=False, paused=paused, grants=grants)
                 print(f"reseed: {db} {s['sub']}: disabled while the tables are copied (its slot at {s['provider']} is kept)")
         for s in d["lost_in"]:
             prov = site if s["provider"] == d["site_node"] else byname[(db, s["provider"])]
@@ -614,18 +676,29 @@ def step_reseed(node, site, peers, j, a):
             # (ENABLE ALWAYS) may drop a row whose parent is not there yet; the
             # revocation guard drops an identity's credential identifiers
             # whose credential is missing.
+            # The copy runs as the subscription's roles: grant what they lack,
+            # each recorded before it is made, so a stopped run still revokes it.
+            sides = {"node": node, "site": site}
+            for g in copy_grants(node, site, db, fsub, plan["copy"]):
+                if g not in grants:
+                    grants.append(g)
+                    j.put("reseed", ok=False, paused=paused, grants=grants)
+                    sides[g["side"]].q(db, g["grant"])
+                    print(f"reseed: {db}: for the copy, at the {'node' if g['side'] == 'node' else 'founder'}: {g['grant']}")
             for t in fk_order(node, db, plan["copy"]):
                 node.q(db, f"SELECT spock.sub_resync_table({lit(fsub)}, {lit(t)}::regclass, false);")
         node.q(db, f"SELECT spock.sub_enable({lit(fsub)}, immediate := true);")
         print(f"reseed: {db} {fsub}: {len(plan['copy'])} tables copied again from the founder; {len(plan['same'])} left alone, the same as the founder's: {', '.join(plan['same']) or 'none'}")
-    return {"paused": paused}
+    return {"paused": paused, "grants": grants}
 
 
 def step_synced(node, site, peers, j, a):
     deadline = time.time() + a.wait
     paused = j.get("reseed").get("paused", [])
+    grants = j.get("reseed").get("grants", [])
     for d in lost_dbs(j):
         db, sub = d["db"], d["founder_sub"]["sub"]
+        mine = [g for g in grants if g["db"] == db]
         while True:
             status = node.one(db, f"SELECT status FROM spock.sub_show_status() WHERE subscription_name = {lit(sub)};")
             pending = node.q(db, f"""SELECT sync_nspname || '.' || sync_relname, sync_status FROM spock.local_sync_status ls
@@ -639,9 +712,16 @@ def step_synced(node, site, peers, j, a):
                 break
             if time.time() > deadline:
                 left = ", ".join(f"{r[0]}={r[1]}" for r in pending) or "none"
-                raise Refused("GB-348", f"{db} {sub}: after {a.wait}s the subscription reads '{status}' and tables not yet copied: {left}")
+                raise Refused("GB-348", f"{db} {sub}: after {a.wait}s the subscription reads '{status}' and tables not yet copied: {left}"
+                              + (f"; the {len(mine)} grant(s) the reseed step made for the copy stay until this step passes" if mine else ""))
             time.sleep(2)
         print(f"synced: {db} {sub}: replicating, every table copied")
+        # The copy is over: what the reseed step granted for it is revoked.
+        # REVOKE of a privilege no longer held changes nothing, so a step run
+        # again after a stop revokes the rest.
+        for g in mine:
+            (node if g["side"] == "node" else site).q(db, g["revoke"])
+            print(f"synced: {db}: the copy is over, at the {'node' if g['side'] == 'node' else 'founder'}: {g['revoke']}")
         waits = [(node, s["sub"], "the node's") for s in d["other_in"] if f"{db}:{s['sub']}" in paused]
         for _, s, _ in waits:
             node.q(db, f"SELECT spock.sub_enable({lit(s)}, immediate := true);")
@@ -921,8 +1001,9 @@ def self_test():
                 return "true" if self.superuser else "false"
             return "true" if any(h in sql for h in self.have) else "false"
 
-    node = Privs(False, ["pg_replication_origin_session_reset()"])
-    site = Privs(False, ["'public.child'"])
+    node = Privs(False, ["pg_replication_origin_session_reset()", "'public.child', 'INSERT'",
+                         "'spock.progress', 'INSERT'"])
+    site = Privs(False, ["'public.child', 'SELECT'"])
     g = copy_grants(node, site, "netbird", "sub_a_to_b", ["public.child", "public.parent"])
     on_node = [x["grant"] for x in g if x["side"] == "node"]
     on_site = [x["grant"] for x in g if x["side"] == "site"]
@@ -930,7 +1011,9 @@ def self_test():
         'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_setup(text) TO "replicator";',
         'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_xact_setup(pg_lsn, timestamp with time zone) TO "replicator";',
         'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_xact_reset() TO "replicator";',
-        'GRANT SET ON PARAMETER session_replication_role TO "replicator";'], on_node
+        'GRANT SET ON PARAMETER session_replication_role TO "replicator";',
+        'GRANT INSERT ON TABLE public.parent TO "replicator";',
+        'GRANT UPDATE ON TABLE spock.progress TO "replicator";'], on_node
     assert on_site == ['GRANT SELECT ON TABLE public.parent TO "replicator";'], on_site
     assert all(x["revoke"] == x["grant"].replace("GRANT", "REVOKE", 1).replace(" TO ", " FROM ") for x in g), g
     assert all(x["db"] == "netbird" for x in g) and "secret" not in json.dumps(g)

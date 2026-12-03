@@ -275,6 +275,20 @@ done
 ev "C rebuilt in $(( $(date +%s) - R0 ))s"
 
 [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 0 ]] || { ev "FAIL: B's sess was not emptied by the truncate"; ok=0; }
+# The copy ran as the replication role, and what the reseed step granted it for
+# the copy was revoked again: it holds none of it now, on any site.
+for s in $SITES; do
+  held="$(q "$s" "$DB" "SELECT has_function_privilege('replicator', 'pg_catalog.pg_replication_origin_session_setup(text)', 'EXECUTE')
+                       OR has_parameter_privilege('replicator', 'session_replication_role', 'SET')
+                       OR has_table_privilege('replicator', 'parent', 'SELECT')
+                       OR has_table_privilege('replicator', 'child', 'SELECT')
+                       OR has_table_privilege('replicator', 'parent', 'INSERT')
+                       OR has_table_privilege('replicator', 'child', 'INSERT')
+                       OR has_table_privilege('replicator', 'spock.progress', 'INSERT,UPDATE');")"
+  [[ "$held" == f ]] || { ev "FAIL: the replication role on $s still holds a privilege granted for the copy"; ok=0; }
+done
+grep -q "GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_setup" "$OUT/b-reseed.txt" \
+  || { ev "FAIL: B's reseed step did not grant the copy what it needs"; ok=0; }
 
 # Every site writes once more; each write reaches the other two.
 for s in $SITES; do q "$s" "$DB" "INSERT INTO parent (site, v) VALUES ('$s-after', 'after the rebuild');"; done
