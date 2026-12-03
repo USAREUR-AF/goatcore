@@ -41,9 +41,13 @@
 # synced: no copy role is left on any site, a grant the role held before the
 # rebuild is still held, a copy role left by a stopped run is dropped and
 # named, and none is made at A while the role is a superuser there.
-# Also: with an ENABLE ALWAYS trigger on a copied table, B's reseed step
-# refuses with GB-485 and empties nothing; run again after its truncate, the
-# reseed step keeps the accepted export, and so does the export step.
+# Also: with an ENABLE ALWAYS or an ENABLE REPLICA trigger on a copied table,
+# and with row-level security on one at B and then at A, B's reseed step
+# refuses with GB-485 and empties nothing; a reseed step that stops after its
+# truncate with the subscription from A still disabled is resumed by the next
+# run, which does not truncate again; run again after its truncate, the
+# reseed step keeps the accepted export, and so does the export step; and no
+# copy role is left on A or B once B's synced step has passed.
 # 1 otherwise.
 #
 #   IMAGE      postgres-spock image built from ops/postgres/spock (required)

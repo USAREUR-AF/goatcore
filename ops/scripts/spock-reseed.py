@@ -59,14 +59,22 @@ Steps, in order; each refuses with its catalog code and exit 1:
              holds only what the copy needs, and the role that is not a
              superuser becomes a member of it; a copy role an earlier run of
              this node left is dropped first. A copied table with a trigger
-             that fires in replica mode (ENABLE ALWAYS) is refused before the
-             truncate when the node's role is not a superuser (GB-485). Each
-             database is journaled as truncated before its truncate; run
-             again after it, the step and the export step keep the accepted
-             export
+             that fires in replica mode (ENABLE ALWAYS or ENABLE REPLICA) when
+             the node's role is not a superuser, or with row-level security
+             that applies to the copy's role on either side, is refused before
+             the truncate (GB-485). Each database is journaled as truncated
+             before its truncate; run again after it, the step and the export
+             step keep the accepted export (the file beside the journal, when
+             a refusal dropped its name), and a copy that run left with the
+             subscription from the founder still disabled is resumed: what it
+             marked is not truncated again, the rest is marked, and the
+             subscription is enabled. A table the truncate would now also
+             empty, after another database was truncated, is accepted on this
+             step with the --accept digest it names
   synced     every table of the subscription from the founder reads 'r' in
              spock.local_sync_status and it reads replicating, no slot on the
-             node reads lost (GB-348; a missing copy role is named); the copy
+             node reads lost (GB-348; a missing copy role, and a disabled
+             subscription from the founder, is named); the copy
              roles are dropped; the disabled subscriptions are enabled again, and they
              and the founder's re-created subscription from the node read
              replicating
@@ -150,6 +158,14 @@ def arr(items):
     return "ARRAY[" + ",".join(lit(i) for i in items) + "]::text[]"
 
 
+def redact(text):
+    """psql's error lines without a password: password=..., quoted or not,
+    and the password in a URI's userinfo (postgresql://user:password@host)."""
+    text = re.sub(r"password\s*=\s*'(?:[^'\\]|\\.)*'", "password=<removed>", text)
+    text = re.sub(r"password\s*=\s*\S+", "password=<removed>", text)
+    return re.sub(r"(://[^/@\s:]*):[^@\s]*@", r"\1:<removed>@", text)
+
+
 class Side:
     """One Postgres, reached by a command that runs psql and reads SQL on stdin."""
 
@@ -164,7 +180,7 @@ class Side:
         if r.returncode != 0:
             # psql's own error, without the SQL (it may carry a connection string).
             # psql's error lines, with any password in them removed.
-            err = re.sub(r"password=\S+", "password=<removed>", " ".join(r.stderr.split()))[-600:]
+            err = redact(" ".join(r.stderr.split()))[-600:]
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err or r.returncode}")
         return [line.split("\0") for line in r.stdout.splitlines() if line != ""]
 
@@ -174,9 +190,9 @@ class Side:
         a refused statement: psql's exit 2 raises."""
         r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=script, capture_output=True, text=True, timeout=600)
         if r.returncode == 2:
-            err = re.sub(r"password=\S+", "password=<removed>", " ".join(r.stderr.split()))[-600:]
+            err = redact(" ".join(r.stderr.split()))[-600:]
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err}")
-        return [re.sub(r"password=\S+", "password=<removed>", line.strip())
+        return [redact(line.strip())
                 for line in r.stderr.splitlines() if line.startswith(("ERROR:", "DETAIL:"))]
 
     def one(self, db, sql):
@@ -491,6 +507,13 @@ def write_private(path, doc):
     os.replace(tmp, path)
 
 
+def reopen_export(j, line):
+    """Open the export step again with GB-388, keeping what it recorded: after
+    a truncate, the file it names holds the node's own rows."""
+    kept = {k: v for k, v in j.get("export").items() if k not in ("at", "ok", "code", "line")}
+    j.put("export", **kept, ok=False, code="GB-388", line=line)
+
+
 def side_file(a, suffix):
     if a.journal:
         return re.sub(r"\.json$", "", a.journal) + suffix
@@ -501,25 +524,47 @@ def export_all(node, site, j):
     return {d["db"]: classify(node, site, d) for d in lost_dbs(j)}
 
 
+def export_counts(exported):
+    n = {c: sum(len(t[c]) for e in exported.values() for t in e["site_only"].values()) for c in ("replay", "review")}
+    return {**n, "replaced": sum(len(v) for e in exported.values() for v in e["replaced"].values()),
+            "added": sum(v["count"] for e in exported.values() for v in e["added"].values())}
+
+
+def export_entry(path, digest_, exported):
+    """What the export step records: the file, the digests (also per
+    database) and the counts."""
+    return {"export": path, "digest": digest_, "rows_digest": rows_digest(exported), "emptied": emptied_names(exported),
+            "db_digests": {db: rows_digest({db: e}) for db, e in sorted(exported.items())}, **export_counts(exported)}
+
+
 def step_export(node, site, peers, j, a):
     done = j.get("export")
-    if j.get("reseed").get("truncated") and done.get("export") and os.path.exists(done["export"]):
+    truncated = j.get("reseed").get("truncated")
+    if truncated:
         # After the reseed step's truncate the node no longer holds its own
-        # rows: the export written before it is the one the replay step needs.
-        print(f"export: {done['export']}: kept; the reseed step truncated {', '.join(j.get('reseed')['truncated'])} after it was accepted (digest {done.get('digest', '')})")
-        return {k: v for k, v in done.items() if k not in ("at", "ok", "code", "line")}
-    if j.get("reseed").get("truncated"):
-        raise RuntimeError(f"the reseed step truncated {', '.join(j.get('reseed')['truncated'])}, and the export written before it ({done.get('export') or 'none recorded'}) is not there: "
-                           "the node's own rows are only in that file; put it back, or move the journal aside to rebuild without them")
+        # rows: the export written before it is the one the replay step needs,
+        # the file the journal names or, when a refusal dropped the name, the
+        # one beside the journal, if it is the export that was accepted.
+        path = done.get("export") or side_file(a, ".export.json")
+        if not os.path.exists(path):
+            raise RuntimeError(f"the reseed step truncated {', '.join(truncated)}, and the export written before it ({path}) is not there: "
+                               "the node's own rows are only in that file; put it back, or move the journal aside to rebuild without them")
+        with open(path) as f:
+            doc = json.load(f)
+        accepted = done.get("digest") or a.accept
+        if doc.get("digest") != accepted:
+            raise RuntimeError(f"the reseed step truncated {', '.join(truncated)}, and {path} holds an export of digest {doc.get('digest')}, "
+                               f"not the one accepted ({accepted or 'none recorded'}): put back the export that was accepted, or run again with --accept <its digest>")
+        print(f"export: {path}: kept; the reseed step truncated {', '.join(truncated)} after it was accepted (digest {accepted})")
+        return export_entry(path, doc["digest"], doc["databases"])
     quiet(node, [d["db"] for d in lost_dbs(j)])
     exported = export_all(node, site, j)
     digest_ = accept_digest(exported)
     emptied = emptied_names(exported)
     path = side_file(a, ".export.json")
     write_private(path, {"schema": EXPORT_SCHEMA, "at": now(), "digest": digest_, "databases": exported})
-    n = {c: sum(len(t[c]) for e in exported.values() for t in e["site_only"].values()) for c in ("replay", "review")}
-    replaced = sum(len(v) for e in exported.values() for v in e["replaced"].values())
-    added = sum(v["count"] for e in exported.values() for v in e["added"].values())
+    counts = export_counts(exported)
+    n, replaced, added = {c: counts[c] for c in ("replay", "review")}, counts["replaced"], counts["added"]
     lost_local = sum(n for e in exported.values() for n in e["plan"]["emptied"].values())
     print(f"export: {path}: {n['replay']} rows to replay after the copy, {n['review']} for review, {replaced} replaced by the founder's version, {added} the copy adds, {lost_local} rows of tables that are not replicated emptied; digest {digest_}")
     if (n["replay"] + n["review"] or emptied) and a.accept != digest_:
@@ -527,8 +572,7 @@ def step_export(node, site, peers, j, a):
         if emptied:
             also = "; the truncate also empties " + ", ".join(f"{db} {t}" for db, ts in emptied.items() for t in ts) + f" ({lost_local} rows), which are not replicated"
         raise Refused("GB-388", f"{n['replay'] + n['review']} rows exist only at the node ({n['replay']} to replay after the copy, {n['review']} for review){also}: read {path}, then run again with --accept {digest_}")
-    return {"export": path, "digest": digest_, "rows_digest": rows_digest(exported), "emptied": emptied,
-            **n, "replaced": replaced, "added": added}
+    return export_entry(path, digest_, exported)
 
 
 def step_size(node, site, peers, j, a):
@@ -736,7 +780,7 @@ def left_copy_roles(side):
 def copy_role_line(where, c):
     return (f"at {where}: a copy role a reseed left: {c['role']}"
             + (f" ({c['comment']})" if c["comment"] else "")
-            + f"; the synced step drops it, or in the database {c['db']}: DROP OWNED BY {qi(c['role'])}; DROP ROLE {qi(c['role'])};")
+            + f"; the synced step drops it, or, when no rebuild of that node is running, in the database {c['db']}: DROP OWNED BY {qi(c['role'])}; DROP ROLE {qi(c['role'])};")
 
 
 def qualified(side, db, tables):
@@ -747,9 +791,13 @@ def qualified(side, db, tables):
 
 def copy_checks(node, site, db, members, tables):
     """Before the truncate, what makes the copy fail as its role. A trigger
-    that fires even in replica mode (ENABLE ALWAYS) on a copied table runs
-    inside the copy as the node's member, with only what the copy role
-    holds: refused (GB-485), the role is not widened. A schema of a copied
+    on a copied table that fires in replica mode, the mode the copy runs in
+    (ENABLE ALWAYS or ENABLE REPLICA), runs inside the copy as the node's
+    member, with only what the copy role holds; row-level security on a
+    copied table, at either side, applies to a member that neither owns the
+    table (without FORCE) nor bypasses it: the node's copy would write none
+    of its rows, the founder's would read only those the policies show.
+    Both are refused (GB-485); the role is not widened. A schema of a copied
     table, or spock, that the member may not use: stopped. Nothing in `db`
     is truncated either way."""
     for label, side, member in members:
@@ -759,14 +807,24 @@ def copy_checks(node, site, db, members, tables):
         for nsp in nsps:
             if not is_true(side.one(db, f"SELECT has_schema_privilege({lit(member)}, {lit(nsp)}, 'USAGE');")):
                 raise RuntimeError(f"{db}: {member}, the copy's role at the {label}, may not use the schema {nsp}: nothing was truncated in {db}")
+        rls = side.q(db, f"""SELECT c.oid::regclass::text FROM pg_class c JOIN pg_roles r ON r.rolname = {lit(member)}
+                             WHERE c.oid = ANY(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[]) AND c.relrowsecurity
+                               AND NOT r.rolbypassrls AND (c.relforcerowsecurity OR NOT pg_has_role(r.oid, c.relowner, 'USAGE'))
+                             ORDER BY 1;""")
+        if rls:
+            what = "write none of their rows" if label == "node" else "read only the rows the policies show it"
+            raise Refused("GB-485", f"{db}: {', '.join(r[0] for r in rls)} at the {label} have row-level security, and {member}, the copy's role there, "
+                          f"is neither their owner nor a role that bypasses it: the copy would {what}; nothing was truncated in {db}")
         if label != "node":
             continue
-        always = side.q(db, f"""SELECT t.tgrelid::regclass::text, t.tgname FROM pg_trigger t
-                                WHERE t.tgrelid = ANY(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[])
-                                  AND t.tgenabled = 'A' AND NOT t.tgisinternal ORDER BY 1, 2;""")
-        if always:
-            names = ", ".join(f"{r[0]} {r[1]}" for r in always)
-            raise Refused("GB-485", f"{db}: the trigger(s) {names} fire during the copy even in replica mode (ENABLE ALWAYS) and would run as "
+        fire = side.q(db, f"""SELECT t.tgrelid::regclass::text, t.tgname,
+                                     CASE t.tgenabled WHEN 'A' THEN 'ENABLE ALWAYS' ELSE 'ENABLE REPLICA' END
+                              FROM pg_trigger t
+                              WHERE t.tgrelid = ANY(ARRAY[{','.join(lit(x) for x in tables)}]::regclass[])
+                                AND t.tgenabled IN ('A', 'R') AND NOT t.tgisinternal ORDER BY 1, 2;""")
+        if fire:
+            names = ", ".join(f"{r[0]} {r[1]} ({r[2]})" for r in fire)
+            raise Refused("GB-485", f"{db}: the trigger(s) {names} fire in replica mode, the mode the copy runs in, and would run as "
                           f"{member}, which is not a superuser and holds only what the copy needs: nothing was truncated in {db}")
 
 
@@ -782,6 +840,14 @@ def make_copy_roles(node, site, db, members, node_name, founder, tables):
         made.append({"side": label, "db": db, "role": role, "member": member})
         print(f"reseed: {db}: for the copy, at the {label}: role {role} made, {member} a member of it")
     return made
+
+
+def marked_for_copy(side, db, sub, table):
+    """True when `table` waits for the copy over `sub` (a sync status other
+    than 'r')."""
+    return side.one(db, f"""SELECT count(*) FROM spock.local_sync_status ls JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                            WHERE s.sub_name = {lit(sub)} AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r'
+                              AND format('%I.%I', ls.sync_nspname, ls.sync_relname)::regclass = {lit(table)}::regclass;""") != "0"
 
 
 def step_reseed(node, site, peers, j, a):
@@ -804,26 +870,31 @@ def step_reseed(node, site, peers, j, a):
         accepted = j.get("export").get("rows_digest", "")
         digest_ = rows_digest(export_all(node, site, j))
         if digest_ != accepted:
-            j.put("export", ok=False, code="GB-388", line="the rows only the node holds changed after the export step")
+            reopen_export(j, "the rows only the node holds changed after the export step")
             raise Refused("GB-388", f"the rows only the node holds changed after the export step (digest {digest_}, accepted {accepted or 'none'}): nothing was truncated; run again, from the export step")
     # Before anything here is changed (a subscription disabled or created
     # again changes what the export reads), the copy's roles and the tables
     # the accepted export plans to copy are checked: a refusal here leaves the
     # node as it was, and a run again compares the same rows.
     planned = {}
-    if j.get("export").get("export") and os.path.exists(j.get("export")["export"]):
-        with open(j.get("export")["export"]) as f:
+    xp = j.get("export").get("export") or (side_file(a, ".export.json") if a.journal else "")
+    if xp and os.path.exists(xp):
+        with open(xp) as f:
             planned = {db: e.get("plan", {}).get("copy", []) for db, e in json.load(f).get("databases", {}).items()}
+    elif j.get("export").get("digest"):
+        raise RuntimeError(f"the export the export step wrote ({xp or 'none recorded'}) is not there: it holds the node's own rows "
+                           "and what this step plans to copy; put it back, or run again from the export step; nothing was changed")
     for d in dbs:
         # A copy an earlier run of this step started is still under way: a
         # truncate now would empty what it has copied. The synced step waits
-        # for it.
+        # for it. When that run stopped before it enabled the subscription
+        # from the founder, nothing copies: this run resumes it instead.
         if d["db"] in truncated:
             busy = node.q(d["db"], f"""SELECT ls.sync_nspname || '.' || ls.sync_relname FROM spock.local_sync_status ls
                                        JOIN spock.subscription s ON s.sub_id = ls.sync_subid
                                        WHERE s.sub_name = {lit(d['founder_sub']['sub'])} AND ls.sync_relname IS NOT NULL
                                          AND ls.sync_status <> 'r' ORDER BY 1;""")
-            if busy:
+            if busy and is_true(node.one(d["db"], f"SELECT sub_enabled FROM spock.subscription WHERE sub_name = {lit(d['founder_sub']['sub'])};")):
                 raise RuntimeError(f"{d['db']}: the copy an earlier run of this step started is not over for {', '.join(r[0] for r in busy)}: "
                                    f"run the synced step, which waits for it; nothing was truncated in {d['db']}")
         if planned.get(d["db"]):
@@ -866,32 +937,52 @@ def step_reseed(node, site, peers, j, a):
         node.q(db, f"SELECT spock.sub_disable({lit(fsub)}, immediate := true);")
         plan = plan_copy(node, site, d)
         more = sorted(set(t for t, n in plan["emptied"].items() if n) - set(j.get("export").get("emptied", {}).get(db, [])))
-        if more:
-            j.put("export", ok=False, code="GB-388", line="the truncate would empty a table the accepted export does not name")
-            raise Refused("GB-388", f"{db}: the truncate would now also empty {', '.join(more)}, which is not replicated and which the accepted export does not name: nothing was truncated in {db}"
-                          + (f" ({', '.join(truncated)} already were, by an earlier run)" if truncated else "") + "; run again, from the export step")
+        if more and truncated and a.accept == sha({"db": db, "emptied": more}):
+            e = {k: v for k, v in j.get("export").items() if k not in ("at",)}
+            e["emptied"] = {**e.get("emptied", {}), db: sorted(set(e.get("emptied", {}).get(db, [])) | set(more))}
+            j.put("export", **e)
+            print(f"reseed: {db}: the truncate also empties {', '.join(more)}, which is not replicated: accepted")
+        elif more:
+            line = (f"{db}: the truncate would now also empty {', '.join(more)}, which is not replicated and which the accepted export does not name: nothing was truncated in {db}")
+            if truncated:
+                # The export cannot be taken again: the node's own rows in the
+                # databases truncated are only in the export file.
+                raise Refused("GB-388", f"{line} ({', '.join(truncated)} already were, so the export is not taken again); "
+                              f"to empty them too, run this step again with --accept {sha({'db': db, 'emptied': more})}")
+            reopen_export(j, "the truncate would empty a table the accepted export does not name")
+            raise Refused("GB-388", f"{line}; run again, from the export step")
         if plan["copy"]:
             # The copy runs as the subscription's roles: each side's copy role
             # is made before the truncate, so a refusal here empties nothing.
             members = copy_members(node, site, db, fsub)
             copy_checks(node, site, db, members, plan["copy"])
             roles += make_copy_roles(node, site, db, members, local_node(node, db), d["site_node"], plan["copy"])
-            if db not in truncated:
-                truncated.append(db)
-            save()
-            # One truncate, in repair mode so it is not replicated. It cascades
-            # to the tables that reference these, as the export named.
-            # spock.sub_resync_table's own truncate would cascade one table at
-            # a time, emptying tables already copied.
-            node.q(db, f"BEGIN; SELECT spock.repair_mode(true); TRUNCATE {', '.join(plan['copy'])} CASCADE; COMMIT;")
-            print(f"reseed: {db}: truncated here in repair mode (not replicated): {', '.join(plan['copy'])}"
-                  + (f"; emptied by the cascade, not replicated: {', '.join(plan['emptied'])}" if plan["emptied"] else ""))
             # Parents first: Spock copies the tables one at a time in the order
             # they are marked, and a guard trigger that runs during the copy
             # (ENABLE ALWAYS) may drop a row whose parent is not there yet; the
             # revocation guard drops an identity's credential identifiers
             # whose credential is missing.
-            for t in fk_order(node, db, plan["copy"]):
+            order = fk_order(node, db, plan["copy"])
+            marked = [t for t in order if db in truncated and marked_for_copy(node, db, fsub, t)]
+            if marked:
+                # An earlier run truncated and marked these, and stopped before
+                # the subscription was enabled: they are not truncated again
+                # (what is copied is not there yet), and the rest are marked.
+                order = [t for t in order if t not in marked]
+                print(f"reseed: {db}: the copy an earlier run of this step started is resumed: {', '.join(marked)} already marked for it"
+                      + (f"; marked now: {', '.join(order)}" if order else ""))
+            else:
+                if db not in truncated:
+                    truncated.append(db)
+                save()
+                # One truncate, in repair mode so it is not replicated. It
+                # cascades to the tables that reference these, as the export
+                # named. spock.sub_resync_table's own truncate would cascade one
+                # table at a time, emptying tables already copied.
+                node.q(db, f"BEGIN; SELECT spock.repair_mode(true); TRUNCATE {', '.join(plan['copy'])} CASCADE; COMMIT;")
+                print(f"reseed: {db}: truncated here in repair mode (not replicated): {', '.join(plan['copy'])}"
+                      + (f"; emptied by the cascade, not replicated: {', '.join(plan['emptied'])}" if plan["emptied"] else ""))
+            for t in order:
                 node.q(db, f"SELECT spock.sub_resync_table({lit(fsub)}, {lit(t)}::regclass, false);")
         node.q(db, f"SELECT spock.sub_enable({lit(fsub)}, immediate := true);")
         print(f"reseed: {db} {fsub}: {len(plan['copy'])} tables copied again from the founder; {len(plan['same'])} left alone, the same as the founder's: {', '.join(plan['same']) or 'none'}")
@@ -926,8 +1017,10 @@ def step_synced(node, site, peers, j, a):
                                if side.one("postgres", f"SELECT count(*) FROM pg_roles WHERE rolname = {lit(copy_role_name(side, db, name))};") != "1"]
                 except RuntimeError as err:
                     missing = [str(err).replace(f"nothing was truncated in {db}", "the copy cannot run as it")]
+                off = not is_true(node.one(db, f"SELECT sub_enabled FROM spock.subscription WHERE sub_name = {lit(sub)};"))
                 raise Refused("GB-348", f"{db} {sub}: after {a.wait}s the subscription reads '{status}' and tables not yet copied: {left}"
-                              + (f"; the copy role is not there: {'; '.join(missing)}" if missing else ""))
+                              + (f"; the copy role is not there: {'; '.join(missing)}" if missing else "")
+                              + ("; the subscription from the founder is disabled, so nothing copies: run the reseed step again, which resumes the copy" if off else ""))
             time.sleep(2)
         print(f"synced: {db} {sub}: replicating, every table copied")
         # The copy is over: each side's copy role is dropped, found by its
