@@ -18,7 +18,8 @@ write_a() {
     '{"patch":[{"op":"test","path":"/traits/name","value":"H2 not this name"}]}' > "$SCRATCH/dir-bad"
   apply_directives a
 }
-after_heal() { apply_directives b; }
+# B's run exits 2, as it does whenever a directive fails: one is rejected here.
+after_heal() { apply_directives b || [[ $? == 2 ]]; }
 
 check() {
   local id d; id=$(cat "$SCRATCH/id"); d=$(cat "$SCRATCH/dir")
