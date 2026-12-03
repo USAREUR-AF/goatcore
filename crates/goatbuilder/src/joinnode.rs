@@ -193,6 +193,76 @@ struct Phase {
     writes: Vec<String>,
 }
 
+/// The names `cmd` passes to a play through Ansible's `lookup("env", "NAME")`,
+/// in either quote style.
+fn env_lookups(cmd: &str) -> std::collections::BTreeSet<String> {
+    let re = regex::Regex::new(r#"lookup\(\s*["']env["']\s*,\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\)"#).expect("a valid pattern");
+    re.captures_iter(cmd).map(|c| c[1].to_string()).collect()
+}
+
+/// What the secrets posture answers for [`secret_lookup_refusal`]; each is
+/// asked only when a phase reads a name this environment does not hold.
+struct PostureProbe<'a> {
+    /// The declared store, or `None` when the posture could not answer.
+    store: &'a dyn Fn() -> Option<String>,
+    /// goatbuilder already runs under ops/scripts/with-secrets.
+    resolved: bool,
+    /// Which of the names have a value or a reference under the posture.
+    available: &'a dyn Fn(&[String]) -> std::collections::HashSet<String>,
+    /// How to supply the names under the posture, in its own words.
+    hint: &'a dyn Fn(&[String]) -> String,
+}
+
+/// GB-478 for the first phase in `from..=to` that passes a name to its play
+/// through `lookup("env")` when the play would get no value for it. A value
+/// store (env-file, git-crypt, sops) is loaded by ansible-preflight.sh itself,
+/// so only a name that store lacks is refused. A reference store is resolved
+/// by ansible-preflight.sh only when a reference is already in the
+/// environment, so a name this environment does not hold is refused, naming
+/// the fix: run goatbuilder under ops/scripts/with-secrets (`rerun`, prefixed).
+/// Under with-secrets already, or the `env` store, a missing name is one the
+/// posture lacks.
+fn secret_lookup_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&str) -> Option<String>, posture: &PostureProbe, rerun: &str) -> Option<anyhow::Error> {
+    let mut first: Option<&Phase> = None;
+    let mut names = std::collections::BTreeSet::new();
+    for p in phases.iter().filter(|p| p.n >= from && p.n <= to && p.kind != "MANUAL") {
+        let missing: Vec<String> = env_lookups(&p.cmd).into_iter().filter(|n| get(n).is_none_or(|v| v.is_empty())).collect();
+        if !missing.is_empty() {
+            first.get_or_insert(p);
+            names.extend(missing);
+        }
+    }
+    let ph = first?;
+    let names: Vec<String> = names.into_iter().collect();
+    let store = (posture.store)();
+    let them = |n: usize| if n == 1 { "it" } else { "them" };
+    let text = if posture.resolved || matches!(store.as_deref(), Some("env-file" | "git-crypt" | "sops" | "env")) {
+        let held = (posture.available)(&names);
+        let lacking: Vec<String> = names.iter().filter(|n| !held.contains(*n)).cloned().collect();
+        if lacking.is_empty() {
+            return None;
+        }
+        format!(
+            "phase {} (\"{}\") passes {} to its play through lookup(\"env\"), and the secrets posture holds no value for {}: the play would stop on the empty value partway through the node. No phase has run. {}, then re-run",
+            ph.n,
+            ph.label,
+            lacking.join(", "),
+            them(lacking.len()),
+            (posture.hint)(&lacking)
+        )
+    } else {
+        format!(
+            "phase {} (\"{}\") passes {} to its play through lookup(\"env\"), and this environment holds neither a value nor a reference for {}. Under the {} secrets posture, ansible-preflight.sh resolves only references already in the environment, so the play would get an empty value and stop partway through the node. No phase has run. Run goatbuilder under the injector, which reads the checkout's .envrc.local.d/*.refs and resolves each reference: ops/scripts/with-secrets {rerun}",
+            ph.n,
+            ph.label,
+            names.join(", "),
+            them(names.len()),
+            store.as_deref().unwrap_or("declared"),
+        )
+    };
+    Some(goat_errors::coded("GB-478", text).into())
+}
+
 /// GB-369 for the first phase in `from..=to` whose command reads, as `$NAME`
 /// or `${NAME}`, a variable `get` does not hold: bash runs each phase with
 /// `-u`, so that phase would stop on `NAME: unbound variable` before its
@@ -212,6 +282,50 @@ fn unset_variable_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&st
                 ph.label,
                 names.join(", "),
                 names.iter().map(|n| format!("{n}=<value>")).collect::<Vec<_>>().join(" "),
+            ),
+        )
+        .into(),
+    )
+}
+
+/// The roster the host baseline seeds and asserts non-empty
+/// (ops/ansible/group_vars/all.yml reads it into admin_authorized_keys).
+const ADMIN_ROSTER: &str = "PLATFORM_ADMIN_SSH_PUBKEYS";
+
+/// Whether a group_vars or host_vars file other than group_vars/all.yml (which
+/// reads ADMIN_ROSTER) sets admin_authorized_keys itself: the play then takes
+/// that list, and this check leaves the judgement to it.
+fn admin_roster_declared(repo: &Path) -> bool {
+    fn walk(dir: &Path, skip: &Path) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        rd.flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                return walk(&p, skip);
+            }
+            p != skip && std::fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| l.starts_with("admin_authorized_keys:")))
+        })
+    }
+    let a = repo.join("ops/ansible");
+    walk(&a.join("group_vars"), &a.join("group_vars/all.yml")) || walk(&a.join("host_vars"), Path::new(""))
+}
+
+/// GB-477 when a phase in `from..=to` runs the host baseline and the
+/// platform-admin roster has no key: ADMIN_ROSTER has no value or reference
+/// (`have`) and no group_vars or host_vars file sets admin_authorized_keys.
+/// The baseline asserts the roster only after its upgrades, about a hundred
+/// tasks into the node; this refuses before phase 1 changes anything.
+fn admin_roster_refusal(repo: &Path, phases: &[Phase], from: u32, to: u32, have: &dyn Fn(&str) -> Option<String>) -> Option<anyhow::Error> {
+    let ph = phases.iter().find(|p| p.n >= from && p.n <= to && p.kind != "MANUAL" && p.cmd.contains("mgmt-host-baseline.yml"))?;
+    if have(ADMIN_ROSTER).is_some_and(|v| v.lines().any(|l| !l.trim().is_empty())) || admin_roster_declared(repo) {
+        return None;
+    }
+    Some(
+        goat_errors::coded(
+            "GB-477",
+            format!(
+                "phase {} (\"{}\") seeds the platform-admin roster into the node's authorized_keys and refuses an empty one, and the roster is empty: {ADMIN_ROSTER} has no value under this secrets posture, and no group_vars or host_vars file sets admin_authorized_keys. No phase has run. Set {ADMIN_ROSTER} to the platform admins' SSH public keys, one per line (ops/ansible/group_vars/all.yml reads it), then re-run",
+                ph.n, ph.label
             ),
         )
         .into(),
@@ -2022,6 +2136,14 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
             return Err(e);
         }
     }
+    // Before any host: the host baseline refuses an empty platform-admin
+    // roster only after its upgrades (gate rows C1/C5).
+    if !o.dry_run {
+        let have = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty()).or_else(|| crate::secrets::available(repo, &[k.to_string()]).contains(k).then(|| "held by the secrets posture".to_string()));
+        if let Some(e) = admin_roster_refusal(repo, &phases, o.from, o.to, &have) {
+            return Err(e);
+        }
+    }
     // Every value the run uses, with its source (gate row F2): the run record
     // carries it, and a dry run prints it. A secret by its source only.
     // Listing reads the secrets posture; a dry run prints those probes too.
@@ -2032,6 +2154,20 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         "usb" => " --via usb",
         _ => "",
     });
+    // Before any host: a secret a play reads through lookup("env") that would
+    // reach it empty (gate rows I3/C5).
+    if !o.dry_run {
+        let get = |k: &str| std::env::var(k).ok();
+        let posture = PostureProbe {
+            store: &|| crate::secrets::store_declared(repo),
+            resolved: std::env::var("GOAT_SECRETS_RESOLVED").is_ok_and(|v| !v.is_empty()),
+            available: &|n: &[String]| crate::secrets::available(repo, n),
+            hint: &|n: &[String]| crate::secrets::hint(repo, n),
+        };
+        if let Some(e) = secret_lookup_refusal(&phases, o.from, o.to, &get, &posture, &resume) {
+            return Err(e);
+        }
+    }
     let mut checks = vec![row("banner", format!("join-node: site={}  node={}  class={}  via={}  {}", o.site, o.node, o.class, o.via, if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }))];
     // What the machine declares for its type, as the run record keeps it: a
     // tap's mode, and "inline, fail-closed" when the link depends on it.
@@ -2215,8 +2351,91 @@ mod tests {
         }
     }
 
+    /// Gate rows C1/C5: the host baseline asserts a non-empty platform-admin
+    /// roster about a hundred tasks in, after its upgrades. A run whose roster
+    /// is empty is refused before phase 1 with GB-477, naming the variable and
+    /// where it is read; a key, a group_vars or host_vars list, or a range
+    /// without the baseline lets it run.
+    #[test]
+    fn an_empty_admin_roster_is_refused_before_any_phase_runs() {
+        let t = joiner_checkout();
+        let gv = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gv.join("all.yml"), "admin_authorized_keys: >-\n  {{ lookup('env', 'PLATFORM_ADMIN_SSH_PUBKEYS') }}\n").unwrap();
+        for class in ["core", "obs"] {
+            let ph = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            let none = |_: &str| None;
+            let e = admin_roster_refusal(t.path(), &ph, 0, 99, &none).expect("refused");
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-477"), "{e}");
+            let text = e.to_string();
+            assert!(text.starts_with("phase 5 (") && text.contains("PLATFORM_ADMIN_SSH_PUBKEYS") && text.contains("group_vars/all.yml") && text.contains("No phase has run"), "{text}");
+            let blank = |_: &str| Some(" \n\n".to_string());
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &blank).is_some(), "{class}: blank lines are no key");
+            let key = |n: &str| (n == "PLATFORM_ADMIN_SSH_PUBKEYS").then(|| "ssh-ed25519 AAAAC3Nza admin@example.org\n".to_string());
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &key).is_none(), "{class}");
+            // An obs node converges with the baseline again in phase 13 (ops/goatbuilder/targets/obs.yaml).
+            let from6 = admin_roster_refusal(t.path(), &ph, 6, 99, &none).map(|e| e.to_string());
+            match class {
+                "obs" => assert!(from6.as_deref().is_some_and(|t| t.starts_with("phase 13 (")), "{from6:?}"),
+                _ => assert!(from6.is_none(), "{class}: the baseline is outside --from 6: {from6:?}"),
+            }
+            assert!(admin_roster_refusal(t.path(), &ph, 0, 4, &none).is_none(), "{class}: the baseline is outside --to 4");
+        }
+        // A list set in the site's own group_vars is the play's to judge.
+        std::fs::write(gv.join("zagros_b_hosts/keys.yml"), "admin_authorized_keys:\n  - \"ssh-ed25519 AAAAC3Nza admin@example.org\"\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &|_: &str| None).is_none());
+    }
+
     fn opts<'a>(site: &'a str, class: &'a str, env: &'a str) -> Options<'a> {
         Options { ack: "", env, site, node: "node-x", class, address: None, pass_var: None, via: "mesh", from: 0, to: 99, dry_run: true, parallel: false, graph: crate::standup::GraphView::Main, bundle: None }
+    }
+
+    /// Gate rows I3/C5: phase 13 passes the site's Postgres password to its
+    /// plays through lookup("env"), and ansible-preflight.sh resolves a
+    /// reference store only when a reference is already in the environment.
+    /// Run outside ops/scripts/with-secrets, phases 1 to 12 passed and phase 13
+    /// stopped at "Require POSTGRES_SUPERUSER_PASSWORD". A run is now refused
+    /// before phase 1 with GB-478, naming each name and the fix.
+    #[test]
+    fn a_secret_a_play_reads_through_lookup_env_is_refused_before_any_phase_when_it_would_be_empty() {
+        use std::collections::HashSet;
+        let t = joiner_checkout();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let reads: std::collections::BTreeSet<String> = ph.iter().flat_map(|p| env_lookups(&p.cmd)).collect();
+        assert!(reads.contains("ZAGROS_B_PG_PASS") && reads.contains("ZAGROS_B_NB_ENCKEY"), "{reads:?}");
+        let rerun = "goatbuilder join-node zagros --site zagros-b --node node-x --class core --address 192.0.2.9";
+        let none = |_: &str| None;
+        let nothing = |_: &[String]| HashSet::new();
+        let hint = |n: &[String]| format!("put a reference line for {}", n.join(", "));
+        let op = || Some("1password".to_string());
+
+        // A reference store, outside the injector: refused, naming the fix.
+        let p = PostureProbe { store: &op, resolved: false, available: &nothing, hint: &hint };
+        let e = secret_lookup_refusal(&ph, 0, 99, &none, &p, rerun).expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-478"), "{e}");
+        let text = e.to_string();
+        assert!(text.starts_with("phase 13 (") && text.contains("ZAGROS_B_PG_PASS") && text.contains("No phase has run"), "{text}");
+        assert!(text.ends_with(&format!("ops/scripts/with-secrets {rerun}")), "{text}");
+        // A reference or a value in the environment passes; so does a range
+        // without the plays that read them.
+        let held = |n: &str| reads.contains(n).then(|| "op://vault/item/field".to_string());
+        assert!(secret_lookup_refusal(&ph, 0, 99, &held, &p, rerun).is_none());
+        let empty = |_: &str| Some(String::new());
+        assert!(secret_lookup_refusal(&ph, 0, 99, &empty, &p, rerun).is_some(), "an empty value is no value");
+        assert!(secret_lookup_refusal(&ph, 0, 12, &none, &p, rerun).is_none(), "phase 13 is outside --to 12");
+
+        // Under the injector already, a name the posture lacks is refused with its hint.
+        let under = PostureProbe { store: &op, resolved: true, available: &nothing, hint: &hint };
+        let text = secret_lookup_refusal(&ph, 0, 99, &none, &under, rerun).expect("refused").to_string();
+        assert!(text.contains("holds no value") && text.contains("put a reference line for ZAGROS_B_") && !text.contains("with-secrets"), "{text}");
+
+        // A value store is loaded by ansible-preflight.sh: refused only for a name it lacks.
+        let file = || Some("env-file".to_string());
+        let all = |n: &[String]| n.iter().cloned().collect::<HashSet<_>>();
+        assert!(secret_lookup_refusal(&ph, 0, 99, &none, &PostureProbe { store: &file, resolved: false, available: &all, hint: &hint }, rerun).is_none());
+        let but_pg = |n: &[String]| n.iter().filter(|n| !n.ends_with("_PG_PASS")).cloned().collect::<HashSet<_>>();
+        let text = secret_lookup_refusal(&ph, 0, 99, &none, &PostureProbe { store: &file, resolved: false, available: &but_pg, hint: &hint }, rerun).expect("refused").to_string();
+        assert!(text.contains("passes ZAGROS_B_PG_PASS to its play") && !text.contains("NB_ENCKEY"), "{text}");
     }
 
     /// Phases 3 and 7 run before the node enrols, so they pass the config
