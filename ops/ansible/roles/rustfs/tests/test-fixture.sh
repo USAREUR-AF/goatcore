@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# ops/ansible/roles/rustfs/tests/test-fixture.sh
+#
+# Local fixture test for the RustFS role. It renders the role's own templates
+# with the role's own defaults (through Ansible's template module, so a
+# template or default that changes is what gets tested), starts the compose
+# project with the pinned images, runs mc-init twice, and then checks the
+# behaviour the audit tier depends on:
+#
+#   - the init script is idempotent;
+#   - an object written with no retention headers (which is how the audit
+#     writer writes) is locked by the bucket default;
+#   - a write-only user cannot delete, a read-only user cannot write;
+#   - a GOVERNANCE-locked version is refused to root without bypass, and
+#     removed by the evictor identity with bypass;
+#   - a COMPLIANCE-locked version is refused even with bypass;
+#   - both audit lifecycle rules are present.
+#
+# Needs docker and ansible. Uses generated credentials, a private docker
+# network and a temporary directory; all are removed on exit.
+#
+# Run:  ops/ansible/roles/rustfs/tests/test-fixture.sh
+
+set -euo pipefail
+
+ROLE="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$ROLE/../../../.." && pwd)"
+WORK="$(mktemp -d -t rustfs-role-fixture-XXXXXX)"
+PROJECT="rustfsfixture$$"
+umask 077
+
+cleanup() {
+  docker compose -f "$WORK/compose/docker-compose.yml" -p "$PROJECT" --profile init down -v >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+RUSTFS_ROOT_USER="fixture$(openssl rand -hex 6)"
+RUSTFS_ROOT_PASSWORD="$(openssl rand -hex 24)"
+FIXTURE_WRITER_SECRET="$(openssl rand -hex 24)"
+FIXTURE_READER_SECRET="$(openssl rand -hex 24)"
+FIXTURE_EVICTOR_SECRET="$(openssl rand -hex 24)"
+export RUSTFS_ROOT_USER RUSTFS_ROOT_PASSWORD FIXTURE_WRITER_SECRET FIXTURE_READER_SECRET FIXTURE_EVICTOR_SECRET
+PORT=19010
+
+mkdir -p "$WORK/compose/policies" "$WORK/data" "$WORK/src"
+chmod 0777 "$WORK/data"   # the container UID differs from the developer's
+
+# Synthetic stand-ins for a deployment's own write and read policies. The
+# evictor policy is the real one this repository ships.
+cat > "$WORK/src/audit-write.json" <<'JSON'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject"],"Resource":["arn:aws:s3:::audit-integrity/*"]}]}
+JSON
+cat > "$WORK/src/audit-read.json" <<'JSON'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::audit-integrity"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::audit-integrity/*"]}]}
+JSON
+
+# Overrides go in as extra vars: play `vars:` would lose to the defaults file.
+cat > "$WORK/overrides.yml" <<EOF2
+ansible_date_time: {iso8601: "fixture"}
+rustfs_compose_dir: "$WORK/compose"
+rustfs_data_root: "$WORK/data"
+rustfs_container_name: "$PROJECT"
+rustfs_network_name: "$PROJECT-net"
+rustfs_api_port: $PORT
+rustfs_memory_limit: 2G
+rustfs_audit_bucket_quota_gib: 1
+rustfs_extra_users:
+  - {name: fixture-writer, policy_name: audit-write, policy_src: "$WORK/src/audit-write.json", secret_envvar: FIXTURE_WRITER_SECRET}
+  - {name: fixture-reader, policy_name: audit-read, policy_src: "$WORK/src/audit-read.json", secret_envvar: FIXTURE_READER_SECRET}
+  - {name: fixture-evictor, policy_name: audit-evict, policy_src: "$REPO_ROOT/ops/minio/policies/audit-evict.json", secret_envvar: FIXTURE_EVICTOR_SECRET}
+EOF2
+cat > "$WORK/render.yml" <<EOF2
+- hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  vars_files:
+    - "$ROLE/defaults/main.yml"
+  tasks:
+    - ansible.builtin.template: {src: "$ROLE/templates/{{ item.src }}", dest: "$WORK/compose/{{ item.dest }}", mode: "{{ item.mode }}"}
+      loop:
+        - {src: docker-compose.yml.j2, dest: docker-compose.yml, mode: "0640"}
+        - {src: env.j2, dest: .env, mode: "0600"}
+        - {src: mc-extra-users.env.j2, dest: mc-extra-users.env, mode: "0644"}
+        - {src: mc-init.sh.j2, dest: mc-init.sh, mode: "0644"}
+    - ansible.builtin.copy: {src: "{{ item.policy_src }}", dest: "$WORK/compose/policies/{{ item.policy_name }}.json", mode: "0644"}
+      loop: "{{ rustfs_extra_users }}"
+EOF2
+# An empty config: render with stock settings, not the repository's ansible.cfg.
+: > "$WORK/ansible.cfg"
+ANSIBLE_CONFIG="$WORK/ansible.cfg" ANSIBLE_LOCALHOST_WARNING=false ANSIBLE_INVENTORY_UNPARSED_WARNING=false \
+  ansible-playbook -i localhost, -e "@$WORK/overrides.yml" "$WORK/render.yml" >"$WORK/render.log" 2>&1 || { cat "$WORK/render.log"; fail "templates did not render"; }
+chmod 0755 "$WORK" "$WORK/compose" "$WORK/compose/policies"
+pass "role templates render with role defaults"
+
+dc() { docker compose -f "$WORK/compose/docker-compose.yml" -p "$PROJECT" "$@"; }
+# mc as a named identity, from the role's own client image, on the fixture network.
+mc_as() {
+  local user="$1" secret="$2"; shift 2
+  dc run --rm -T -e "MC_HOST_t=http://$user:$secret@rustfs:$PORT" --entrypoint mc mc-init "$@"
+}
+root() { mc_as "$RUSTFS_ROOT_USER" "$RUSTFS_ROOT_PASSWORD" "$@"; }
+
+dc up -d rustfs >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; fail "the server did not start"; }
+dc run --rm -T mc-init >"$WORK/init1.log" 2>&1 || { cat "$WORK/init1.log"; dc logs rustfs | tail -30; fail "first mc-init failed"; }
+grep -q "^created: bucket audit-integrity with Object Lock" "$WORK/init1.log" || fail "first run did not create the audit bucket"
+pass "server healthy; first mc-init created the buckets"
+
+dc run --rm -T mc-init >"$WORK/init2.log" 2>&1 || { cat "$WORK/init2.log"; fail "second mc-init failed"; }
+if grep -q "^created:" "$WORK/init2.log"; then fail "second mc-init created something: not idempotent"; fi
+pass "second mc-init created nothing"
+
+root retention info --default t/audit-integrity | grep -q GOVERNANCE || fail "audit bucket default is not GOVERNANCE"
+root retention info --default t/runtime-detection-archive | grep -q COMPLIANCE || fail "runtime-detection bucket default is not COMPLIANCE"
+pass "default retention: audit GOVERNANCE, runtime-detection COMPLIANCE"
+
+rules="$(root ilm rule export t/audit-integrity)"
+for want in audit-integrity-three-tier audit-integrity-zombie-delete-markers NoncurrentVersionExpiration AbortIncompleteMultipartUpload; do
+  grep -q "$want" <<<"$rules" || fail "audit lifecycle lacks $want"
+done
+pass "audit lifecycle carries both rules"
+
+root quota info t/audit-integrity | grep -q "1.0 GiB" || fail "audit bucket quota not set"
+pass "audit bucket quota set"
+
+KEY="fixture-A/2026/01/01/00/1-1.ndjson"
+echo '{"fixture":true}' | mc_as fixture-writer "$FIXTURE_WRITER_SECRET" pipe "t/audit-integrity/$KEY" >/dev/null || fail "writer could not write"
+root retention info "t/audit-integrity/$KEY" | grep -q GOVERNANCE || fail "object written without retention headers is not locked"
+pass "write-only user writes; the object is locked by the bucket default"
+
+# The readers (portal, panoscope, stethoscope, microscope) send plain signed
+# GET, HEAD and ListObjectsV2 requests, so that is what is checked here.
+# `mc cat` is NOT used for the read-only identity: on RustFS 1.0.6 it is
+# refused under a GetObject-only policy although a plain signed GET succeeds.
+signed() {  # signed <user> <secret> <curl args...>   prints the HTTP status
+  local user="$1" secret="$2"; shift 2
+  docker exec "$PROJECT" curl -s -o /dev/null -w '%{http_code}' \
+    --aws-sigv4 "aws:amz:us-east-1:s3" --user "$user:$secret" "$@"
+}
+BASE="http://127.0.0.1:$PORT/audit-integrity"
+[ "$(signed fixture-reader "$FIXTURE_READER_SECRET" "$BASE/$KEY")" = 200 ] || fail "read-only user cannot GET an object"
+[ "$(signed fixture-reader "$FIXTURE_READER_SECRET" -I "$BASE/$KEY")" = 200 ] || fail "read-only user cannot HEAD an object"
+[ "$(signed fixture-reader "$FIXTURE_READER_SECRET" "$BASE?list-type=2&prefix=fixture-A/")" = 200 ] || fail "read-only user cannot list"
+[ "$(signed fixture-reader "$FIXTURE_READER_SECRET" -X PUT --data x "$BASE/reader-wrote")" = 403 ] || fail "read-only user can write"
+[ "$(signed fixture-reader "$FIXTURE_READER_SECRET" -X DELETE "$BASE/$KEY")" = 403 ] || fail "read-only user can delete"
+[ "$(signed fixture-writer "$FIXTURE_WRITER_SECRET" "$BASE/$KEY")" = 403 ] || fail "write-only user can read"
+pass "read-only user gets, heads and lists, and cannot write or delete; write-only user cannot read"
+
+VID="$(root ls --versions --json "t/audit-integrity/$KEY" | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["versionId"])')"
+[ -n "$VID" ] || fail "no version id"
+if mc_as fixture-writer "$FIXTURE_WRITER_SECRET" rm --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null 2>&1; then fail "write-only user deleted a version"; fi
+if root rm --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null 2>&1; then fail "root deleted a GOVERNANCE-locked version without bypass"; fi
+root cat --version-id "$VID" "t/audit-integrity/$KEY" | grep -q fixture || fail "locked version is gone"
+pass "locked version refused to the writer and to root without bypass"
+
+# The FIFO evictor (roles/audit-fifo-evict/files/evict.py) drives `mc --json`
+# as its own identity and refuses any row it cannot parse. Check the shapes it
+# reads, and the limits of its policy, before it is ever pointed at RustFS.
+ev() { mc_as fixture-evictor "$FIXTURE_EVICTOR_SECRET" --json "$@"; }
+ev du --versions t/audit-integrity | python3 -c '
+import json, sys
+rows = [json.loads(line) for line in sys.stdin if line.strip()]
+assert len(rows) == 1 and rows[0].get("status") == "success" and type(rows[0].get("size")) is int, rows
+' || fail "evictor: du --versions --json is not the shape evict.py reads"
+ev ls --recursive --versions t/audit-integrity | python3 -c '
+import json, sys
+rows = [json.loads(line) for line in sys.stdin if line.strip()]
+assert rows, "empty listing"
+for row in rows:
+    assert row.get("status") == "success" and isinstance(row.get("key"), str), row
+    assert type(row.get("size")) is int and isinstance(row.get("versionId"), str) and row["versionId"], row
+' || fail "evictor: ls --versions --json is not the shape evict.py reads"
+echo '{"trail":true}' | ev pipe t/audit-integrity/ops/eviction/2026/01/01/fixture.json >/dev/null || fail "evictor cannot write its trail"
+if ev rm t/audit-integrity/ops/eviction/2026/01/01/fixture.json >/dev/null 2>&1; then fail "evictor deleted its own trail"; fi
+if echo x | ev pipe t/audit-integrity/fixture-A/evictor-wrote >/dev/null 2>&1; then fail "evictor wrote outside its trail prefix"; fi
+pass "evictor identity: listing shapes parse, trail is write-only, no writes elsewhere"
+
+mc_as fixture-evictor "$FIXTURE_EVICTOR_SECRET" rm --bypass --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null || fail "evictor could not remove with governance bypass"
+if root cat --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null 2>&1; then fail "version still present after evictor bypass delete"; fi
+pass "evictor identity removes a version with governance bypass"
+
+echo evidence | root pipe t/runtime-detection-archive/evidence >/dev/null
+CVID="$(root ls --versions --json t/runtime-detection-archive/evidence | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["versionId"])')"
+if root rm --bypass --version-id "$CVID" t/runtime-detection-archive/evidence >/dev/null 2>&1; then fail "COMPLIANCE-locked version deleted"; fi
+root cat --version-id "$CVID" t/runtime-detection-archive/evidence | grep -q evidence || fail "COMPLIANCE-locked version is gone"
+pass "COMPLIANCE-locked version refused even to root with bypass"
+
+echo "PASS: rustfs role fixture"

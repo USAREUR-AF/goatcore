@@ -1,0 +1,108 @@
+---
+# defaults for ops/ansible/roles/rustfs
+#
+# Anchor: ADR 1222 (the S3 object store moves from MinIO to RustFS) + ADR 0811
+# (audit-log integrity, Object Lock storage layer).
+#
+# This role mirrors ops/ansible/roles/minio: same compose-project shape, same
+# three buckets, same Object Lock settings, same `mc` init container, same
+# per-service users from the same policy files. Variable names are the MinIO
+# role's with a `rustfs_` prefix, so a site's rustfs.yml reads like its
+# minio.yml. RustFS runs beside MinIO while a goatnet moves, so every path,
+# port and name here is distinct from MinIO's.
+#
+# What is NOT ported yet, on purpose (each is a verification item in ADR 1222):
+#   - operator sign-in for the web console (the console stays disabled);
+#   - the Traefik route for the console;
+#   - Prometheus alert rules. RustFS 1.0.6 serves no scrape endpoint; it
+#     pushes OTLP. Until that is wired, watch the audit writer's own
+#     goat_audit_* metrics and the role's health check.
+
+# -- Presence (ADR 1206) -----------------------------------------------------
+# Off unless a site opts in. minio_enabled is untouched by this role.
+rustfs_enabled: false
+
+# -- Storage layout ----------------------------------------------------------
+# Same data volume as MinIO, separate directory. RustFS does not read MinIO's
+# on-disk format; never point it at MinIO's directory.
+rustfs_data_root: "/opt/docker-data/rustfs"
+rustfs_compose_dir: "/opt/rustfs"
+rustfs_container_name: "rustfs"
+rustfs_network_name: "rustfs-net"
+
+# Container UID. The upstream rustfs/rustfs image runs as `rustfs`
+# (UID 10001:10001). The host data directory owner must match.
+rustfs_uid: 10001
+rustfs_gid: 10001
+
+# -- Image pin ---------------------------------------------------------------
+# Upstream image, pinned by the multi-arch index digest (ADR 0703). ADR 1222
+# decision 6 prefers a Chainguard build; none was confirmed when this role was
+# written, so the upstream image is the fallback that decision names.
+# 1.0.6 is the release the compatibility and rehearsal runs used.
+rustfs_image: "rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a"
+# Same S3 client image, same digest, as the MinIO role (ADR 1222 decision 3:
+# clients stay generic S3).
+rustfs_mc_image: "cgr.dev/chainguard/minio-client:latest-dev@sha256:9dc099d7951b8e1b257042713a3b1bfbf231fb21dc60455c6c349a29d2b42ad9"
+
+# -- Port --------------------------------------------------------------------
+# MinIO holds 9000 and 9001 on the same host. The API port is the only one
+# RustFS publishes.
+rustfs_api_port: 9010
+
+# -- Resources ---------------------------------------------------------------
+# Same ceilings as the MinIO container. Lower them in group_vars on a small
+# host; both stores run at once during a move.
+rustfs_cpu_limit: "2.0"
+rustfs_memory_limit: 8G
+rustfs_memory_reservation: 512M
+# The one-shot mc-init container.
+rustfs_mc_init_memory_limit: 512M
+
+# -- Root credentials --------------------------------------------------------
+# Resolved from the orchestrator's environment at deploy time, the same way
+# the MinIO role resolves its own. Use new values, not MinIO's.
+rustfs_root_user_envvar: "RUSTFS_ROOT_USER"
+rustfs_root_password_envvar: "RUSTFS_ROOT_PASSWORD"
+rustfs_root_user: "{{ lookup('env', rustfs_root_user_envvar) | default('', true) }}"
+rustfs_root_password: "{{ lookup('env', rustfs_root_password_envvar) | default('', true) }}"
+
+# -- Buckets -----------------------------------------------------------------
+# Same names and settings as the MinIO role, so writers and readers change
+# only their endpoint and credentials.
+rustfs_audit_bucket: "audit-integrity"
+rustfs_audit_object_lock_mode: "GOVERNANCE"
+rustfs_audit_retention_days: 30
+
+# Lifecycle for the audit bucket. On MinIO the audit-subscriber role applies
+# these rules by running `mc` inside the MinIO container. ADR 1222 decision 3
+# moves server administration into the server role, so they are applied here.
+# The audit writer sends no retention headers: the bucket default above is the
+# only lock a new object receives.
+rustfs_audit_expiration_days: 30
+rustfs_audit_noncurrent_days: 1
+rustfs_audit_multipart_abort_days: 1
+
+rustfs_telemetry_bucket: "telemetry-otlp"
+rustfs_telemetry_retention_days: 90
+
+rustfs_runtime_detection_bucket: "runtime-detection-archive"
+rustfs_runtime_detection_retention_days: 90
+
+# Bucket quotas in GiB. null means no quota.
+rustfs_audit_bucket_quota_gib: null
+rustfs_telemetry_bucket_quota_gib: null
+rustfs_runtime_detection_bucket_quota_gib: null
+
+# -- Health wait -------------------------------------------------------------
+rustfs_health_retries: 30
+rustfs_health_delay_seconds: 2
+
+# -- Per-service users -------------------------------------------------------
+# Same entry shape as minio_extra_users:
+#   - name: audit-subscriber
+#     policy_name: audit-write
+#     policy_src: "{{ playbook_dir }}/../minio/policies/audit-write.json"
+#     secret_envvar: <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_SECRET_KEY
+# The policy files are the ones MinIO uses. Give each user a new secret.
+rustfs_extra_users: []

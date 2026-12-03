@@ -1,0 +1,308 @@
+---
+# ops/ansible/roles/rustfs
+#
+# Anchors: ADR 1222 (object store moves from MinIO to RustFS) + ADR 0811
+# (audit-integrity bucket, Object Lock).
+#
+# These tasks follow ops/ansible/roles/minio/tasks/deploy.yml step for step:
+#   1. Pre-flight (root credentials set; data volume mounted).
+#   2. Storage layout under the data volume, owned by the container UID.
+#   3. Render compose (server + one-shot mc-init container).
+#   4. Bring up the RustFS server and wait for /health.
+#   5. Run mc-init: create the three buckets (Object Lock at creation, it
+#      cannot be enabled later), apply default retention, lifecycle, quotas
+#      and the per-service users.
+#   6. Verify the buckets, the lock modes and the lifecycle rules.
+#
+# Not here, unlike the MinIO role: the console route and the Prometheus alert
+# rules. See defaults/main.yml for why.
+#
+# Idempotent. A re-run creates nothing and re-applies the same settings.
+
+
+# 1. Pre-flight
+
+- name: Pre-flight, rustfs_root_user is set
+  ansible.builtin.assert:
+    that:
+      - rustfs_root_user | length > 0
+    fail_msg: |
+      Env var {{ rustfs_root_user_envvar }} is not exported. Set it in
+      .envrc.local (1Password-backed) and re-run with `direnv allow`
+      active. The role will not start RustFS with an empty root identity.
+
+- name: Pre-flight, rustfs_root_password is set + meets minimum length
+  ansible.builtin.assert:
+    that:
+      - rustfs_root_password | length >= 8
+    fail_msg: |
+      Env var {{ rustfs_root_password_envvar }} is missing or shorter
+      than 8 chars. The MinIO role holds the same floor, and a short
+      root secret is not acceptable on an audit store. Set a strong value in .envrc.local.
+
+- name: Pre-flight, NVMe data root parent exists
+  ansible.builtin.stat:
+    path: /opt/docker-data
+  register: _rustfs_nvme_stat
+
+- name: Fail if /opt/docker-data is missing (LUKS not up?)
+  ansible.builtin.assert:
+    that:
+      - _rustfs_nvme_stat.stat.exists | default(false)
+      - _rustfs_nvme_stat.stat.isdir | default(false)
+    fail_msg: |
+      /opt/docker-data is missing on this host. The RustFS data path requires
+      the LUKS-mounted NVMe per ADR 0826. Run mgmt-host-luks.yml first.
+
+# 2. Storage layout
+
+# 0750 keeps the data tree off other host users while matching the
+# in-container `rustfs` UID. The container fails to start if the path is
+# not writable by that UID.
+- name: Ensure RustFS data dir exists with container-matching ownership
+  ansible.builtin.file:
+    path: "{{ rustfs_data_root }}"
+    state: directory
+    owner: "{{ rustfs_uid }}"
+    group: "{{ rustfs_gid }}"
+    mode: "0750"
+
+- name: Ensure compose dir exists
+  ansible.builtin.file:
+    path: "{{ rustfs_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# 3. Render compose + init script
+
+- name: Render docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ rustfs_compose_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+    # 0640 because compose carries the root creds via env. The .env
+    # file (next task) is 0600.
+  notify: rustfs compose changed
+
+- name: Render .env (root creds)
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ rustfs_compose_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: rustfs compose changed
+
+- name: Pre-flight, each rustfs_extra_users entry resolves a non-empty secret
+  ansible.builtin.assert:
+    that:
+      - lookup('env', item.secret_envvar) | length > 0
+    fail_msg: |
+      Env var {{ item.secret_envvar }} (for RustFS user {{ item.name }})
+      resolves empty. Generate a secret locally (e.g.
+      `openssl rand -hex 24`) and export it from your
+      .envrc.local.d/30-site-services.envrc before re-running.
+  loop: "{{ rustfs_extra_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: rustfs_extra_users | length > 0
+
+- name: Ensure policies dir exists (extra users)
+  ansible.builtin.file:
+    path: "{{ rustfs_compose_dir }}/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: rustfs_extra_users | length > 0
+
+- name: Copy extra-user policy JSON files to host
+  ansible.builtin.copy:
+    src: "{{ item.policy_src }}"
+    dest: "{{ rustfs_compose_dir }}/policies/{{ item.policy_name }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ rustfs_extra_users }}"
+  loop_control:
+    label: "{{ item.policy_name }} <- {{ item.policy_src }}"
+  when: rustfs_extra_users | length > 0
+
+- name: Render mc-extra-users.env (per-user secrets, mc-init container env_file)
+  ansible.builtin.template:
+    src: mc-extra-users.env.j2
+    dest: "{{ rustfs_compose_dir }}/mc-extra-users.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: rustfs_extra_users | length > 0
+  notify: rustfs compose changed
+
+- name: Render mc-init.sh (idempotent bucket + lifecycle bootstrap)
+  ansible.builtin.template:
+    src: mc-init.sh.j2
+    dest: "{{ rustfs_compose_dir }}/mc-init.sh"
+    owner: root
+    group: root
+    # World-readable: the mc-init container runs as the image's non-root user
+    # (65532 on the Chainguard minio-client image) and must read the script it
+    # executes. It holds no secret; those reach mc-init through
+    # mc-extra-users.env (0600) and the MC_HOST_local variable.
+    mode: "0644"
+
+# ---------------------------------------------------------------------------
+# 4. Bring up
+# ---------------------------------------------------------------------------
+- name: Pull RustFS + mc images
+  ansible.builtin.command:
+    cmd: docker compose pull
+    chdir: "{{ rustfs_compose_dir }}"
+  changed_when: true
+
+- name: Bring up RustFS server (mc-init runs only on demand below)
+  ansible.builtin.command:
+    cmd: docker compose up -d rustfs
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_up
+  changed_when: "'Started' in _rustfs_up.stderr or 'Created' in _rustfs_up.stderr or 'Recreated' in _rustfs_up.stderr"
+
+- name: Wait for RustFS /health
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ rustfs_api_port }}/health"
+    status_code: 200
+  register: _rustfs_ready
+  retries: "{{ rustfs_health_retries }}"
+  delay: "{{ rustfs_health_delay_seconds }}"
+  until: _rustfs_ready.status == 200
+  changed_when: false
+
+# 5. Bucket + lifecycle bootstrap (one-shot mc container)
+
+- name: Run mc-init (creates buckets + applies Object Lock + lifecycle)
+  ansible.builtin.command:
+    cmd: docker compose run --rm mc-init
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_mc_init
+  changed_when: "'created' in _rustfs_mc_init.stdout or 'updated' in _rustfs_mc_init.stdout"
+  # mc-init.sh is internally idempotent; it prints `created` / `updated`
+  # / `unchanged` per resource and the changed_when picks up only the
+  # interesting cases.
+
+# 6. Verify
+#
+# `--entrypoint mc` matters: the service's own entrypoint is the init script,
+# which ignores its arguments. Without the override these checks would run
+# the whole init script again and read its output.
+
+- name: Verify both buckets exist
+  ansible.builtin.command:
+    cmd: >
+      docker compose run --rm --entrypoint mc mc-init --json ls local/
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_buckets
+  changed_when: false
+
+- name: Assert all three buckets visible (audit + runtime-detection + telemetry)
+  ansible.builtin.assert:
+    that:
+      - rustfs_audit_bucket in _rustfs_buckets.stdout
+      - rustfs_runtime_detection_bucket in _rustfs_buckets.stdout
+      - rustfs_telemetry_bucket in _rustfs_buckets.stdout
+    fail_msg: |
+      One or more expected buckets is missing after mc-init. The role
+      creates exactly three; all of them must be visible. Inspect via `docker compose -f
+      {{ rustfs_compose_dir }}/docker-compose.yml run --rm mc-init mc
+      ls local/` on the host.
+
+- name: Verify Object Lock COMPLIANCE on runtime-detection-archive
+  ansible.builtin.command:
+    cmd: >
+      docker compose run --rm --entrypoint mc mc-init retention info --default
+      local/{{ rustfs_runtime_detection_bucket }}
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_rda_lock
+  changed_when: false
+
+- name: Assert runtime-detection-archive carries COMPLIANCE retention
+  ansible.builtin.assert:
+    that:
+      - "'COMPLIANCE' in _rustfs_rda_lock.stdout"
+    fail_msg: |
+      runtime-detection-archive bucket lacks COMPLIANCE retention.
+      Runtime-detection evidence is incident-response grade and
+      requires Object Lock parity with audit-integrity. Recreate the
+      bucket with --with-lock at creation time.
+
+- name: Verify Object Lock on audit bucket
+  ansible.builtin.command:
+    cmd: >
+      docker compose run --rm --entrypoint mc mc-init retention info --default
+      local/{{ rustfs_audit_bucket }}
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_audit_lock
+  changed_when: false
+
+- name: Assert audit bucket carries the declared lock-mode retention
+  ansible.builtin.assert:
+    that:
+      - "rustfs_audit_object_lock_mode in _rustfs_audit_lock.stdout"
+    fail_msg: |
+      Audit bucket does not carry the expected {{ rustfs_audit_object_lock_mode }}-mode
+      default Object Lock retention. ADR 0811 requires Object Lock
+      enabled at bucket creation (--with-lock); the lock MODE (COMPLIANCE
+      or GOVERNANCE) is per-deployment via `rustfs_audit_object_lock_mode`.
+      Do NOT continue without re-running mc-init or recreating the bucket
+      with --with-lock (Object Lock cannot be enabled retroactively, but
+      the mode of new PUTs CAN be changed via `mc retention set --default`).
+
+- name: Verify telemetry bucket has expiration lifecycle rule
+  ansible.builtin.command:
+    cmd: >
+      docker compose run --rm --entrypoint mc mc-init ilm rule list
+      local/{{ rustfs_telemetry_bucket }}
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_telemetry_ilm
+  changed_when: false
+  failed_when:
+    - _rustfs_telemetry_ilm.rc != 0
+    # `mc ilm rule list` on a bucket with no rules currently returns rc
+    # 0 with empty output on recent mc versions; older versions return
+    # rc 1 with "no lifecycle". Tolerate both since assertion below
+    # checks the substantive condition.
+    - "'no lifecycle' not in _rustfs_telemetry_ilm.stderr"
+
+- name: Assert telemetry bucket carries an Expiration rule
+  ansible.builtin.assert:
+    that:
+      - "'Expiration' in _rustfs_telemetry_ilm.stdout or 'expiration' in _rustfs_telemetry_ilm.stdout or 'Days: ' + (rustfs_telemetry_retention_days | string) in _rustfs_telemetry_ilm.stdout"
+    fail_msg: |
+      Telemetry bucket lifecycle rule is missing the expected
+      Expiration. Re-run mc-init or inspect with `mc ilm rule list
+      local/{{ rustfs_telemetry_bucket }}`.
+
+- name: Verify audit bucket lifecycle rules
+  ansible.builtin.command:
+    cmd: >
+      docker compose run --rm --entrypoint mc mc-init ilm rule export
+      local/{{ rustfs_audit_bucket }}
+    chdir: "{{ rustfs_compose_dir }}"
+  register: _rustfs_audit_ilm
+  changed_when: false
+
+- name: Assert audit bucket carries both lifecycle rules
+  ansible.builtin.assert:
+    that:
+      - "'audit-integrity-three-tier' in _rustfs_audit_ilm.stdout"
+      - "'audit-integrity-zombie-delete-markers' in _rustfs_audit_ilm.stdout"
+      - "'NoncurrentVersionExpiration' in _rustfs_audit_ilm.stdout"
+    fail_msg: |
+      The audit bucket on RustFS is missing a lifecycle rule. Without the
+      expiration rule the bucket grows until the disk is full; without the
+      noncurrent rule, expired objects keep their bytes. Re-run mc-init and
+      inspect with `mc ilm rule export local/{{ rustfs_audit_bucket }}`.
