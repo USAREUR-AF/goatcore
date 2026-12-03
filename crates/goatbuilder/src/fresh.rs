@@ -52,11 +52,54 @@ impl Fresh {
 pub fn command(repo: &Path) -> Cmd {
     let mut cmd = Cmd::new(repo.join("ops/scripts/fresh-source.sh"));
     cmd.args(["--repo".as_ref(), repo.as_os_str()]);
-    // This build's release tag, as an argument: arguments reach no child, so
-    // the plays the run starts and the script avenue stay judged against main
-    // (the pinned trunk carries the verdict to the plays).
-    cmd.args(["--release-tag".to_string(), release_tag()]);
+    // This build's release tag, as an argument (arguments reach no child, so
+    // the plays the run starts and the script avenue stay judged against main;
+    // the pinned trunk carries the verdict to the plays), and only to a
+    // checkout exactly at that tag: its script is this release's and knows the
+    // option, while a script from before it (an assembled tree whose
+    // goatcore.ref is older) refuses an option it does not know.
+    if at_release_tag(repo) {
+        cmd.args(["--release-tag".to_string(), release_tag()]);
+    }
     cmd
+}
+
+/// Whether HEAD is exactly the commit of the local tag of this build's
+/// release (`refs/tags/goatbuilder/v<this version>`). The fresh-source check
+/// then asks the trunk remote (or, offline, the tag and the version it
+/// carries) whether it is the release.
+pub fn at_release_tag(repo: &Path) -> bool {
+    let want = format!("refs/tags/{}", release_tag());
+    match release_tag_probe(repo).map(|mut c| c.output()) {
+        Some(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split_whitespace().last() == Some(want.as_str())),
+        _ => false,
+    }
+}
+
+/// The one read [`at_release_tag`] makes: the local release tag, listed only
+/// when it (peeled) is HEAD's commit, and nothing otherwise; it exits 0 either
+/// way. None for a directory that is no git checkout, where there is no tag to
+/// ask about. A dry run prints it before the fresh-source line, which it
+/// decides.
+pub fn release_tag_probe(repo: &Path) -> Option<Cmd> {
+    if !repo.join(".git").exists() {
+        return None;
+    }
+    let mut cmd = Cmd::new("git");
+    cmd.args(["for-each-ref".to_string(), "--points-at".to_string(), "HEAD".to_string(), format!("refs/tags/{}", release_tag())]).current_dir(repo);
+    Some(cmd)
+}
+
+/// The line a refusal adds when the binary did not name its release tag to
+/// the script (HEAD is not at it): the two checkouts a run may go from.
+fn rule_line(detail: &str) -> Option<String> {
+    let trunk = detail
+        .split_once("is behind ")
+        .and_then(|(_, r)| r.split_whitespace().next())
+        .map(str::to_string)
+        .or_else(|| detail.split_once("could not fetch ").and_then(|(_, r)| r.split_whitespace().next()).map(|r| format!("{r}/main")))
+        .or_else(|| detail.split_once("fetched ").and_then(|(_, r)| r.split([',', ' ']).next()).map(|r| format!("{r}/main")))?;
+    Some(format!("  A run goes from a checkout exactly at {} (the release of this goatbuilder) or from one current with {trunk}; HEAD is not at {}.", release_tag(), release_tag()))
 }
 
 /// Run the check for `repo`. `GOAT_DEPLOY_OFFLINE=1` (`--offline`) and an
@@ -109,12 +152,21 @@ fn check_with(repo: &Path, set: &[(&str, &str)], unset: &[&str]) -> Result<Fresh
             .find_map(|l| l.trim_start().strip_prefix("fix: "))
             .unwrap_or("git fetch <trunk remote> main and bring this checkout onto it")
             .to_string();
-        let detail = said
+        let mut detail = said
             .lines()
             .filter(|l| !l.trim_start().starts_with("fix: "))
             .map(|l| l.trim_start_matches("fresh-source: "))
             .collect::<Vec<_>>()
             .join("\n");
+        // GB-064 and GB-065 name the rule. A script given the tag names it
+        // itself; to any other checkout (its script may predate the option)
+        // the binary adds the line.
+        if (detail.contains("GB-064") || detail.contains("GB-065")) && !detail.contains(&release_tag()) {
+            if let Some(line) = rule_line(&detail) {
+                detail.push('\n');
+                detail.push_str(&line);
+            }
+        }
         Check { name: "fresh-source".into(), ok: false, detail, fix: Some(fix) }
     };
     Ok(Fresh { trunk, check })

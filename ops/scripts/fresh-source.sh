@@ -37,9 +37,10 @@
 # avenue and the plays a run starts stay judged against main) and HEAD is exactly
 # that tag's commit, the checkout is the release that binary is, and it is judged
 # against the tag in place of <remote>/main. Online, the tag on <remote> must be
-# that commit. Offline, the local tag must be an annotated tag at that commit and,
-# when a cached <remote>/main exists, on it. Any other checkout is judged as
-# below, and a refusal names both.
+# that commit. Offline, the local tag must be an annotated tag at that commit,
+# on the cached <remote>/main when one exists, and that commit's
+# crates/goatbuilder/Cargo.toml must carry the version the tag names. Any other
+# checkout is judged as below, and a refusal names both.
 #
 # The trunk remote: --remote, else $GOAT_ANSIBLE_TRUNK_REMOTE, else the remote
 # whose URL is the source repository the checkout declares (repo.source in
@@ -59,12 +60,16 @@ REPO="$(cd "$HERE/../.." && pwd)"
 REMOTE=""; OFFLINE="${GOAT_DEPLOY_OFFLINE:-0}"; QUIET=0; TAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --repo|--remote|--release-tag)
+      [ $# -ge 2 ] || { echo "fresh-source: $1 needs a value" >&2; exit 2; } ;;
+  esac
+  case "$1" in
     --repo) REPO="$2"; shift 2 ;;
     --remote) REMOTE="$2"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --quiet) QUIET=1; shift ;;
     --release-tag) TAG="$2"; shift 2 ;;
-    -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -119,6 +124,14 @@ if [ -n "$TAG" ] && [ -z "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
       CACHED="$(git -C "$REPO" rev-parse --verify --quiet "$TRUNK^{commit}" 2>/dev/null || echo "")"
       if [ -n "$TAG_SHA" ] && [ -n "$CACHED" ] && ! git -C "$REPO" merge-base --is-ancestor "$TAG_SHA" "$CACHED" 2>/dev/null; then
         TAG_SHA=""
+      fi
+      # The release commit carries the release's version: the version in the
+      # tag's name must be the package version at that commit, which a tag
+      # made by hand on an older commit is not.
+      if [ -n "$TAG_SHA" ]; then
+        AT="$(git -C "$REPO" show "$TAG_SHA:crates/goatbuilder/Cargo.toml" 2>/dev/null \
+          | awk '/^\[/ { p = ($0 == "[package]") } p && /^version[ \t]*=/ { gsub(/^version[ \t]*=[ \t]*"|".*$/, ""); print; exit }' || echo "")"
+        [ "$AT" = "${TAG##*/v}" ] || TAG_SHA=""
       fi
     fi
   else

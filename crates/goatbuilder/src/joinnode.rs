@@ -2270,6 +2270,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
     let mut trunk: Option<String> = None;
     if phases.iter().any(|ph| ph.n >= o.from && ph.n <= o.to && ph.kind != "MANUAL" && ph.cmd.contains("ansible-preflight.sh")) {
         if o.dry_run {
+            checks.extend(crate::fresh::release_tag_probe(repo).map(|c| row("probe-ran", c.line())));
             checks.push(row("probe", crate::fresh::command(repo).line()));
         } else {
             let f = crate::fresh::check(repo)?;
