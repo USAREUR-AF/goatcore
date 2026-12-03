@@ -3,7 +3,8 @@
 -- copy of kratos.sql without them. Roll back every site: run this at each,
 -- then install the older copy at each. The ledger keeps every event. An older
 -- copy does not list the kind: its check refuses a new row of it, so one that
--- reaches a rolled-back site later is refused there and ends no session. A
+-- reaches a rolled-back site later fails to apply there (an apply error,
+-- handled as spock.exception_behaviour sets) and ends no session. A
 -- copy that re-adds the check without NOT VALID cannot be installed over a
 -- ledger holding such a row.
 -- Idempotent.
