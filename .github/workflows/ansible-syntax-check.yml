@@ -132,7 +132,9 @@ jobs:
       - name: The coordinated upgrade migrates each site's database in turn (task order and syntax)
         run: python3 ops/ansible/tests/coordinated-upgrade/test_coordinated_upgrade.py
       - name: The LV carve refuses to mount over a directory that holds files (localhost only)
-        run: python3 ops/ansible/roles/luks-unlock/tests/test_carve_refuses_nonempty_mountpoint.py
+        run: |
+          python3 ops/ansible/roles/luks-unlock/tests/test_carve_refuses_nonempty_mountpoint.py
+          python3 ops/ansible/tests/site-cache-client/test_site_cache_client_play.py
       - name: Peering edge certificate installation (disposable CAs, localhost only)
         run: bash ops/ansible/roles/goat-zenoh-edge/tests/test-certificates.sh
       - name: Peering WireGuard read-back prints only public keys and addresses (stand-in wg, localhost only)

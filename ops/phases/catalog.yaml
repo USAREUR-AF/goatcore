@@ -1416,8 +1416,9 @@ phases:
   kind: A + SKIP
   title: disk encryption, then the host baseline, narrowed to the node
   what: >-
-    First the node's disk encryption, when it declares LUKS entries:
-    mgmt-host-luks.yml binds the unlock of the installer's partition
+    First, for a node that declares LUKS entries:
+    site-cache-client.yml points apt at the site cache (the baseline's own role),
+    then mgmt-host-luks.yml binds the unlock of the installer's partition
     and carves and mounts the docker-data LV.
     A node that declares none gets a SKIP line saying so.
     Then the host baseline on the node only:
@@ -1436,8 +1437,10 @@ phases:
     systemd units,
     its data roots;
     it may reboot.
-  verify: both plays end `failed=0`, and /opt/docker-data is a mount where the node declares the LV
-  runs: ops/scripts/ansible-preflight.sh, ops/ansible/mgmt-host-luks.yml, ops/ansible/mgmt-host-baseline.yml
+  verify: every play ends `failed=0`, and /opt/docker-data is a mount where the node declares the LV
+  runs: >-
+    ops/scripts/ansible-preflight.sh, ops/ansible/site-cache-client.yml, ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml
   by_hand: >-
     goatbuilder join-node <env> --site <site> --node <node> --class <class> --address <address> --from 5 --to 5
     --dry-run prints this phase's commands exactly as the run starts them;

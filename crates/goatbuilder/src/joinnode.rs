@@ -1403,7 +1403,16 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         NodeLuks::None | NodeLuks::Missing(_) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)")))),
     };
     let at = ev.iter().position(|e| e.cmd.contains(" mgmt-host-baseline.yml ")).expect("phase 5 runs the baseline");
-    ev.insert(at, luks_row);
+    // Before the LUKS role installs its packages, apt reaches the site cache:
+    // the baseline's own site-cache-client role, as a play of its own, so a
+    // site that reaches apt only through its cache does not fail there. A node
+    // with no LUKS step leaves this to the baseline, as before.
+    if matches!(luks, NodeLuks::Entries) {
+        ev.insert(at, p(5, "A", "apt points at the site cache before any package is installed (site-cache-client.yml: the baseline's own role; nothing changes where the site declares no cache)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} site-cache-client.yml -e target={group} -l {node}")));
+        ev.insert(at + 1, luks_row);
+    } else {
+        ev.insert(at, luks_row);
+    }
     if reach_declared {
         ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
         let typed_file = target.inventory(site).unwrap_or_default();
