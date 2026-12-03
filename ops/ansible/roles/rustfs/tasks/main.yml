@@ -1,0 +1,7 @@
+---
+# Declared end state (ADR 1206): RustFS runs only where the site sets
+# `rustfs_enabled: true`. The default is off, so no play that reaches this
+# role deploys it on a goatnet that has not opted in (ADR 1222).
+- name: rustfs | deploy (skipped unless the site declares rustfs_enabled true)
+  ansible.builtin.import_tasks: deploy.yml
+  when: rustfs_enabled | default(false) | bool

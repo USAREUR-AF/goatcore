@@ -80,6 +80,14 @@ audit_subscriber_ca_root_src: "/etc/{{ zenoh_stack | default('goat-zenoh') }}/tl
 # Host-side compose project dir.
 audit_subscriber_compose_dir: "/opt/audit-subscriber"
 
+# Container name. One writer per host is the normal state and uses this
+# default. While a goatnet moves its object store (ADR 1222) a second writer
+# runs beside the first, deployed by audit-subscriber-rustfs-deploy.yml with
+# its own name, compose dir and metrics port. The name also keys the local-tail
+# retention rule under /etc/tmpfiles.d, so two instances do not remove each
+# other's rule.
+audit_subscriber_container_name: "audit-subscriber"
+
 # Logging filter.
 audit_subscriber_rust_log: "goat_audit_subscriber=info,zenoh=warn"
 

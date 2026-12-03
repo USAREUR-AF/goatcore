@@ -1,0 +1,30 @@
+name: rustfs-role-fixture
+
+# The RustFS role does what the audit tier needs, with the images the role
+# pins: the server starts as the role runs it, the init script is idempotent,
+# an object written with no retention headers is locked by the bucket default,
+# each per-service identity can do its job and nothing more, and a locked
+# version is refused. Uses no secret: the fixture generates its credentials.
+on:
+  pull_request:
+    paths:
+      - 'ops/ansible/roles/rustfs/**'
+      - 'ops/minio/policies/audit-evict.json'
+      - '.github/workflows/rustfs-role-fixture.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustfs-role-fixture-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: render the role's templates, start the store, check its behaviour
+        run: ops/ansible/roles/rustfs/tests/test-fixture.sh
