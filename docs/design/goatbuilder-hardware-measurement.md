@@ -814,9 +814,11 @@ copy by its session name, `<subscription>_copy`, of which Postgres keeps 63
 bytes: when the founder is the hub and that name is longer, step 5 refuses
 before it changes anything (GB-489). A marker stays only while its copy can
 run: a run that stops after step 5 leaves it, and the next run's step 1
-deletes and names it, in every database, unless its subscription's copy is
-under way (enabled, a table not yet copied), which step 6 then ends; step 5
-does the same before it writes its own. Step 6 deletes the marker once
+deletes and names every marker in every database, in one statement per
+database, keeping only the marker of the subscription from the founder that
+run copies through, in a database it rebuilds, while that copy is under way
+(enabled, a table not yet copied); that run's step 6 deletes it. Step 5 does
+the same before it writes its own. Step 6 deletes the marker once
 every table is copied, drops the copy roles, then, when the founder is the
 hub, compares the identities holding
 `PLATFORM-ADMIN` on the node with the hub's and refuses (GB-349, naming each)

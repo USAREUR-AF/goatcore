@@ -319,10 +319,13 @@ def step_lost(node, site, peers, j, a):
         for c in left_copy_roles(side):
             print("lost: " + copy_role_line(f"the {label}", c))
     # So is a copy marker a reseed left (the platform-admin guard trusts a copy
-    # only while one names it), and deleted unless its copy is under way.
+    # only while one names it), and deleted: in a database this rebuild
+    # copies, the marker of its founder subscription stays while that copy is
+    # under way, for its synced step to end.
+    rebuilt = {d["db"]: d["founder_sub"]["sub"] for d in dbs}
     for db in spock_dbs(node):
         if has_marker(node, db):
-            for line in clear_left_markers(node, db, "lost"):
+            for line in clear_left_markers(node, db, "lost", rebuilt.get(db)):
                 print(line)
     if not dbs:
         raise Refused("GB-345", "no slot the site keeps for the node's subscriptions reads wal_status = lost, and neither does the node's slot for the site's subscription from it: there is nothing to seed again, and copying a healthy node again only costs the copy")
@@ -918,21 +921,32 @@ def has_marker(side, db):
     return is_true(side.one(db, f"SELECT to_regclass({lit(MARKER)}) IS NOT NULL;"))
 
 
-def clear_left_markers(node, db, step):
-    """Delete each copy marker in `db` an earlier run left, and name it; keep,
-    and name, one whose subscription's copy is under way (enabled, a table
-    not yet copied): the synced step deletes it. The lines to print."""
+def clear_left_markers(node, db, step, keep=None):
+    """Delete each copy marker in `db` and name it, in one statement. The one
+    kept is `keep`'s, the subscription from the founder a rebuild of `db`
+    copies through, and only while that copy is under way (the subscription
+    enabled, a table not yet copied): the synced step of that rebuild deletes
+    it. The lines to print."""
+    busy = "SELECT NULL::text WHERE false"
+    if keep:
+        busy = f"""SELECT {lit(keep)}::text WHERE EXISTS (
+                       SELECT 1 FROM spock.local_sync_status ls
+                       JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                       WHERE s.sub_name = {lit(keep)} AND s.sub_enabled
+                         AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r')"""
+    rows = node.q(db, f"""WITH busy(sub) AS ({busy}),
+                         gone AS (DELETE FROM {MARKER} m WHERE m.sub_name NOT IN (SELECT sub FROM busy WHERE sub IS NOT NULL)
+                                  RETURNING m.sub_name, m.copy_user, m.at::text)
+                    SELECT 'deleted', sub_name, copy_user, at FROM gone
+                    UNION ALL
+                    SELECT 'kept', m.sub_name, m.copy_user, m.at::text FROM {MARKER} m WHERE m.sub_name IN (SELECT sub FROM busy)
+                    ORDER BY 2;""")
     lines = []
-    for sub, user, at, busy in node.q(db, f"""SELECT m.sub_name, m.copy_user, m.at::text,
-                                                 EXISTS (SELECT 1 FROM spock.local_sync_status ls
-                                                         JOIN spock.subscription s ON s.sub_id = ls.sync_subid
-                                                         WHERE s.sub_name = m.sub_name AND s.sub_enabled
-                                                           AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r')
-                                          FROM {MARKER} m ORDER BY 1;"""):
-        if is_true(busy):
-            lines.append(f"{step}: {db}: a copy marker for {sub} (role {user}, {at}): its copy is under way: kept, the synced step deletes it")
+    for what, sub, user, at in rows:
+        if what == "kept":
+            lines.append(f"{step}: {db}: the copy marker for {sub}, the subscription from the founder this rebuild copies through "
+                         f"(role {user}, {at}): its copy is under way: kept; this rebuild's synced step deletes it")
         else:
-            node.q(db, f"DELETE FROM {MARKER} WHERE sub_name = {lit(sub)};")
             lines.append(f"{step}: {db}: a copy marker an earlier run left: {sub} (role {user}, {at}): deleted")
     return lines
 
@@ -1054,7 +1068,7 @@ def step_reseed(node, site, peers, j, a):
     # So is a copy marker: this run writes its own, when its founder is the hub.
     for d in dbs:
         if has_marker(node, d["db"]):
-            for line in clear_left_markers(node, d["db"], "reseed"):
+            for line in clear_left_markers(node, d["db"], "reseed", d["founder_sub"]["sub"]):
                 print(line)
     byname = {}
     for p in peers.values():

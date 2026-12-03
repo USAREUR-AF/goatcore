@@ -82,9 +82,7 @@ GB-387 while any slot is lost.
 
 It also names any copy role a reseed left on the site or at the founder
 (`spock_reseed_copy_<hash>_<database oid>`), as the rebuild's step 1 (`lost`)
-does. Step 1 also deletes and names a copy marker a reseed left in a
-database with the platform-admin guard (`goat_reseed_copy`), unless that
-subscription's copy is still under way.
+does.
 
 ### 2. Stop the site's writers
 
@@ -114,7 +112,11 @@ goatbuilder --yes join-node <env> --site <site> --node <node> --class core --res
 
 The dry run prints the eight steps and each command, and runs nothing. The
 run takes steps 1 and 2 and stops at step 3, `export`, with GB-388 when the
-site holds rows the founder lacks. It names the export file
+site holds rows the founder lacks. Step 1 also deletes and names each copy
+marker a reseed left (`goat_reseed_copy`, in a database with the
+platform-admin guard); the one it keeps is the marker of the subscription
+from the founder this rebuild copies through, while that copy is under way,
+and this rebuild's step 6 deletes it. It names the export file
 (`<state_dir>/join-node-<site>-<node>-reseed.export.json`, mode 0600; it holds
 row contents) and its digest.
 
