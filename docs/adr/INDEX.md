@@ -375,7 +375,7 @@ linked to its authoritative upstream source.
 | 1133 | [Surface canary: the app plane and the gate plane are different measurements](1133-surface-canary-app-and-gate-planes.md) | **Accepted** | |
 | 1134 | [Rosenpass key distribution: send the digest, resolve the key once](1134-rosenpass-key-distribution-by-digest.md) | **Proposed** | |
 | 1136 | [Dormancy lifecycle: quarantine by inactivity, revoke only what can be re-onboarded](1136-dormancy-lifecycle-quarantine-and-revoke.md) | **Accepted** | |
-| 1138 | [Pre-cut partner slot blocks: a restart per lane, not per partner](1138-pre-cut-partner-slot-blocks.md) | Proposed | |
+| 1138 | [Pre-cut partner slot blocks: a restart per lane, not per partner](1138-pre-cut-partner-slot-blocks.md) | Accepted (2026-08-18) — built: block render in `roles/goat-zenoh`, block allocation in the portal | |
 | 1139 | [Response compression at the entrypoint, and goatnet-generic names for shared surfaces](1139-response-compression-and-goatnet-generic-surface-names.md) | **Accepted** | |
 | 1140 | [TLS issuer of record: the ACME zone answers it, and Let's Encrypt is never authorization-bearing](1140-tls-issuer-of-record-public-ca-vs-sovereign-ca.md) | **Accepted** | |
 | 1141 | [A host site is four nodes: a core pair and an observability pair](1141-four-node-host-site-baseline.md) | Accepted (amended by 1183; amended by 1257: each role's machine contract is its build-target file) | |
