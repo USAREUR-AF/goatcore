@@ -1071,8 +1071,8 @@ fn keyd_pinned_digest(repo: &Path, site_group: &str) -> Option<String> {
 /// Phase 13's key service at a joining site's core node (gate row I3, ADR
 /// 1164): grant-keyd in standby, admitted by the site's router and publishing
 /// nothing while the founder's key service answers. grant-keyd is
-/// single-homed, one writer of `keys/**` per goatnet (`single_homed_role` in
-/// `ops/pins/fleet-pins.yaml`), so the standby is the site's declared state:
+/// single-homed, one writer of `keys/**` per goatnet (ADR 1285;
+/// `single_homed_role` in `ops/pins/fleet-pins.yaml`), so the standby is the site's declared state:
 /// `grant_keyd_standby: true` in its own group_vars, which every run of the
 /// play reads, never an extra-var of this step's. Refused (GB-487) when
 /// absent, false (taking over is designed, not built), or set in
@@ -1089,10 +1089,10 @@ fn key_service(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, n
     match &declared {
         Some(v) if truthy(v) => {}
         Some(v) => {
-            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} sets grant_keyd_standby to {}: {site}'s key service would publish keys/** beside the founder's. grant-keyd has one writer per goatnet (single_homed_role in ops/pins/fleet-pins.yaml), and a joining site taking over as the writer is designed, not built. Set grant_keyd_standby: true in group_vars/{site_group}", serde_yaml::to_string(v).unwrap_or_default().trim())).into());
+            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} sets grant_keyd_standby to {}: {site}'s key service would publish keys/** beside the founder's. grant-keyd has one writer per goatnet (ADR 1285; single_homed_role in ops/pins/fleet-pins.yaml), and a joining site taking over as the writer is designed, not built. Set grant_keyd_standby: true in group_vars/{site_group}", serde_yaml::to_string(v).unwrap_or_default().trim())).into());
         }
         None => {
-            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} does not declare {site}'s key service a standby. grant-keyd has one writer of keys/** per goatnet, the founder's (single_homed_role in ops/pins/fleet-pins.yaml), and every later run of grant-keyd-deploy.yml for the site reads its group_vars, so the standby is declared there, not passed by join-node. Add grant_keyd_standby: true to group_vars/{site_group}")).into());
+            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} does not declare {site}'s key service a standby. grant-keyd has one writer of keys/** per goatnet, the founder's (ADR 1285; single_homed_role in ops/pins/fleet-pins.yaml), and every later run of grant-keyd-deploy.yml for the site reads its group_vars, so the standby is declared there, not passed by join-node. Add grant_keyd_standby: true to group_vars/{site_group}")).into());
         }
     }
     let r = repo.display().to_string();
@@ -4865,7 +4865,7 @@ mod tests {
     /// service in standby, after its data router (which admits it) and its own
     /// SPIRE server (which issues its SVID): grant-keyd-deploy.yml, limited to
     /// the node, reading the standby the site declares in its own group_vars
-    /// (grant-keyd is single-homed: `single_homed_role` in
+    /// (grant-keyd is single-homed: ADR 1285, `single_homed_role` in
     /// ops/pins/fleet-pins.yaml), refused (GB-487) without it; only when the
     /// group pins an image that knows standby, the list of which is refused
     /// (GB-486) when it cannot be read; otherwise a SKIP line names the image

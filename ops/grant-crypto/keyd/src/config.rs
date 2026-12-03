@@ -84,7 +84,7 @@ pub struct Config {
     /// health and metrics) and publishes nothing, so a second site's key service
     /// stands ready while another site's answers for the goatnet's release-sets
     /// (ADR 1164). grant-keyd is single-homed, one writer of `keys/**` per
-    /// goatnet (`single_homed_role` in `ops/pins/fleet-pins.yaml`); a standby
+    /// goatnet (ADR 1285; `single_homed_role` in `ops/pins/fleet-pins.yaml`); a standby
     /// taking over as the writer is designed, not built. No audience source is
     /// needed while it is on.
     #[serde(default)]

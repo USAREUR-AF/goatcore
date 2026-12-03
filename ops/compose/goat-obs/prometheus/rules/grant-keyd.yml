@@ -201,7 +201,7 @@ groups:
               docker exec <site>-obs-prometheus wget -qO- http://grant-keyd:9464/metrics | head
 
       # More than one writer: grant-keyd is single-homed, one key service
-      # publishing keys/** per goatnet (single_homed_role in
+      # publishing keys/** per goatnet (ADR 1285; single_homed_role in
       # ops/pins/fleet-pins.yaml); every other site's runs in standby
       # (grant_keyd_standby 1). Counts the key services this Prometheus scrapes,
       # which are the ones on its own site.
