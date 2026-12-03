@@ -2573,7 +2573,9 @@ mod tests {
         for k in OBS_SITE_FACTS {
             assert!(e.contains(k), "{k} named: {e}");
         }
-        assert!(e.contains("luks_passphrase_envvar, or router_role on the machine's line"), "{e}");
+        // The LUKS play checks each entry's own passphrase, so no variable name
+        // or router_role is a site fact the machine must carry.
+        assert!(!e.contains("luks_passphrase_envvar") && !e.contains("router_role"), "{e}");
         assert!(e.contains("group_vars/zagros_b_obs_hosts"), "{e}");
         // Five in the group, the sixth in the machine's own host_vars: nothing missing.
         std::fs::write(
@@ -2581,10 +2583,6 @@ mod tests {
             "obs_scrape_targets:\n  - {name: core, addr: \"192.0.2.10:9100\", job: node}\nnetbird_version: \"0.75.1\"\nmesh_enrollment_url: \"https://netbird.example.net:443\"\nsite_enrollment_dns: netbird.example.net\njoin_founder_site: zagros\nsite_dns_zone: zagros.example.org\n",
         )
         .unwrap();
-        let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
-        assert!(e.contains("does not resolve site_id, luks_passphrase_envvar, or router_role on the machine's line:"), "the two left: {e}");
-        // The LUKS passphrase variable's name, or the router_role it is built from.
-        std::fs::write(ogv.join("vars.yml"), format!("{}luks_passphrase_envvar: ZAGROS_B_OBS_LUKS_PASS\n", std::fs::read_to_string(ogv.join("vars.yml")).unwrap())).unwrap();
         let e = obs_site_facts(t.path(), obs, &opts("zagros-b", "obs", "zagros")).unwrap_err().to_string();
         assert!(e.contains("does not resolve site_id:"), "only the one left: {e}");
         std::fs::create_dir_all(t.path().join("ops/ansible/host_vars")).unwrap();
