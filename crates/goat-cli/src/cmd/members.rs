@@ -1234,6 +1234,36 @@ async fn apply_identity_leg(
             b.chars().take(200).collect::<String>()
         );
     }
+    // Kratos answers 200 with the groups it was sent, but the database guard
+    // keeps a group off an identity once its removal is recorded, until an
+    // explicit reinstatement. Read the identity back so a held group fails
+    // the leg instead of reading as moved.
+    if let Some((from, to)) = swap {
+        if current_groups.iter().any(|g| g == from) {
+            let read = format!(
+                "curl -sS --max-time 30 -w '\\n%{{http_code}}' '{}/admin/identities/{id}'",
+                cfg.kratos_admin_url
+            );
+            let (rc, rb) = super::admin::run_ssh_curl(cfg, &read, None).await?;
+            if rc != 200 {
+                anyhow::bail!("patched, but the read-back of {email} failed: Kratos GET HTTP {rc}");
+            }
+            let stored: serde_json::Value = serde_json::from_str(&rb).map_err(|e| {
+                anyhow::anyhow!("patched, but the read-back of {email} did not decode: {e}")
+            })?;
+            let held = !stored
+                .pointer("/metadata_public/groups")
+                .and_then(|g| g.as_array())
+                .is_some_and(|a| a.iter().any(|g| g.as_str() == Some(to)));
+            if held {
+                anyhow::bail!(
+                    "{to} was not kept on {email}: the group was removed from this identity earlier and \
+                     the removal is recorded. Lift it with `goat-reinstate-identity --identity {id} --group {to}` \
+                     on the management host, then run the move again"
+                );
+            }
+        }
+    }
     Ok(format!("patched ({n_ops} op(s))"))
 }
 
@@ -1271,6 +1301,62 @@ pub(crate) fn map_nb_err(e: panoscope_core::netbird::NetbirdError) -> anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A move's target group that the database guard keeps off (its removal is
+    // recorded) is read back and fails the leg, naming the reinstatement.
+    #[tokio::test]
+    async fn identity_leg_reads_the_target_group_back() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        use super::super::admin::revocation_retry_tests::LocalCurl;
+        let _local = LocalCurl::enable().await;
+        for (stored, held) in [(vec!["PLATFORM-ADMIN"], false), (vec!["OTHER"], true)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/admin/identities"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": ID, "traits": {}, "metadata_public": {"groups": ["ADMINS", "OTHER"]}}
+                ])))
+                .mount(&server)
+                .await;
+            Mock::given(method("PATCH"))
+                .and(path(format!("/admin/identities/{ID}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!(
+                    {"id": ID, "metadata_public": {"groups": ["PLATFORM-ADMIN", "OTHER"]}}
+                )))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/admin/identities/{ID}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!(
+                    {"id": ID, "metadata_public": {"groups": stored}}
+                )))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let cfg = super::super::admin::revocation_retry_tests::ory_fixture(server.uri());
+            let got = apply_identity_leg(
+                &cfg,
+                "person@example.test",
+                Some(("ADMINS", "PLATFORM-ADMIN")),
+                None,
+                None,
+            )
+            .await;
+            if held {
+                let e = got.expect_err("a held group read as moved").to_string();
+                assert!(
+                    e.contains("goat-reinstate-identity --identity")
+                        && e.contains("--group PLATFORM-ADMIN"),
+                    "{e}"
+                );
+            } else {
+                assert_eq!(got.unwrap(), "patched (1 op(s))");
+            }
+        }
+    }
     use panoscope_core::netbird::{NbGroupPeer, NbPolicyRule};
 
     fn grp(id: &str, name: &str, peer_ids: &[&str]) -> NbGroup {

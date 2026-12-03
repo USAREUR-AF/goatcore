@@ -14833,7 +14833,7 @@ mod queue_ls_completer {
 }
 
 #[cfg(test)]
-mod revocation_retry_tests {
+pub(crate) mod revocation_retry_tests {
     use super::*;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -14845,12 +14845,25 @@ mod revocation_retry_tests {
     const ID: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
 
-    struct LocalCurl {
+    /// A loopback Kratos fixture's config, for tests outside this module.
+    pub(crate) fn ory_fixture(kratos_admin_url: String) -> OryEnvConfig {
+        OryEnvConfig {
+            ssh_host: "fixture.invalid",
+            ssh_user: "fixture",
+            kratos_admin_url,
+            auth_url: "https://auth.example.test",
+            ssh_proxy: None,
+        }
+    }
+
+    /// Local curl mode for a test whose Kratos is a loopback fixture. One
+    /// lock for every such test in the crate: the mode is process-wide.
+    pub(crate) struct LocalCurl {
         old: Option<std::ffi::OsString>,
         _guard: tokio::sync::MutexGuard<'static, ()>,
     }
     impl LocalCurl {
-        async fn enable() -> Self {
+        pub(crate) async fn enable() -> Self {
             static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let guard = LOCK.lock().await;
             let old = std::env::var_os("GOAT_ONBOARD_KRATOS_LOCAL");
