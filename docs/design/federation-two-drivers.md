@@ -443,6 +443,11 @@ reads and holds:
   partner's per-peering IPsec CA (it comes from the partner outside their package), so the
   import prints its sha256 in a `partner-ca` row, for the operator to read against the
   fingerprint the partner gave.
+- **Rotation.** `goatbuilder federate rotate <partner> ipsec-leaf|ipsec-ca` passes the
+  rotation into phase 11's play, and the edge driver's command is the plain transport run,
+  which carries none: on a two-driver peering it is refused before the rotation's record is
+  written (GB-267, `rotating_a_two_driver_peerings_ipsec_credentials_is_refused`), as every
+  rotation of a two-driver peering is.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_11_carry`, `phase_11_half`,
 `import`; tests `phase_11_stops_with_the_transport_hand_off_carrying_what_its_play_reads`,
