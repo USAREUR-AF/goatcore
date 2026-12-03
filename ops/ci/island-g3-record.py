@@ -161,6 +161,21 @@ DELAY_STEP_KEYS = {"name", "id", "env", "run"}
 DELAY_STEP_ENV = {"IMAGE", "HARNESS_MODE", "HARNESS_DELAY_SECONDS"}
 DELAY_JOB_KEYS = {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
 WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
+# The steps a delay step's job may run before it: the actions that prepare the
+# harness (pinned to a commit, with only these inputs) and these commands.
+PRE_ACTIONS = {
+    "actions/checkout": set(),
+    "actions/setup-python": {"python-version"},
+    "docker/setup-buildx-action": set(),
+    "docker/build-push-action": {"context", "load", "tags", "cache-from", "cache-to", "platforms"},
+}
+PRE_RUNS = {
+    "python3 -m pip install pyyaml==6.0.2",
+    "python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true",
+    "ops/postgres/spock/ci-image.sh load postgres-spock:harness",
+}
+PRE_USES_KEYS = {"name", "id", "if", "uses", "with"}
+PRE_RUN_KEYS = {"name", "id", "if", "run"}
 
 
 def read_delay_names():
@@ -170,9 +185,12 @@ def read_delay_names():
     (IMAGE, HARNESS_MODE, HARNESS_DELAY_SECONDS) and a run: that is exactly
     run.sh followed by scenario names (no other command, comment, assignment
     or redirection). Its job may hold only a name, runs-on, timeout-minutes,
-    permissions and its steps, and the workflow no defaults or env. Anything
-    else is refused, so a name counted here is one the step passes to run.sh
-    under the runner's default shell."""
+    permissions and its steps, and the workflow no defaults or env. A step
+    before it in its job may only prepare the harness: one of PRE_ACTIONS,
+    pinned to a commit, with only its listed inputs, or exactly one of
+    PRE_RUNS, with no env, shell or directory of its own. Anything else is
+    refused, so a name counted here is one the step passes to run.sh under the
+    runner's default shell, as the commit holds it."""
     try:
         doc = yaml.safe_load((ROOT / WORKFLOW).read_text())
     except (OSError, yaml.YAMLError) as e:
@@ -182,12 +200,19 @@ def read_delay_names():
         raise Refused(f"{WORKFLOW} is not a workflow")
     jobs = doc.get("jobs")
     for job_id, job in (jobs or {}).items():
-        for step in (job or {}).get("steps") or []:
+        steps = (job or {}).get("steps") or []
+        for i, step in enumerate(steps):
             env = step.get("env") or {}
             if not isinstance(env, dict) or str(env.get("HARNESS_MODE", "")) != "delay":
                 continue
             found = True
             where = f"{WORKFLOW}: the HARNESS_MODE: delay step {step.get('name', '')!r} of job {job_id}"
+            for n, pre in enumerate(steps[:i], 1):
+                why = pre_step_refusal(pre)
+                if why:
+                    raise Refused(f"{where} follows step {n}, which {why}: a step before it only prepares "
+                                  f"the harness (one of the actions {', '.join(sorted(PRE_ACTIONS))} pinned to a "
+                                  f"commit, or exactly one of: {'; '.join(sorted(PRE_RUNS))})")
             extra = sorted(str(k) for k in set(step) - DELAY_STEP_KEYS) + sorted(set(env) - DELAY_STEP_ENV)
             extra += [f"job {k}" for k in sorted(str(k) for k in set(job) - DELAY_JOB_KEYS)]
             extra += [f"workflow {k}" for k in sorted(str(k) for k in set(doc) - WORKFLOW_KEYS)]
@@ -207,6 +232,32 @@ def read_delay_names():
     if not found:
         raise Refused(f"{WORKFLOW} has no HARNESS_MODE: delay step")
     return names
+
+
+def pre_step_refusal(step):
+    """Why `step`, before a delay step in its job, could change what it runs;
+    None when it only prepares the harness."""
+    if not isinstance(step, dict):
+        return "is not a step"
+    if "uses" in step:
+        extra = sorted(str(k) for k in set(step) - PRE_USES_KEYS)
+        if extra:
+            return f"holds {', '.join(extra)}"
+        m = re.fullmatch(r"([a-z0-9-]+/[a-z0-9-]+)@[0-9a-f]{40}", str(step["uses"]))
+        if not m or m.group(1) not in PRE_ACTIONS:
+            return f"uses {step['uses']!r}"
+        given = step.get("with") or {}
+        if not isinstance(given, dict):
+            return "has a with: that is not a mapping"
+        extra = sorted(str(k) for k in set(given) - PRE_ACTIONS[m.group(1)])
+        return f"gives {m.group(1)} {', '.join(extra)}" if extra else None
+    extra = sorted(str(k) for k in set(step) - PRE_RUN_KEYS)
+    if extra:
+        return f"holds {', '.join(extra)}"
+    run = step.get("run")
+    if not isinstance(run, str) or run.strip() not in PRE_RUNS:
+        return f"runs {run!r}"
+    return None
 
 
 def read_tsv(name):

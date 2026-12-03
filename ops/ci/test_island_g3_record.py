@@ -67,8 +67,9 @@ class Record(unittest.TestCase):
         wf = self.root / g3.WORKFLOW
         wf.parent.mkdir(parents=True, exist_ok=True)
         wf.write_text(
-            "jobs:\n  harness:\n    steps:\n"
+            "jobs:\n  harness-cut:\n    steps:\n"
             "      - name: across a cut\n        run: >-\n          run.sh\n          cut-only-x\n"
+            "  harness:\n    steps:\n"
             "      - name: inside a delay\n        env:\n          IMAGE: x\n          HARNESS_MODE: delay\n"
             "        run: >-\n          ops/postgres/spock/tests/partition-harness/run.sh\n"
             + "".join(f"          {n}\n" for n in delay)
@@ -251,7 +252,7 @@ class Record(unittest.TestCase):
               "        with:\n          python-version: '3.12'\n"
             "      - name: Install PyYAML\n        run: python3 -m pip install pyyaml==6.0.2\n"
             "      - name: Coverage registry (no containers)\n"
-            "        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null\n"
+            "        run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true\n"
             "      - name: Published image, when its inputs are unchanged\n        id: img\n"
             "        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness\n"
             "      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069\n"
