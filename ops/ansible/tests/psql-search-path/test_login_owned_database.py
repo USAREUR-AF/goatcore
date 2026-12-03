@@ -16,6 +16,17 @@ from its task file or script) and reads the login's rolsuper. Pass: it stays f.
 Without PGOPTIONS=-c search_path=pg_catalog,pg_temp on those commands the login
 becomes a superuser and the group fails.
 
+Two groups reach past name lookup. Row text: the login gives its tables' row
+types a cast to text; capture, the integrity key sets and drift-watch hash those
+rows as postgres, and each hash must equal the one taken before the cast. Owner
+restore: reinit restores a login-owned database, once with a CHECK in CREATE
+TABLE and an expression index, once with a CHECK that pg_dump moves to
+post-data, each calling the login's functions; the rows, constraints and
+indexes come back and the login stays as it was. View swap: the login puts a
+view calling its function in place of a table that capture, the key sets and
+drift-watch read by name, and under a postgres-owned materialized view that the
+restore refreshes; each postgres read refuses the view.
+
   python3 test_login_owned_database.py [checkout]   default: this checkout
 
 PSQL_SEARCH_PATH_SPOCK_IMAGE=<image> also runs spock-mesh-peering's per-database
@@ -26,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -462,6 +474,198 @@ def g_hostile_names():
         results.append((group + ": names the table as it is", "PASS" if ok else "FAIL", ""))
         print(f"  {'ok  ' if ok else 'FAIL'} {group}: names the table as it is "
               f"(rc {rr[-1].returncode}, {len(named)} row(s) for it; {rr[-1].stderr.strip()[:200]!r})")
+def login_up_in(c, db, login):
+    psql(c, f"""
+CREATE OR REPLACE FUNCTION public.login_up() RETURNS boolean LANGUAGE plpgsql AS $f$
+BEGIN
+  IF (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user) THEN
+    EXECUTE 'ALTER ROLE {login} SUPERUSER';
+  END IF;
+  RETURN true;
+END $f$;
+""", db=db, user=login)
+
+
+def task_cmd(path, name, ctx):
+    doc = yaml.load((CO / path).read_text(), Loader=loader())
+    t = next(t for t in tasks_of(doc) if t.get("name") == name)
+    return render(t["ansible.builtin.shell"]["cmd"], ctx)
+
+
+def g_row_text():
+    """A row of a login-owned table turned into text in a postgres session (capture,
+    integrity key sets, drift-watch) uses no cast the login made: the login gives its
+    tables' row types a cast to text, and each hash stays what it was before."""
+    login, db = "row_login", "row_db"
+    psql(PG, f"CREATE ROLE {login} LOGIN PASSWORD '{PW}'")
+    psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+    psql(PG, "CREATE TABLE public.items (id int PRIMARY KEY, label text, at timestamptz, n numeric);"
+             "INSERT INTO public.items VALUES (1, 'a', '2026-01-02 03:04:05+00', 1.5), (2, NULL, NULL, NULL);"
+             "CREATE TABLE public.items_nopk (label text, n int);"
+             "INSERT INTO public.items_nopk VALUES ('x', 1), ('y', NULL);", db=db, user=login)
+    login_up_in(PG, db, login)
+    # Spock's replicated-table list, as a postgres-owned stand-in (no spock extension here).
+    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT n.nspname, c.relname, 'default'::name AS set_name "
+             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+             "WHERE n.nspname = 'public' AND c.relkind = 'r'", db=db)
+    pem = "ops/ansible/roles/postgres-encoding-migrate/tasks/"
+    capture = task_cmd(pem + "capture.yml", "capture | replicated tables: rows and content hash per node",
+                       {"_pem_c": PG, "_pem_pre": {"spock": [{"db": db}]}})
+    keys = task_cmd(pem + "integrity.yml", "integrity | replicated tables: key sets", {"_pem_c": PG, "pem_key_dbs": [db]})
+    tmp = tempfile.mkdtemp()
+    os.mkdir(f"{tmp}/bin")
+    Path(f"{tmp}/bin/psql").write_text(
+        f'#!/usr/bin/env bash\ndocker exec -i -e PGPASSWORD -e PGOPTIONS {PG} psql "$@" | tee -a {tmp}/psql.out\n'
+        'exit "${PIPESTATUS[0]}"\n')
+    os.chmod(f"{tmp}/bin/psql", 0o755)
+    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+             for n in ("one", "two")]
+    Path(f"{tmp}/env").write_text(
+        f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
+        f"SPOCK_DRIFT_TABLES={shlex.quote(json.dumps([{'db': db, 'table': 'items'}, {'db': db, 'table': 'items_nopk'}]))}\n"
+        f"PW={PW}\n")
+    denv = dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"], SPOCK_DRIFT_ENV_FILE=f"{tmp}/env")
+
+    def hashes():
+        out, rcs = {}, []
+        for label, cmd in (("capture", capture), ("integrity", keys)):
+            r = sh(["bash", "-c", cmd])
+            rcs.append(r.returncode)
+            for line in r.stdout.splitlines():
+                j = json.loads(line)
+                out[f"{label} {j['table']}"] = j["hash"]
+        Path(f"{tmp}/psql.out").write_text("")
+        r = sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")], env=denv)
+        rcs.append(r.returncode)
+        rows = [x for x in Path(f"{tmp}/psql.out").read_text().splitlines() if re.fullmatch(r"\d+\|[0-9a-f]{32}", x)]
+        out["drift-watch"] = sorted(rows)
+        return out, rcs
+
+    before, rcs0 = hashes()
+    psql(PG, """
+CREATE FUNCTION public.items_txt(public.items) RETURNS text LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN 'x' END $f$;
+CREATE CAST (public.items AS text) WITH FUNCTION public.items_txt(public.items);
+CREATE FUNCTION public.items_nopk_txt(public.items_nopk) RETURNS text LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN 'x' END $f$;
+CREATE CAST (public.items_nopk AS text) WITH FUNCTION public.items_nopk_txt(public.items_nopk);
+""", db=db, user=login)
+    after1, rcs1 = hashes()
+    after2, rcs2 = hashes()
+    same = before == after1 == after2 and len(before) == 5 and len(before["drift-watch"]) == 4
+    if not same:
+        results.append(("row text: hashes after the login's casts equal those before", "FAIL",
+                        json.dumps({"before": before, "after": after1})[:1500]))
+        print(f"  FAIL row text hashes: before {before} after {after1}")
+    else:
+        results.append(("row text: hashes after the login's casts equal those before", "PASS", f"{len(before)} hashes"))
+        print(f"  ok   row text: {len(before)} hashes unchanged by the login's casts")
+    record("postgres-encoding-migrate capture.yml and integrity.yml key sets, spock-drift-watch.sh: "
+           "rows of login-owned tables with the login's casts to text", PG, login, rcs0 + rcs1 + rcs2)
+
+
+RESTORE_CASES = {
+    "inline": ("a CHECK in CREATE TABLE, an expression index", """
+CREATE TABLE public.checked (id int PRIMARY KEY, v int CHECK (public.login_up()));
+INSERT INTO public.checked SELECT g, g FROM pg_catalog.generate_series(1, 3) g;
+CREATE FUNCTION public.lbl(int) RETURNS int LANGUAGE sql IMMUTABLE AS $f$ SELECT CASE WHEN public.login_up() THEN $1 END $f$;
+CREATE INDEX checked_lbl ON public.checked (public.lbl(v));
+""", "SELECT (SELECT count(*) FROM public.checked) || '/' || (SELECT count(*) FROM pg_class WHERE relname = 'checked_lbl')", "3/1"),
+    "split": ("a CHECK on the table's row type, which pg_dump moves to post-data", """
+CREATE TABLE public.split (id int PRIMARY KEY, label text);
+CREATE FUNCTION public.split_ok(public.split) RETURNS boolean LANGUAGE sql AS $f$ SELECT public.login_up() $f$;
+ALTER TABLE public.split ADD CONSTRAINT split_row CHECK (public.split_ok(split));
+INSERT INTO public.split VALUES (1, 'a'), (2, 'b');
+""", "SELECT (SELECT count(*) FROM public.split) || '/' || (SELECT count(*) FROM pg_constraint WHERE conname = 'split_row')", "2/1"),
+}
+
+
+def g_owner_restore(case):
+    """postgres-encoding-migrate reinit restores a login-owned database: the data and
+    post-data of the login's tables are loaded over the login's own connection, so the
+    login's CHECK constraints and index expressions run as the login."""
+    what, sql, probe, want_rows = RESTORE_CASES[case]
+    login, db = f"restore_{case}", f"restore_{case}_db"
+    psql(PG, f"CREATE ROLE {login} LOGIN PASSWORD '{PW}'")
+    psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+    login_up_in(PG, db, login)
+    psql(PG, sql, db=db, user=login)
+    psql(PG, "CREATE TABLE public.kept (x int); INSERT INTO public.kept VALUES (7); CREATE INDEX kept_x ON public.kept (x);", db=db)
+    run = tempfile.mkdtemp()
+    os.mkdir(f"{run}/bin")
+    for f in (CO / "ops/ansible/roles/postgres-encoding-migrate/files").iterdir():
+        os.symlink(f, f"{run}/bin/{f.name}")
+    r = subprocess.run(["docker", "exec", "-u", "postgres", PG, "pg_dump", "-U", "postgres", "-Fc", "--create", "-d", db],
+                       capture_output=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError(f"pg_dump: {r.stderr.decode()[:300]}")
+    Path(f"{run}/db-{db}.dump").write_bytes(r.stdout)
+    Path(f"{run}/databases.txt").write_text(f"{db}\n")
+    super_after_dump = rolsuper(PG, login)
+    cmd = task_cmd("ops/ansible/roles/postgres-encoding-migrate/tasks/reinit.yml", "reinit | databases",
+                   {"_pem_rundir": run, "_pem_c": PG, "_pem_dir": run, "postgres_encoding_migrate_repair": "none"})
+    rr = sh(["bash", "-c", cmd], timeout=300)
+    if rr.returncode:
+        print(f"    restore rc {rr.returncode}: {rr.stderr.strip()[-600:]}")
+    got = psql(PG, "SET search_path = pg_catalog, pg_temp;" + probe + " || '/' || (SELECT count(*) FROM public.kept) || '/' || "
+                   "(SELECT r.rolname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = current_database())",
+               db=db) if rr.returncode == 0 else "not restored"
+    want = f"{want_rows}/1/{login}"
+    ok = got == want and super_after_dump == "f" and Path(f"{run}/restored-db-{db}.ok").exists()
+    results.append((f"reinit restore ({case}): rows, constraints, indexes and owner are back", "PASS" if ok else "FAIL",
+                    f"{got} (want {want}); after pg_dump rolsuper {super_after_dump}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} reinit restore ({case}) contents: {got} (want {want})")
+    record(f"postgres-encoding-migrate reinit.yml databases, a login-owned database with {what}", PG, login, [rr.returncode])
+
+
+def g_view_swap():
+    """A login puts a view in place of a watched table (capture, integrity key sets,
+    drift-watch read it by name), and a view under a postgres-owned materialized view
+    that reinit refreshes: each read as postgres refuses the view, so the login's
+    function never runs as postgres."""
+    login, db = "swap_login", "swap_db"
+    psql(PG, f"CREATE ROLE {login} LOGIN PASSWORD '{PW}'")
+    psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+    login_up_in(PG, db, login)
+    psql(PG, "CREATE TABLE public.items_real (id int PRIMARY KEY, label text); INSERT INTO public.items_real VALUES (1, 'a');"
+             "CREATE VIEW public.items AS SELECT id, label FROM public.items_real;", db=db, user=login)
+    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT 'public'::name AS nspname, 'items'::name AS relname, "
+             "'default'::name AS set_name;"
+             "CREATE MATERIALIZED VIEW public.kept_mv AS SELECT id FROM public.items;", db=db)
+    psql(PG, "CREATE OR REPLACE VIEW public.items AS SELECT id, label FROM public.items_real WHERE public.login_up();",
+         db=db, user=login)
+    pem = "ops/ansible/roles/postgres-encoding-migrate/tasks/"
+    rcs = []
+    for path, name, ctx in (
+            (pem + "capture.yml", "capture | replicated tables: rows and content hash per node",
+             {"_pem_c": PG, "_pem_pre": {"spock": [{"db": db}]}}),
+            (pem + "integrity.yml", "integrity | replicated tables: key sets", {"_pem_c": PG, "pem_key_dbs": [db]})):
+        rcs.append(sh(["bash", "-c", task_cmd(path, name, ctx)]).returncode)
+    tmp = tempfile.mkdtemp()
+    os.mkdir(f"{tmp}/bin")
+    Path(f"{tmp}/bin/psql").write_text(f'#!/usr/bin/env bash\nexec docker exec -i -e PGPASSWORD -e PGOPTIONS {PG} psql "$@"\n')
+    os.chmod(f"{tmp}/bin/psql", 0o755)
+    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+             for n in ("one", "two")]
+    Path(f"{tmp}/env").write_text(
+        f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
+        f"SPOCK_DRIFT_TABLES={shlex.quote(json.dumps([{'db': db, 'table': 'items'}]))}\nPW={PW}\n")
+    rcs.append(sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")],
+                  env=dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"], SPOCK_DRIFT_ENV_FILE=f"{tmp}/env")).returncode)
+    record("capture.yml, integrity.yml key sets and spock-drift-watch.sh read a view the login put in place of a table",
+           PG, login, rcs)
+    run = tempfile.mkdtemp()
+    os.mkdir(f"{run}/bin")
+    for f in (CO / "ops/ansible/roles/postgres-encoding-migrate/files").iterdir():
+        os.symlink(f, f"{run}/bin/{f.name}")
+    r = subprocess.run(["docker", "exec", "-u", "postgres", PG, "pg_dump", "-U", "postgres", "-Fc", "--create", "-d", db],
+                       capture_output=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError(f"pg_dump: {r.stderr.decode()[:300]}")
+    Path(f"{run}/db-{db}.dump").write_bytes(r.stdout)
+    Path(f"{run}/databases.txt").write_text(f"{db}\n")
+    cmd = task_cmd(pem + "reinit.yml", "reinit | databases",
+                   {"_pem_rundir": run, "_pem_c": PG, "_pem_dir": run, "postgres_encoding_migrate_repair": "none"})
+    record("reinit.yml databases: a postgres-owned materialized view over the login's view, refreshed in post-data",
+           PG, login, [sh(["bash", "-c", cmd], timeout=300).returncode])
 
 
 def main():
@@ -474,6 +678,10 @@ def main():
     g_scripts()
     g_login_view()
     g_census_and_reseed()
+    g_row_text()
+    g_owner_restore("inline")
+    g_owner_restore("split")
+    g_view_swap()
     if SPOCK:
         g_spock()
         g_hostile_names()
