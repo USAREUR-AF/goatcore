@@ -1246,7 +1246,7 @@ PY
     [ -n "$STOPPED" ] || class_acl TAP "A network tap (section 3.8, ADR 1275 2b): records a link; reached by the administrator on SSH only." || STOPPED="the TAP class in the goatlite's ACL"
     [ -n "$STOPPED" ] || step tp-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the TAP class"
     DECLS+=("the TAP class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to TAP on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$TPG]\n$TP ansible_host=$TP_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$TPG && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$TPG/vars.yml && cat > host_vars/$TP.yml" <<EOF || STOPPED="declaring the network tap"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$TPG]\n$TP ansible_host=$TP_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$TPG host_vars && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$TPG/vars.yml && cat > host_vars/$TP.yml" <<EOF || STOPPED="declaring the network tap"
 tap:
   mode: listen
   source: bypass-relay
@@ -1272,7 +1272,7 @@ EOF
     # The lab VM's root is the cloud image's, not encrypted, so doctor --live fails the tap's
     # root row (as types/network-tap.sh expects); the step passes when every row doctor
     # refuses is about that root, and the tap's own rows hold.
-    [ -n "$STOPPED" ] || step tp-doctor-target "goatbuilder -v --offline doctor --target network-tap --site $NET --node $TP --all --live > /tmp/tp-doctor.txt 2>&1; cat /tmp/tp-doctor.txt; grep -q 'listen from a bypass-relay, fail-open' /tmp/tp-doctor.txt && grep -q 'tap0, tap1 in no bridge, and every frame they would send is dropped' /tmp/tp-doctor.txt && grep -q 'a hardware watchdog restarts a hung machine' /tmp/tp-doctor.txt && grep -q '^FAIL  *tap $TP root' /tmp/tp-doctor.txt && ! grep '^FAIL' /tmp/tp-doctor.txt | grep -v -E '^FAIL +(tap $TP root|encryption +UNKNOWN)'" || STOPPED="doctor --target network-tap"
+    [ -n "$STOPPED" ] || step tp-doctor-target "goatbuilder -v --offline doctor --target network-tap --site $NET --node $TP --all --live > /tmp/tp-doctor.txt 2>&1; cat /tmp/tp-doctor.txt; grep -q \"listen from a bypass-relay, fail-open\" /tmp/tp-doctor.txt && grep -q \"tap0, tap1 in no bridge, and every frame they would send is dropped\" /tmp/tp-doctor.txt && grep -q \"a hardware watchdog restarts a hung machine\" /tmp/tp-doctor.txt && grep -q \"^FAIL  *tap $TP root\" /tmp/tp-doctor.txt && ! grep \"^FAIL\" /tmp/tp-doctor.txt | grep -v -E \"^FAIL +(tap $TP root|encryption +UNKNOWN)\"" || STOPPED="doctor --target network-tap"
     [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target network-tap's root row: the lab VM's root is the cloud image's, not encrypted, so that row fails and is the one doctor refuses; a builder-made board is the check")
     [ -n "$STOPPED" ] || host_step tp-machine tp_machine || STOPPED="what phase 13 put on the tap"
     [ -n "$STOPPED" ] || host_step tp-goatrope-check tp_goatrope_check || STOPPED="goatrope check on the tap"

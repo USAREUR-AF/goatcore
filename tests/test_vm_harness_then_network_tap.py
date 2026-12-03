@@ -92,6 +92,24 @@ class ThenNetworkTap(unittest.TestCase):
             self.assertEqual(sorted(net["members"]), ["zagros_hosts", "zagros_network_tap_hosts"])
             self.assertEqual(f.read_text().count("zagros_network_tap_hosts"), 1)
 
+    def test_the_declaration_step_writes_the_taps_host_vars_on_a_checkout_without_host_vars(self):
+        # The tree has group_vars and no host_vars, so the step makes host_vars itself.
+        self.assertFalse((ROOT / "ops/ansible/host_vars").exists())
+        b = self.leg()
+        line = b[b.rindex("\n", 0, b.index("cat > host_vars/$TP.yml")) + 1:b.index("\n", b.index("cat > host_vars/$TP.yml"))]
+        cmd = re.search(r'on_laptop "(.*)" <<EOF', line).group(1)
+        start = b.index("\n", b.index("cat > host_vars/$TP.yml")) + 1
+        body = b[start:b.index("\nEOF", start)] + "\n"
+        with tempfile.TemporaryDirectory() as home:
+            ans = Path(home, "goatcore/ops/ansible")
+            (ans / "inventory").mkdir(parents=True)
+            (ans / "inventory/mgmt-hosts.ini").write_text("[zagros_hosts]\n")
+            env = {"HOME": home, "PATH": "/usr/bin:/bin", "TPG": "zagros_network_tap_hosts",
+                   "TP": "zagros-network-tap-1", "TP_ADDR": "10.88.0.9", "NET": "zagros", "NB_VERSION": "0.0.0"}
+            p = subprocess.run(["bash", "-c", cmd], input=body, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(yaml.safe_load((ans / "host_vars/zagros-network-tap-1.yml").read_text())["tap"]["mode"], "listen")
+
     def test_the_taps_declaration_is_listen_on_its_two_links_with_its_watchdog(self):
         b = self.leg()
         start = b.index("\n", b.index("cat > host_vars/$TP.yml")) + 1
@@ -179,6 +197,33 @@ class ThenNetworkTap(unittest.TestCase):
                 out.write_text(text)
                 p = sh(check.replace("/tmp/tp-doctor.txt", str(out)))
                 self.assertEqual(p.returncode, rc, text)
+
+
+    def test_the_doctor_step_runs_as_step_wraps_it(self):
+        # step runs its command inside single quotes on the laptop (bash -lc '...'), so a
+        # single quote in it ends the quoting; the doctor step runs whole against a doctor
+        # that prints the rows the step reads.
+        line = next(l for l in self.leg().splitlines() if "step tp-doctor-target" in l)
+        arg = re.search(r'step tp-doctor-target "(.*?)" \|\| STOPPED', line).group(1)
+        self.assertNotIn("'", arg)
+        wrap = self.src[self.src.index("step() {"):self.src.index("\n}\n", self.src.index("step() {"))]
+        self.assertIn("on_laptop \"bash -lc 'cd ~/goatcore && timeout ${FOUNDER_STEP_TIMEOUT:-3600} $2'\"", wrap)
+        rows = ("ok    tap zagros-network-tap-1: listen from a bypass-relay, fail-open: ...\n"
+                "PASS  tap zagros-network-tap-1 listen  tap0, tap1 in no bridge, and every frame they would send is dropped\n"
+                "PASS  tap zagros-network-tap-1 watchdog  a hardware watchdog restarts a hung machine\n"
+                "FAIL  tap zagros-network-tap-1 root  the root is not encrypted, and the type requires it\n")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "goatcore").mkdir()
+            Path(d, "bin").mkdir()
+            gb = Path(d, "bin/goatbuilder")
+            gb.write_text("#!/bin/sh\nprintf '%s' " + repr(rows).replace("\\n", "\n") + "\n")
+            gb.chmod(0o755)
+            script = (f'NET=zagros; TP=zagros-network-tap-1; FOUNDER_STEP_TIMEOUT=60\n'
+                      f'on_laptop() {{ HOME={d} PATH={d}/bin:/usr/bin:/bin bash -c "$*"; }}\n'
+                      f'run() {{ on_laptop "bash -lc \'cd ~/goatcore && timeout $FOUNDER_STEP_TIMEOUT $2\'"; }}\n'
+                      f'run tp-doctor-target "{arg}"\n')
+            p = sh(script.replace("/tmp/tp-doctor.txt", f"{d}/tp-doctor.txt"))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
 if __name__ == "__main__":
