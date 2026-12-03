@@ -343,10 +343,19 @@ check "  with ALTER ROLE unit_login SET goat.owner_transfer" \
 q "ALTER ROLE unit_login RESET goat.owner_transfer;" >/dev/null
 check "a login without EXECUTE: goat_transfer_owner" \
   "$(tl unit_login -- "SELECT goat_transfer_owner('$X', 'zagros_c');") $(site_of)" "refused: permission denied for function goat_transfer_owner zagros_b"
+# The revocation guard's identities triggers read goat_revocations as the
+# current user, which inside goat_transfer_owner is goat_owner_transfer: a
+# stand-in table and trigger, then the file installed again as the role does.
+q "CREATE TABLE IF NOT EXISTS public.goat_revocations (subject text);
+   CREATE OR REPLACE FUNCTION unit_reads_revocations() RETURNS trigger LANGUAGE plpgsql AS \$f\$
+   BEGIN PERFORM 1 FROM public.goat_revocations LIMIT 1; RETURN NEW; END \$f\$;
+   CREATE TRIGGER unit_reads_revocations BEFORE UPDATE ON identities FOR EACH ROW EXECUTE FUNCTION unit_reads_revocations();" >/dev/null
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -c "SET client_min_messages = warning;" -f - < "$GUARD"
 q "GRANT EXECUTE ON FUNCTION goat_transfer_owner(uuid, text) TO unit_hubrole;" >/dev/null
 check "a role granted EXECUTE: goat_transfer_owner moves it" \
   "$(tl unit_hubrole -- "SELECT goat_transfer_owner('$X', 'zagros_c');") $(site_of) $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed zagros_c 1"
 q "REVOKE EXECUTE ON FUNCTION goat_transfer_owner(uuid, text) FROM unit_hubrole;" >/dev/null
+q "DROP TRIGGER unit_reads_revocations ON identities;" >/dev/null
 
 echo "== a replicated row is the owner's only at the latest transfer (goat_row_from_owner)"
 from() { # from <sending node> <this site's metadata_admin> <the row's metadata_admin>  -> t|f

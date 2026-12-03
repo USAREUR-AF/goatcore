@@ -75,24 +75,25 @@ owner_of() { # owner_of <identity id>  -> owner node, or empty when the identity
   jq -r --arg hub "$HUB_DIRECTIVES_HUB" '(.metadata_admin.owner_site // "") | if . == "" then $hub else . end' <<<"$row"
 }
 
-identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout
-  local kind="$1" id="$2" body="$3"
+identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout; non-zero when the act failed
+  local kind="$1" id="$2" body="$3" n
   case "$kind" in
     identity_edit)
-      kratos PATCH "/admin/identities/$id" "$(jq -c .patch <<<"$body")" >/dev/null
+      kratos PATCH "/admin/identities/$id" "$(jq -c .patch <<<"$body")" >/dev/null || return 1
       echo "patched" ;;
     identity_delete)
-      kratos DELETE "/admin/identities/$id" >/dev/null
+      kratos DELETE "/admin/identities/$id" >/dev/null || return 1
       echo "deleted" ;;
     identity_resave)
       # Re-issue the identity's rows with the same ids (goat_identity_resave,
       # in the Kratos revocation guard), so a site that discarded them at a
       # same-email collision receives them as fresh inserts.
-      echo "identity_resave: $(sql kratos "SELECT goat_identity_resave($(lit "$id")::uuid);") row(s) re-issued" ;;
+      n=$(sql kratos "SELECT goat_identity_resave($(lit "$id")::uuid);") || return 1
+      echo "identity_resave: $n row(s) re-issued" ;;
     transfer_owner)
       # Through goat_transfer_owner (hub-authority/kratos.sql): the store
       # keeps owner_site against any other update, a Kratos PUT included.
-      sql kratos "SELECT goat_transfer_owner($(lit "$id")::uuid, $(lit "$(jq -r '.site // empty' <<<"$body")"));" >/dev/null
+      sql kratos "SELECT goat_transfer_owner($(lit "$id")::uuid, $(lit "$(jq -r '.site // empty' <<<"$body")"));" >/dev/null || return 1
       echo "$kind" ;;
   esac
 }
