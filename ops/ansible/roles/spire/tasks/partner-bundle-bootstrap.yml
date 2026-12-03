@@ -13,6 +13,27 @@
 # recovered by `spire-server bundle delete -id spiffe://<trust domain>` and a
 # deploy.
 
+# An entry names one source for its bundle: bundle_b64 (a partner, set here) or
+# bootstrap_from (a sibling site, read on its own server by
+# federation-bootstrap.yml with that file's checks). Both on one entry is refused
+# before anything is read or set.
+- name: spire | each federation entry names one source for its bundle
+  ansible.builtin.assert:
+    that:
+      - >-
+        (spire_federates_with | default([]))
+        | selectattr('bundle_b64', 'defined') | selectattr('bootstrap_from', 'defined')
+        | list | length == 0
+    fail_msg: >-
+      spire: spire_federates_with entries for
+      {{ (spire_federates_with | default([]))
+         | selectattr('bundle_b64', 'defined') | selectattr('bootstrap_from', 'defined')
+         | map(attribute='trust_domain') | join(', ') }}
+      carry both bundle_b64 and bootstrap_from. A partner's entry carries
+      bundle_b64; a sibling site's names bootstrap_from, whose bundle is read on
+      its own server. Remove one.
+    quiet: true
+
 - name: spire | which partner bundles this server already holds
   ansible.builtin.command:
     argv:

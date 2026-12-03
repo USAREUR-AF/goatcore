@@ -670,8 +670,8 @@ fn group_value(repo: &Path, group: &str, key: &str) -> Option<serde_yaml::Value>
 /// The SPIRE federation settings a joining site carries beyond its federation
 /// with its founder (ADR 1164 D2), each with the group that sets it (the
 /// site's own, else `all`): a spire_federates_with entry for any trust domain
-/// but the founder's (`founder_td`; entries are not judged when it cannot be
-/// read, which GB-468 refuses), and a list of federated edges, live or
+/// but the founder's (`founder_td`; when it cannot be read, every entry, since
+/// none can be shown to be the founder's), and a list of federated edges, live or
 /// retired, that is not empty. A templated value is counted: it cannot be shown
 /// to be empty.
 fn site_spire_federation_carried(repo: &Path, site_group: &str, founder_td: Option<&str>) -> Vec<String> {
@@ -692,7 +692,7 @@ fn site_spire_federation_carried(repo: &Path, site_group: &str, founder_td: Opti
                     let td = e.get("trust_domain").and_then(|t| t.as_str()).map(|t| t.trim().trim_start_matches("spiffe://").to_string());
                     match (td, founder_td) {
                         (Some(td), Some(f)) if td == f => {}
-                        (_, None) => {}
+                        (td, None) => carried.push(format!("a spire_federates_with entry for {} (group_vars/{g}), which cannot be shown to be the founder's: the founder's SPIRE trust domain cannot be read from its group_vars", td.unwrap_or_else(|| "no trust_domain".to_string()))),
                         (td, Some(_)) => carried.push(format!("a spire_federates_with entry for {} (group_vars/{g})", td.unwrap_or_else(|| "no trust_domain".to_string()))),
                     }
                 }
@@ -893,6 +893,12 @@ fn federation_undeclared(repo: &Path, group: &str, sibling_td: &str, sibling_por
         missing.push(format!("one spire_federates_with entry for {sibling_td}, not {}", entries.len()));
         return (missing, None);
     }
+    // A sibling's bundle comes from its own server (bootstrap_from), never from a
+    // bundle written in group_vars.
+    if entries.iter().any(|m| m.get("bundle_b64").is_some()) {
+        missing.push(format!("no bundle_b64 in the spire_federates_with entry for {sibling_td} (its bundle is read from bootstrap_from)"));
+        return (missing, None);
+    }
     let host = entries.first().and_then(|m| {
         let url_ok = s(m, "bundle_endpoint_url").and_then(|u| url_port(&u)).is_some_and(|port| sibling_port.is_none_or(|p| port == p));
         let host = s(m, "bootstrap_from").filter(|h| plain_host(h) && (hosts.is_empty() || hosts.contains(h)));
@@ -954,7 +960,11 @@ fn site_spire_federation(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_grou
         let toward_site = group_maps(repo, founder_group, "spire_federates_with").iter().any(|m| {
             m.get("bootstrap_from").and_then(|v| v.as_str()).is_some_and(|h| h == node || site_hosts.iter().any(|x| x == h))
         });
-        let declared = group_raw_bool(repo, site_group, "spire_federation_enabled") == Some(true) || !group_maps(repo, site_group, "spire_federates_with").is_empty() || toward_site;
+        // The site's own group, else `all`, as GB-482 reads them.
+        let from = |k: &str| if group_value(repo, site_group, k).is_some() { site_group } else { "all" };
+        let declared = group_raw_bool(repo, from("spire_federation_enabled"), "spire_federation_enabled") == Some(true)
+            || !group_maps(repo, from("spire_federates_with"), "spire_federates_with").is_empty()
+            || toward_site;
         let unread: Vec<&str> = [(site, site_group), (founder, founder_group)]
             .iter()
             .filter(|(_, g)| spire_trust_domain_of(repo, g, founder_group).is_none())
