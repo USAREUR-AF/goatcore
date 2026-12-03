@@ -306,6 +306,16 @@
       changed_when: false
       tags: [phase0]
 
+    - name: "gate | the Postgres server takes the session options the gates start with"
+      ansible.builtin.include_tasks:
+        file: tasks/postgres-session-options-floor.yml
+        apply:
+          tags: [always]
+      vars:
+        pgso_server: "{{ id_admin_console_db_container }}"
+        pgso_psql: [docker, exec, "{{ id_admin_console_db_container }}", psql, -X, -U, postgres, -d, postgres]
+      tags: [always]
+
     - name: "gate | which target databases exist already"
       ansible.builtin.command:
         argv:

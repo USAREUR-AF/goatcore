@@ -62,7 +62,7 @@ if [ -n "$pg_container" ]; then
   # The size comes with the name, so no database name is put into SQL text.
   while IFS='|' read -r db size; do
     [ -n "$db" ] || continue
-    tables=$($DOCKER exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$pg_container" psql -X -U postgres -d "$db" -At \
+    tables=$($DOCKER exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$pg_container" psql -X -U postgres -d "$db" -At \
       -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" 2>/dev/null </dev/null)
     tables=${tables:-0}
     if [ "$stanza_count" -gt 0 ]; then backed="yes"; else backed="NO"; fi
@@ -71,7 +71,7 @@ if [ -n "$pg_container" ]; then
     # exact shape of the F-343 trap: it implies a home the data does not have.
     [ "$tables" = "0" ] && note="empty — implies a home the data does not have"
     add_row "postgres|${db}|${pg_container}:${db}|${size:-0}|${tables} tables|${backed}|${note}"
-  done < <($DOCKER exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$pg_container" psql -X -U postgres -At \
+  done < <($DOCKER exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$pg_container" psql -X -U postgres -At \
              -c "SELECT datname, pg_database_size(oid) FROM pg_database WHERE NOT datistemplate ORDER BY 1" 2>/dev/null)
 fi
 

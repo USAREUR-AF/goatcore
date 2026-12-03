@@ -55,6 +55,8 @@ TAG = f"login-owned-db-{os.getpid()}"
 PG = f"{TAG}-pg"
 SP = f"{TAG}-spock"
 PW = "throwaway-test-only"
+SESSION_OPTIONS = ("-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table"
+                   " -c standard_conforming_strings=on")
 results: list[tuple[str, str, str]] = []
 
 
@@ -337,7 +339,7 @@ def g_spock():
     print(f"  INFO    spock objects made (node/repset/table): {made}; per task rc: {json.dumps(list(rcs.values()))}")
     record("spock-mesh-peering per-database.yml local tasks, real SQL, twice", SP, login, sorted({c for v in rcs.values() for c in v}))
     # status read (C function) under the option
-    st = sh(["docker", "exec", "-u", "postgres", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp", SP, "psql", "-X",
+    st = sh(["docker", "exec", "-u", "postgres", "-e", "PGOPTIONS=" + SESSION_OPTIONS, SP, "psql", "-X",
              "-U", "postgres", "-d", db, "-tAc", "SELECT count(*) FROM spock.sub_show_status()"])
     results.append(("spock.sub_show_status() under pg_catalog,pg_temp", "INFO", f"rc {st.returncode} {st.stdout.strip()} {st.stderr.strip()[:200]}"))
     print(f"  INFO    spock.sub_show_status() with the option: rc {st.returncode} {st.stdout.strip()} {st.stderr.strip()[:200]}")
@@ -484,6 +486,147 @@ COMMIT;
             got = task_failed(path, name, ctx, r)
             results.append((f"{name}: failed_when on {out!r}", "PASS" if got == want else "FAIL", f"{got}"))
             print(f"  {'ok  ' if got == want else 'FAIL'} {Path(path).name} failed_when on {out.strip()!r}: {got}")
+
+
+def g_session_floor():
+    """tasks/postgres-session-options-floor.yml passes on this server (16.4 or
+    later) and stops a server older than 16.4 with GB-490 naming it and its version."""
+    tmp = tempfile.mkdtemp()
+    floor = str(CO / "ops/ansible/tasks/postgres-session-options-floor.yml")
+    for what, server, argv, want_ok in [
+        ("this server", PG, ["docker", "exec", PG, "psql", "-X", "-U", "postgres", "-d", "postgres"], True),
+        ("a server reporting 16.3", "old-pg", ["sh", "-c", "echo '160003|16.3'", "sh"], False),
+    ]:
+        play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                 "tasks": [{"ansible.builtin.include_tasks": floor,
+                            "vars": {"pgso_server": server, "pgso_psql": argv}}]}]
+        pb = os.path.join(tmp, "floor.yml")
+        Path(pb).write_text(yaml.safe_dump(play))
+        r = sh(["ansible-playbook", "-i", "localhost,", pb],
+               env=dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False"))
+        out = r.stdout + r.stderr
+        if want_ok:
+            ok = r.returncode == 0
+        else:
+            ok = r.returncode != 0 and "GB-490" in out and server in out and "16.3" in out
+        results.append((f"session options floor, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} session options floor, {what}: rc {r.returncode}"
+              + ("" if ok else f" {out[-400:]!r}"), flush=True)
+
+
+FLOOR_SITES = [
+    # (file, the include task's name, context, container)
+    ("ops/ansible/portal-postgres-cutover.yml",
+     "gate | the Postgres server takes the session options the gates start with", {"portal_db_container": "PG"}),
+    ("ops/ansible/id-console-postgres-cutover.yml",
+     "gate | the Postgres server takes the session options the gates start with", {"id_admin_console_db_container": "PG"}),
+    ("ops/ansible/roles/spock-mesh-peering/tasks/main.yml",
+     "spock-mesh | the Postgres server takes the session options its queries start with", {"spock_mesh_postgres_container": "PG"}),
+    ("ops/ansible/roles/observability/tasks/main.yml",
+     "The Postgres server takes the session options the spock grants start with", {"postgres_superuser_password": PW}),
+    ("ops/ansible/roles/id-admin-console-store/tasks/postgres-db.yml",
+     "id-admin-console-store | postgres — the server takes the session options its queries start with",
+     {"id_admin_console_db_container": "PG", "idac_pg_env": {"path": "ENVF"}}),
+    ("ops/ansible/roles/goat-zenoh-portal-store/tasks/postgres-db.yml",
+     "goat-zenoh-portal-store | postgres — the server takes the session options its queries start with",
+     {"portal_db_container": "PG", "portal_pg_env": {"path": "ENVF"}}),
+    ("ops/ansible/roles/admit-audit/tasks/pg-role.yml",
+     "The Postgres server takes the session options the grant starts with", {"admit_audit_pg_env": {"path": "ENVF"}}),
+    ("ops/ansible/roles/operator-idp-postgres/tasks/main.yml",
+     "The Postgres server takes the session options the smoke starts with", {"operator_idp_pg_container_name": "PG"}),
+    ("ops/ansible/roles/postgres-encoding-migrate/tasks/preflight.yml",
+     "preflight | the Postgres server takes the session options the run starts with", {"_pem_c": "PG", "_pem_psql": "PEM"}),
+    ("ops/ansible/roles/postgres-encoding-migrate/tasks/rollback.yml",
+     "rollback | the Postgres server takes the session options the checks start with", {"_pem_c": "PG", "_pem_psql": "PEM"}),
+]
+
+
+def pem_psql(container):
+    doc = yaml.load((CO / "ops/ansible/roles/postgres-encoding-migrate/tasks/context.yml").read_text(), Loader=loader())
+    t = next(t for t in tasks_of(doc) if "_pem_psql" in (t.get("ansible.builtin.set_fact") or {}))
+    return render(t["ansible.builtin.set_fact"]["_pem_psql"], {"postgres_encoding_migrate_container": container})
+
+
+def g_touched_once():
+    """Each command whose session options this test's fix set, run once against a
+    real server, with its result read: the floor include of every role and
+    playbook, and the scripts and task shells not run by another group."""
+    login, db = "store_login", "store_db"
+    envf = tempfile.mktemp()
+    Path(envf).write_text(f"PGPASSWORD={PW}\n")
+    for path, name, ctx in FLOOR_SITES:
+        t = task_of(path, name)
+        inc = t["ansible.builtin.include_tasks"]
+        ctx = {k: (PG if v == "PG" else envf if v == "ENVF" else pem_psql(PG) if v == "PEM"
+                   else {kk: envf for kk in v} if isinstance(v, dict) else v) for k, v in ctx.items()}
+        pv = t["vars"]["pgso_psql"]
+        argv = [a.replace("postgres-a", PG) for a in render(pv, ctx)] if isinstance(pv, list) \
+            else render("{{ (" + pv.strip("{} ") + ") | tojson }}", ctx)
+        argv = json.loads(argv) if isinstance(argv, str) else argv
+        r = sh(argv + ["-tAc", "SELECT current_setting('server_version_num')"])
+        ok = r.returncode == 0 and r.stdout.strip().isdigit() and "postgres-session-options-floor.yml" in json.dumps(inc)
+        results.append((f"{path}: floor include runs", "PASS" if ok else "FAIL", f"rc {r.returncode} {r.stdout.strip()}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} {path}: floor include's psql: rc {r.returncode} "
+              f"{(r.stdout.strip() or r.stderr.strip())[:120]!r}", flush=True)
+    # operator-idp-postgres smoke, the app user being the store login here
+    psql(PG, f"CREATE DATABASE kratos OWNER {login}")
+    argv = argv_of("ops/ansible/roles/operator-idp-postgres/tasks/main.yml", "Smoke — verify operator_idp app user can connect",
+                   {"operator_idp_pg_env": {"path": envf}, "operator_idp_pg_container_name": PG,
+                    "operator_idp_pg_app_user": login}, PG)
+    r = sh(argv)
+    ok = r.returncode == 0 and r.stdout.strip() == "1"
+    results.append(("operator-idp-postgres smoke", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} operator-idp-postgres smoke: rc {r.returncode} {(r.stdout.strip() or r.stderr.strip())[:120]!r}")
+    # herd-audit-forward.sh: an empty audit table in a database the login owns
+    psql(PG, f"CREATE DATABASE herd_db OWNER {login}")
+    psql(PG, 'CREATE TABLE public."AuditLog" (id text PRIMARY KEY, actor text, action text, target text, outcome text, '
+             '"errorMsg" text, "argsDigest" text, "forwardedAt" timestamptz, "createdAt" timestamptz DEFAULT now());',
+         db="herd_db", user=login)
+    r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
+           env=dict(os.environ, GOAT_ENV="zagros", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres", HERD_PG_DB="herd_db"))
+    ok = r.returncode == 0 and "nothing to forward" in r.stdout
+    record("herd-audit-forward.sh", PG, login, [r.returncode])
+    results.append(("herd-audit-forward.sh reads the audit table", "PASS" if ok else "FAIL", r.stdout.strip()[:120]))
+    print(f"  {'ok  ' if ok else 'FAIL'} herd-audit-forward.sh reads the audit table: {(r.stdout.strip() or r.stderr.strip())[:120]!r}")
+    # relay-peer-names.py fetch_peers: one peer in a database the login owns
+    psql(PG, f"CREATE DATABASE peers_db OWNER {login}")
+    psql(PG, """CREATE TABLE public.peers (id text PRIMARY KEY, key text, name text, ip text, meta_os_version text,
+                  meta_os text, meta_hostname text, peer_status_last_seen text, peer_status_connected boolean);
+                CREATE TABLE public.groups (id text PRIMARY KEY, name text);
+                CREATE TABLE public.group_peers (group_id text, peer_id text);
+                INSERT INTO public.peers VALUES ('p1', 'k1', 'one', '100.127.0.1', '', 'linux', 'h1', '', true);""",
+         db="peers_db", user=login)
+    code = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('rpn', sys.argv[1]); "
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(len(m.fetch_peers()))")
+    r = sh([sys.executable, "-c", code, str(CO / "ops/relay/health/relay-peer-names.py")],
+           env=dict(os.environ, RELAY_PEER_NAMES_PG_CONTAINER=PG, RELAY_PEER_NAMES_PG_DB="peers_db"))
+    ok = r.returncode == 0 and r.stdout.strip().splitlines()[-1:] == ["1"]
+    record("relay-peer-names.py fetch_peers", PG, login, [r.returncode])
+    results.append(("relay-peer-names.py reads one peer", "PASS" if ok else "FAIL", r.stdout.strip()[-80:]))
+    print(f"  {'ok  ' if ok else 'FAIL'} relay-peer-names.py reads one peer: {(r.stdout.strip() or r.stderr.strip())[-160:]!r}")
+    if not SPOCK:
+        return
+    # postgres-encoding-migrate shells that read Spock status, on the spock image
+    pre = {"_pem_c": SP, "_pem_pre": {"spock": [{"db": db}]}}
+    for path, name in [("ops/ansible/roles/postgres-encoding-migrate/tasks/preflight.yml", "preflight | Spock inventory per database"),
+                       ("ops/ansible/roles/postgres-encoding-migrate/tasks/rewire.yml", "rewire | subscriptions now"),
+                       ("ops/ansible/roles/postgres-encoding-migrate/tasks/rollback.yml",
+                        "rollback | the old subscriptions replicate again")]:
+        cmd = render(task_of(path, name)["ansible.builtin.shell"]["cmd"], pre)
+        r = sh(["bash", "-c", cmd], timeout=120)
+        ok = r.returncode == 0 and (db in r.stdout or "preflight" not in path)
+        record(f"{Path(path).name} {name}", SP, login, [r.returncode])
+        results.append((f"{name} runs", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}: rc {r.returncode} {(r.stdout.strip() or r.stderr.strip())[:160]!r}")
+    # spock-hub-directives.sh: its spock_sql listing, from the script's own functions
+    src = (CO / "ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh").read_text()
+    funcs = "\n".join(re.search(rf"^{f}\(\) \{{.*?^\}}$", src, re.S | re.M).group(0) for f in ("spock_sql", "lit", "set_subs"))
+    r = sh(["bash", "-c", f"set -euo pipefail\nHUB_DIRECTIVES_POSTGRES={shlex.quote(SP)}\nHUB_DIRECTIVES_DBS={db}\n{funcs}\n"
+                          "set_subs no_such_node enable"])
+    ok = r.returncode == 0 and "0 subscription(s) enabled" in r.stdout
+    record("spock-hub-directives.sh set_subs", SP, login, [r.returncode])
+    results.append(("spock-hub-directives.sh set_subs lists subscriptions", "PASS" if ok else "FAIL", r.stdout.strip()))
+    print(f"  {'ok  ' if ok else 'FAIL'} spock-hub-directives.sh set_subs: {(r.stdout.strip() or r.stderr.strip())[:160]!r}")
 
 
 def g_census_and_reseed():
@@ -786,6 +929,7 @@ def main():
     g_scripts()
     g_login_view()
     g_locked_swap()
+    g_session_floor()
     g_census_and_reseed()
     g_row_text()
     g_owner_restore("inline")
@@ -794,6 +938,7 @@ def main():
     if SPOCK:
         g_spock()
         g_hostile_names()
+    g_touched_once()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
     print(f"login-owned-database: {len(bad)} failed of {len([r for r in results if r[1] != 'INFO'])} groups")
     return 1 if bad else 0

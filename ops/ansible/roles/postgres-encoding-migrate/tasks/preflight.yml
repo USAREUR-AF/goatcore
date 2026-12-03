@@ -61,6 +61,13 @@
     quiet: true
   when: _pem_opening | bool
 
+- name: "preflight | the Postgres server takes the session options the run starts with"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-session-options-floor.yml"
+  vars:
+    pgso_server: "{{ _pem_c }}"
+    pgso_psql: "{{ _pem_psql + ['-d', 'postgres'] }}"
+  when: _pem_opening | bool
+
 - name: "preflight | gates on the live clusters"
   when: _pem_opening | bool
   block:
@@ -280,7 +287,7 @@
         executable: /bin/bash
         cmd: |
           set -euo pipefail
-          P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' -i -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+          P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' -i -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
           for db in $("${P[@]}" -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template1' ORDER BY 1"); do
             has=$("${P[@]}" -d "$db" -c "SELECT count(*) FROM pg_extension WHERE extname = 'spock'")
             [ "$has" = 1 ] || continue
