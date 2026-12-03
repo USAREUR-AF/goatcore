@@ -11,9 +11,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+import yaml
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/peering-fixtures.yml"
 IMAGE = "ghcr.io/example/peering-fixture-forwarder-role@sha256:" + "1" * 64
 
 DOCKER = r'''#!/bin/sh
@@ -168,6 +171,31 @@ class PeeringFixtures(unittest.TestCase):
         build = self.calls_of("build")[0]
         self.assertIn(f"--label org.opencontainers.image.revision={self.revision}", build)
         self.assertTrue(build.endswith(" -"), build)
+
+
+class PublishingWorkflow(unittest.TestCase):
+    """Code a pull request runs never holds a package write."""
+
+    def test_no_job_a_pull_request_reaches_holds_packages_write(self):
+        doc = yaml.safe_load(WORKFLOW.read_text())
+        on = doc.get("on", doc.get(True))
+        self.assertIn("pull_request", on)
+        self.assertNotEqual((doc.get("permissions") or {}).get("packages"), "write",
+                            "the workflow grants packages: write to every job")
+        writers = []
+        for name, job in doc["jobs"].items():
+            perms = job.get("permissions")
+            # A job without permissions of its own takes the workflow's.
+            if not isinstance(perms, dict) or perms.get("packages") != "write":
+                continue
+            writers.append(name)
+            cond = str(job.get("if", ""))
+            with self.subTest(job=name):
+                self.assertIn("github.event_name != 'pull_request'", cond,
+                              f"job {name} holds packages: write and a pull request reaches it")
+                self.assertIn("github.ref == 'refs/heads/main'", cond,
+                              f"job {name} holds packages: write and a branch dispatch reaches it")
+        self.assertEqual(writers, ["publish"])
 
 
 if __name__ == "__main__":
