@@ -140,7 +140,13 @@ for s in $SITES; do wait_ready "$PFX-$s"; done
 ev "max_slot_wal_keep_size = $(q a postgres "SHOW max_slot_wal_keep_size;") on every site"
 
 for s in $SITES; do
-  q "$s" postgres "CREATE ROLE replicator WITH LOGIN SUPERUSER PASSWORD '$PW';"
+  # The role as spock-mesh-peering creates it: REPLICATION LOGIN, not a
+  # superuser, with that role's grants on the spock schema. The table copy of
+  # the reseed step runs as this role.
+  q "$s" postgres "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '$PW';"
+  q "$s" "$DB" "GRANT USAGE ON SCHEMA spock TO replicator;
+                GRANT SELECT ON ALL TABLES IN SCHEMA spock TO replicator;
+                GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA spock TO replicator;"
   docker exec --user root "$PFX-$s" bash -c \
     "echo 'host all replicator 0.0.0.0/0 scram-sha-256' >> /etc/postgresql/pg_hba.conf"
   q "$s" postgres "SELECT pg_reload_conf();" >/dev/null

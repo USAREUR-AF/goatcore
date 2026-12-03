@@ -905,6 +905,36 @@ def self_test():
              ("session_devices", "sessions"), ("courier_messages", "networks")]
     assert referrers(edges, ["identities"]) == {"identities", "identity_credentials", "sessions", "session_devices"}
     assert referrers(edges, []) == set()
+    # The table copy runs as the roles of the subscription's connection strings,
+    # not as a superuser: only what they lack is granted, and each grant
+    # carries the statement that revokes it.
+    class Privs:
+        def __init__(self, superuser, have):
+            self.superuser, self.have = superuser, have
+
+        def one(self, db, sql):
+            if "sub_target_if" in sql:
+                return "host=node dbname=netbird user=replicator password=secret"
+            if "sub_origin_if" in sql:
+                return "host=site dbname=netbird user='replicator' password=secret"
+            if "rolsuper" in sql:
+                return "true" if self.superuser else "false"
+            return "true" if any(h in sql for h in self.have) else "false"
+
+    node = Privs(False, ["pg_replication_origin_session_reset()"])
+    site = Privs(False, ["'public.child'"])
+    g = copy_grants(node, site, "netbird", "sub_a_to_b", ["public.child", "public.parent"])
+    on_node = [x["grant"] for x in g if x["side"] == "node"]
+    on_site = [x["grant"] for x in g if x["side"] == "site"]
+    assert on_node == [
+        'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_setup(text) TO "replicator";',
+        'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_xact_setup(pg_lsn, timestamp with time zone) TO "replicator";',
+        'GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_xact_reset() TO "replicator";',
+        'GRANT SET ON PARAMETER session_replication_role TO "replicator";'], on_node
+    assert on_site == ['GRANT SELECT ON TABLE public.parent TO "replicator";'], on_site
+    assert all(x["revoke"] == x["grant"].replace("GRANT", "REVOKE", 1).replace(" TO ", " FROM ") for x in g), g
+    assert all(x["db"] == "netbird" for x in g) and "secret" not in json.dumps(g)
+    assert copy_grants(Privs(True, []), Privs(True, []), "netbird", "s", ["public.parent"]) == []
     # A journal another version wrote is refused, not resumed.
     import tempfile
     with tempfile.TemporaryDirectory() as d:
