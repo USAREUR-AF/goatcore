@@ -464,7 +464,8 @@ fi
 
 # Scenarios leave rows behind, and one that diverges would make every later
 # one fail on its drift. After each scenario, both sites go back to the rows
-# they held at baseline. The revocation ledgers and the operator-key filer
+# they held at baseline, the tables a store keeps at each site included
+# (harness.py reset-tables). The revocation ledgers and the operator-key filer
 # table are insert-only and keep every row; no scenario reuses an id.
 snapshot_baseline() {
   local s db t
@@ -473,7 +474,7 @@ snapshot_baseline() {
     while read -r t; do
       insert_only_table "$t" && continue
       q "$s" "$db" "CREATE TABLE harness_baseline.\"$t\" AS SELECT * FROM public.\"$t\";"
-    done < <("${PY[@]}" tables "$db")
+    done < <("${PY[@]}" reset-tables "$db")
   done; done
 }
 reset_to_baseline() {
@@ -484,7 +485,7 @@ reset_to_baseline() {
       insert_only_table "$t" && continue
       sql+=" DELETE FROM public.\"$t\" x WHERE NOT EXISTS (SELECT 1 FROM harness_baseline.\"$t\" b WHERE b::text = x::text);"
       sql+=" INSERT INTO public.\"$t\" SELECT * FROM harness_baseline.\"$t\" b WHERE NOT EXISTS (SELECT 1 FROM public.\"$t\" x WHERE x::text = b::text);"
-    done < <("${PY[@]}" tables "$db")
+    done < <("${PY[@]}" reset-tables "$db")
     q "$s" "$db" "$sql" >/dev/null
   done; done
   sync_all
