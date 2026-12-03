@@ -3,6 +3,7 @@
 """ops/ci/island-g3-record.py: gate G3 per write class, from the inventory and the harness lists."""
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,19 @@ WORKFLOW_TOP = ("name: partition harness\non:\n  pull_request:\n    paths:\n" + 
                 + "  push:\n    branches: [main]\n    paths:\n" + FILTER + "  workflow_dispatch:\n")
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
        "-c", "core.hooksPath=/dev/null"]
+def glob_re(pattern):
+    """A workflow paths-filter pattern as a regex: ** any path, * one name."""
+    out = ""
+    for part in re.split(r"(\*\*|\*)", pattern):
+        out += {"**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+    return re.compile(out)
+
+
+def covered(path, patterns):
+    """Whether a file, or every file under a directory, matches a pattern."""
+    return any(glob_re(p).fullmatch(path) or glob_re(p).fullmatch(path.rstrip("/") + "/x") for p in patterns)
+
+
 DELAY_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
 
 
@@ -554,6 +568,55 @@ class Record(unittest.TestCase):
         }.items():
             with self.assertRaises(g3.Refused, msg=why):
                 g3.decisive_paths(text + "jobs: {}\n")
+
+    def test_every_path_the_harness_reads_while_it_runs_is_in_the_filter(self):
+        # Read from the harness itself: $REPO/... in its shell, REPO / and
+        # ROLES / in harness.py, and the portal packages its schema helper
+        # compiles, followed through their imports.
+        repo = HERE.parent.parent
+        filt = g3.decisive_paths((repo / g3.WORKFLOW).read_text())
+        h = repo / "ops/postgres/spock/tests/partition-harness"
+        read = set()
+        for sh in [*h.glob("*.sh"), *(h / "scenarios").glob("*.sh"), *(h.parent / "lib").glob("*.sh")]:
+            read |= set(re.findall(r'\$\{?REPO\}?/([A-Za-z0-9_./-]+)', sh.read_text()))
+        py = (h / "harness.py").read_text()
+        read |= set(re.findall(r'REPO / "([^"]+)"', py))
+        read |= {"ops/ansible/roles/" + m for m in re.findall(r'ROLES / "([^"]+)"', py)}
+        read |= set(re.findall(r'\("(ops/[^"]+)", "', py))
+        mod = "github.com/usareur-af/goatcore/ops/goat-zenoh-portal/"
+        todo, seen = [h / "portal-schema/main.go"], set()
+        while todo:
+            for imp in re.findall(r'"' + re.escape(mod) + r'([^"]+)"', todo.pop().read_text()):
+                d = "ops/goat-zenoh-portal/" + imp
+                if d not in seen:
+                    seen.add(d)
+                    todo += [f for f in (repo / d).glob("*.go") if not f.name.endswith("_test.go")]
+        self.assertIn("ops/goat-zenoh-portal/internal/acl", seen)
+        read |= seen | {"ops/goat-zenoh-portal/go.mod", "ops/goat-zenoh-portal/go.sum",
+                        "ops/goat-zenoh-portal/Dockerfile"}
+        # A directory other read paths start from (ROLES, the portal module the
+        # helper is built in) is a base, not a read of everything under it.
+        read = {p for p in read if not any(q.startswith(p + "/") for q in read)}
+        self.assertGreater(len(read), 20)
+        self.assertEqual(sorted(p for p in read if not covered(p, filt)), [])
+
+    def test_docs_guards_runs_the_record_check_on_every_path_that_decides_it(self):
+        # A change to any path that decides a delay run, or to the record, its
+        # script or its attestations, re-checks the committed record.
+        repo = HERE.parent.parent
+        import yaml
+        guards = yaml.safe_load((repo / ".github/workflows/docs-guards.yml").read_text())[True]["pull_request"]["paths"]
+        need = g3.decisive_paths((repo / g3.WORKFLOW).read_text()) + [g3.RECORD, g3.ATTESTATIONS, g3.INVENTORY]
+        missing = [p for p in need if not any(p == q or (q.endswith("/**") and p.startswith(q[:-2])) for q in guards)]
+        self.assertEqual(missing, [])
+
+    def test_an_attested_id_that_is_not_a_whole_number_counts_nothing_unverified(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        self.assertEqual(g3.compute()["1"], [])
+        for over in ({"job_id": True}, {"run_id": True}, {"job_id": 1.0}):
+            self.attest(["portal-c1-a"], **over)
+            self.assertTrue(g3.compute()["1"], over)
 
     def test_write_and_explain_say_unverified_too(self):
         self.harness(["portal-c1-a"], ["portal-c1-a"])
