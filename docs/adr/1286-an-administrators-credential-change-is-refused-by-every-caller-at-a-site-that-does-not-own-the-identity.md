@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted — built: the store's recovery-code and recovery-token triggers in `ops/postgres/spock/hub-authority/kratos.sql`; the id console's owner gate; `operator-onboard.yml`'s owner check; `ops/ci/check-kratos-admin-callers.py` |
+| Status | Accepted — built: the store's recovery-code and recovery-token triggers in `ops/postgres/spock/hub-authority/kratos.sql`; the id console's owner gate; `operator-onboard.yml`'s and `goat admin`'s owner checks; `ops/ci/check-kratos-admin-callers.py` |
 | Date | 2026-12-03 |
 | Repo scope | goat core |
 | Amends | [ADR 1205](1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md) D6 (where a credential change by an administrator is refused) |
@@ -50,6 +50,9 @@ issued by an administrator (`code_type` and `token_type` 1) or by the person
     for an identity another site owns;
   - `operator-onboard.yml` stops before the recovery-link mint at a
     non-owner (`kratos_owner_refusal`);
+  - `goat admin` onboard mints no recovery link for an identity that already
+    exists and records an owner site, and names the owner, because it does
+    not know which site it is talking to; the owner's id console mints it;
   - a create followed by a link is at the owner, because the store stamps
     the creating site (D5).
 - **No caller is missed.** `ops/ci/check-kratos-admin-callers.py` lists every

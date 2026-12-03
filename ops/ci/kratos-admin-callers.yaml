@@ -7,7 +7,7 @@
 callers:
   - path: crates/goat-cli/src/cmd/admin.rs
     count: 17
-    check: "create then recovery link: the store stamps the creating site as the new identity's owner (goat_owner_stamp), so the link is minted at the owner; an identity that already exists gets no link here; its PATCH is an org and name resync, and its edits of traits, metadata and groups are refused at a non-owner by the store (goat_owner_only in ops/postgres/spock/hub-authority/kratos.sql); removing a group, deactivating and deleting are revocations, which any site makes"
+    check: "create then recovery link: the store stamps the creating site as the new identity's owner (goat_owner_stamp); for an identity that already exists and records an owner site it mints no link and names the owner (existing_identity_mint_refusal), leaving the link to the owner's id console. Its PATCH is an org and name resync, and its edits of traits, metadata and groups are refused at a non-owner by the store (goat_owner_only in ops/postgres/spock/hub-authority/kratos.sql); deleting and session revocation are revocations, which any site makes"
   - path: crates/goat-cli/src/cmd/members.rs
     count: 3
     check: "reads, and a group PATCH: its edits of traits, metadata and groups are refused at a non-owner by the store (goat_owner_only in ops/postgres/spock/hub-authority/kratos.sql); removing a group, deactivating and deleting are revocations, which any site makes"
