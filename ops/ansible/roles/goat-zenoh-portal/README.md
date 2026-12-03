@@ -49,9 +49,14 @@ Zenoh trial fabric onto a single host. Per design at
 | `portal_operator_approval_required` | flips first-cohort vendor approval | `true` |
 | `portal_traefik_host` | Traefik router rule | `portal.{{ site_dns_zone }}` |
 | `portal_sunset_date` | shown in UI banner | `""` |
+| `portal_site`, `portal_hub_site` | this site's Spock node name and the goatnet's hub, rendered as `GOAT_SITE` and `GOAT_HUB_SITE`; from `goatnet_site` (host_vars) and `goatnet_hub_site` (group_vars). The portal logs both at start. No `goatnet_site`: neither is rendered, single-site. A site without a hub fails the deploy | `""`, `""` |
+| `portal_slot_ranges` | each site's share of the slot pool, `site:lo-hi,...`, rendered as `PORTAL_SLOT_RANGES`; from `goatnet_slot_ranges` (group_vars), the same list at every site. Required when `goatnet_site` is set, on a goatnet of one site too: remove `goatnet_site` to run single-site, or declare its one range. The portal refuses a start whose list differs from the ranges its registry holds | `""` |
 | `portal_release_sets` | this goatnet's release sets, `[{set, prefix, members}]` in the shape of `ops/permissions/release-sets.yaml`; declared in the goatnet's `group_vars/<site>_hosts/data-access.yml`. Non-empty: the role renders the portal's registry from it (`templates/release-sets.yaml.j2`). Empty: the deploy fails unless `portal_release_sets_use_example` is true | `[]` |
 | `portal_release_sets_use_example` | with no `portal_release_sets`, install the example registry `ops/permissions/release-sets.yaml`; otherwise the deploy fails (`tasks/release-sets-guard.yml`) | true on the example goatnet (`site_id` zagros, zagros-*), else `false` |
 | `portal_release_sets_path` | where the registry lands on the host; `""` disables the Data-Access release reveal | `{{ portal_data_dir }}/release-sets.yaml` |
+| `portal_carriage_signer_key_pem`, `portal_carriage_signer_cert_pem` | the pod-carriage generation signer (ADR 1251): ECDSA P-256 key and its certificate, PEM. Supplied by the goatnet overlay from its own prefixed environment names (`<SITE>_PORTAL_CARRIAGE_SIGNER_KEY_PEM` / `_CERT_PEM` through `with-secrets`); the role reads no environment for them. Both set: written to `portal_carriage_dir` (key 0600), mounted read-only, `PORTAL_CARRIAGE_SIGNER_KEY/_CERT` set. Both empty: carriage unconfigured, one line says so (`tasks/carriage-signer.yml`) | `""` |
+| `portal_carriage_enabled` | refuse the deploy unless both signer PEMs are set | `false` |
+| `portal_carriage_max_rule_days`, `portal_carriage_reactivation_days`, `portal_carriage_read` | goatnet carriage settings passed to the portal | `90`, `183`, `*/**` |
 | `portal_max_streams_per_principal` | concurrent `/api/topics/stream` connections one org or slot key may hold (operators exempt); rendered as `PORTAL_MAX_STREAMS_PER_PRINCIPAL` only when set. Raise it where people share one org key; `0` turns the cap off | `""` (the portal's default, 8) |
 
 ## Prerequisites

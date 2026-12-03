@@ -224,7 +224,9 @@ fn finish(repo: &Path, o: &Options, mut run: Vec<String>, store: bool) -> Result
         r.printed = true;
         return Ok(r);
     }
-    let status = if o.stream {
+    let status = if o.stream || crate::progress::json() {
+        // Under --progress json stderr is the events: the runner keeps the
+        // output in the run's log instead.
         cmd.status()
     } else {
         cmd.stdout(Stdio::from(std::io::stderr())).status()
@@ -243,7 +245,10 @@ fn finish(repo: &Path, o: &Options, mut run: Vec<String>, store: bool) -> Result
     let text = std::fs::read_to_string(&jsonl).unwrap_or_default();
     let _ = std::fs::remove_file(&scratch);
     let rows = parse(&text);
-    let report = grade(o.site, &rows, !o.stream);
+    // The runner's own lines are the person's report only where they reached the
+    // terminal: at verbose and debug (goatbuilder-output-levels.md). Below that,
+    // the table carries every row.
+    let report = grade(o.site, &rows, !o.stream || !crate::progress::shows(crate::progress::Level::Verbose));
     Ok(report)
 }
 

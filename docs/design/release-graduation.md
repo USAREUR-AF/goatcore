@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built (repo-side) — ladder + tool + CI invariants live in the tree; first graduation not yet exercised.** The dev rung is `planned` (no dev goatnet exists 2026-08-09); the live ladder is preprod (zagros) → prod (zagros_prod). Live convergence verification through env-doors/CF-7 is designed-not-built (§7). |
+| Status | **Built (repo-side) — the tool (`ops/release/graduate.py`, with `check` for the §6 invariants) and its gate tests (`ops/release/tests/`, run in `.github/workflows/goatbuilder-pr.yml`) are in the tree; `ops/release/ladder.yaml` is an empty template here, and the ladder and its `check` run live in the repository that declares the rungs. First graduation not yet exercised.** The dev rung is `planned` (no dev goatnet exists 2026-08-09); the live ladder is preprod (zagros) → prod (zagros_prod). Live convergence verification through env-doors/CF-7 is designed-not-built (§7). |
 | Anchor ADR | [ADR 1120](../adr/1120-release-graduation-ladder.md) |
 | Composes with | `consistency-foundation.md` ([ADR 1110](../adr/1110-typed-consistency-foundation-and-console.md)) — answers "is each env running what it's supposed to?"; **this doc defines how "what it's supposed to" changes.** `environment-parity.md` §5 (the two-fact model this stays inside) · [`universal-deploy-rollback.md`](universal-deploy-rollback.md) ([ADR 1060](../adr/1060-universal-deploy-rollback-ledger.md)) · [`env-doors.md`](env-doors.md) ([ADR 1117](../adr/1117-per-env-doors-cross-env-management.md)) · [ADR 1115](../adr/1115-goatnet-e2e-acceptance-suite.md) (the validation gate's eventual mechanism) · [`goatnet-deployment-doctrine.md`](goatnet-deployment-doctrine.md) |
 | Tracking | `release-graduation` in `in-flight.md` |
@@ -16,7 +16,7 @@
 > digest — never rebuild per env. Every promotion writes a record under
 > `ops/release/records/` naming its reason, evidence and approver;
 > `ops/release/graduate.py` guides the steps and grades the cross-rung state;
-> CI (`graduate.py check`, in the fleet-pins job) refuses undeclared skew. The
+> CI (`graduate.py check`, in the declaring repository's CI) refuses undeclared skew. The
 > observation half is a **projection** of the facts the consistency foundation
 > already maintains — no new collector, no new fact kind, per
 > environment-parity §5's projection rule.
@@ -191,7 +191,39 @@ the record. The pair `printed edit + check` is self-closing: a record without
 its pin edit (or vice versa) fails C3–C6. First run against the real tree:
 11 components, all `aligned`, zero grandfathering needed.
 
-## 6. CI invariants (fleet-pins job, unfiltered)
+### 5a. The ladder gate on every deploy (GB-373)
+
+A deploy cannot put a ref on a rung before the rung below runs it. The check runs
+in the deploy paths, before any host is touched, so it holds whether or not a
+record was opened:
+
+| Path | What it refuses |
+|---|---|
+| `ops/scripts/deploy-component.sh <c> --goatnet <g>` | for each member group, the digest it would deploy unless the next rung down that pins the component pins the same digest, **and** that rung's hosts converged on it (read live with `deploy-component.sh <c> --goatnet <lower> --verify-only`) |
+| `ops/scripts/ansible-preflight.sh <play> …` (every direct play, both avenues) | the same pin check for each fleet component the play deploys to a member group named in its arguments; an `-e <image var>=<ref>` override is the digest judged |
+
+`ops/release/ladder_gate.py` holds the decision for both. A rung that does not
+pin the component is passed over and the next one down decides; when no lower
+rung pins it at all, the deploy is refused (it has not run anywhere first). The
+lowest rung, and a goatnet that is not a live rung of `ladder.yaml`, are not
+gated. A verify-only run and a listing or check-only play deploy nothing and are
+not gated.
+
+There are two ways past it, both recorded:
+
+- **an open hotfix record** for that component and digest (`graduate.py hotfix`,
+  or `ops/scripts/fastlane.sh`, ADR 1127): every rung moves at once on purpose
+  and the backfill is owed (C9);
+- **`--skip-rung --reason "<why>" --ack "<operator>"`** on deploy-component.sh,
+  or `GOAT_LADDER_SKIP_REASON` and `GOAT_LADDER_SKIP_ACK` for a direct play.
+  Both values are required, and the deploy ledger row carries them as
+  `ladder_skip`, so the ledger shows every deploy that skipped a rung and why.
+
+`GOAT_SKIP_ANSIBLE_PREFLIGHT` does not skip the gate: that bypass is for a stale
+tree, not for the ladder. An `--offline` run cannot read the lower rung's
+ledgers, so it needs `--skip-rung`.
+
+## 6. CI invariants (`graduate.py check`, in the CI of the repository that declares the rungs, unfiltered)
 
 C1 ladder well-formed, rungs name real goatnets, gates/classes known, every
 override and allowlist row carries a reason · C2 records parse, name real
@@ -313,7 +345,9 @@ soaked longer than it ran; and a record whose `opened` is unusable renders
 
 An emergency prod change that cannot wait for any record is the deployment
 doctrine's territory, not this doc's — but the morning after, the change is
-retroactively recorded as a hotfix (backfill owed) or rolled back; `check`
+retroactively recorded as a hotfix (backfill owed) or rolled back; the deploy
+itself goes past the ladder gate (§5a) only with a hotfix record or a
+`--skip-rung` reason and ack in its ledger row; `check`
 turning red on undeclared prod skew is the reminder mechanism, not a
 punishment. Rollback itself is ADR 1060's job and needs no record: reverting
 to the prior `fleet:` value is returning *to* the value of record.

@@ -48,7 +48,7 @@ dependencies:
 {"component":"goat-zenoh-portal","artifact_type":"image","ref":"ghcr.io/...@sha256:...","prior_ref":"ghcr.io/...@sha256:...","ts":"2026-06-23T...Z","operator":"maintainer@host","reversible":true,"action":"deploy","image":"ghcr.io/...@sha256:...","via":"ansible-role-rollback-ledger"}
 ```
 
-Additive over the 0859 jsonl: `image`/`action`/`via` retained for back-compat; `ref` aliases `image` for image type. `restore_pointer` present for data/cert/forward-only. Rollback writes its own `{"action":"rollback",...}` rows as today.
+Additive over the 0859 jsonl: `image`/`action`/`via` retained for back-compat; `ref` aliases `image` for image type. `restore_pointer` present for data/cert/forward-only. Rollback writes its own `{"action":"rollback",...}` rows as today. A `release` component's rollback runs through the role, which promotes that run's row to `rollback` (`rollback_row_action`); a deploy that follows a rollback to the same ref writes a row of its own, so the host reads as deployed again.
 
 `ts` is when the play reached the ledger role, which runs first as a meta-dependency, so it is the play's START. The row is written `"action":"pending"` there and promoted to `"deploy"` on hosts that did not fail; since 2026-10-29 the promote also stamps `promoted_at`, the host's UTC clock at that moment, so the row carries both when the deploy started and when it finished. `ts` keeps its meaning for every existing reader.
 
@@ -91,12 +91,12 @@ Status: WIP — gate: the live canary's rollback step passes through the door of
 | ADR 1060 + this design doc | **Phase A — built** (PR #1307). |
 | `roles/rollback-ledger/` shared role (meta-dep, `allow_duplicates`, dedup-on-ref, prior_ref tracking) | **Phase B — built.** Proven for-real against localhost: deduped an identical re-run, tracked prior_ref img:v1→img:v2, emitted a proper JSON bool. |
 | `rollback.sh` reads host-truth jsonl + dispatch-by-type + reversible refusal | **Phase B — built.** End-to-end rehearsal of the real script (transport + dockerd shimmed; sed/jsonl/dispatch logic real): 14/14 — image flip via host-truth target resolution, idempotence, data/cert/forward-only refuse (+pointer), config/acl guided (no auto-flip), `--status` artifact type. |
-| `check-rollback-coverage.sh` | **Built; run by `coupled-fact-guards`** on every pull request that changes a role's tasks, templates, handlers or meta (and the weekly path-filtered run on main). 61 deploying / **61 covered** / 0 allowlisted / baseline 0 (door-admit the latest); fail-closed proven (a new uncovered deploying role → exit 1). Until this step, no workflow ran it, which is how door-admit reached main without the ledger. |
+| `check-rollback-coverage.sh` | **Built; run by `coupled-fact-guards`** on every pull request that changes a role's tasks, templates, handlers or meta (and the weekly path-filtered run on main). 60 deploying / **60 covered** / 0 allowlisted / baseline 0 (`bash ops/ci/check-rollback-coverage.sh` on main, 2026-12-03); fail-closed proven (a new uncovered deploying role → exit 1). Until this step, no workflow ran it, which is how door-admit reached main without the ledger. |
 | Pilots migrated: portal (group_vars pin) + panoscope (role-default pin) | **Built + live.** Hand-rolled ledger tasks removed; meta-dep added; the portal's meta-dep fires in production on ZAGROS. |
 | Fan-out: meta-dep on all 55 deploying roles; migrate the 22 hand-rolled tasks; convert the `include_role` call-site | **Phase C — built.** All 55 covered (2 pilots + 53 fanned out); 22 hand-rolled tasks removed; `airdefenders` → `import_role` (`goat-relay`/`zenoh` already covered via their `roles:` paths); allowlist empty. Per-goatnet ledgers populate on each env's next deploy. |
 | Deploy + live-fire | **Done — M-075.** `cert`/`forward-only` refusals stay unit-level (no deploying role declares those types). |
 | `config` auto-revert (vs guided) | Designed, deferred to ADR 0224. |
-| `goat admin rollback` (vs `rollback.sh`) | Designed; bash script is the floor (0859 open question). |
+| `goat admin rollback` (vs `rollback.sh`) | No `goat admin rollback` verb; the compiled avenue is built as `goatbuilder rollback` (`crates/goatbuilder/src/rollback.rs`), alongside `rollback.sh` (0859 open question). |
 
 ## SRE strategy — rollback is a standing build-out invariant (canon)
 

@@ -11,7 +11,11 @@ our validation path didn't stress that path.
 **Status (2026-04-24):** attempt-1 (nested-container peer swarm)
 retired — infrastructure validated, peer simulator identified as the
 blocker (§2.1). Attempt-2 pivots to **Path C: 100 x t2.nano native-netbird
-systemd peers** (see §2, updated). Its findings and the run's schedule are
+systemd peers** (see §2, updated). Built: the attempt-2 orchestrator
+`ops/ansible/cgnat-validation.yml`, the load tool
+`signal-server/cmd/federation-load/` and the runbook
+`docs/operations/cgnat-validation-runbook.md`; the Terraform root and inventory
+belong to a deployment overlay. Its findings and the run's schedule are
 kept with the deployment's records, not in this repository.
 
 ---
@@ -161,6 +165,14 @@ the scenario scripts are not in this repository.
   prevent single-peer stall from saturating the caller.
 - No sustained blocking during either fault.
 - Clean recovery — err_rate + p99 return to baseline after restart.
+- The load generator's own verdict is PASS. It counts a send to an online
+  peer as delivered only when that peer's stream, which the generator
+  holds, receives it: a Send answers OK when a federation forward failed and
+  delivery is unknown, so an OK alone is not delivery. An OK that never
+  arrives is a miss in `pathological_miss_rate`; the verdict is FAIL, and the
+  generator exits 1, when that rate is above `--max-miss-rate` (0 by
+  default). **Built** (`signal-server/cmd/federation-load/main_test.go`, on
+  stand-in servers); not measured in this environment.
 
 ### 3.3 Scenario 3 — hole-punching vs relay fallback instrumentation (hour 21–23)
 

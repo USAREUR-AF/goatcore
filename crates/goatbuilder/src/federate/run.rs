@@ -133,6 +133,18 @@ pub struct Paths {
     pub rotation: PathBuf,
 }
 
+/// After phase 6 passes: keep a copy of the package the agreement was
+/// composed from, `<work>/ours.composed.json`, beside the agreement. Phase 3
+/// rewrites ours.canonical.json on every run, so the offer the applied
+/// agreement holds is read from this copy (goat-federation `init`, the
+/// measured_mtu cross-check after phase 11). Written whole, then renamed.
+pub fn keep_composed(p: &Paths) -> std::io::Result<()> {
+    let to = p.work.join("ours.composed.json");
+    let tmp = p.work.join(".ours.composed.json.tmp");
+    std::fs::copy(&p.ours, &tmp)?;
+    std::fs::rename(&tmp, &to)
+}
+
 fn env_or(name: &str, default: String) -> String {
     crate::federate::runenv::var(name)
         .ok()
@@ -543,6 +555,41 @@ impl Run {
         let id = self.id.clone();
         self.state.log(&id, p.n, "start", "");
         self.save();
+    }
+
+    /// Journal what a hand-off's stop at phase `n` binds the edge's result
+    /// to: the commit its object names and the digest of what it carries.
+    pub(super) fn bind_handoff(&mut self, n: u32, commit: &str, carried: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_commit = commit.to_string();
+            rec.handoff_carried = carried.to_string();
+            rec.handoff_values.clear();
+        }
+        // Phase 13's core half runs on an import of this stop's result only:
+        // an earlier stop's import, even at the same commit and carried set,
+        // is not one (the edge's address and forwards are live state).
+        if n == 13 {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
+        }
+        self.save();
+    }
+
+    /// Phase 13's stop: the sha256 of this controller's own answer, after
+    /// [`Self::bind_handoff`].
+    pub(super) fn bind_values(&mut self, n: u32, digest: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_values = digest.to_string();
+        }
+        self.save();
+    }
+
+    /// Keep a two-driver stop's hand-off object on the phase it stopped at,
+    /// for `status` to show while the run waits.
+    pub(super) fn hand_off(&mut self, n: u32, object: &serde_json::Value) {
+        if let Some(r) = self.state.phases.get_mut(&n) {
+            r.handoff = Some(object.clone());
+            self.save();
+        }
     }
 
     pub(super) fn end(&mut self, p: &Phase, outcome: Outcome, detail: &str) {

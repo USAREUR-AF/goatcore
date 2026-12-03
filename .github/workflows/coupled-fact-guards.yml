@@ -104,6 +104,8 @@ on:
       - 'crates/goatbuilder/src/doctor.rs'
       - 'ops/ansible/filter_plugins/goat_leaf.py'
       - 'tests/ansible_filter_plugins/test_goat_leaf.py'
+      - 'ops/ansible/filter_plugins/dotenv_merge.py'
+      - 'tests/ansible_filter_plugins/test_dotenv_merge.py'
       - 'ops/scripts/mint-site-certs.sh'
       - 'ops/enrollment/manifests/**'
       - 'ops/scripts/create-assay-probe-identity.sh'
@@ -130,6 +132,12 @@ on:
       - 'ops/ansible/zenoh-deploy.yml'
       - 'ops/ansible/zenoh-acl-migrate.yml'
       - '.github/workflows/coupled-fact-guards.yml'
+      # Admin stores' replication-set lists: the check and the Go table lists it reads.
+      - 'ops/ci/check-admin-repset-tables.py'
+      - 'ops/goat-zenoh-portal/internal/registry/registry.go'
+      - 'ops/goat-zenoh-portal/internal/registry/leaves.go'
+      - 'ops/goat-id-console/internal/onboardstore/store.go'
+      - 'ops/goat-id-console/internal/orgstore/store.go'
       # Image digest guard (ADR 0703): anything that names an image.
       # Rust toolchain guard: every workflow names an exact Rust release.
       - 'ops/ci/check-rust-toolchain-pinned.sh'
@@ -179,7 +187,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install credential coverage parser
         run: pip install --quiet pyyaml ansible-core==2.21.3
       # amtool from the same Alertmanager release the fleet runs
@@ -246,10 +254,16 @@ jobs:
         run: python3 ops/ci/check-assay-probe-identity.py
       - name: every leaf read goes through goat_leaf, never a checkout-staged copy (#2165)
         run: python3 ops/ci/check-leaf-paths-through-goat-leaf.py
+      - name: The admin stores' replication-set lists match the tables each store declares
+        run: |
+          python3 ops/ci/check-admin-repset-tables.py --self-test
+          python3 ops/ci/check-admin-repset-tables.py
       - name: no acceptance row needs an operator context on a host (ADR 1207)
         run: python3 ops/ci/check-no-operator-context-on-hosts.py
       - name: goat_leaf finds a leaf from a brand-new worktree (#2165)
         run: python3 tests/ansible_filter_plugins/test_goat_leaf.py
+      - name: mgmt-host.yml merges its keys into .env and keeps every other role's (6x9h deploy path)
+        run: python3 tests/ansible_filter_plugins/test_dotenv_merge.py
       - name: the dead-man watcher judges each sender separately
         run: bash ops/deadman-watch/test-deadman.sh
       # The universal-read coverage assert itself can only run on a target host
@@ -280,6 +294,16 @@ jobs:
       # the other two silently.
       - name: goat-zenoh router template render contract
         run: python3 ops/ansible/roles/goat-zenoh/tests/render-check.py
+
+      # ADR 1251 phase 4: a pod's connection writes exactly the slots its
+      # carriage rules cover and an ingress adapter exactly its keyless
+      # sources, decided by the evaluator above, through the transition and
+      # with the flag off; and GHSA-rr3p's leaf sequence still holds.
+      - name: core router carriage admits what the rules say, nothing else
+        run: |
+          python3 ops/ansible/roles/goat-zenoh/tests/carriage-core-check.py
+          python3 ops/ansible/roles/goat-zenoh/tests/rr3p-check.py
+          python3 ops/ansible/roles/goat-zenoh/tests/slot-fragment-reload-cns-check.py
 
       # The goatlite founder grant: inert where zenoh_founder_cn is
       # unset (byte-identical to main), exactly one rule, subject and policy
