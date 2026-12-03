@@ -83,8 +83,10 @@ pub struct Config {
     /// Standby: the daemon runs (its SVID, its connection to the router, its
     /// health and metrics) and publishes nothing, so a second site's key service
     /// stands ready while another site's answers for the goatnet's release-sets
-    /// (ADR 1164; one writer of `keys/**` at a time). It takes over only when an
-    /// operator turns this off. No audience source is needed while it is on.
+    /// (ADR 1164). grant-keyd is single-homed, one writer of `keys/**` per
+    /// goatnet (`single_homed_role` in `ops/pins/fleet-pins.yaml`); a standby
+    /// taking over as the writer is designed, not built. No audience source is
+    /// needed while it is on.
     #[serde(default)]
     pub standby: bool,
     /// Zenoh connect endpoints (e.g. `["tls/host:7447"]`). Empty = the default

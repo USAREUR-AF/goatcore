@@ -1712,8 +1712,9 @@ phases:
     each says in one line that its switch is off and ends where it is.
     Then,
     on a joiner's core node,
-    the site's key service in standby (grant-keyd-deploy.yml with grant_keyd_standby=true,
-    limited to the node),
+    the site's key service in standby (grant-keyd-deploy.yml, limited to the node,
+    reading grant_keyd_standby: true from the site's own group_vars;
+    the plan is refused without it, GB-487),
     running and admitted by the site's router and publishing nothing while the founder's answers (ADR 1164),
     when the site pins a grant-keyd image ops/goatbuilder/image-features.yaml lists as knowing standby;
     otherwise a SKIP line names the image to pin.

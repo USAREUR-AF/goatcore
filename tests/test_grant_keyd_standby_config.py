@@ -1,8 +1,9 @@
 """A grant-keyd in standby is configured to publish nothing and to need no portal.
 
 A joining site's key service runs in standby (ADR 1164): another site's key service
-answers for the goatnet's release-sets, one writer of keys/** at a time. join-node
-deploys it with grant_keyd_standby=true. The role then renders "standby": true into
+answers for the goatnet's release-sets. grant-keyd is single-homed, one writer of
+keys/** per goatnet (single_homed_role in ops/pins/fleet-pins.yaml). The site
+declares grant_keyd_standby: true in its own group_vars. The role then renders "standby": true into
 the daemon's config, leaves out the portal (a joining site has none until gate rows
 I1 and I4), and needs no portal URI prefix, even where the site's group_vars, copied
 from its founder, name a portal.

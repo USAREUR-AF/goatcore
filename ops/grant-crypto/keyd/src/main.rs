@@ -136,7 +136,7 @@ fn main() -> Result<(), BoxErr> {
     let mut daemon = Daemon::new(svc, resolver, publisher).with_standby(cfg.standby);
     metrics.set_standby(cfg.standby);
     if cfg.standby {
-        eprintln!("grant-keyd: STANDBY: connected and healthy, publishing nothing; another site's key service answers until an operator turns standby off");
+        eprintln!("grant-keyd: STANDBY: connected and healthy, publishing nothing; another site's key service is the goatnet's writer of keys/**");
     }
 
     // The sweep list = which release-sets to rotate. In grant-row mode it is

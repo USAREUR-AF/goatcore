@@ -1072,8 +1072,7 @@ fn keyd_pinned_digest(repo: &Path, site_group: &str) -> Option<String> {
 /// 1164): grant-keyd in standby, admitted by the site's router and publishing
 /// nothing while the founder's key service answers. grant-keyd is
 /// single-homed, one writer of `keys/**` per goatnet (`single_homed_role` in
-/// `ops/pins/fleet-pins.yaml`; goatnet-deployment-doctrine.md, "One node per
-/// goatnet"), so the standby is the site's declared state:
+/// `ops/pins/fleet-pins.yaml`), so the standby is the site's declared state:
 /// `grant_keyd_standby: true` in its own group_vars, which every run of the
 /// play reads, never an extra-var of this step's. Refused (GB-487) when
 /// absent, false (taking over is designed, not built), or set in
