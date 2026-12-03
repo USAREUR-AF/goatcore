@@ -311,6 +311,143 @@ def g_spock():
     print(f"  INFO    spock.sub_show_status() with the option: rc {st.returncode} {st.stdout.strip()} {st.stderr.strip()[:200]}")
 
 
+def g_login_view():
+    """The cutover counts read a table by name. The login that owns the database
+    can put a view there whose query calls its own function; a count run as
+    postgres would run that function as postgres. The gate counts only a plain
+    table the store's own login owns, and refuses anything else."""
+    login, db = "store_login", "view_db"
+    psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+    create_login_objects(PG, db, login)
+    psql(PG, """CREATE TABLE public.real_rows (id int PRIMARY KEY);
+                INSERT INTO public.real_rows VALUES (1), (2);
+                DROP TABLE public.vendors;
+                CREATE VIEW public.vendors AS SELECT id FROM public.real_rows WHERE public.login_up();""",
+         db=db, user=login)
+    for group, path, name, ctx in [
+        ("portal-postgres-cutover counts over a view the login made", "ops/ansible/portal-postgres-cutover.yml",
+         "gate | vendors, topics and slots in Postgres now",
+         {"portal_db_container": PG, "portal_db_name": db, "portal_db_user": login, "item": "vendors"}),
+        ("id-console-postgres-cutover counts over a view the login made", "ops/ansible/id-console-postgres-cutover.yml",
+         "gate | proposals and orgs in Postgres now",
+         {"id_admin_console_db_container": PG, "id_admin_console_db_user": login,
+          "item": {"db": db, "table": "vendors"}}),
+    ]:
+        argv = argv_of(path, name, ctx, PG)
+        rr = [sh(argv) for _ in range(2)]
+        record(group, PG, login, [x.returncode for x in rr])
+        # the gate prints a count only for a plain table; here it must not
+        out = rr[-1].stdout.strip()
+        if out.isdigit():
+            results.append((group + ": refused", "FAIL", f"printed a count {out!r} for a view"))
+            print(f"  FAIL {group}: printed a count {out!r} for a view")
+        else:
+            print(f"  ok   {group}: no count printed for a view ({out[:80]!r})")
+    # and a plain table the login owns is still counted
+    path = "ops/ansible/portal-postgres-cutover.yml"
+    argv = argv_of(path, "gate | vendors, topics and slots in Postgres now",
+                   {"portal_db_container": PG, "portal_db_name": db, "portal_db_user": login, "item": "real_rows"}, PG)
+    r = sh(argv)
+    ok = r.returncode == 0 and r.stdout.strip() == "2"
+    results.append(("portal-postgres-cutover counts a plain table", "PASS" if ok else "FAIL", r.stdout.strip()))
+    print(f"  {'ok  ' if ok else 'FAIL'} portal-postgres-cutover counts a plain table the login owns: "
+          f"rc {r.returncode} {r.stdout.strip()!r} {r.stderr.strip()[:200]}")
+
+
+def g_census_and_reseed():
+    """ops/scripts: state-store-census.sh and spock-reseed.py read every database as postgres."""
+    login = "store_login"
+    tmp = tempfile.mkdtemp()
+    os.mkdir(f"{tmp}/bin")
+    # The census calls `sudo docker`. A stand-in sudo runs docker only, aims the
+    # container names the census tries at this test's container, lists no other
+    # container, and refuses everything else, so nothing else on the host is read.
+    Path(f"{tmp}/bin/sudo").write_text(f"""#!/usr/bin/env bash
+[ "$1" = docker ] || exit 1
+shift
+case "$1" in
+  ps) exit 0 ;;
+  inspect|exec) ;;
+  *) exit 1 ;;
+esac
+sub="$1"; shift
+args=("$sub")
+named=0
+for a in "$@"; do
+  if [ "$named" = 0 ] && [ "${{a#-}}" = "$a" ]; then
+    named=1
+    case "$a" in postgres-a|postgres|postgres-b) a={PG} ;; *) exit 1 ;; esac
+  fi
+  args+=("$a")
+done
+exec docker "${{args[@]}}"
+""")
+    os.chmod(f"{tmp}/bin/sudo", 0o755)
+    env = dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"])
+    rr = [sh(["bash", str(CO / "ops/scripts/state-store-census.sh"), "--json"], env=env) for _ in range(2)]
+    record("state-store-census.sh (every database)", PG, login, [x.returncode for x in rr])
+    seen = "store_db" in rr[-1].stdout
+    results.append(("state-store-census.sh lists the login-owned database", "PASS" if seen else "FAIL", ""))
+    print(f"  {'ok  ' if seen else 'FAIL'} state-store-census.sh lists store_db")
+    # spock-reseed.py: the databases it would reseed (spock_dbs), through the
+    # documented --node-psql shape `docker exec -i <c> psql -U postgres`
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spock_reseed", CO / "ops/scripts/spock-reseed.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    side = mod.Side("node", f"docker exec -i {PG} psql -U postgres")
+    rcs = []
+    for _ in range(2):
+        try:
+            mod.spock_dbs(side)
+            rcs.append(0)
+        except Exception as e:  # noqa: BLE001
+            print(f"    spock_dbs: {e}")
+            rcs.append(1)
+    record("spock-reseed.py spock_dbs (every database)", PG, login, rcs)
+
+
+def g_hostile_names():
+    """postgres-encoding-migrate reads table names from spock.tables (capture,
+    integrity) and from the operator's reconcile list. The login that owns a
+    replicated table chooses its name; a name that closes a quoted SQL string
+    must stay a name."""
+    login, db = "store_login", "store_db"
+    name = "v'||public.login_up()||'"
+    psql(SP, f'CREATE TABLE public."{name.replace(chr(34), chr(34) * 2)}" (id int PRIMARY KEY, label text); '
+             f'INSERT INTO public."{name}" VALUES (1, \'a\');', db=db, user=login)
+    psql(SP, f"SELECT spock.repset_add_table('login_set', (SELECT c.oid FROM pg_class c WHERE c.relname = $n${name}$n$))",
+         db=db)
+    want = 'public."' + name + '"'
+    tasks = "ops/ansible/roles/postgres-encoding-migrate/tasks"
+    for group, f, tname, ctx in [
+        ("postgres-encoding-migrate capture.yml with a table name that closes a string", "capture.yml",
+         "capture | replicated tables: rows and content hash per node",
+         {"_pem_c": SP, "_pem_pre": {"spock": [{"db": db}]}}),
+        ("postgres-encoding-migrate integrity.yml key sets with a table name that closes a string", "integrity.yml",
+         "integrity | replicated tables: key sets", {"_pem_c": SP, "pem_key_dbs": [db]}),
+        ("postgres-encoding-migrate reconcile.yml fetch with a table name that closes a string", "reconcile.yml",
+         "reconcile | rows, primary key and Spock presence per table",
+         {"_pem_c": SP, "_pem_rec_specs": [f"{db}.public.{name}"]}),
+    ]:
+        doc = yaml.load((CO / tasks / f).read_text(), Loader=loader())
+        t = next(t for t in tasks_of(doc) if t.get("name") == tname)
+        cmd = render(t["ansible.builtin.shell"]["cmd"], ctx)
+        rr = [sh(["bash", "-c", cmd]) for _ in range(2)]
+        record(group, SP, login, [x.returncode for x in rr])
+        rows = []
+        for line in rr[-1].stdout.splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                pass
+        named = [r for r in rows if r.get("table") == want or r.get("rel") == "public." + name]
+        ok = rr[-1].returncode == 0 and len(named) == 1
+        results.append((group + ": names the table as it is", "PASS" if ok else "FAIL", ""))
+        print(f"  {'ok  ' if ok else 'FAIL'} {group}: names the table as it is "
+              f"(rc {rr[-1].returncode}, {len(named)} row(s) for it; {rr[-1].stderr.strip()[:200]!r})")
+
+
 def main():
     start(PG, "postgres:16")
     psql(PG, f"CREATE ROLE store_login LOGIN PASSWORD '{PW}'; CREATE DATABASE store_db OWNER store_login;")
@@ -319,8 +456,11 @@ def main():
     g_store_roles()
     g_argv()
     g_scripts()
+    g_login_view()
+    g_census_and_reseed()
     if SPOCK:
         g_spock()
+        g_hostile_names()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
     print(f"login-owned-database: {len(bad)} failed of {len([r for r in results if r[1] != 'INFO'])} groups")
     return 1 if bad else 0
