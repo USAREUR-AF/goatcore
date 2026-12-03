@@ -568,6 +568,7 @@ def g_touched_once():
     print(f"  {'ok  ' if ok else 'FAIL'} operator-idp-postgres smoke: rc {r.returncode} {(r.stdout.strip() or r.stderr.strip())[:120]!r}")
     # herd-audit-forward.sh: an empty audit table in a database the login owns
     psql(PG, f"CREATE DATABASE herd_db OWNER {login}")
+    create_login_objects(PG, "herd_db", login)
     psql(PG, 'CREATE TABLE public."AuditLog" (id text PRIMARY KEY, actor text, action text, target text, outcome text, '
              '"errorMsg" text, "argsDigest" text, "forwardedAt" timestamptz, "createdAt" timestamptz DEFAULT now());',
          db="herd_db", user=login)
@@ -577,6 +578,21 @@ def g_touched_once():
     record("herd-audit-forward.sh", PG, login, [r.returncode])
     results.append(("herd-audit-forward.sh reads the audit table", "PASS" if ok else "FAIL", r.stdout.strip()[:120]))
     print(f"  {'ok  ' if ok else 'FAIL'} herd-audit-forward.sh reads the audit table: {(r.stdout.strip() or r.stderr.strip())[:120]!r}")
+    # herd-audit-forward.sh marks a forwarded row by its id; an id that closes a
+    # string is a value, not SQL (the goat CLI is a stand-in that succeeds)
+    psql(PG, """CREATE FUNCTION public.q() RETURNS text LANGUAGE sql AS $f$ SELECT CASE WHEN public.login_up() THEN 'x' END $f$;
+                INSERT INTO public."AuditLog" (id, actor, action) VALUES ($i$a' OR public.q() IS NOT NULL OR id = '$i$, 'someone', 'act'), ('b', 'someone', 'act');""",
+         db="herd_db", user=login)
+    r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
+           env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres",
+                    HERD_PG_DB="herd_db"))
+    marked = psql(PG, 'SET search_path = pg_catalog, pg_temp; SELECT count(*) FROM public."AuditLog" WHERE "forwardedAt" IS NOT NULL',
+                  db="herd_db")
+    record("herd-audit-forward.sh marks rows by a bound id", PG, login, [r.returncode])
+    ok = r.returncode == 0 and marked == "2" and "forwarded 2" in r.stdout
+    results.append(("herd-audit-forward.sh marks both rows", "PASS" if ok else "FAIL", f"{marked} {r.stdout.strip()[-80:]}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} herd-audit-forward.sh marks both rows: {marked} marked; "
+          f"{(r.stdout.strip() or r.stderr.strip())[-120:]!r}")
     # relay-peer-names.py fetch_peers: one peer in a database the login owns
     psql(PG, f"CREATE DATABASE peers_db OWNER {login}")
     psql(PG, """CREATE TABLE public.peers (id text PRIMARY KEY, key text, name text, ip text, meta_os_version text,
