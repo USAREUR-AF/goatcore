@@ -190,8 +190,8 @@ D9's empty `forward_origins` itself: while any subscription at the site forwards
 the sending node is not always the node that made the commit, so every replicated grant
 there is treated as not from the hub. The hub's name is the one row of `goat_hub_site`
 (ADR 1285), in no replication set, which only the installer may write; `ory-narrow-repset`
-writes it, and every check reads it through `goat_hub_name()`, so a session cannot change
-it for its own writes and running apply workers read a new value at once. It holds
+writes it, and every check reads it through `goat_hub_name()`; running apply workers read a
+new value at once. It holds
 `goatnet_hub_site`, the hub's node name as `spock-mesh-peering` names it; in the
 `kratos` database the same site's node is `<name>_kratos`, and the trigger accepts either
 name by equality only (`goat_is_hub_node`): `<name>_other`, a prefix or a pattern is not the

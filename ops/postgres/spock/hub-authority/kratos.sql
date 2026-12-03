@@ -370,18 +370,23 @@ BEGIN
     END IF;
     owner := goat_identity_owner(oa);
     IF owner IS NOT NULL AND goat_is_this_node(owner) THEN
-      IF current_setting('goat.owner_transfer', true) IS DISTINCT FROM OLD.id::text
-         AND (na -> 'owner_epoch') IS DISTINCT FROM (oa -> 'owner_epoch') THEN
-        na := CASE WHEN oa ? 'owner_epoch' THEN na || jsonb_build_object('owner_epoch', oa -> 'owner_epoch')
-                   ELSE na - 'owner_epoch' END;
-        NEW.metadata_admin := na;  -- owner_epoch moves only with a transfer
+      -- owner_site and owner_epoch move only inside goat_transfer_owner,
+      -- which runs as the NOLOGIN role goat_owner_transfer.
+      IF current_user <> 'goat_owner_transfer' THEN
+        IF NOT na ? 'owner_epoch' THEN
+          IF oa ? 'owner_epoch' THEN
+            na := na || jsonb_build_object('owner_epoch', oa -> 'owner_epoch');  -- dropped: kept
+            NEW.metadata_admin := na;
+          END IF;
+        ELSIF (na -> 'owner_epoch') IS DISTINCT FROM (oa -> 'owner_epoch') THEN
+          PERFORM goat_owner_refusal(OLD.id, owner, 'changing owner_epoch');
+        END IF;
       END IF;
       IF ns IS NULL THEN
         IF os IS NOT NULL THEN
           NEW.metadata_admin := na || jsonb_build_object('owner_site', os);  -- dropped: kept
         END IF;
-      ELSIF ns IS DISTINCT FROM owner
-            AND current_setting('goat.owner_transfer', true) IS DISTINCT FROM OLD.id::text THEN
+      ELSIF ns IS DISTINCT FROM owner AND current_user <> 'goat_owner_transfer' THEN
         PERFORM goat_owner_refusal(OLD.id, owner, format('moving owner_site to %s', ns));
       END IF;
       RETURN NEW;
@@ -423,15 +428,21 @@ BEGIN
 
   -- D5: move an identity to another owner. Called by spock-hub-directives at
   -- the current owner to carry out the hub's transfer_owner directive; at any
-  -- other site goat_owner_only refuses it as a change of metadata_admin.
+  -- other site goat_owner_only refuses it as a change of metadata_admin. It
+  -- runs as goat_owner_transfer, a role no one logs in as, and only that role
+  -- may move owner_site or owner_epoch; EXECUTE is the installer's alone.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'goat_owner_transfer') THEN
+    CREATE ROLE goat_owner_transfer NOLOGIN;
+  END IF;
+  GRANT USAGE ON SCHEMA public TO goat_owner_transfer;
+  GRANT SELECT, UPDATE ON public.identities TO goat_owner_transfer;
   CREATE OR REPLACE FUNCTION goat_transfer_owner(p_identity uuid, p_site text) RETURNS void
-  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
   BEGIN
     IF nullif(p_site, '') IS NULL THEN
       RAISE EXCEPTION 'goat_transfer_owner: identity %: no site to transfer it to', p_identity
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    PERFORM set_config('goat.owner_transfer', p_identity::text, true);
     UPDATE public.identities
        SET metadata_admin = goat_meta_object(metadata_admin::jsonb)
                             || jsonb_build_object('owner_site', p_site,
@@ -441,8 +452,9 @@ BEGIN
       RAISE EXCEPTION 'goat_transfer_owner: identity % is not here', p_identity
         USING ERRCODE = 'no_data_found';
     END IF;
-    PERFORM set_config('goat.owner_transfer', '', true);
   END $f$;
+  ALTER FUNCTION goat_transfer_owner(uuid, text) OWNER TO goat_owner_transfer;
+  REVOKE ALL ON FUNCTION goat_transfer_owner(uuid, text) FROM PUBLIC;
 END $$;
 
 DO $$
