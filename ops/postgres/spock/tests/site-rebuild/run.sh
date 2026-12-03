@@ -288,9 +288,64 @@ cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused.txt"
 if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe' "$OUT/b-reseed-refused.txt"; then ev "FAIL: B's reseed did not refuse with GB-485 for parent's ALWAYS trigger (exit $rc)"; exit 1; fi
 [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
   || { ev "FAIL: B's reseed emptied a table before refusing with GB-485"; ok=0; }
+# The same trigger set to fire only in replica mode (ENABLE REPLICA), the mode
+# the copy runs in: refused the same way.
+q b "$DB" "ALTER TABLE parent ENABLE REPLICA TRIGGER guard_probe;"
+rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused-replica.txt"
+if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*guard_probe.*ENABLE REPLICA' "$OUT/b-reseed-refused-replica.txt"; then
+  ev "FAIL: B's reseed did not refuse with GB-485 for parent's ENABLE REPLICA trigger (exit $rc)"; exit 1
+fi
+[[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+  || { ev "FAIL: B's reseed emptied a table before refusing with GB-485 (ENABLE REPLICA)"; ok=0; }
 q b "$DB" "DROP TRIGGER guard_probe ON parent; DROP FUNCTION guard_probe();"
-step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's reseed step"; exit 1; }
+# Row-level security on a copied table, at the node and then at the founder:
+# the copy's role owns neither table and may not bypass it, so the copy would
+# write nothing (node) or read only what the policies show (founder). Refused
+# before the truncate.
+for side in b a; do
+  q "$side" "$DB" "ALTER TABLE child ENABLE ROW LEVEL SECURITY;"
+  rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
+  cp "$OUT/b-reseed.txt" "$OUT/b-reseed-refused-rls-$side.txt"
+  q "$side" "$DB" "ALTER TABLE child DISABLE ROW LEVEL SECURITY;"
+  if [[ "$rc" != 1 ]] || ! grep -q '^GB-485: .*child.*row-level security' "$OUT/b-reseed-refused-rls-$side.txt"; then
+    ev "FAIL: B's reseed did not refuse with GB-485 for row-level security on child at site $side (exit $rc)"; exit 1
+  fi
+  [[ "$(q b "$DB" "SELECT count(*) FROM sess;")" == 5 && "$(q b "$DB" "SELECT count(*) FROM parent;")" == "$B_PARENTS" ]] \
+    || { ev "FAIL: B's reseed emptied a table before refusing with GB-485 (row-level security at $side)"; ok=0; }
+done
+# The reseed step stops after its truncate and the tables are marked for the
+# copy, before the subscription from the founder is enabled again (here: the
+# statement that enables it fails, as a lost connection would make it). Run
+# again, the step resumes the copy: it does not truncate again, and it does
+# not send the run to a synced step that would wait on a disabled
+# subscription.
+FAILER="$OUT/node-psql-fails-at-enable"
+cat > "$FAILER" <<EOF
+#!/usr/bin/env bash
+in="\$(cat)"
+case "\$in" in *"sub_enable('sub_a_to_b'"*) echo 'ERROR:  the connection to the server was lost' >&2; exit 2 ;; esac
+printf '%s\n' "\$in" | docker exec -i $PFX-b psql -U postgres "\$@"
+EOF
+chmod 700 "$FAILER"
+rc=0
+python3 "$HELPER" reseed --node-psql "$FAILER" --site-psql "$(psql_of a)" --peer-psql "c=$(psql_of c)" \
+  --journal "$OUT/b-journal.json" --wait 300 --accept "$DIGEST" > "$OUT/b-reseed.txt" 2>&1 || rc=$?
+sed "s/^/  b reseed (enable fails): /" "$OUT/b-reseed.txt" >> "$EV"
+ev "b step reseed, the enable failing: exit $rc"
 cp "$OUT/b-reseed.txt" "$OUT/b-reseed-first.txt"
+if [[ "$rc" != 2 ]] || ! grep -q "^reseed: $DB: truncated here" "$OUT/b-reseed-first.txt"; then
+  ev "FAIL: B's reseed step with the enable failing did not stop after its truncate (exit $rc)"; exit 1
+fi
+[[ "$(q b "$DB" "SELECT sub_enabled FROM spock.subscription WHERE sub_name = 'sub_a_to_b';")" == f ]] \
+  || { ev "FAIL: the subscription from the founder is not left disabled by the failing enable"; exit 1; }
+rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-resumed.txt"
+if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB: the copy an earlier run of this step started is resumed" "$OUT/b-reseed-resumed.txt"; then
+  ev "FAIL: B's reseed step run again with the subscription disabled after the truncate did not resume the copy (exit $rc)"; exit 1
+fi
+! grep -q "^reseed: $DB: truncated here" "$OUT/b-reseed-resumed.txt" \
+  || { ev "FAIL: B's reseed step resumed the copy by truncating again"; ok=0; }
 # The reseed step run again after its truncate, as a run that stopped there
 # would be: the node no longer holds its own rows, so the accepted export must
 # stand (no GB-388), and while the copy is under way the step must stop before
@@ -310,6 +365,12 @@ for st in synced replay converged; do
   step b "$st" --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || { ev "FAIL: B's $st step"; exit 1; }
 done
 ev "B rebuilt in $(( $(date +%s) - R0 ))s"
+# Once B's synced step has passed, no copy role is left at the node or the
+# founder, whichever run of the reseed step made it.
+for s in a b; do
+  left="$(q "$s" postgres "SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'spock\_reseed\_copy\_%';")"
+  [[ -z "$left" ]] || { ev "FAIL: a copy role is left on $s after B's synced step: $left"; ok=0; }
+done
 HANDBACK="$OUT/b-journal.handback.json"
 grep -q "$CHANGED" "$HANDBACK" || { ev "FAIL: B's changed row is not in its hand-back file"; ok=0; }
 

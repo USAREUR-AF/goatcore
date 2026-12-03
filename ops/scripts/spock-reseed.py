@@ -1277,8 +1277,8 @@ def self_test():
                    'GRANT "spock_reseed_copy_x_1" TO "replicator" WITH INHERIT TRUE, SET FALSE;', "COMMIT;"], sql
     # A left copy role is named with how to drop it, in the database its oid names.
     assert copy_role_line("the node", {"role": "spock_reseed_copy_ab_5", "db": "kratos", "comment": "x"}) == (
-        'at the node: a copy role a reseed left: spock_reseed_copy_ab_5 (x); the synced step drops it, or in the '
-        'database kratos: DROP OWNED BY "spock_reseed_copy_ab_5"; DROP ROLE "spock_reseed_copy_ab_5";')
+        'at the node: a copy role a reseed left: spock_reseed_copy_ab_5 (x); the synced step drops it, or, when no '
+        'rebuild of that node is running, in the database kratos: DROP OWNED BY "spock_reseed_copy_ab_5"; DROP ROLE "spock_reseed_copy_ab_5";')
     p = copy_role_prefix("site_b")
     assert p.startswith(COPY_ROLE) and len(p) == len(COPY_ROLE) + 13 and p == copy_role_prefix("site_b") != copy_role_prefix("site_c")
     # A journal another version wrote is refused, not resumed.
@@ -1309,6 +1309,44 @@ def self_test():
         jp = os.path.join(d, "journal.json")
         Journal(jp).put("lost", ok=True)
         assert os.stat(jp).st_mode & 0o777 == 0o600
+        # A refusal that opens the export step again keeps what the export
+        # step recorded: after a truncate, that file holds the node's rows.
+        jr = Journal(os.path.join(d, "r.json"))
+        jr.put("export", ok=True, export=os.path.join(d, "r.export.json"), digest="d1", rows_digest="r1",
+               emptied={"kratos": ["public.sessions"]}, db_digests={"kratos": "k1"})
+        reopen_export(jr, "the rows only the node holds changed after the export step")
+        e = jr.get("export")
+        assert (e["ok"], e["code"], e["export"], e["digest"], e["rows_digest"], e["emptied"], e["db_digests"]) == (
+            False, "GB-388", os.path.join(d, "r.export.json"), "d1", "r1", {"kratos": ["public.sessions"]}, {"kratos": "k1"}), e
+
+        # After a truncate, the export step keeps the file on disk beside the
+        # journal, even when the journal no longer names it, when its digest
+        # is the one accepted; another digest is refused.
+        class B:
+            journal = os.path.join(d, "t.json")
+            accept = ""
+        exported = {"kratos": {"site_only": {"t": {"key": ["id"], "replay": [{"key": "(1)"}], "review": []}},
+                               "replaced": {}, "added": {}, "plan": {"copy": ["t"], "same": [], "emptied": {}}}}
+        write_private(side_file(B, ".export.json"), {"schema": EXPORT_SCHEMA, "at": now(), "digest": accept_digest(exported),
+                                                     "databases": exported})
+        jt = Journal(B.journal)
+        jt.put("reseed", ok=False, truncated=["kratos"])
+        jt.put("export", ok=False, code="GB-388", line="x", digest=accept_digest(exported))
+        out = step_export(None, None, {}, jt, B)
+        assert out["export"] == side_file(B, ".export.json") and out["digest"] == accept_digest(exported), out
+        assert out["rows_digest"] == rows_digest(exported) and out["db_digests"] == {"kratos": rows_digest({"kratos": exported["kratos"]})}, out
+        jt.put("export", ok=False, code="GB-388", line="x", digest="another")
+        try:
+            step_export(None, None, {}, jt, B)
+            raise AssertionError("an export file with another digest was kept")
+        except RuntimeError as err:
+            assert "digest" in str(err), err
+    # Passwords are removed from psql's error lines in every form a
+    # connection string takes.
+    assert redact("dsn was: host=x password=s3cret user=r") == "dsn was: host=x password=<removed> user=r"
+    assert redact("dsn was: host=x password='a b' user=r") == "dsn was: host=x password=<removed> user=r"
+    assert redact("dsn was: postgresql://rep:s3cret@host/db") == "dsn was: postgresql://rep:<removed>@host/db"
+    assert "s3cret" not in redact("postgres://rep:s3cret@h1,h2/db password = s3cret")
     print("spock-reseed: self-test ok")
     return 0
 
