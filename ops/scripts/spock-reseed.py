@@ -1559,6 +1559,21 @@ def self_test():
     assert redact("dsn was: host=x password='a b' user=r") == "dsn was: host=x password=<removed> user=r"
     assert redact("dsn was: postgresql://rep:s3cret@host/db") == "dsn was: postgresql://rep:<removed>@host/db"
     assert "s3cret" not in redact("postgres://rep:s3cret@h1,h2/db password = s3cret")
+    # What a truncate of a resumed copy empties is read from the tables it
+    # truncates, not from a plan: audit, not replicated, references only x.
+    class FakeSide:
+        def q(self, db, sql):
+            if "replication_set_table" in sql:
+                return [["a"], ["b"], ["x"]]
+            if "pg_constraint" in sql:
+                return [["b", "a"], ["audit", "x"], ["sess", "a"]]
+            raise AssertionError(sql)
+
+        def one(self, db, sql):
+            return {"audit": "5", "sess": "2"}[sql.split("FROM ")[1].rstrip(";")]
+    fd = {"founder_sub": {"sets": ["default"]}}
+    assert emptied_by(FakeSide(), "kratos", fd, ["a", "b"]) == {"sess": 2}
+    assert emptied_by(FakeSide(), "kratos", fd, ["a", "b", "x"]) == {"audit": 5, "sess": 2}
     print("spock-reseed: self-test ok")
     return 0
 

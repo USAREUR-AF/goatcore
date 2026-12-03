@@ -365,10 +365,23 @@ until lost a spk_netbird_site_a_sub_a_to_b; do
   q a postgres "CHECKPOINT;"
 done
 ev "A's new slot for B lost after $rounds rounds, while B's reseed was stopped"
+# The run that creates that subscription again stops before it copies: B
+# holds a table it does not replicate, with a row that references nets, which
+# the accepted export does not name, so the truncate that now covers nets
+# would empty it. The run after it, with that table accepted, must still know
+# the subscription was created again and copy nets.
+q b "$DB" "CREATE TABLE nets_note (id int PRIMARY KEY, nid int NOT NULL REFERENCES nets(id)); INSERT INTO nets_note VALUES (1, 1);"
 rc=0; step b reseed --accept "$DIGEST" --peer-psql "c=$(psql_of c)" || rc=$?
+cp "$OUT/b-reseed.txt" "$OUT/b-reseed-recreated-refused.txt"
+if [[ "$rc" != 1 ]] || ! grep -q "^reseed: $DB the node's sub_a_to_b: created again" "$OUT/b-reseed-recreated-refused.txt" \
+   || ! grep -q "^GB-388: $DB: the truncate would now also empty nets_note (1 rows)" "$OUT/b-reseed-recreated-refused.txt"; then
+  ev "FAIL: B's reseed step that created its subscription from A again did not stop on nets_note (exit $rc)"; exit 1
+fi
+NOTE_ACCEPT="$(sed -n 's/.*run this step again with --accept \([0-9a-f]\{64\}\).*/\1/p' "$OUT/b-reseed-recreated-refused.txt" | head -1)"
+[[ -n "$NOTE_ACCEPT" ]] || { ev "FAIL: B's GB-388 on nets_note gives no --accept"; exit 1; }
+rc=0; step b reseed --accept "$NOTE_ACCEPT" --peer-psql "c=$(psql_of c)" || rc=$?
 cp "$OUT/b-reseed.txt" "$OUT/b-reseed-recreated.txt"
-if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB the node's sub_a_to_b: created again" "$OUT/b-reseed-recreated.txt" \
-   || ! grep -q "^reseed: $DB: truncated here in repair mode (not replicated): child, nets, parent" "$OUT/b-reseed-recreated.txt"; then
+if [[ "$rc" != 0 ]] || ! grep -q "^reseed: $DB: truncated here in repair mode (not replicated): child, nets, parent" "$OUT/b-reseed-recreated.txt"; then
   ev "FAIL: B's reseed step run again after its subscription from A was created again did not copy nets with the tables it truncated (exit $rc)"; exit 1
 fi
 # The reseed step run again after its truncate, as a run that stopped there
