@@ -352,7 +352,7 @@ grep -q "^slots: at the node: a copy role a reseed left: $STALE" "$OUT/b-slots-b
   || { ev "FAIL: the detector on B did not name the copy role a stopped run left"; ok=0; }
 grep -q "^lost: at the node: a copy role a reseed left: $STALE" "$OUT/b-lost.txt" \
   || { ev "FAIL: B's lost step did not name the copy role a stopped run left"; ok=0; }
-grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed-refused.txt" \
+grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed-first.txt" \
   || { ev "FAIL: B's reseed step did not drop and name the copy role a stopped run left"; ok=0; }
 for side in node founder; do
   grep -q "for the copy, at the $side: role spock_reseed_copy_.* made, replicator a member of it" "$OUT/b-reseed-first.txt" \

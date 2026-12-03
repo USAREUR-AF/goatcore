@@ -806,13 +806,6 @@ def step_reseed(node, site, peers, j, a):
         if digest_ != accepted:
             j.put("export", ok=False, code="GB-388", line="the rows only the node holds changed after the export step")
             raise Refused("GB-388", f"the rows only the node holds changed after the export step (digest {digest_}, accepted {accepted or 'none'}): nothing was truncated; run again, from the export step")
-    # A copy role this node's earlier run left (stopped before synced passed)
-    # goes first: this run makes its own.
-    for prefix in sorted({copy_role_prefix(local_node(node, d["db"])) for d in dbs}):
-        for label, side in (("node", node), ("founder", site)):
-            for r in stale_copy_roles(side, prefix):
-                drop_copy_role(side, r)
-                print(f"reseed: at the {label}: the copy role {r} an earlier run left was there: dropped")
     # Before anything here is changed (a subscription disabled or created
     # again changes what the export reads), the copy's roles and the tables
     # the accepted export plans to copy are checked: a refusal here leaves the
@@ -835,6 +828,14 @@ def step_reseed(node, site, peers, j, a):
                                    f"run the synced step, which waits for it; nothing was truncated in {d['db']}")
         if planned.get(d["db"]):
             copy_checks(node, site, d["db"], copy_members(node, site, d["db"], d["founder_sub"]["sub"]), planned[d["db"]])
+    # A copy role this node's earlier run left (stopped before synced passed)
+    # goes, once the checks above pass (a copy still under way keeps its
+    # role): this run makes its own.
+    for prefix in sorted({copy_role_prefix(local_node(node, d["db"])) for d in dbs}):
+        for label, side in (("node", node), ("founder", site)):
+            for r in stale_copy_roles(side, prefix):
+                drop_copy_role(side, r)
+                print(f"reseed: at the {label}: the copy role {r} an earlier run left was there: dropped")
     byname = {}
     for p in peers.values():
         for d in dbs:
