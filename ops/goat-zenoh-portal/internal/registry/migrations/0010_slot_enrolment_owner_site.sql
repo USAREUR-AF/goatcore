@@ -203,6 +203,13 @@ BEGIN
    WHERE g.custodian = a.alias
      AND NOT EXISTS (SELECT 1 FROM machine_grants x WHERE x.custodian = a.anchor);
   GET DIAGNOSTICS grants = ROW_COUNT;
+  -- A leaf's custodian (slot_leaves.issued_for_custodian, copied from
+  -- enrolled_by at mint and by version 2's backfill) can hold the same handle;
+  -- the machine-quota quarantine count (machineQuarantineSQL) keys on the
+  -- anchor, so a handle-keyed leaf would be left out of the quota.
+  UPDATE slot_leaves l SET issued_for_custodian = a.anchor
+    FROM portal_custodian_anchor a
+   WHERE l.issued_for_custodian = a.alias;
   IF portal_site() <> '' AND portal_hub_epoch() IS NULL THEN
     RETURN;
   END IF;

@@ -157,6 +157,18 @@ func TestOpenBackfillsLegacyHandleKeyedRows(t *testing.T) {
 		    affiliation = 'unit-alpha', enrolled_at = 1 WHERE slot_id = $1`, machine.SlotID); err != nil {
 		t.Fatalf("seed legacy stamp: %v", err)
 	}
+	// A free slot a revoked machine left in reuse quarantine, its leaf keyed
+	// by the handle (copied from enrolled_by at mint, or by version 2's
+	// backfill).
+	var free string
+	if err := db.GetContext(ctx, &free, `SELECT slot_id FROM slots WHERE assigned_to IS NULL ORDER BY idx LIMIT 1`); err != nil {
+		t.Fatalf("free slot: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO slot_leaves (slot_id, generation, serial, not_before, not_after, issued_for_custodian, issued_at)
+		 VALUES ($1, 1, 'ab', 1, $2, 'dana-ops', 1)`, free, registry.SlotLeafClock().Unix()+86400); err != nil {
+		t.Fatalf("seed legacy leaf: %v", err)
+	}
 	if err := r.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -191,7 +203,7 @@ func TestOpenBackfillsLegacyHandleKeyedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MachineQuotaFor: %v", err)
 	}
-	if q.Quota != 4 || q.Used != 1 {
-		t.Errorf("quota after backfill = %+v, want quota 4 / used 1", q)
+	if q.Quota != 4 || q.Used != 1 || q.Quarantined != 1 {
+		t.Errorf("quota after backfill = %+v, want quota 4 / used 1 / quarantined 1 (the handle-keyed leaf)", q)
 	}
 }

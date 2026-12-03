@@ -361,7 +361,7 @@ registry joins a replication set.
   overlap that arrives by replication leaves the contested slots to the hub (§5.1).
 - **Version 7, start fills at the hub.** The two data fixes a portal made at every
   start, before it had recorded its site (the ADR 1075 label fill, and the rewrite of a
-  machine grant's or custody stamp's handle to its slot anchor), are whole-row updates
+  machine grant's, custody stamp's or leaf custodian's handle to its slot anchor), are whole-row updates
   that, replicated, could undo a change the hub made. They leave `registry.Open` and run
   after the portal records its site and checks its hub (`Registry.RunStartFills`): only
   at the hub, or at a portal with no site name, only while every site records that hub,
