@@ -111,15 +111,17 @@ cdb() { q "$1" id_console_onboard "$2"; }
 now_s() { date +%s; }
 
 reg_org() { # reg_org <site> <prefix>   an approved org, as CreateVendor then ApproveVendor leave it
-  reg "$1" "INSERT INTO vendors (prefix, api_key_hash, display_name, approved_at, approver, created_at)
-            VALUES ('$2', 'not-a-hash', '$2', $(now_s), 'partition-harness', $(now_s));"
+  # The org row holds no API key from schema version 5 (vendor_api_keys does).
+  reg "$1" "INSERT INTO vendors (prefix, display_name, approved_at, approver, created_at)
+            VALUES ('$2', '$2', $(now_s), 'partition-harness', $(now_s));"
 }
-reg_topic() { # reg_topic <site> <org> <key pattern>  -> the new topic's id, or "refused: <reason>"
-  # CreateTopic: the id is the table's own sequence; a unique violation is
-  # what the portal reports as "topic exists".
+reg_topic() { # reg_topic <site> <org> <key pattern> [format]  -> the new topic's id, or "refused: <reason>"
+  # CreateTopic: the id is derived from the org and key pattern (schema
+  # version 5, class 1); a unique violation is what the portal reports as
+  # "topic exists".
   local out
   if out="$(reg "$1" "INSERT INTO topics (vendor_prefix, key_pattern, format, created_at)
-                      VALUES ('$2', '$3', 'json', $(now_s)) RETURNING id;" 2>&1)"; then
+                      VALUES ('$2', '$3', '${4:-json}', $(now_s)) RETURNING id;" 2>&1)"; then
     echo "$out"
   else
     echo "refused: $(grep -E 'ERROR|DETAIL' <<<"$out" | sed -E 's/^.*(ERROR|DETAIL): *//' | paste -sd ' ' -)"
@@ -182,6 +184,16 @@ reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, 
   echo "${out:-refused: slot pool exhausted}"
 }
 
+reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, into <dir>/config.json5
+  # The router config starts as portal-schema/router-base.json5; acl.Render adds
+  # each approved org of that site's registry that the config does not hold yet.
+  mkdir -p "$2/rocksdb"
+  [[ -f "$2/config.json5" ]] || cp "$HERE/portal-schema/router-base.json5" "$2/config.json5"
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
+}
+
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
   local port="CONSOLE_PORT_$1"
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
@@ -216,6 +228,76 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
   echo "$id"
 }
 
+# Slots, ranges and a slot's enrolment record (schema version 10). The
+# harness's portal databases record no site name, so a scenario about an
+# owner-site class names each site and its hub in its seed (reg_sites); the
+# harness resets every declared table after each scenario, these included.
+reg_sites() { # reg_sites   each site records its own name and site_a as its hub (SetSite, SetHub)
+  local s
+  for s in a b; do
+    reg "$s" "INSERT INTO portal_site (singleton, site, set_at, hub) VALUES (true, 'site_$s', $(now_s), 'site_a')
+              ON CONFLICT (singleton) DO UPDATE SET site = EXCLUDED.site, set_at = EXCLUDED.set_at, hub = EXCLUDED.hub;
+              INSERT INTO portal_hub_views (site, hub, set_at) VALUES ('site_$s', 'site_a', $(now_s))
+              ON CONFLICT (site) DO UPDATE SET hub = EXCLUDED.hub, set_at = EXCLUDED.set_at;" >/dev/null
+  done
+}
+reg_hub_pool() { # reg_hub_pool <n>   n free slots at the hub, as InitializeSlotPool writes them
+  reg a "INSERT INTO slots (slot_id, idx) SELECT 'slot-$RUN-' || i, i FROM generate_series(0, $1 - 1) i;" >/dev/null
+}
+reg_ranges() { # reg_ranges <site:lo-hi> ...   the hub's slot ranges, as ApplySlotRanges writes them at the hub
+  local r
+  for r in "$@"; do
+    reg a "INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_${r%%:*}', $(cut -d: -f2 <<<"$r" | cut -d- -f1), ${r##*-});" >/dev/null
+  done
+}
+reg_claim_idx() { # reg_claim_idx <site> <system>  -> the claimed slot's idx   AllocateSlot: the first free slot this site may claim
+  reg "$1" "UPDATE slots SET assigned_to = '$2', assigned_at = $(now_s), revoked_at = NULL,
+                   assignment_id = gen_random_uuid()::text, generation = generation + 1,
+                   enrolled_by = NULL, node_class = NULL, autonomy = NULL, affiliation = NULL,
+                   workloads = NULL, enrolled_at = NULL
+             WHERE slot_id = (SELECT slot_id FROM slots WHERE assigned_to IS NULL AND portal_slot_claimable(idx)
+                               ORDER BY idx LIMIT 1)
+            RETURNING idx;"
+}
+reg_slot_at() { # reg_slot_at <site> <idx>  -> the slot id at that index
+  reg "$1" "SELECT slot_id FROM slots WHERE idx = $2 AND slot_id LIKE 'slot-$RUN-%';"
+}
+reg_do() { # reg_do <site> <word> <sql>  -> word, or "refused: <reason>"
+  local out
+  if out="$(reg "$1" "$3" 2>&1)"; then
+    echo "$2"
+  else
+    echo "refused: $(grep -E 'ERROR' <<<"$out" | sed -E 's/^.*ERROR: *//' | paste -sd ' ' -)"
+  fi
+}
+reg_enrol() { # reg_enrol <site> <slot id> <custodian>  -> enrolled | refused: ...   RecordMachineEnrollment
+  reg_do "$1" enrolled "SELECT portal_enrol_slot('$2', '$3', 'SENSOR', 'manual', 'unit-x', '');"
+}
+reg_restamp() { # reg_restamp <site> <slot id> <custodian>  -> restamped | refused: ...   RestampMachineCustody
+  reg_do "$1" restamped "SELECT portal_restamp_slot('$2', '$3', 'SENSOR', 'manual', 'unit-x', '', 'harness-operator');"
+}
+reg_reallocate() { # reg_reallocate <site> <slot id> <system>   RevokeSlot, then AllocateSlot of the same slot
+  reg "$1" "UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $(now_s), generation = generation + 1
+             WHERE slot_id = '$2';
+            UPDATE slots SET assigned_to = '$3', assigned_at = $(now_s), revoked_at = NULL,
+                   assignment_id = gen_random_uuid()::text, generation = generation + 1,
+                   enrolled_by = NULL, node_class = NULL, autonomy = NULL, affiliation = NULL,
+                   workloads = NULL, enrolled_at = NULL, identity_id = NULL
+             WHERE slot_id = '$2';" >/dev/null
+}
+con_ledger() { # con_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
+  # The design gives the console's onboard database the ADR 1193 ledger,
+  # goat_revocations; a database without one has no ledger, and the answer says so.
+  if [[ "$(cdb "$1" "SELECT to_regclass('goat_revocations') IS NOT NULL;")" != t ]]; then
+    echo "no ledger: id_console_onboard has no goat_revocations"; return 0
+  fi
+  cdb "$1" "SELECT count(*) FROM goat_revocations WHERE kind = '$2' AND subject_id = '$3';"
+}
+con_submit() { # con_submit <site> <token> <email>  -> "<http status> <error code>" of the public intake submit
+  con_status "$1" POST /public/onboard/submit "$(jq -cn --arg t "$2" --arg e "$3" '{token: $t, submission: {
+    name: "Harness Candidate", email: $e, organization: "Harness Org", nationality: "CAN", tier: "browse"}}')"
+}
+
 queue_entries() { # queue_entries <site> <db> <table> <value>  -> resolution-queue entries for that value (design §3.1 class 4)
   # The queue reads the value_collisions view of the store's database; a store
   # without one has no queue, and the answer says so.
@@ -238,6 +320,21 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
     --goat-bin /usr/local/bin/mint-standin --repo-root /work --runner-id "onboard-runner-site_$1" \
     --only-env "$CONSOLE_ENV" > "$SCRATCH/runner-$1.log" 2>&1
   admin_stores_apply_mints "$1" "$root/mints.tsv"
+  admin_stores_apply_revokes "$1" "$root/revokes.tsv"
+  rm -f "$root/mints.tsv" "$root/revokes.tsv"
+}
+
+admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>   each revoke's NetBird and Kratos writes
+  local s="$1" handle id code port="KRATOS_ADMIN_$1"
+  [[ -f "$2" ]] || return 0
+  while IFS= read -r handle; do
+    nb "$s" "UPDATE setup_keys SET revoked = true, updated_at = now() WHERE name = '$handle' AND NOT revoked;" >/dev/null
+    for id in $(kr "$s" "SELECT id FROM identities WHERE traits->>'name' = '$handle' AND state <> 'inactive';"); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:${!port}/admin/identities/$id" \
+        -H 'Content-Type: application/json' -d '[{"op": "replace", "path": "/state", "value": "inactive"}]')"
+      [[ "$code" == 200 ]] || { echo "admin_stores_apply_revokes: Kratos at site $s answered $code for $handle" >&2; return 1; }
+    done
+  done < "$2"
 }
 
 admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   each mint's NetBird key and Kratos identity

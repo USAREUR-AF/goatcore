@@ -94,7 +94,7 @@ fn each_machine_of_the_type_is_held_to_its_families() {
 fn an_unknown_type_is_refused_and_target_needs_a_site() {
     let t = checkout();
     let (rc, out) = doctor(t.path(), &["--target", "toaster", "--site", "zagros"]);
-    assert!(rc != 0 && out.contains("GB-247") && out.contains("known: billie, breakglass, core, federation-boundary, first-bite, goat-processors, network-jump, network-tap, obs, octo-pod, phone, simple-boundary"), "{out}");
+    assert!(rc != 0 && out.contains("GB-247") && out.contains("known: billie, breakglass, core, federation-boundary, first-bite, goat-processors, network-jump, network-tap, obs, octo-pod, phone, simple-boundary, vendor-gateway"), "{out}");
     let (rc, out) = doctor(t.path(), &["--target", "core"]);
     assert!(rc == 2 && out.contains("--site"), "{rc} {out}");
 }
@@ -106,14 +106,14 @@ fn a_joining_site_is_asked_only_for_the_plays_it_runs() {
     let t = checkout();
     write(t.path(), "ops/ansible/group_vars/beta_hosts/vars.yml", "goatnet_founder: false\n");
     write(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_obs_hosts]\nobs-z\n[beta_hosts]\nbeta-core-1\n[beta_obs_hosts]\nbeta-obs-1\n");
-    for play in ["mgmt-host-baseline.yml", "tang-server.yml", "mgmt-host-luks.yml", "obs-host-bootstrap.yml"] {
+    for play in ["site-cache-client.yml", "mgmt-host-baseline.yml", "tang-server.yml", "mgmt-host-luks.yml", "obs-host-bootstrap.yml"] {
         write(t.path(), &format!("ops/ansible/{play}"), "---\n");
     }
     let (_, out) = doctor(t.path(), &["--target", "obs", "--site", "beta"]);
     let r = rows(&out);
     let plays = row(&r, "plays");
     assert!(
-        plays["ok"] == true && plays["detail"].as_str().unwrap().contains("all 4 of the type's plays are in this tree (beta joins a goatnet"),
+        plays["ok"] == true && plays["detail"].as_str().unwrap().contains("all 5 of the type's plays are in this tree (beta joins a goatnet"),
         "{plays}"
     );
     // The founder runs the utility leg, so the founder is asked for its play.

@@ -17,7 +17,7 @@
 | R4 | A pull-request workflow with no `paths` or `paths-ignore` filter is listed in `ops/ci/unfiltered-pr-workflows.txt` with its reason, and every listed file exists. | A workflow that runs on every pull request is a decision, so it is written down. The list shrinks; it does not rot. |
 | R5 | Every export to the GitHub Actions cache (`cache-to: type=gha...` or a `--cache-to type=gha...` argument) carries `ignore-error=true`. A workflow not yet changed is listed in `ops/ci/gha-cache-export-exceptions.txt` with its reason; a listed file that complies, or that no longer exists, fails. | The cache service can lose a blob between listing and reading it. Buildx then fails the whole build on the export with `404 BlobNotFound`, though the image built. A cache is an optimisation, so losing it must not fail a build. Import already tolerates it: buildx logs a failed `cache-from` and builds without that cache. |
 
-Eight workflows are listed under R4 today. `leak-gate` and `contributor-trust` are required checks on `main` and must report on every pull request. `ci`, `agent-references` and `slot-wal-cap` scan whatever a change touches. `codeql` analyzes every pull request and every push to `main`, so that every merged commit carries a code-scanning result; a run takes about three minutes. `acl-assertions` always reports and decides inside its jobs whether to build. `stable-guard` is filtered by branch instead of by path.
+Eight workflows are listed under R4 today. `leak-gate` and `contributor-trust` are required checks on `main` and must report on every pull request. `ci`, `agent-references` and `slot-wal-cap` scan whatever a change touches. `codeql` analyzes Go, Python, JavaScript/TypeScript and GitHub Actions workflows on every pull request and every push to `main`, so that every merged commit carries a code-scanning result; a run takes about three minutes. `acl-assertions` always reports and decides inside its jobs whether to build. `stable-guard` is filtered by branch instead of by path.
 
 ## Path-filtered workflows run weekly on main
 
@@ -63,8 +63,8 @@ Status of the rules on `main`:
 
 | Rule | Status |
 |---|---|
-| W1 | Built in 392 of 446 external action references (#915), and `.github/dependabot.yml` keeps the pins current through its `github-actions` entry. The other references are in four workflow files not yet converted. See [`.github/ACTION-PINS.md`](../../.github/ACTION-PINS.md). |
-| W2, W3 | Built in 96 of 98 workflows (#915). Two workflow files are not yet converted. |
+| W1 | Built in every external action reference, and `.github/dependabot.yml` keeps the pins current through its `github-actions` entry. See [`.github/ACTION-PINS.md`](../../.github/ACTION-PINS.md). |
+| W2, W3 | Built in every workflow except `ory-consent-image.yml`. |
 | W4 | Built in the three `pull_request_target` workflows that check out code: `leak-gate.yml`, `agent-references.yml` and `contributor-trust.yml`. `stable-guard.yml` runs no checkout under `pull_request_target`. |
 
 No check refuses a workflow that breaks W1 to W4. Before you push a workflow change, run Scorecard on your checkout:
@@ -72,6 +72,26 @@ No check refuses a workflow that breaks W1 to W4. Before you push a workflow cha
 ```bash
 scorecard --local=. --checks=Pinned-Dependencies,Token-Permissions,Dangerous-Workflow --show-details
 ```
+
+## Which workflows may run on `pull_request_target`
+
+Since 2 December 2026, GitHub blocks `pull_request_target` workflows in public repositories unless a GitHub Actions event policy allows them. An organization Actions policy allows the event in every repository of this organization, for these workflow files alone:
+
+| Workflow file | What it reads from the pull request |
+|---|---|
+| `agent-references.yml` | the changed files and commit messages, fetched as git objects |
+| `commit-identity.yml` | commit metadata and comments, from the API |
+| `contributor-trust.yml` | the author and the changed paths, from the API |
+| `credential-scan.yml` | the added commits, fetched as git objects and read by gitleaks |
+| `leak-gate.yml` | the added lines, the commit messages, the title, the body and the branch name |
+| `stable-guard.yml` | nothing: it closes a pull request opened against `stable` |
+| `verified-commits.yml` | each commit's signature verification, from the API |
+
+`credential-scan.yml` and `verified-commits.yml` live in the organization's `.github` repository and run through an organization ruleset. goatcore keeps its own repository policy as well.
+
+The reason is rule W4: each of these files runs its checks from the base branch or from goatcore `main` and reads the pull request only as data. None checks out, builds or runs the pull request's code while it holds a secret or a token that can write. A pull request that adds a `pull_request_target` workflow under another name gets no run from it until an owner adds the file to the policy. An owner adds it only after reading the workflow and the scripts it runs against W4.
+
+**Built:** the policy, in the organization's Actions settings.
 
 ## Leak-gate on edits to older pull requests
 
@@ -115,3 +135,4 @@ The `ops-ci-guards` job in `ci.yml` runs on every pull request and on every push
 - Wiring the allowlisted guards. Each needs the fix or the environment its section names.
 - Running `check-warrant-narrowing.py` on each pull request's own diff.
 - A check for rules W1 to W4. A reviewer and Scorecard read them.
+- A check that compares the `pull_request_target` policy with the workflows that use the trigger.

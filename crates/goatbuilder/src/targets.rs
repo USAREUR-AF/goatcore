@@ -38,7 +38,7 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 9] = ["seed-and-replicate", "signal-federation", "site-leaves", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 10] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "founder-bootstrap", "utility-play-present"];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
 
@@ -489,6 +489,19 @@ impl Models {
         match self {
             Models::Listed(names) => names.clone(),
             Models::Described(entries) => entries.keys().cloned().collect(),
+        }
+    }
+
+    /// Whether every model encrypts its root or a data volume with LUKS, so a
+    /// machine of the family declares LUKS entries (join-node GB-481). A model
+    /// whose disk the provider encrypts (unlock `cloud-kms`), one that encrypts
+    /// nothing or is not known, and a family only listed, do not.
+    pub(crate) fn every_model_uses_luks(&self) -> bool {
+        match self {
+            Models::Listed(_) => false,
+            Models::Described(entries) => {
+                !entries.is_empty() && entries.values().all(|m| matches!(m.encryption.scope.as_str(), "root" | "data") && !m.encryption.unlock.iter().any(|u| u == "cloud-kms"))
+            }
         }
     }
 
@@ -1132,11 +1145,27 @@ pub(crate) fn value_of(repo: &Path, t: &TargetType, site: &str, node: &str, key:
     Ok(declared_var(repo, t, site, node, key, false)?.map(|(v, _)| v.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
+/// The text `key` is set to for the machine, templated or not, and where; `None`
+/// when it is unset, empty, or a YAML list or mapping.
+pub(crate) fn text_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(String, String)>> {
+    Ok(declared_var(repo, t, site, node, key, true)?.map(|(v, at)| (v.trim().to_string(), at)).filter(|(v, _)| !v.is_empty()))
+}
+
 /// Whether a machine resolves `key` where Ansible reads it for that machine
 /// (its host_vars, its inventory lines, its group's vars, then all), a
 /// templated value counting as set. Unset, or set to an empty string, is not.
 pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<bool> {
     Ok(declared_var(repo, t, site, node, key, true)?.is_some_and(|(v, _)| !v.trim().is_empty()))
+}
+
+/// How many entries the list `key` holds for the machine, and where it is
+/// declared, read as [`resolves`] reads a value: `None` when it is not declared
+/// or is not a list.
+pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(usize, String)>> {
+    Ok(declared(repo, t, site, node, key, false, true)?.and_then(|(v, at)| match v {
+        Found::Entries(n) => Some((n, at)),
+        Found::Text(_) | Found::Keys(_) => None,
+    }))
 }
 
 /// [`declared_family`]'s reading for any variable. `templated` keeps a
@@ -1358,7 +1387,7 @@ mod tests {
 
     #[test]
     fn the_shipped_types_load_with_and_without_a_checkout_that_has_them() {
-        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary"];
+        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary", "vendor-gateway"];
         assert_eq!(load(&repo()).unwrap().names(), want);
         let empty = tempfile::tempdir().unwrap();
         let t = load(empty.path()).unwrap();

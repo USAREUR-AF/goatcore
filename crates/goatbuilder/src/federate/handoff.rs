@@ -625,7 +625,7 @@ pub struct Phase11Expect {
 /// its group_vars in the checkout (the edge ran at the stop's commit), else
 /// the goat-peering-wg role's default. A value set twice differently, a
 /// templated value, or none at all is refused.
-fn declared_interface(repo: &Path, edge_group: &str) -> Result<String, String> {
+pub(crate) fn declared_interface(repo: &Path, edge_group: &str) -> Result<String, String> {
     let ansible = repo.join("ops/ansible");
     let value = match declared(repo, edge_group, "peering_wg_interface")? {
         Some(i) => i,
