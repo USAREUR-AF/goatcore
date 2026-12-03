@@ -38,12 +38,12 @@
       - _owner == '' or dashboard_oidc_client_check.status == 404 or _held == _owner
     fail_msg: >-
       Hydra holds a client {{ netbird_dashboard_oidc_client_id }} that records
-      owner '{{ _held }}', not {{ _owner }}. Nothing was written.
+      owner '{{ _held }}', not {{ _owner }}. No client was written.
     quiet: true
 
 - name: "dashboard | the desired OIDC client"
-  vars:
-    _base:
+  ansible.builtin.set_fact:
+    dashboard_oidc_client_body:
       client_id: "{{ netbird_dashboard_oidc_client_id }}"
       client_name: "{{ netbird_dashboard_oidc_client_name }}"
       # `audience` whitelist — netbirdio/dashboard sends `audience` param
@@ -67,10 +67,13 @@
       # rejects opaque tokens; per-client `jwt` strategy.
       access_token_strategy: "{{ netbird_dashboard_oidc_access_token_strategy }}"
       metadata: "{{ netbird_dashboard_oidc_client_metadata }}"
+  no_log: true
+
+# A confidential client's body carries its secret; a public one has none.
+- name: "dashboard | a confidential client's body carries its secret"
   ansible.builtin.set_fact:
-    dashboard_oidc_client_body: >-
-      {{ _base if (netbird_dashboard_oidc_public_client | bool)
-         else (_base | combine({'client_secret': netbird_dashboard_oidc_client_secret})) }}
+    dashboard_oidc_client_body: "{{ dashboard_oidc_client_body | combine({'client_secret': netbird_dashboard_oidc_client_secret}) }}"
+  when: not (netbird_dashboard_oidc_public_client | bool)
   no_log: true
 
 - name: "dashboard | create OIDC client in Hydra (first run)"
