@@ -315,8 +315,7 @@ mod tests {
     #[test]
     fn a_checkout_at_this_builds_release_tag_runs_against_the_tag() {
         let (root, a, _b) = pair("reltag");
-        let tag = release_tag();
-        git(&a, &["tag", "-a", "-m", "release", &tag]);
+        let tag = release_commit(&a);
         git(&a, &["push", "-q", "origin", &format!("refs/tags/{tag}")]);
         fs::write(a.join("ops/ansible/x"), "2").unwrap();
         git(&a, &["commit", "-qam", "role change after the release"]);
@@ -347,6 +346,74 @@ mod tests {
         assert!(!f.refused(), "{}", f.check.detail);
         assert_eq!(f.trunk, head);
         assert!(f.check.detail.contains(&tag) && f.check.detail.contains("OFFLINE"), "{}", f.check.detail);
+        drop(root);
+    }
+
+    /// The release commit, as a release makes it: this build's version in
+    /// crates/goatbuilder/Cargo.toml, tagged (annotated) with this build's
+    /// release tag. Returns the tag.
+    fn release_commit(a: &Path) -> String {
+        fs::create_dir_all(a.join("crates/goatbuilder")).unwrap();
+        fs::write(a.join("crates/goatbuilder/Cargo.toml"), format!("[package]\nname = \"goatbuilder\"\nversion = \"{}\"\n", env!("CARGO_PKG_VERSION"))).unwrap();
+        git(a, &["add", "-A"]);
+        git(a, &["commit", "-qm", "release"]);
+        let tag = release_tag();
+        git(a, &["tag", "-a", "-m", "release", &tag]);
+        tag
+    }
+
+    /// A fresh-source.sh from before `--release-tag`: its argument loop
+    /// refuses any option it does not know (exit 2), as the old script did.
+    const OLDER_SCRIPT: &str = "#!/usr/bin/env bash\nset -euo pipefail\nREPO=.\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --repo) REPO=\"$2\"; shift 2 ;;\n    --remote) shift 2 ;;\n    --offline|--quiet) shift ;;\n    *) echo \"fresh-source: unknown argument $1\" >&2; exit 2 ;;\n  esac\ndone\ngit -C \"$REPO\" rev-parse HEAD\n";
+
+    /// The binary runs the checkout's own script. A checkout whose script
+    /// predates `--release-tag` (an assembled tree whose goatcore.ref is older
+    /// than this build, or a plain checkout) runs as it ran before: the
+    /// argument is passed only to a checkout exactly at this build's release
+    /// tag, whose script knows it.
+    #[test]
+    fn a_checkout_whose_script_predates_the_release_tag_option_runs_as_before() {
+        let (root, _a, b) = pair("reltag-older");
+        crate::test_support::executable(&b.join("ops/scripts/fresh-source.sh"), OLDER_SCRIPT);
+        let f = run(&b);
+        assert!(!f.refused(), "{}", f.check.detail);
+        assert!(!command(&b).line().contains("--release-tag"), "{}", command(&b).line());
+
+        // An assembled tree: the marker, and the source-of-record check it names.
+        let head = String::from_utf8(Command::new("git").current_dir(&b).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string();
+        fs::write(b.join(MARKER), format!("goatcore_ref={head}\noverlay_commit=0123456789abcdef0123456789abcdef01234567\n")).unwrap();
+        fs::create_dir_all(b.join("ops/scripts/lib")).unwrap();
+        fs::write(b.join(SOURCE_OF_RECORD), "").unwrap();
+        let f = run(&b);
+        assert!(!f.refused(), "assembled: {}", f.check.detail);
+        drop(root);
+    }
+
+    /// Offline, a hand-made annotated tag of this build's name on an older
+    /// main commit (on the cached main, but not the release: its Cargo.toml
+    /// is not at this version) is refused as the same HEAD without a tag is.
+    #[test]
+    fn offline_a_hand_made_tag_on_an_older_main_commit_is_refused() {
+        let (root, a, b) = pair("reltag-oldmain");
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change on main"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        git(&b, &["fetch", "-q", "origin"]);
+        git(&b, &["checkout", "-q", "--detach"]);
+        git(&b, &["tag", "-a", "-m", "made by hand", &release_tag()]);
+        let f = check_with(&b, &[("GOAT_ANSIBLE_TRUNK_REMOTE", "origin"), ("GOAT_DEPLOY_OFFLINE", "1")], &[TRUNK_ENV]).unwrap();
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        drop(root);
+    }
+
+    /// `--release-tag` with no value is a usage error that says so.
+    #[test]
+    fn the_release_tag_option_with_no_value_says_so() {
+        let (root, _a, b) = pair("reltag-novalue");
+        let o = Command::new(b.join("ops/scripts/fresh-source.sh")).args(["--repo", b.to_str().unwrap(), "--release-tag"]).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{err}");
+        assert!(err.contains("--release-tag needs a value") && !err.contains("unbound variable"), "{err}");
         drop(root);
     }
 
