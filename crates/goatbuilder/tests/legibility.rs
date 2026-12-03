@@ -483,7 +483,7 @@ fn hollow() -> Hollow {
     // deploy portal --env dev: the goatnet, the play, the inventory, the pin.
     exe(
         &repo.join("ops/pins/fleet-pins.yaml"),
-        &format!("goatnets:\n  dev:\n    members: [dev_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{PORTAL_REF}\"\n"),
+        &format!("goatnets:\n  dev:\n    members: [dev_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"{PORTAL_REF}\"\n"),
     );
     exe(
         &repo.join("ops/ansible/portal-deploy.yml"),
@@ -525,6 +525,8 @@ impl Hollow {
             .env("GOAT_NO_FUN", "1")
             .env("GOAT_LANG", "en")
             .env("NO_COLOR", "1")
+            // The platform-admin roster join-node's baseline seeds (GB-477 refuses an empty one).
+            .env("PLATFORM_ADMIN_SSH_PUBKEYS", "ssh-ed25519 stand-in-key admin@example.org")
             .current_dir(r);
         c
     }
@@ -1283,6 +1285,7 @@ fn f5_a_failed_phase_12_wave_step_carries_its_known_error_s_code_and_fix() {
         .unwrap();
     let log = the_step_s_ssh_refusal_is_interpreted(&out, "12");
     assert!(log.ends_with("/standup-alpha-12-portal.log"), "{log}");
+    the_failed_row_prints(&out, "GB-331");
 }
 
 /// F5 for standup's observability leg on its own host, which runs beside the
@@ -1666,7 +1669,7 @@ fn a_two_group_deploy_records_a_phase_per_group() {
     let r = h.repo();
     exe(
         &h.repo.join("ops/pins/fleet-pins.yaml"),
-        &format!("goatnets:\n  dev:\n    members: [dev_hosts, dev_edge]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"{PORTAL_REF}\"\n"),
+        &format!("goatnets:\n  dev:\n    members: [dev_hosts, dev_edge]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"{PORTAL_REF}\"\n"),
     );
     exe(
         &h.repo.join("ops/ansible/inventory/mgmt-hosts.ini"),
@@ -2100,8 +2103,8 @@ fn c11_each_check_can_pass_when_the_tool_does_what_it_asks() {
     );
 }
 
-/// Under `-o json` stdout is the report alone: what a child prints goes to
-/// stderr and its log, never into the document a script parses.
+/// Under `-o json` stdout is the report alone: what a child prints goes to its
+/// log, and at `-v` also to stderr, never into the document a script parses.
 #[test]
 fn a_json_run_keeps_its_children_off_stdout() {
     let w = federate_world::world();
@@ -2113,6 +2116,7 @@ fn a_json_run_keeps_its_children_off_stdout() {
     // Every phase's own command (`bash -euo pipefail -c ...`) talks on stdout.
     const SAID: &str = "a phase's command printing on stdout";
     c.env("GB_REC_SAY_FOR", "bash -euo").env("GB_REC_SAY", SAID);
+    c.arg("-v");
     let (out, procs) = run_recorded(c, &root.join("rec/json"));
     ran("federate --to 4 -o json", &out, &procs, &[0]);
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2122,6 +2126,56 @@ fn a_json_run_keeps_its_children_off_stdout() {
     assert!(String::from_utf8_lossy(&out.stderr).contains(SAID), "the child's line is not on stderr");
     let logged = run_records(&root, "federate").iter().flat_map(|r| r["commands"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["log"].as_str().and_then(|l| std::fs::read_to_string(l).ok())).any(|l| l.contains(SAID));
     assert!(logged, "the child's line is not in its log");
+}
+
+/// The output never carries a credential value (#1586): a phase's command that
+/// prints a setup key (here a synthetic one, in the shape phase 6's
+/// mgmt-host-bootstrap prints) is run at -q, the default, -v and -vv, and the key
+/// is on neither stream and in no file under the run's directories, the run's
+/// output.log and each per-command log included. Its marker is there instead.
+#[test]
+fn no_level_and_no_log_carries_a_credential_value() {
+    const KEY: &str = "3F2A9C41-7D0B-4E55-9A1C-0B8E6D2F4A11";
+    for level in ["-q", "", "-v", "-vv"] {
+        let w = federate_world::world();
+        std::fs::write(w.work.join("keys.txt"), "xaa=QUJD\nxab=QUJE\n").unwrap();
+        let root = w.root.path().to_path_buf();
+        let shims = install_shims(&root);
+        let mut c = w.command(&["hello-ally", "--to", "4"]);
+        behind_recorder(&mut c, &shims, "pass", &elsewhere(&root));
+        c.env("GB_REC_SAY_FOR", "bash -euo").env("GB_REC_SAY", format!("plaintext:    {KEY}"));
+        if !level.is_empty() {
+            c.arg(level);
+        }
+        let (out, procs) = run_recorded(c, &root.join(format!("rec/key{level}")));
+        ran(&format!("federate --to 4 {level}"), &out, &procs, &[0]);
+        assert!(!text(&out).contains(KEY), "{level}: the key is on the screen:\n{}", text(&out));
+        let mut files = Vec::new();
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        walk(&root, &mut files);
+        let logs: Vec<&PathBuf> = files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "log") && p.components().any(|c| c.as_os_str() == "runs"))
+            .collect();
+        assert!(logs.iter().any(|p| p.ends_with("output.log")), "{level}: no run log was written: {files:?}");
+        let mut marked = false;
+        for f in &logs {
+            let t = std::fs::read_to_string(f).unwrap_or_default();
+            assert!(!t.contains(KEY), "{level}: the key is in {}", f.display());
+            marked |= t.contains("plaintext:    [setup key withheld: pass --show-setup-key");
+        }
+        assert!(marked, "{level}: no log holds the marker where the key was");
+    }
 }
 
 // --- gate row C1's evidence: the timings record of a founder run ---------------
@@ -2156,8 +2210,11 @@ fn c1_a_failed_standup_step_records_the_code_its_output_matched() {
     let (last, before) = rows.split_last().unwrap();
     assert_eq!(last.len(), 6, "{rows:?}");
     assert_eq!((last[4].as_str(), last[5].as_str()), ("4", "X-SSH-001"), "{rows:?}");
+    // The run's first row is the controller it ran from (cause `controller`).
+    let (controller, steps) = before.split_first().unwrap();
+    assert!(controller.len() == 6 && controller[2].starts_with("controller: cores=") && controller[5] == "controller", "{rows:?}");
     assert!(
-        before.iter().all(|r| r.len() == 6 && r[4] == "0" && r[5] == "ok"),
+        steps.iter().all(|r| r.len() == 6 && r[4] == "0" && r[5] == "ok"),
         "{rows:?}"
     );
 }

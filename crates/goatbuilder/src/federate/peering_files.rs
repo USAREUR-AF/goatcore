@@ -576,10 +576,25 @@ fn hand_group_files(repo: &Path, group: &str) -> Vec<PathBuf> {
 /// an edge group: the group's own files, else its parent `peering_edges`, else
 /// `all`, the way Ansible's group precedence reads them.
 pub(super) fn installs_certs(repo: &Path, edge_group: &str) -> bool {
+    hand_edge_switch(repo, edge_group, "goat_zenoh_edge_install_certs")
+}
+
+/// Whether hand-written group_vars turn on `peering_wg_via_forwarder` for an
+/// edge group: goat-peering-wg's own switch for building the carrier to a
+/// peering forwarder, the way a hand-run deployment declares its forwarder.
+/// Read with the same precedence as [`installs_certs`].
+pub(super) fn via_forwarder(repo: &Path, edge_group: &str) -> bool {
+    hand_edge_switch(repo, edge_group, "peering_wg_via_forwarder")
+}
+
+/// A boolean the hand-written group_vars set for an edge group: the group's
+/// own files, else its parent `peering_edges`, else `all`, the way Ansible's
+/// group precedence reads them. Unset anywhere: false.
+fn hand_edge_switch(repo: &Path, edge_group: &str, var: &str) -> bool {
     let read = |f: &Path| -> Option<bool> {
         let text = std::fs::read_to_string(f).ok()?;
         let v: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-        match v.get("goat_zenoh_edge_install_certs")? {
+        match v.get(var)? {
             serde_yaml::Value::Bool(b) => Some(*b),
             serde_yaml::Value::String(s) => Some(matches!(
                 s.to_ascii_lowercase().as_str(),
@@ -625,19 +640,31 @@ fn runs_by_hand(repo: &Path, edge_group: &str) -> bool {
     hand_run_reason(repo, edge_group).is_some()
 }
 
+/// The edge-group settings an operator declares before the first allocate,
+/// for the peering to come: goat-zenoh-edge's certificate install, and phase
+/// 8's opt-in to the age-encrypted CA key. A hand file that sets only these
+/// is not evidence that the peering runs.
+const FOR_A_PEERING_TO_COME: &[&str] = &[
+    "goat_zenoh_edge_install_certs",
+    "goat_federation_ca_key_from_age",
+];
+
 /// Why a peering counts as running from hand-written configuration (its edge
 /// group's hand group_vars, else the hand inventory naming the group), or
 /// `None` when it does not.
 pub(super) fn hand_run_reason(repo: &Path, edge_group: &str) -> Option<String> {
-    // A file that only turns on goat-zenoh-edge's certificate install is a
-    // setting for the peering to come, not evidence that it runs.
+    // A file whose every key is in FOR_A_PEERING_TO_COME is a setting for the
+    // peering to come, not evidence that it runs.
     let evidence: Vec<String> = hand_group_files(repo, edge_group)
         .iter()
         .filter(|f| {
             let keys = std::fs::read_to_string(f)
                 .map(|t| yaml_keys(&t))
                 .unwrap_or_default();
-            keys.is_empty() || keys.iter().any(|k| k != "goat_zenoh_edge_install_certs")
+            keys.is_empty()
+                || keys
+                    .iter()
+                    .any(|k| !FOR_A_PEERING_TO_COME.contains(&k.as_str()))
         })
         .map(|f| f.strip_prefix(repo).unwrap_or(f).display().to_string())
         .collect();
@@ -1971,6 +1998,55 @@ mod tests {
         assert!(!installs_certs(d.path(), "xab_edge"));
     }
 
+    /// An edge group whose only hand files set things for the peering to come
+    /// (the CA-key opt-in, the edge role's certificate install) is not a
+    /// running peering: allocate records it. Any other key still is (GB-230).
+    #[test]
+    fn settings_for_a_peering_to_come_are_not_a_running_peering() {
+        let d = repo_with(json!([p("xab", false)]));
+        role_defaults(d.path());
+        let g = d.path().join("ops/ansible/group_vars/xab_edge");
+        std::fs::create_dir_all(&g).unwrap();
+        let c = config::load(&d.path().join("ops/goatbuilder/goatbuilder.yaml")).unwrap();
+        let vs = alloc::allocate_all(&c, &AllocContext::default()).unwrap();
+        for body in [
+            "goat_federation_ca_key_from_age: true\n",
+            "goat_federation_ca_key_from_age: true\ngoat_zenoh_edge_install_certs: true\n",
+            "goat_federation_ca_key_from_age: \"{{ fed_ca_from_age }}\"\n",
+        ] {
+            std::fs::write(g.join("zz-federation.yml"), body).unwrap();
+            assert_eq!(hand_run_reason(d.path(), "xab_edge"), None, "{body}");
+            assert!(
+                adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).is_ok(),
+                "{body}"
+            );
+        }
+        // A second file whose keys are all on the list changes nothing.
+        std::fs::write(g.join("certs.yml"), "goat_zenoh_edge_install_certs: true\n").unwrap();
+        assert_eq!(hand_run_reason(d.path(), "xab_edge"), None);
+        assert!(adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).is_ok());
+        let refused = |why: &str| {
+            let e = adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).unwrap_err();
+            assert_eq!(
+                e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+                "GB-230",
+                "{why}"
+            );
+        };
+        // Any other key, in the opt-in's file or a second one, is evidence.
+        std::fs::write(g.join("deployment.yml"), "goat_zenoh_edge_image: x\n").unwrap();
+        assert!(hand_run_reason(d.path(), "xab_edge")
+            .is_some_and(|r| r.contains("deployment.yml") && !r.contains("zz-federation.yml")));
+        refused("a second file with another key");
+        std::fs::remove_file(g.join("deployment.yml")).unwrap();
+        std::fs::write(
+            g.join("zz-federation.yml"),
+            "goat_federation_ca_key_from_age: true\ngoat_zenoh_edge_image: x\n",
+        )
+        .unwrap();
+        refused("the opt-in beside another key");
+    }
+
     /// A repository with one peering still hand-written (xac) and one to adopt
     /// (xab). `allocate` over every peering refuses (xac would move);
     /// `allocate xab` allocates and renders xab alone, around the values xac
@@ -2306,6 +2382,31 @@ mod tests {
         .unwrap();
         spire_role(d);
         site_inventory(d);
+    }
+
+    /// A pin the environment declares absent (a goatlite's render does that
+    /// for every component above its tier) gives no value, and the refusal
+    /// says it is absent there rather than only that the pin was read.
+    #[test]
+    fn a_pin_declared_absent_for_the_environment_is_named_as_absent() {
+        let mut a = p("xab", true);
+        a["deployment"] = json!("rendered");
+        let d = repo_with_site(json!([a]), "# none\n");
+        with_owners(d.path());
+        std::fs::write(
+            d.path().join("ops/pins/fleet-pins.yaml"),
+            "goatnets: {}\ncomponents:\n  goat-fed-republisher:\n    var: goat_fed_republisher_image\n    \
+             fleet: ghcr.io/{{ ghcr_org }}/goat-fed-republisher@sha256:22\n    deviations:\n      dev:\n        \
+             absent: true\n        reason: above this goatnet's tier\n",
+        )
+        .unwrap();
+        let e = run(d.path(), &opts(false)).unwrap_err();
+        let msg = e.to_string();
+        assert!(
+            msg.contains("components.goat-fed-republisher is declared absent for environment dev")
+                && msg.contains("set goat_fed_republisher_image in the group_vars of dev_hosts"),
+            "{msg}"
+        );
     }
 
     /// goat-peering-spire's own default for the bundle endpoint port.

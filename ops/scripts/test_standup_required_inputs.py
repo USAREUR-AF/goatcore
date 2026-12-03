@@ -259,6 +259,12 @@ class ProducedByThisRun(unittest.TestCase):
         self.assertEqual(sri.minted_leaves("galaxy", "mint-site-certs.sh galaxy", {}, root), set())
         self.assertIn("galaxy/router-cert.pem", sri.minted_leaves("galaxy", "mint-site-certs.sh galaxy", {"mesh_ip_a": "192.0.2.50"}, root))
 
+    def test_the_templates_router_placeholder_resolves_as_the_mint_resolves_it(self):
+        # TBD_ROUTER_MESH_IP is TEMPLATE-certs.yaml's own spelling; mint-site-certs.sh fills it from mesh_ip_a.
+        root = self.manifest(san="TBD_ROUTER_MESH_IP")
+        self.assertEqual(sri.minted_leaves("galaxy", "mint-site-certs.sh galaxy", {}, root), set())
+        self.assertIn("galaxy/router-cert.pem", sri.minted_leaves("galaxy", "mint-site-certs.sh galaxy", {"mesh_ip_a": "192.0.2.50"}, root))
+
     def test_no_manifest_mints_nothing(self):
         import tempfile
         self.assertEqual(sri.minted_leaves("galaxy", "mint-site-certs.sh galaxy", {}, Path(tempfile.mkdtemp())), set())
@@ -272,6 +278,165 @@ class LsGuard(unittest.TestCase):
     def test_a_play_behind_an_absent_file_is_not_reached(self):
         cmd = "cd ops/ansible && ( ls group_vars/nowhere/pubsub-state.yml >/dev/null 2>&1 && ../scripts/ansible-preflight.sh site.yml -e target=zagros_hosts || echo no )"
         self.assertEqual(sri.plays_in(cmd, "zagros_hosts"), [])
+
+
+class PhaseCommandExpansions(unittest.TestCase):
+    """A variable the phase's own command line expands is named before phase 2,
+    as the phase runner refuses it unset when the phase starts (GB-369)."""
+
+    PHASE = "=== Phase 5 [A] fixture stack ===\n    cd ops/ansible && ../scripts/ansible-preflight.sh -i inventory/hosts.ini site.yml -e target=zagros_hosts -e owner=\"$OWNER_EMAIL\" -e 'pw={{ lookup(\"env\", \"$NOT_EXPANDED\") }}'\n"
+
+    def run_plan(self, plan, env):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(plan)
+        r = subprocess.run([sys.executable, str(SCRIPT), "zagros", "--ansible-dir", str(FIX / "ansible"),
+                            "--plan-file", f.name, "--json", "--no-secrets"], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", **env})
+        return json.loads(r.stdout)
+
+    def test_an_unset_expansion_is_a_missing_input(self):
+        out = self.run_plan(self.PHASE, {})
+        names = {m["var"] for m in out["missing"] if m["group"] == "(environment)"}
+        self.assertEqual(names, {"OWNER_EMAIL"})
+
+    def test_a_set_expansion_is_not(self):
+        out = self.run_plan(self.PHASE, {"OWNER_EMAIL": "owner@example.org"})
+        self.assertNotIn("(environment)", {m["group"] for m in out["missing"]})
+
+    def test_shapes(self):
+        self.assertEqual(sri.shell_expansions('a "$X" ${Y} \'$Z\' W=1 && echo $W'), ["X", "Y"])
+class PhaseInventories(unittest.TestCase):
+    """An inventory a phase passes ansible must exist before phase 2 (a generated
+    relay inventory is not in a fresh tree)."""
+
+    def run_plan(self, inv):
+        import tempfile
+        plan = (f"=== Phase 5 [A] relay connect ===\n    cd ops/ansible && ../scripts/ansible-preflight.sh -i {inv} -i inventory/hosts.ini "
+                "site.yml -e target=zagros_hosts\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(plan)
+        r = subprocess.run([sys.executable, str(SCRIPT), "zagros", "--ansible-dir", str(FIX / "ansible"),
+                            "--plan-file", f.name, "--json", "--no-secrets"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        return json.loads(r.stdout)
+
+    def run_text(self, plan):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(plan)
+        r = subprocess.run([sys.executable, str(SCRIPT), "zagros", "--ansible-dir", str(FIX / "ansible"),
+                            "--plan-file", f.name, "--json", "--no-secrets"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        return json.loads(r.stdout)
+
+    def test_an_inventory_an_earlier_step_generates_is_not_a_gap(self):
+        gen = "=== Phase 5 [T] generate relay inventory ===\n    '/r/ops/ansible/inventory/generate-relays.sh' zagros terraform-zagros\n"
+        use = ("=== Phase 5 [A] relay connect ===\n    cd ops/ansible && ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini "
+               "-i inventory/hosts.ini site.yml -e target=zagros_hosts\n")
+        self.assertNotIn("(inventory)", {m["group"] for m in self.run_text(gen + use)["missing"]})
+        # The generator after its reader does not count: the reader runs first.
+        self.assertIn(("(inventory)", "inventory/hosts-zagros.ini"), {(m["group"], m["var"]) for m in self.run_text(use + gen)["missing"]})
+
+    def test_a_missing_inventory_file_is_named(self):
+        out = self.run_plan("inventory/hosts-zagros.ini")
+        self.assertIn(("(inventory)", "inventory/hosts-zagros.ini"), {(m["group"], m["var"]) for m in out["missing"]})
+
+    def test_a_present_inventory_is_not(self):
+        out = self.run_plan("inventory/hosts.ini")
+        self.assertNotIn("(inventory)", {m["group"] for m in out["missing"]})
+
+    def test_a_host_list_is_not_a_file(self):
+        self.assertEqual(sri.inventory_args("ansible-playbook -i localhost, x.yml -i 'inventory/a.ini'"), ["inventory/a.ini"])
+
+
+class StorageTlsBeforePhaseOne(unittest.TestCase):
+    """Issue #1555: a site whose pinned portal needs storage TLS, that runs MinIO
+    and declares no storage TLS, is refused before any host is touched (GB-452),
+    not by the portal step late in phase 12. Read from the pins and group_vars."""
+
+    def site(self, row, site_vars, sidecar=None):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        gv = d / "ansible" / "group_vars" / "zagros_hosts"
+        gv.mkdir(parents=True)
+        (d / "ansible" / "group_vars" / "all").mkdir()
+        (gv / "vars.yml").write_text(json.dumps(site_vars))
+        (d / "pins").mkdir()
+        fleet = {"goatnets": {"zagros": {"members": ["zagros_hosts"]}},
+                 "components": {"portal": dict({"var": "portal_image", "fleet": "x@sha256:1"}, **row)}}
+        (d / "pins" / "fleet-pins.yaml").write_text(json.dumps(fleet))
+        (d / "pins" / "lite-pins.yaml").write_text(json.dumps(sidecar or {"goatnets": {}, "components": {}}))
+        sri._YAML.clear()
+        old = sri.ANS
+        sri.ANS = d / "ansible"
+        try:
+            return sri.storage_tls_gap("zagros_hosts"), d
+        finally:
+            sri.ANS = old
+
+    def test_required_with_minio_and_no_tls_is_refused(self):
+        gap, _ = self.site({"storage_tls": "required"}, {})
+        self.assertIsNotNone(gap)
+        self.assertTrue(gap.startswith("GB-452"), gap)
+        self.assertIn("minio_tls_enabled: true", gap)
+        self.assertIn("ops/ansible/group_vars/zagros_hosts/", gap)
+        self.assertIn("the fleet value", gap)
+
+    def test_declared_storage_tls_passes(self):
+        gap, _ = self.site({"storage_tls": "required"}, {"minio_tls_enabled": True})
+        self.assertIsNone(gap)
+
+    def test_an_http_endpoint_is_still_refused(self):
+        gap, _ = self.site({"storage_tls": "required"}, {"minio_tls_enabled": True, "minio_s3_endpoint": "http://x:9000"})
+        self.assertIsNotNone(gap)
+
+    def test_an_image_with_no_requirement_passes(self):
+        gap, _ = self.site({"storage_tls": "none"}, {})
+        self.assertIsNone(gap)
+
+    def test_a_site_without_minio_never_meets_it(self):
+        gap, _ = self.site({"storage_tls": "required"}, {"minio_enabled": False})
+        self.assertIsNone(gap)
+
+    def test_the_deviation_the_site_resolves_decides(self):
+        row = {"storage_tls": "none",
+               "deviations": {"zagros": {"value": "y@sha256:2", "reason": "r", "storage_tls": "required"}}}
+        gap, _ = self.site(row, {})
+        self.assertIn("deviation 'zagros'", gap)
+        # A member deviation wins over the goatnet's.
+        row["deviations"]["zagros_hosts"] = {"value": "z@sha256:3", "reason": "r", "storage_tls": "none"}
+        gap, _ = self.site(row, {})
+        self.assertIsNone(gap)
+
+    def test_a_deviation_without_its_own_inherits_the_rows(self):
+        row = {"storage_tls": "required", "deviations": {"zagros": {"value": "y@sha256:2", "reason": "r"}}}
+        gap, _ = self.site(row, {})
+        self.assertIn("deviation 'zagros'", gap)
+
+    def test_a_sidecar_deviation_is_read(self):
+        sidecar = {"goatnets": {}, "components": {"portal": {"deviations": {
+            "zagros": {"value": "y@sha256:2", "reason": "r", "storage_tls": "required"}}}}}
+        gap, _ = self.site({"storage_tls": "none"}, {}, sidecar)
+        self.assertIn("deviation 'zagros'", gap)
+
+    def test_a_site_without_the_portal_never_meets_it(self):
+        row = {"storage_tls": "required", "deviations": {"zagros": {"absent": True, "reason": "r"}}}
+        gap, _ = self.site(row, {})
+        self.assertIsNone(gap)
+
+    def test_the_scan_refuses_at_the_first_gate_when_the_plan_deploys_the_portal(self):
+        _gap, d = self.site({"storage_tls": "required"}, {})
+        plan = d / "plan.txt"
+        plan.write_text("=== Phase 1 [GATE] inputs ===\n    python3 x.py zagros\n"
+                        "=== Phase 12 [A] portal ===\n    ansible-playbook portal-deploy.yml -e target=zagros_hosts\n")
+        run = lambda *rng: subprocess.run(
+            [sys.executable, str(SCRIPT), "zagros", "--ansible-dir", str(d / "ansible"), "--plan-file", str(plan),
+             "--json", "--no-secrets", *rng], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        first = run("--to", "11")
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertTrue(json.loads(first.stdout)["storage_tls"].startswith("GB-452"))
+        plan.write_text("=== Phase 1 [GATE] inputs ===\n    python3 x.py zagros\n")
+        none = run()
+        self.assertIsNone(json.loads(none.stdout)["storage_tls"])
 
 
 if __name__ == "__main__":

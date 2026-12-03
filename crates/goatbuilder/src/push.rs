@@ -20,7 +20,7 @@
 //! The Ansible run itself stays `ansible-preflight.sh` under `aws-vault`: that
 //! wrapper is the stale-tree guard and the secrets resolver, not the driver.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use crate::runner::Cmd;
@@ -59,6 +59,8 @@ pub struct Plan {
     pub goatnet: String,
     pub name: String,
     pub resolved: Resolved,
+    /// A read-only plan of a component with no deploy play: why none resolves.
+    pub no_play: Option<String>,
     pub secrets: BTreeMap<String, String>,
     pub secrets_missing: Vec<String>,
     /// What the declared posture said is available when the plan was made, so
@@ -72,6 +74,8 @@ pub struct Options<'a> {
     pub component: &'a str,
     pub goatnet: &'a str,
     pub only_group: Option<&'a str>,
+    /// One machine of `only_group`: the play, and the reading back, touch no other.
+    pub node: Option<&'a str>,
     pub dry_run: bool,
     pub verify_only: bool,
     /// Who is accepting the rollout (C4, and ADR 1211's ack gate: a `none` or
@@ -130,8 +134,37 @@ pub fn resolve(repo: &Path, component: &str, goatnet: &str, only_group: Option<&
     let ledger = d.ledger.clone();
     let ansible = repo.join("ops/ansible");
     let declared_play = s(comp.get("deploy_playbook"));
+    // A release component with no play of its own runs the one that installs a
+    // release file (gate J23).
+    let carries_play = comp.get("release").and_then(|r| r.get("play")).is_some();
+    let release_play = ansible.join(if carries_play { crate::release_deploy::ARCHIVE_PLAY } else { crate::release_deploy::PLAY });
+    let is_release = comp.get("artifact_type").and_then(|v| v.as_str()) == Some("release");
+    let source = crate::pins::load_table(&repo.join("ops/pins/fleet-pins.yaml")).ok().and_then(|t| t.components.get(component).and_then(crate::source::of));
+    if let Some(src) = &source {
+        // Its play is in another repository, at a pinned commit (gate J26).
+        let play = crate::source::fetch(repo, component, src)?.play;
+        let mode = resolve_target_mode(play.parent().unwrap_or(&ansible), &play)?;
+        return Ok(Resolved {
+            var: d.var,
+            ledger,
+            play,
+            hosts_play: mode.play,
+            target_flag: mode.mode.trim_end_matches("<group>").to_string(),
+            write_role: placement(&s(comp.get("one_host_var")), &s(comp.get("single_homed_role"))),
+            members: d.members,
+            skipped: d.skipped,
+        });
+    }
+    if is_release && carries_play && !release_play.is_file() {
+        // Never another play in its place: one the tree names after it, or the
+        // one that installs the file and never runs the archive's.
+        return Err(goat_errors::coded("GB-005", format!("{component}'s play is in its release, and ops/ansible/{} is not here", crate::release_deploy::ARCHIVE_PLAY)).into());
+    }
     let play = match find_play(&ansible, &declared_play, &ledger, component) {
+        // The archive's own play wins over one the tree happens to name after it.
+        _ if is_release && carries_play => release_play,
         Play::Found(p) => p,
+        Play::NotNamed if is_release && release_play.is_file() => release_play,
         Play::DeclaredMissing => {
             return Err(goat_errors::coded("GB-005", format!("{component} declares deploy_playbook: {declared_play}, which is not in ops/ansible/")).into());
         }
@@ -150,10 +183,80 @@ pub fn resolve(repo: &Path, component: &str, goatnet: &str, only_group: Option<&
         play,
         hosts_play: mode.play,
         target_flag,
-        write_role: s(comp.get("single_homed_role")),
+        write_role: placement(&s(comp.get("one_host_var")), &s(comp.get("single_homed_role"))),
         members: d.members,
         skipped: d.skipped,
     })
+}
+
+/// [`resolve`] for a run that only reads the ledgers (`verify`, `deploy
+/// --verify-only`). Reading runs no play, so a component with no deploy play
+/// (GB-005) is still read on the member groups the pins name, as `status` reads
+/// it. Then the play fields are empty and the second value says why there is no play.
+pub fn resolve_to_read(repo: &Path, component: &str, goatnet: &str, only_group: Option<&str>) -> Result<(Resolved, Option<String>)> {
+    let e = match resolve(repo, component, goatnet, only_group) {
+        Ok(r) => return Ok((r, None)),
+        Err(e) => e,
+    };
+    if e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()) != Some("GB-005") {
+        return Err(e);
+    }
+    let d = declared(repo, component, goatnet, only_group)?;
+    let pins = yaml(&repo.join("ops/pins/fleet-pins.yaml"))?;
+    let comp = pins.get("components").and_then(|c| c.get(component)).cloned().unwrap_or_default();
+    let resolved = Resolved {
+        var: d.var,
+        ledger: d.ledger,
+        play: PathBuf::new(),
+        hosts_play: PathBuf::new(),
+        target_flag: String::new(),
+        write_role: placement(&s(comp.get("one_host_var")), &s(comp.get("single_homed_role"))),
+        members: d.members,
+        skipped: d.skipped,
+    };
+    Ok((resolved, Some(format!("{e:#}"))))
+}
+
+/// Where in each member group a component runs, as `write_role` carries it: a
+/// router_role letter for a single-homed component (`single_homed_role:`, ADR
+/// 1084 §D3), `host:<var>` for one that runs on the one host a group variable
+/// names (`one_host_var:`), or empty for every host of the group.
+pub(crate) fn placement(one_host_var: &str, single_homed_role: &str) -> String {
+    if one_host_var.is_empty() { single_homed_role.to_string() } else { format!("{ONE_HOST}{one_host_var}") }
+}
+
+const ONE_HOST: &str = "host:";
+
+/// The words for a placement, in both avenues' notes.
+pub(crate) fn placement_text(write_role: &str, host: Option<&str>) -> String {
+    match write_role.strip_prefix(ONE_HOST) {
+        Some(var) => format!("on one host, {var}={}", host.unwrap_or("?")),
+        None => format!("single-homed on router_role={write_role}"),
+    }
+}
+
+/// The host a group's `var` names: group_vars/<group>/*.yml in name order (a
+/// later file wins, as Ansible loads them), then group_vars/all.yml. A value
+/// that is not a plain host name (unset, empty, or templated) cannot be read
+/// here, and verification must not guess it.
+pub(crate) fn one_host(repo: &Path, group: &str, var: &str) -> std::result::Result<String, String> {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(gv.join(group)).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml")).collect()).unwrap_or_default();
+    files.sort();
+    let mut found: Option<serde_yaml::Value> = None;
+    for f in &files {
+        if let Some(v) = std::fs::read_to_string(f).ok().and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).and_then(|d| d.get(var).cloned()) {
+            found = Some(v);
+        }
+    }
+    if found.is_none() {
+        found = std::fs::read_to_string(gv.join("all.yml")).ok().and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok()).and_then(|d| d.get(var).cloned());
+    }
+    match found.as_ref().and_then(|v| v.as_str()).map(str::trim) {
+        Some(h) if !h.is_empty() && !h.contains("{{") => Ok(h.to_string()),
+        Some(h) if h.contains("{{") => Err(format!("{var} for {group} is templated ({h}); the one host it names cannot be read from the checkout")),
+        _ => Err(format!("{var} is not set for {group} in ops/ansible/group_vars; the component runs on the one host it names")),
+    }
 }
 
 /// The pins half of [`resolve`]: var, ledger and members, without the play.
@@ -165,11 +268,6 @@ pub fn declared(repo: &Path, component: &str, goatnet: &str, only_group: Option<
         .get("components")
         .and_then(|c| c.get(component))
         .ok_or_else(|| goat_errors::coded("GB-001", format!("unknown component {component:?}")))?;
-    // A release component (gate J23) is declared and checked, and no driver
-    // installs one yet: refused before any host, in the script's words.
-    if comp.get("artifact_type").and_then(|v| v.as_str()) == Some("release") {
-        return Err(goat_errors::coded("GB-379", format!("{component} is a release component (artifact_type: release): neither deploy driver installs a release file yet (gate J23)")).into());
-    }
     let g = pins.get("goatnets").and_then(|g| g.get(goatnet)).ok_or_else(|| {
         let mut known: Vec<String> = pins
             .get("goatnets")
@@ -180,6 +278,11 @@ pub fn declared(repo: &Path, component: &str, goatnet: &str, only_group: Option<
         goat_errors::coded("GB-002", format!("unknown goatnet {goatnet:?}; known: {known:?}"))
     })?;
     let deviations = comp.get("deviations").and_then(|d| d.as_mapping());
+    // An opt-in component this goatnet did not opt in to: no member runs it, and
+    // there is nothing to deploy or verify (the script avenue, same words).
+    if table.components.get(component).is_some_and(|c| crate::pins::opted_out(c, goatnet)) {
+        return Err(goat_errors::coded("GB-003", format!("goatnet {goatnet:?} does not run component {component:?}: it is opt-in, and the goatnet does not list it under opt_in:")).into());
+    }
     let is_absent = |scope: &str| -> bool {
         deviations
             .and_then(|d| d.get(serde_yaml::Value::String(scope.to_string())))
@@ -359,9 +462,10 @@ pub(crate) fn pin_value(raw: &str) -> String {
 
 /// Steps 1–4 without touching a host: what a run would do.
 pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
-    let resolved = resolve(repo, o.component, o.goatnet, o.only_group)?;
+    let (resolved, no_play) = if o.verify_only { resolve_to_read(repo, o.component, o.goatnet, o.only_group)? } else { (resolve(repo, o.component, o.goatnet, o.only_group)?, None) };
     let name = o.goatnet.replace('_', "-");
-    let secrets = secrets_needed(repo, &resolved.members, o.component, &resolved.ledger, &resolved.hosts_play);
+    // With no play there is nothing to template, so no secret is asked for.
+    let secrets = if no_play.is_some() { BTreeMap::new() } else { secrets_needed(repo, &resolved.members, o.component, &resolved.ledger, &resolved.hosts_play) };
     // Presence is the declared posture's (ADR 1204): under a value store the
     // values are in its file, not yet in this shell.
     let have = crate::secrets::available(repo, &secret_names(&secrets));
@@ -375,7 +479,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
             wants.insert(g.clone(), w);
         }
     }
-    Ok(Plan { component: o.component.into(), goatnet: o.goatnet.into(), name, resolved, secrets, secrets_missing, available: have, transport, wants })
+    Ok(Plan { component: o.component.into(), goatnet: o.goatnet.into(), name, resolved, no_play, secrets, secrets_missing, available: have, transport, wants })
 }
 
 /// The variables a plan's play templates from the environment, each once, in
@@ -401,10 +505,66 @@ pub(crate) fn render_ref(r: &str) -> String {
     }
 }
 
-/// The deploy play's arguments for group `g`: the inventories, the play, the target as two words, and the accepted risk (ADR 1211).
-fn deploy_args(inv: &[String], play: &Path, target_flag: &str, g: &str, accept: Option<&str>) -> Vec<String> {
+/// One host's inventory name: no Ansible pattern, list or wildcard.
+/// The base inventory every deploy loads first.
+const BASE_INVENTORY: &str = "ops/ansible/inventory/mgmt-hosts.ini";
+
+/// Why `node` is not one host of `group` in the base inventory, or None when it
+/// is. The group's hosts include its child groups' (`[g:children]`), as an
+/// Ansible pattern takes them; a name that is a group there is refused. The
+/// script avenue reads the file the same way (deploy-component.sh, --node).
+pub(crate) fn node_refusal(repo: &Path, group: &str, node: &str) -> Option<String> {
+    let text = match std::fs::read_to_string(repo.join(BASE_INVENTORY)) {
+        Ok(t) => t,
+        Err(e) => return Some(format!("--node {node} cannot be checked: {BASE_INVENTORY} cannot be read ({e})")),
+    };
+    let (mut hosts, mut children): (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>) = (BTreeMap::new(), BTreeMap::new());
+    let mut section: Option<(String, &str)> = None;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let (g, kind) = sec.split_once(':').unwrap_or((sec, ""));
+            hosts.entry(g.to_string()).or_default();
+            section = Some((g.to_string(), if kind == "children" { "children" } else if kind.is_empty() { "hosts" } else { "vars" }));
+            continue;
+        }
+        let word = line.split_whitespace().next().unwrap_or_default().to_string();
+        match &section {
+            Some((g, "hosts")) => hosts.entry(g.clone()).or_default().push(word),
+            Some((g, "children")) => children.entry(g.clone()).or_default().push(word),
+            _ => {}
+        }
+    }
+    if hosts.contains_key(node) || children.contains_key(node) {
+        return Some(format!("--node {node} is a group in {BASE_INVENTORY}, not one machine: name a host of {group}"));
+    }
+    let (mut seen, mut todo, mut members) = (BTreeSet::new(), vec![group.to_string()], BTreeSet::new());
+    while let Some(g) = todo.pop() {
+        if seen.insert(g.clone()) {
+            members.extend(hosts.get(&g).cloned().unwrap_or_default());
+            todo.extend(children.get(&g).cloned().unwrap_or_default());
+        }
+    }
+    (!members.contains(node)).then(|| format!("--node {node} is not a host of {group} in {BASE_INVENTORY}: name one machine of the group"))
+}
+
+fn node_name(n: &str) -> bool {
+    regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap().is_match(n) && !["all", "ungrouped"].contains(&n)
+}
+
+/// The deploy play's arguments for group `g`: the inventories, the play, the
+/// target as two words, the accepted risk (ADR 1211), and each of `extra` (a
+/// release component's variables) as its own `-e`.
+pub(crate) fn deploy_args(repo: &Path, inv: &[String], play: &Path, target_flag: &str, g: &str, accept: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut args = inv.to_vec();
-    args.push(play.file_name().unwrap_or_default().to_string_lossy().to_string());
+    if crate::source::is_play(repo, play) {
+        // Ansible reads group_vars and host_vars beside the play or an inventory
+        // file: this one names no host, and is beside the checkout's own.
+        args.extend(["-i".to_string(), crate::source::VARS_HERE.to_string()]);
+    }
+    args.push(crate::source::play_word(repo, play));
     // The flag and its value, two words: `-e`, `<var>=<group>` or `-l`, `<group>`.
     match target_flag.split_once(' ') {
         Some((flag, value)) => {
@@ -416,6 +576,10 @@ fn deploy_args(inv: &[String], play: &Path, target_flag: &str, g: &str, accept: 
     if let Some(accept) = accept {
         args.push("-e".into());
         args.push(format!("{{\"rollback_preflight_accept\": {accept}}}"));
+    }
+    for e in extra {
+        args.push("-e".into());
+        args.push(e.clone());
     }
     args
 }
@@ -446,6 +610,10 @@ pub(crate) fn inventory_args(t: &Transport) -> Vec<String> {
 pub(crate) fn skip_hosts(repo: &Path, t: &Transport, group: &str, write_role: &str) -> Vec<String> {
     if write_role.is_empty() {
         return vec![];
+    }
+    if write_role.starts_with(ONE_HOST) {
+        // The same split verification uses; an unreadable one skips nobody.
+        return expected_hosts(repo, t, group, write_role).map(|(_, skip)| skip).unwrap_or_default();
     }
     let mut args = inventory_args(t);
     args.push("--list".into());
@@ -479,7 +647,20 @@ pub(crate) fn expected_hosts(repo: &Path, t: &Transport, group: &str, write_role
         return Err(format!("ansible-inventory exited {}", out.status.code().map_or("by signal".into(), |c| c.to_string())));
     }
     let inv: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "ansible-inventory output is not JSON".to_string())?;
-    Ok(split_expected(&inv, group, write_role))
+    match write_role.strip_prefix(ONE_HOST) {
+        Some(var) => split_one_host(&inv, group, var, &one_host(repo, group, var)?),
+        None => Ok(split_expected(&inv, group, write_role)),
+    }
+}
+
+/// A one-host component's split: (the host `var` names, the group's other hosts).
+/// A host that is not in the group is an error: nothing would be verified.
+fn split_one_host(inv: &serde_json::Value, group: &str, var: &str, host: &str) -> std::result::Result<(Vec<String>, Vec<String>), String> {
+    let (all, _) = split_expected(inv, group, "");
+    if !all.iter().any(|h| h == host) {
+        return Err(format!("{var} for {group} names {host}, which is not a host of {group} in the loaded inventories"));
+    }
+    Ok(all.into_iter().partition(|h| h == host))
 }
 
 /// [`expected_hosts`] on an inventory already read: (expected, skipped).
@@ -511,6 +692,9 @@ fn split_expected(inv: &serde_json::Value, group: &str, write_role: &str) -> (Ve
 /// `deploy` on real hosts. Exit 0 when every host's ledger names the declared
 /// digest with `action: deploy`; 3 otherwise; 1 when refused before any host.
 pub fn deploy(repo: &Path, o: &Options) -> Result<Report> {
+    if !o.dry_run && !o.verify_only {
+        crate::source::record_tags();
+    }
     let (mut report, graded) = deploy_graded(repo, o)?;
     if o.verify_only {
         report.machines = Some(graded);
@@ -526,6 +710,17 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
     // the declaration means once it is.
     if !o.verify_only {
         crate::converger::refuse_pull_agent(repo, o.goatnet)?;
+    }
+    if let Some(n) = o.node {
+        // It is an Ansible pattern below: one host's name, and nothing wider.
+        if o.only_group.is_none() || !node_name(n) {
+            return Err(goat_errors::coded("GB-003", format!("--node {n:?} is one machine's inventory name, with the --group it is in")).into());
+        }
+        // And a host of that group, read from the base inventory before any door
+        // opens or play runs: a group's name would play on all its hosts.
+        if let Some(why) = node_refusal(repo, o.only_group.unwrap_or_default(), n) {
+            return Err(goat_errors::coded("GB-003", why).into());
+        }
     }
     let mut checks = Vec::new();
     // `verify`'s machines list (gate D): one entry per host row graded below.
@@ -613,7 +808,7 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 continue;
             }
             checks.push(ok(&format!("{name}/ladder"), crate::ladder::confirming_line(o.component, lg, o.goatnet)));
-            let below = Options { component: o.component, goatnet: lg, only_group: None, dry_run: false, verify_only: true, ack: o.ack, ladder: o.ladder };
+            let below = Options { component: o.component, goatnet: lg, only_group: None, node: None, dry_run: false, verify_only: true, ack: o.ack, ladder: o.ladder };
             let (r, _) = deploy_graded(repo, &below)?;
             if !r.ok {
                 return Err(crate::ladder::not_converged(o.component, lg, o.goatnet));
@@ -628,12 +823,14 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
     // run runs it too: it reads the checkout and the trunk, never a host.
     let mut trunk = String::new();
     if o.verify_only && o.dry_run {
+        checks.extend(crate::fresh::release_tag_probe(repo).map(|c| ok("probe-ran", c.line())));
         checks.push(ok("probe", crate::fresh::command(repo).line()));
     }
     if !o.verify_only {
         resolve(repo, o.component, o.goatnet, o.only_group)?;
         crate::runner::phase("fresh-source", "the checkout is current with the trunk", "");
         if o.dry_run {
+            checks.extend(crate::fresh::release_tag_probe(repo).map(|c| ok("probe-ran", c.line())));
             checks.push(ok("probe-ran", crate::fresh::command(repo).line()));
         }
         // A dry run reports a check that could not be made as a refusal (a real
@@ -700,6 +897,37 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             would_refuse.push("intent".into());
         }
     }
+    // A release component's files, fetched and verified here before any host
+    // and before plan() opens a door (GB-381). A dry run does the same and says
+    // what a real run would refuse; a verify-only run compares each host's file
+    // with them, and its dry run reads nothing.
+    let release = crate::release_deploy::component(repo, o.component);
+    let mut releases: BTreeMap<String, std::result::Result<crate::release_deploy::Release, String>> = BTreeMap::new();
+    if let Some(c) = release.as_ref().filter(|_| !(o.dry_run && o.verify_only)) {
+        let r = if o.verify_only { resolve_to_read(repo, o.component, o.goatnet, o.only_group)?.0 } else { resolve(repo, o.component, o.goatnet, o.only_group)? };
+        for g in &r.members {
+            let Some(w) = want(repo, g, &r.var) else { continue };
+            let row = format!("{name}/{g}/release");
+            match crate::release_deploy::fetch(repo, c, &w) {
+                Ok(f) => {
+                    checks.push(ok(&row, f.line()));
+                    releases.insert(g.clone(), Ok(f));
+                }
+                Err(e) if o.verify_only => {
+                    releases.insert(g.clone(), Err(crate::release_deploy::not_compared(&e)));
+                }
+                Err(e) => {
+                    checks.push(refused(&row, crate::release_deploy::refusal(&e), "goatbuilder explain GB-381 says what each check means"));
+                    if !o.dry_run {
+                        return Ok((Report::new("deploy", checks, EXIT_REFUSED), graded));
+                    }
+                    would_refuse.push("release".into());
+                    releases.insert(g.clone(), Err(crate::release_deploy::refusal(&e)));
+                }
+            }
+        }
+    }
+    would_refuse.dedup();
     crate::runner::phase("transport", "the secrets, and how the hosts are reached", "");
     let p = plan(repo, o)?;
     // Every value the run uses, with its source (gate row F2): the run record
@@ -729,10 +957,13 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
         }
     }
     checks.push(ok(&format!("{}/transport", p.name), format!("groups [{}] via {}", r.members.join(" "), p.transport.detail)));
-    checks.push(ok(
-        &format!("{}/playbook", p.name),
-        format!("{} {}<group>; ledger component {}", r.play.file_name().unwrap_or_default().to_string_lossy(), r.target_flag, r.ledger),
-    ));
+    match &p.no_play {
+        Some(why) => checks.push(ok(&format!("{}/playbook", p.name), format!("none: {why}; reading the ledgers runs no play; ledger component {}", r.ledger))),
+        None => checks.push(ok(
+            &format!("{}/playbook", p.name),
+            format!("{} {}<group>; ledger component {}", r.play.file_name().unwrap_or_default().to_string_lossy(), r.target_flag, r.ledger),
+        )),
+    }
     // The probes this dry run started itself, in plan(): the secrets posture
     // (secrets::available) and the mesh status (transport); their answers are
     // in the rows above.
@@ -761,17 +992,29 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
         // afterwards whether this run wrote a row or found one (a row's own ts is the
         // play's fact-gathering time, which a fact cache can make stale).
         crate::runner::phase(&format!("deploy:{g}"), &format!("the play on {g}"), "");
-        let before = if o.dry_run || o.verify_only { String::new() } else { read_tails(repo, &inv, g, &r.ledger)? };
+        // What is read back: the group, or the one machine of it.
+        let who = o.node.unwrap_or(g);
+        let before = if o.dry_run || o.verify_only { String::new() } else { read_tails(repo, &inv, who, &r.ledger)? };
         if !o.verify_only {
-            let args = deploy_args(&inv, &r.play, &r.target_flag, g, accept_var.as_deref());
+            let extra: Vec<String> = match releases.get(g) {
+                Some(Ok(f)) => vec![format!("@{}", f.vars.display())],
+                _ => vec![],
+            };
+            let mut args = deploy_args(repo, &inv, &r.play, &r.target_flag, g, accept_var.as_deref(), &extra);
+            if let Some(n) = o.node {
+                args.extend(["-l".to_string(), n.to_string()]);
+            }
             if o.dry_run {
-                checks.push(ok("probe", ledger_read_cmd(repo, &inv, g, &r.ledger).line_from(repo)));
+                checks.push(ok("probe", ledger_read_cmd(repo, &inv, who, &r.ledger).line_from(repo)));
                 // The play's line, built from the argv a real run starts, in the
                 // directory it starts in.
                 checks.push(ok(&format!("{}/{g}/deploy", p.name), format!("DRY: deploying {}: {} > {log}", render_ref(w), ansible_cmd(repo, "preflight", &args).line_from(repo))));
             } else {
                 checks.push(ok(&format!("{}/{g}/deploy", p.name), format!("deploying {}", render_ref(w))));
                 let mut cmd = ansible_cmd(repo, "preflight", &args);
+                if let Some(roles) = crate::source::roles_path(repo, &r.play) {
+                    cmd.env("ANSIBLE_ROLES_PATH", roles);
+                }
                 if !trunk.is_empty() {
                     cmd.env(crate::fresh::TRUNK_ENV, &trunk);
                 }
@@ -821,7 +1064,11 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             Err(e) => format!(" and served payloads UNRESOLVED ({e})"),
         };
         if o.dry_run {
-            checks.push(ok(&format!("{}/{g}/verify", p.name), format!("DRY: would read /var/lib/goat/{}/deploy-history.jsonl on {g} and require ref digest {digest}{served_note}", r.ledger)));
+            checks.push(ok(&format!("{}/{g}/verify", p.name), format!("DRY: would read /var/lib/goat/{}/deploy-history.jsonl on {who} and require ref digest {digest}{served_note}", r.ledger)));
+            if let Some(c) = &release {
+                checks.push(ok("probe", crate::release_deploy::file_read_cmd(repo, &inv, who, &c.name).line_from(repo)));
+                checks.push(ok(&format!("{}/{g}/file", p.name), format!("DRY: would read the file {} runs on each host of {g} and require the pin's", c.name)));
+            }
             continue;
         }
         // The inventory says which hosts MUST answer: a failed read, or a host that
@@ -834,8 +1081,19 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 continue;
             }
         };
+        // The one host a one-host component runs on, before --node narrows the list.
+        let placed_on = expected.first().cloned();
+        let expected = match o.node {
+            Some(n) if !expected.iter().chain(&skip).any(|h| h == n) => {
+                checks.push(not_done(&format!("{}/{n}", p.name), format!("NOT converged — {n} is not a host of {g} in the loaded inventories")));
+                rc_not_converged = true;
+                continue;
+            }
+            Some(n) => expected.into_iter().filter(|h| h == n).collect(),
+            None => expected,
+        };
         if !skip.is_empty() {
-            checks.push(ok(&format!("{}/{g}/single-homed", p.name), format!("single-homed on router_role={} — not expected on: {}", r.write_role, skip.join(" "))));
+            checks.push(ok(&format!("{}/{g}/single-homed", p.name), format!("{} — not expected on: {}", placement_text(&r.write_role, placed_on.as_deref()), skip.join(" "))));
         }
         if expected.is_empty() {
             checks.push(ok(&format!("{}/{g}/hosts", p.name), format!("no host of this group is expected to carry {} in the loaded inventories — nothing to verify", r.ledger)));
@@ -843,12 +1101,20 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
         }
         let group_failed_before = rc_not_converged;
         rc_not_converged = false;
-        let (rows, ledger_status) = read_tails_status(repo, &inv, g, &r.ledger)?;
+        let (rows, ledger_status) = read_tails_status(repo, &inv, who, &r.ledger)?;
+        // A release component's file, as each host has it installed.
+        let installed = match &release {
+            Some(c) => {
+                let out = crate::release_deploy::file_read_cmd(repo, &inv, who, &c.name).output().map_err(|e| goat_errors::coded("GB-320", format!("could not start ansible: {e}")))?;
+                String::from_utf8_lossy(&out.stdout).to_string()
+            }
+            None => String::new(),
+        };
         let mut answered = std::collections::HashSet::new();
         for line in rows.lines().filter(|l| !l.trim().is_empty()) {
             let host = line.split_whitespace().next().unwrap_or("").to_string();
             if skip.contains(&host) {
-                checks.push(ok(&format!("{}/{host}", p.name), format!("skipped — single-homed on router_role={} (ADR 1084 §D3)", r.write_role)));
+                checks.push(ok(&format!("{}/{host}", p.name), if r.write_role.starts_with(ONE_HOST) { format!("skipped — runs {}", placement_text(&r.write_role, placed_on.as_deref())) } else { format!("skipped — single-homed on router_role={} (ADR 1084 §D3)", r.write_role) }));
                 continue;
             }
             answered.insert(host.clone());
@@ -869,6 +1135,27 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 // Say whether this run wrote the row or found it: a no-change converge is a
                 // true verdict (C7), but the reader must see that nothing moved.
                 let how = row_provenance(&before, &host, line, o.verify_only);
+                let file = release.as_ref().map(|_| match releases.get(g) {
+                    Some(Ok(f)) => crate::release_deploy::judge(&f.shas(), installed.lines().find(|l| l.split_whitespace().next() == Some(host.as_str()))),
+                    Some(Err(why)) => crate::release_deploy::File::Unread(why.clone()),
+                    None => crate::release_deploy::File::Unread("the release was not verified here".into()),
+                });
+                match file {
+                    Some(crate::release_deploy::File::Off(why)) => {
+                        checks.push(not_done(&format!("{}/{host}", p.name), format!("NOT converged — ledger on {digest}, but {why}")));
+                        graded.push(crate::Machine::new(&p.name, &host, &p.component, "pending", "other-ref", &format!("{}/{host}", p.name)));
+                        rc_not_converged = true;
+                        continue;
+                    }
+                    Some(crate::release_deploy::File::Unread(why)) => {
+                        checks.push(not_done(&format!("{}/{host}", p.name), format!("unknown — ledger on {digest}, but its file was not compared: {why}")));
+                        graded.push(crate::Machine::new(&p.name, &host, &p.component, "unknown", "unreadable", &format!("{}/{host}", p.name)));
+                        rc_not_converged = true;
+                        continue;
+                    }
+                    Some(crate::release_deploy::File::Pinned(note)) => checks.push(ok(&format!("{}/{host}/file", p.name), note)),
+                    None => {}
+                }
                 match served_check(repo, &r.ledger, g, line) {
                     (true, note) => {
                         checks.push(ok(&format!("{}/{host}", p.name), format!("converged on {digest} — {how}")));
@@ -1040,7 +1327,7 @@ fn read_tails(repo: &Path, inv: &[String], group: &str, ledger: &str) -> Result<
 
 /// [`read_tails`], plus the ledger read's failure: `Some(exit code)` when ansible did
 /// not exit 0 (an unreachable or failed host), `None` when it did.
-fn read_tails_status(repo: &Path, inv: &[String], group: &str, ledger: &str) -> Result<(String, Option<String>)> {
+pub(crate) fn read_tails_status(repo: &Path, inv: &[String], group: &str, ledger: &str) -> Result<(String, Option<String>)> {
     let out = ledger_read_cmd(repo, inv, group, ledger).output().map_err(|e| goat_errors::coded("GB-320", format!("could not start ansible: {e}")))?;
     let failed = (!out.status.success()).then(|| out.status.code().map_or("by signal".into(), |c| c.to_string()));
     Ok((String::from_utf8_lossy(&out.stdout).to_string(), failed))
@@ -1081,6 +1368,34 @@ mod expected_hosts_tests {
     fn a_single_homed_component_expects_only_its_writer_and_unset_roles_read_as_a() {
         let inv = serde_json::json!({"g": {"hosts": ["a", "b", "c"]}, "_meta": {"hostvars": {"b": {"router_role": "B"}, "c": {"router_role": "a"}}}});
         assert_eq!(split_expected(&inv, "g", "A"), (vec!["a".to_string(), "c".to_string()], vec!["b".to_string()]));
+    }
+
+    #[test]
+    fn a_one_host_component_names_its_placement_and_reads_the_host_from_group_vars() {
+        assert_eq!(placement("map_host", ""), "host:map_host");
+        assert_eq!(placement("", "A"), "A");
+        assert_eq!(placement_text("host:map_host", Some("b")), "on one host, map_host=b");
+        assert_eq!(placement_text("A", None), "single-homed on router_role=A");
+        let d = crate::testdir::path("goatbuilder-one-host-");
+        let g = d.join("ops/ansible/group_vars");
+        std::fs::create_dir_all(g.join("zagros_hosts")).unwrap();
+        std::fs::create_dir_all(g.join("zagros_b_hosts")).unwrap();
+        std::fs::write(g.join("zagros_hosts/a.yml"), "map_host: early\n").unwrap();
+        std::fs::write(g.join("zagros_hosts/map.yml"), "map_host: \"mgmt-a\"\n").unwrap();
+        std::fs::write(g.join("zagros_b_hosts/map.yml"), "map_host: \"{{ groups[x][0] }}\"\n").unwrap();
+        assert_eq!(one_host(&d, "zagros_hosts", "map_host"), Ok("mgmt-a".to_string()));
+        assert!(one_host(&d, "zagros_b_hosts", "map_host").unwrap_err().contains("is templated"));
+        assert!(one_host(&d, "zagros_hosts", "other_host").unwrap_err().contains("is not set for zagros_hosts"));
+        std::fs::write(g.join("all.yml"), "other_host: mgmt-z\n").unwrap();
+        assert_eq!(one_host(&d, "zagros_hosts", "other_host"), Ok("mgmt-z".to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_one_host_component_expects_only_the_host_its_var_names() {
+        let inv = serde_json::json!({"g": {"hosts": ["a", "b"], "children": ["c"]}, "c": {"hosts": ["d"]}});
+        assert_eq!(split_one_host(&inv, "g", "map_host", "d"), Ok((vec!["d".to_string()], vec!["a".to_string(), "b".to_string()])));
+        assert!(split_one_host(&inv, "g", "map_host", "z").unwrap_err().contains("map_host for g names z, which is not a host of g"));
     }
 
     #[test]
@@ -1286,7 +1601,7 @@ mod tests {
         let inv = vec!["-i".to_string(), "inventory/mgmt-hosts.ini".to_string()];
         let play = Path::new("/r/ops/ansible/microscope-deploy.yml");
         let argv = |flag: &str, accept: Option<&str>| -> Vec<String> {
-            let c = ansible_cmd(Path::new("/r"), "preflight", &deploy_args(&inv, play, flag, "zagros_dev_hosts", accept));
+            let c = ansible_cmd(Path::new("/r"), "preflight", &deploy_args(Path::new("/r"), &inv, play, flag, "zagros_dev_hosts", accept, &[]));
             c.get_args().map(|a| a.to_string_lossy().to_string()).collect()
         };
         let head = |v: &[&str]| -> Vec<String> {
@@ -1356,20 +1671,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A release component (gate J23) stops both drivers before any host, in
-    /// the same words (tests/deploy-component-group-scope.bats says the script's).
+    /// An opt-in component runs only on a goatnet whose row lists it under
+    /// `opt_in:`; any other goatnet does not deploy or verify it (GB-003).
     #[test]
-    fn a_release_component_is_refused_before_any_host_gb379() {
+    fn an_opt_in_component_runs_only_where_a_goatnet_opts_in() {
+        let d = crate::testdir::path("goatbuilder-push-opt-in-");
+        std::fs::create_dir_all(d.join("ops/pins")).unwrap();
+        std::fs::write(d.join("ops/pins/fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_a_hosts, zagros_b_hosts]\n    opt_in: [map]\n  other:\n    members: [other_hosts]\ncomponents:\n  map:\n    var: map_image\n    opt_in: true\n    fleet: \"m@sha256:1\"\n    deviations:\n      zagros_b_hosts:\n        absent: true\n        reason: one site\n").unwrap();
+        let got = declared(&d, "map", "zagros", None).unwrap();
+        assert_eq!((got.members, got.skipped), (vec!["zagros_a_hosts".to_string()], vec!["zagros_b_hosts".to_string()]));
+        for group in [None, Some("other_hosts")] {
+            let e = declared(&d, "map", "other", group).unwrap_err();
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-003"));
+            assert!(e.to_string().contains("goatnet \"other\" does not run component \"map\": it is opt-in, and the goatnet does not list it under opt_in:"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A release component resolves as any other; with no play of its own it
+    /// runs the release-file play.
+    #[test]
+    fn a_release_component_runs_the_release_file_play() {
         let d = crate::testdir::path("goatbuilder-push-release-");
         std::fs::create_dir_all(d.join("ops/pins")).unwrap();
+        std::fs::create_dir_all(d.join("ops/ansible")).unwrap();
+        std::fs::write(d.join("ops/pins/fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents:\n  tool:\n    var: tool_file\n    artifact_type: release\n    fleet: \"example-org/tool@v1.0.0@sha256:1\"\n  svc:\n    var: svc_image\n    fleet: \"a@sha256:1\"\n").unwrap();
+        std::fs::write(d.join("ops/ansible").join(crate::release_deploy::PLAY), "- name: r\n  hosts: \"{{ target | mandatory }}\"\n  tasks: []\n").unwrap();
+        let r = resolve(&d, "tool", "zagros", None).unwrap();
+        assert_eq!((r.play.file_name().unwrap().to_str().unwrap(), r.target_flag.as_str()), (crate::release_deploy::PLAY, "-e target="));
+        // An image component is never given it.
+        let e = resolve(&d, "svc", "zagros", None).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-005"));
+        let args = deploy_args(Path::new("/r"), &[], &r.play, &r.target_flag, "zagros_hosts", None, &["@/x/vars.json".to_string()]);
+        assert_eq!(args[1..], ["-e", "target=zagros_hosts", "-e", "@/x/vars.json"]);
+        // One whose archive carries its play runs the wrapper that imports it, over
+        // a play the tree names after it; with no wrapper, none.
+        let pins = std::fs::read_to_string(d.join("ops/pins/fleet-pins.yaml")).unwrap();
+        std::fs::write(d.join("ops/pins/fleet-pins.yaml"), pins.replace("    fleet: \"example-org/tool@v1.0.0@sha256:1\"\n", "    fleet: \"example-org/tool@v1.0.0@sha256:1\"\n    release: {play: deploy/play.yml}\n")).unwrap();
+        std::fs::write(d.join("ops/ansible/tool-deploy.yml"), "- name: t\n  hosts: \"{{ target | mandatory }}\"\n  tasks: []\n").unwrap();
+        let e = resolve(&d, "tool", "zagros", None).unwrap_err().to_string();
+        assert!(e.contains("tool's play is in its release, and ops/ansible/release-archive-play.yml is not here"), "{e}");
+        std::fs::write(d.join("ops/ansible").join(crate::release_deploy::ARCHIVE_PLAY), "- name: r\n  hosts: \"{{ target | mandatory }}\"\n  tasks: []\n").unwrap();
+        assert_eq!(resolve(&d, "tool", "zagros", None).unwrap().play.file_name().unwrap().to_str().unwrap(), crate::release_deploy::ARCHIVE_PLAY);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Reading the ledgers runs no play: `verify` reads a component with no
+    /// deploy play on the member groups the pins name, as `status` does, and says
+    /// there is no play. A deploy of it is still refused (GB-005).
+    #[test]
+    fn a_component_with_no_deploy_play_is_read_on_its_members() {
+        let d = crate::testdir::path("goatbuilder-push-read-no-play-");
+        std::fs::create_dir_all(d.join("ops/pins")).unwrap();
+        std::fs::create_dir_all(d.join("ops/ansible")).unwrap();
         std::fs::write(
             d.join("ops/pins/fleet-pins.yaml"),
-            "goatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents:\n  tool:\n    var: tool_file\n    artifact_type: release\n    fleet: \"example-org/tool@v1.0.0@sha256:1\"\n",
+            "goatnets:\n  zagros:\n    members: [zagros_a_hosts, zagros_b_hosts]\ncomponents:\n  svc:\n    var: svc_image\n    ledger_component: svc-ledger\n    single_homed_role: c\n    fleet: \"a@sha256:1\"\n    deviations:\n      zagros_b_hosts:\n        absent: true\n        reason: one site\n",
         )
         .unwrap();
-        let e = declared(&d, "tool", "zagros", None).unwrap_err();
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-379"));
-        assert_eq!(format!("GB-379 {e:#}"), "GB-379 tool is a release component (artifact_type: release): neither deploy driver installs a release file yet (gate J23)");
+        let read = |dry_run| Options { component: "svc", goatnet: "zagros", only_group: None, node: None, dry_run, verify_only: true, ack: "", ladder: Default::default() };
+        let r = deploy(&d, &read(true)).unwrap();
+        let play = r.checks.iter().find(|c| c.name == "zagros/playbook").expect("a playbook row");
+        assert!(play.ok && play.detail.starts_with("none: no deploy playbook for svc") && play.detail.ends_with("reading the ledgers runs no play; ledger component svc-ledger"), "{}", play.detail);
+        let groups = r.checks.iter().find(|c| c.name == "zagros/transport").expect("a transport row");
+        assert!(groups.detail.starts_with("groups [zagros_a_hosts] via"), "{}", groups.detail);
+        assert!(r.checks.iter().all(|c| !c.name.ends_with("/secrets")), "{:?}", r.checks);
+        let (got, why) = resolve_to_read(&d, "svc", "zagros", None).unwrap();
+        assert_eq!((got.var.as_str(), got.ledger.as_str(), got.write_role.as_str()), ("svc_image", "svc-ledger", "c"));
+        assert_eq!((got.members, got.skipped), (vec!["zagros_a_hosts".to_string()], vec!["zagros_b_hosts".to_string()]));
+        assert!(got.play.as_os_str().is_empty() && why.is_some());
+        // A deploy, dry or real, still needs the play.
+        for dry_run in [false, true] {
+            let o = Options { verify_only: false, ..read(dry_run) };
+            let e = deploy(&d, &o).unwrap_err();
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-005"), "{e:#}");
+        }
+        // With a play, a read resolves as a deploy does and gives no reason.
+        std::fs::write(d.join("ops/ansible/svc-ledger-deploy.yml"), "- name: s\n  hosts: \"{{ target | mandatory }}\"\n  tasks: []\n").unwrap();
+        let (got, why) = resolve_to_read(&d, "svc", "zagros", None).unwrap();
+        assert!(got.play.ends_with("svc-ledger-deploy.yml") && why.is_none());
+        // Every other refusal stands.
+        let e = resolve_to_read(&d, "nope", "zagros", None).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-001"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1396,7 +1779,7 @@ mod pull_agent_tests {
         std::fs::create_dir_all(t.path().join("ops/goatbuilder")).unwrap();
         std::fs::write(t.path().join("ops/goatbuilder/goatbuilder.yaml"), text).unwrap();
         for dry_run in [false, true] {
-            let o = Options { component: "portal", goatnet: "dev", only_group: None, dry_run, verify_only: false, ack: "", ladder: Default::default() };
+            let o = Options { component: "portal", goatnet: "dev", only_group: None, node: None, dry_run, verify_only: false, ack: "", ladder: Default::default() };
             let e = deploy(t.path(), &o).unwrap_err();
             assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some(crate::converger::PULL_NOT_BUILT), "{e:#}");
         }

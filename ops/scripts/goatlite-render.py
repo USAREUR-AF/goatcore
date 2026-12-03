@@ -517,6 +517,13 @@ site_vip_dns: "mgmt.{{{{ site_id }}}}.{{{{ site_dns_zone }}}}"
 lan_dns_zone: {zone}
 lan_dns_resolver_ip: "{{{{ goatlite_host }}}}"
 lan_dns_resolver_port: 53
+# The address the zone's server listens on: the one the zone's names resolve to.
+# site-services.yml otherwise takes the default route's address, which on a box
+# with a second network card is not the LAN the site's machines are on.
+lan_bind_ip: "{zone_address(f)}"
+# The box resolves its own zone: the lan-coredns role writes the zone's names
+# into its hosts file, so tools on the box use the site's names.
+lan_coredns_host_zone_route_enabled: true
 # lan-coredns serves {zone} on :53; consumed by goat-netbird-account-init's nameserver seed.
 mesh_coredns_port: 53
 
@@ -663,6 +670,13 @@ auth_audience: "{{{{ netbird_dashboard_oidc_client_id | default('netbird-dashboa
 auth_issuer: "https://oauth2.{{{{ site_id }}}}.{{{{ site_dns_zone }}}}/"
 auth_oidc_config_endpoint: "http://hydra:4444/.well-known/openid-configuration"
 auth_idp_sign_key_refresh: true
+# The Ory containers by the names this host's compose gives them: the project
+# is the compose directory (/opt/mgmt-host) and ops/compose/mgmt-host sets no
+# container_name. ory-narrow-repset and postgres-encoding-migrate wait for them
+# by name, and their defaults (kratos-a, hydra-a) are another shape's: a
+# goatlite that grows a second site waited on containers that do not exist.
+ory_spock_kratos_container: mgmt-host-kratos-1
+ory_spock_hydra_container: mgmt-host-hydra-1
 
 # First administrator (goatnet-standup.md decision 2): the one person named in
 # goatlite.yaml. Widen the roster via goat-user, never by hand-editing Kratos.
@@ -728,6 +742,11 @@ pgbackrest_stanza: "{{{{ site_id }}}}-netbird"
 # -- Zenoh fabric (per-uuid slot pool, LAN-address bind) -----------------------
 zenoh_stack: "{n}-zenoh"
 zenoh_identity_model: per-uuid-slot-pool
+# In this model the router's universal read names its non-slot readers. The
+# assay probe identity (assay_probe_enabled above) is one; without it here the
+# probe's fabric round trip hears nothing (ops/ci/check-assay-probe-identity.py).
+zenoh_universal_read_cns:
+  - goat-assay-probe-trial-peer
 zenoh_slot_pool_salt: "{{{{ lookup('env', '{up}_SLOT_POOL_SALT') }}}}"
 zenoh_slot_pool_size: 1000
 zenoh_listen_host_override: "{{{{ {'mesh_ip_a' if inet else 'goatlite_host'} }}}}"
@@ -1222,6 +1241,11 @@ LITE_ABSENT = {
     # as "no ledger on the host" and failed `goatbuilder diff` and the assay row
     # deploy-ledgers-match-main.
     "goat-get", "goat-docs", "goat-fed-republisher",
+    # Deployed by no standup phase (found on a goatlite standup on hardware,
+    # 2026-11-26): peer-health's deploy play runs only on its own. Left pinned, it
+    # read as "no ledger on the host" and failed deploy-ledgers-match-main and
+    # `status`. tests/test_goatlite_absent_components.py keeps this list whole.
+    "peer-health",
 }
 
 
@@ -1293,6 +1317,8 @@ def lite_deviations(image_registry: str = "") -> dict:
     dev_rung = dev_rung_name()
     out = {}
     for cname, spec in comps.items():
+        if spec.get("opt_in") is True:
+            continue  # an opt-in component: a goatlite that does not list it never runs it
         devs = spec.get("deviations") or {}
         is_image = (spec.get("artifact_type") or "image") == "image"
         if cname in LITE_ABSENT:
@@ -1463,8 +1489,10 @@ def acl_taxonomy_block(f: dict) -> str:
     n, up = f["name"], f["upper"]
     return f"""  {n}:
     # goatlite (ADR 1213): the smallest taxonomy a goatnet can carry: the box,
-    # its administrator, and every later participant. No observer or monitor
-    # tiers until the goatnet grows them.
+    # its administrator, and every later participant, plus the two rescue
+    # classes every site declares (ADR 1183), so join-node can add either
+    # machine later (ADR 1114, ADR 1280). No observer or monitor tiers until
+    # the goatnet grows them.
     site_prefix: {up}
     groups:
     - suffix: INFRA
@@ -1472,7 +1500,11 @@ def acl_taxonomy_block(f: dict) -> str:
     - suffix: PLATFORM-ADMIN
       description: "The administrator's own devices. Humans only."
     - suffix: DEVELOPER
-      description: "Every later participant enrolled onto the mesh.\""""
+      description: "Every later participant enrolled onto the mesh."
+    - suffix: BREAKGLASS
+      description: "A break-glass machine (ADR 1114): reached by the administrator and the box; reaches the box on SSH and mesh DNS only."
+    - suffix: NETWORK-JUMP
+      description: "A network-gear jump box (ADR 1131): reached by nothing; reaches the box on the gear management plane only.\""""
 
 
 def acl_intents_block(f: dict) -> str:
@@ -1536,6 +1568,58 @@ def acl_intents_block(f: dict) -> str:
         protocol: all
         action: accept
         bidirectional: true
+
+      - name: "platform-admin → breakglass (any port)"
+        description: "ADR 1114 §2: the administrator reaches a break-glass machine on any port, one way."
+        sources: [PLATFORM-ADMIN]
+        destinations: [BREAKGLASS]
+        protocol: all
+        action: accept
+        bidirectional: false
+
+      - name: "infra → breakglass (any port)"
+        description: "ADR 1114 §2: the box reaches a break-glass machine on any port, one way."
+        sources: [INFRA]
+        destinations: [BREAKGLASS]
+        protocol: all
+        action: accept
+        bidirectional: false
+
+      - name: "breakglass → infra (ssh)"
+        description: "ADR 1114 §2: a break-glass machine reaches the box on SSH only."
+        sources: [BREAKGLASS]
+        destinations: [INFRA]
+        protocol: tcp
+        port_set: shell
+        action: accept
+        bidirectional: false
+
+      - name: "breakglass → infra (mesh dns)"
+        description: "ADR 1114 §2: a break-glass machine resolves mesh names at the box."
+        sources: [BREAKGLASS]
+        destinations: [INFRA]
+        protocol: udp
+        port_set: mesh-dns
+        action: accept
+        bidirectional: false
+
+      - name: "network-jump → infra (gear management plane, tcp)"
+        description: "ADR 1131 §2: a jump box reaches the box's management services; nothing reaches it."
+        sources: [NETWORK-JUMP]
+        destinations: [INFRA]
+        protocol: tcp
+        port_set: netadmin
+        action: accept
+        bidirectional: false
+
+      - name: "network-jump → infra (gear management plane, udp)"
+        description: "ADR 1131 §2: DNS, mesh DNS and NTP at the box for a jump box."
+        sources: [NETWORK-JUMP]
+        destinations: [INFRA]
+        protocol: udp
+        port_set: netadmin
+        action: accept
+        bidirectional: false
     cutover:
       # ADR 1185: only delete. The explicit permits above are the whole surface.
       default_policy_action: delete
@@ -1593,7 +1677,29 @@ def acl_tests_block(f: dict) -> str:
     - name: "a participant is not the administrator: no SSH to the box"
       src: DEVELOPER
       proto: tcp
-      deny: ["INFRA:22"]"""
+      deny: ["INFRA:22"]
+    - name: "the administrator and the box reach a break-glass machine"
+      src: [PLATFORM-ADMIN, INFRA]
+      proto: tcp
+      accept: ["BREAKGLASS:22"]
+    - name: "a break-glass machine reaches the box on SSH, and not its web or fabric"
+      src: BREAKGLASS
+      proto: tcp
+      accept: ["INFRA:22"]
+      deny: ["INFRA:443", "INFRA:7447"]
+    - name: "a break-glass machine resolves mesh names at the box, and has no fabric"
+      src: BREAKGLASS
+      proto: udp
+      accept: ["INFRA:5353"]
+      deny: ["INFRA:7448"]
+    - name: "a participant cannot reach a break-glass machine"
+      src: DEVELOPER
+      proto: tcp
+      deny: ["BREAKGLASS:22"]
+    - name: "nothing reaches a network-gear jump box"
+      src: [PLATFORM-ADMIN, DEVELOPER, INFRA, BREAKGLASS]
+      proto: tcp
+      deny: ["NETWORK-JUMP:22"]"""
 
 
 def ensure_acl_tests_key(path: Path, rep: "Report", check: bool) -> None:

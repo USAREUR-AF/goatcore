@@ -52,14 +52,20 @@ components:
       valid_hosts:
         value: example/member-override@sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e
         reason: This member is the declared exception.
+  map_opt_in:
+    var: map_opt_in_image
+    opt_in: true
+    fleet: example/map@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57
+    deploy_playbook: widget-deploy.yml
   release_tool:
     var: release_tool_file
     artifact_type: release
-    fleet: example/release-tool@v1.0.0@sha256:test
+    fleet: example/release-tool@v1.0.0@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
     deploy_playbook: widget-deploy.yml
 YAML
   printf '%s\n' \
     'widget_image: "example/widget@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"' \
+    'release_tool_file: "example/release-tool@v1.0.0@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"' \
     'member_override_image: "example/member-override@sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"' \
     > "$FIXTURE/ops/ansible/group_vars/valid_hosts/pins.yml"
   printf '%s\n' 'widget_image: "example/widget@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"' \
@@ -101,11 +107,39 @@ assert_no_operational_calls() {
   [ ! -s "$CALLS" ]
 }
 
-@test "deploy-component refuses a release component before operations (GB-379)" {
+@test "deploy-component refuses a release component before operations when nothing here can verify it (GB-381)" {
+  export GOATBUILDER_BIN="$BATS_TEST_TMPDIR/no-goatbuilder"
+  # A current checkout: the release is checked after fresh-source.
+  printf '#!/usr/bin/env bash\necho 1111111111111111111111111111111111111111\n' > "$FIXTURE/ops/scripts/fresh-source.sh"; chmod +x "$FIXTURE/ops/scripts/fresh-source.sh"
+  run_deploy release_tool --goatnet test_site --group valid_hosts
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-381 refused before any host: release_tool's release example/release-tool@v1.0.0@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd: $GOATBUILDER_BIN is not here to fetch and verify it"* ]]
+  assert_no_operational_calls
+
+  # An older goatbuilder, with no release-file verb.
+  printf '#!/usr/bin/env bash\necho "error: unrecognized subcommand" >&2\nexit 2\n' > "$GOATBUILDER_BIN"; chmod +x "$GOATBUILDER_BIN"
+  run_deploy release_tool --goatnet test_site --group valid_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"a newer goatbuilder is needed (check: goatbuilder)"* ]]
+  assert_no_operational_calls
+}
+
+@test "deploy-component --dry-run of a release component that cannot be verified prints the plan and exits 1" {
+  export GOATBUILDER_BIN="$BATS_TEST_TMPDIR/no-goatbuilder"
   run_deploy release_tool --goatnet test_site --group valid_hosts --dry-run
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-379 release_tool is a release component (artifact_type: release): neither deploy driver installs a release file yet (gate J23)"* ]]
+  [[ "$output" == *"GB-381 refused before any host"* ]]
+  [[ "$output" == *"DRY: would read the file release_tool runs on each host of valid_hosts"* ]]
+  [[ "$output" == *"DRY: a real run would refuse before any host (release); nothing was read"* ]]
+}
+
+@test "deploy-component's release modes are for a release component" {
+  run_deploy widget --goatnet test_site --release-rollback
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"widget is not a release component"* ]]
   assert_no_operational_calls
 }
 
@@ -156,6 +190,32 @@ assert_no_operational_calls() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"groups [valid_hosts]"* ]]
   [[ "$output" == *"valid_hosts: deploying example/member-override@sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"* ]]
+}
+
+@test "deploy-component rejects an opt-in component on a goatnet that did not opt in, before operations" {
+  for g in "--group valid_hosts" ""; do
+    # shellcheck disable=SC2086  # $g is zero or two words on purpose
+    run_deploy map_opt_in --goatnet test_site $g --dry-run
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"goatnet 'test_site' does not run component 'map_opt_in': it is opt-in, and the goatnet does not list it under opt_in:"* ]]
+    assert_no_operational_calls
+  done
+}
+
+@test "deploy-component deploys an opt-in component on a goatnet that lists it" {
+  python3 - "$FIXTURE/ops/pins/fleet-pins.yaml" <<'PY'
+import sys, yaml
+p = sys.argv[1]; t = yaml.safe_load(open(p))
+t["goatnets"]["test_site"]["opt_in"] = ["map_opt_in"]
+yaml.safe_dump(t, open(p, "w"))
+PY
+  printf '%s\n' 'map_opt_in_image: "example/map@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"' \
+    >> "$FIXTURE/ops/ansible/group_vars/valid_hosts/pins.yml"
+  run_deploy map_opt_in --goatnet test_site --group valid_hosts --dry-run
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"valid_hosts: deploying example/map@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"* ]]
 }
 
 @test "deploy-component rejects an unknown component before operations" {

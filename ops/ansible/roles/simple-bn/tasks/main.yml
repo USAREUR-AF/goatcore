@@ -107,7 +107,7 @@
     mode: "0644"
   loop: [simple_bn_sender.py, scene.py, bn_monitor.py, asterix_inspect.py]
   become: true
-  notify: restart simple-bn
+  notify: [restart simple-bn, restart bn-monitor-receiver]
   when: simple_bn_state == 'present'
 
 - name: simple-bn | the out-of-band sim/real declaration tool (writes /etc/simple-bn/sim-status.json; never overwritten here)
@@ -213,7 +213,7 @@
 
 - name: simple-bn | fabric - python venv support
   ansible.builtin.apt:
-    name: python3-venv
+    name: "{{ simple_bn_packages_fabric }}"
     state: present
     update_cache: true
     cache_valid_time: 86400
@@ -267,11 +267,33 @@
   no_log: true
   when: simple_bn_state == 'present'
 
+# I048/110 is a height above mean sea level and I062/130 a height above the ellipsoid: a radar
+# reshape subtracts the geoid undulation its profile names (simple_bn_sender.py, "Height datum").
+- name: simple-bn | reshape - the geoid undulation variables the feed profiles name
+  vars:
+    _doc: "{{ lookup('file', simple_bn_tree_root ~ '/' ~ simple_bn.profiles) | from_json }}"
+  ansible.builtin.set_fact:
+    _simple_bn_undulation_envs: >-
+      {{ simple_bn.feeds | map('extract', _doc) | selectattr('reshape', 'defined') | map(attribute='reshape')
+         | map('dict2items') | flatten | selectattr('key', 'equalto', 'geoid_undulation_env')
+         | map(attribute='value') | unique | list }}
+  when: simple_bn_state == 'present' and simple_bn.profiles is defined
+
+- name: simple-bn | reshape - every named geoid undulation is set, in metres
+  ansible.builtin.assert:
+    that: lookup('env', item) | trim is match('^-?[0-9]+(\\.[0-9]+)?$')
+    fail_msg: "export {{ item }} as the geoid undulation of the feed's area in metres (resolve it from the secret store with with-secrets); the value is never printed."
+    quiet: true
+  loop: "{{ _simple_bn_undulation_envs | default([]) }}"
+  no_log: true
+  when: simple_bn_state == 'present'
+
 - name: simple-bn | ipsec - the tunnel (before the sender, which binds its source address there)
   ansible.builtin.include_tasks: ipsec.yml
   when: simple_bn_state == 'present' and (_sbn_ipsec.wanted | bool)
 
 - name: simple-bn | the receiver env (mode 600)
+  diff: false
   ansible.builtin.template:
     src: receiver.env.j2
     dest: "{{ simple_bn_etc }}/receiver.env"
@@ -292,6 +314,67 @@
   loop: [simple-bn-sender, bn-monitor]
   become: true
   when: simple_bn_state == 'present'
+
+# The receiver's view of the monitor (monitor.receiver: true): the same read-only API, bound to our
+# tunnel address so only the tunnel's one peer, the receiver, reaches it. Its own handler, so adding it
+# never restarts the sender.
+- name: simple-bn | the receiver's monitor address (our tunnel address)
+  ansible.builtin.set_fact:
+    _simple_bn_rx_bind: >-
+      {{ ((simple_bn.wireguard.peer.address | default('')) | regex_replace('/.*$', ''))
+         if (simple_bn.encryption.stage | default(0) | int) == 1
+         else (simple_bn.encryption.ipsec.tunnel_local | default('')) }}
+  when: simple_bn_state == 'present' and (simple_bn.monitor.receiver | default(false) | bool)
+
+- name: simple-bn | the receiver's monitor needs a tunnel address of ours
+  ansible.builtin.assert:
+    that:
+      - _simple_bn_rx_bind is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+    fail_msg: >-
+      monitor.receiver: true needs encryption stage 1 with wireguard.peer.address, or stage 2 route mode with
+      encryption.ipsec.tunnel_local (a literal address); the API is only ever served inside the tunnel.
+  when: simple_bn_state == 'present' and (simple_bn.monitor.receiver | default(false) | bool)
+
+- name: simple-bn | the receiver's monitor (unit and address)
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    content: "{{ item.content | default(omit) }}"
+    src: "{{ item.src | default(omit) }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {dest: /etc/systemd/system/bn-monitor-receiver.service, src: "{{ simple_bn_src }}/systemd/bn-monitor-receiver.service"}
+    - {dest: "{{ simple_bn_etc }}/monitor-receiver.env", content: "BN_MONITOR_RECEIVER_BIND={{ _simple_bn_rx_bind | default('') }}\nBN_MONITOR_RECEIVER_PORT={{ simple_bn_monitor_port }}\n"}
+  become: true
+  register: _simple_bn_rx_files
+  when: simple_bn_state == 'present' and (simple_bn.monitor.receiver | default(false) | bool)
+
+- name: simple-bn | the receiver's monitor running
+  ansible.builtin.systemd:
+    name: bn-monitor-receiver
+    enabled: true
+    state: "{{ 'restarted' if (_simple_bn_rx_files is changed) else 'started' }}"
+    daemon_reload: true
+  become: true
+  when: simple_bn_state == 'present' and (simple_bn.monitor.receiver | default(false) | bool)
+
+- name: simple-bn | the receiver's monitor removed (not declared, or absent)
+  ansible.builtin.systemd:
+    name: bn-monitor-receiver
+    enabled: false
+    state: stopped
+  become: true
+  failed_when: false
+  when: simple_bn_state == 'absent' or not (simple_bn.monitor.receiver | default(false) | bool)
+
+- name: simple-bn | the receiver's monitor files removed (not declared, or absent)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/systemd/system/bn-monitor-receiver.service, "{{ simple_bn_etc }}/monitor-receiver.env"]
+  become: true
+  when: simple_bn_state == 'absent' or not (simple_bn.monitor.receiver | default(false) | bool)
 
 - name: simple-bn | apply any change now, so the checks below see it
   ansible.builtin.meta: flush_handlers
