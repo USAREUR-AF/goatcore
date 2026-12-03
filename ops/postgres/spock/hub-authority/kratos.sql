@@ -521,11 +521,16 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public AS $$
               THEN (goat_meta_object(md) ->> 'owner_epoch')::numeric::bigint ELSE 0 END;
 $$;
 
-CREATE OR REPLACE FUNCTION goat_from_owner(md jsonb) RETURNS boolean
+-- True when a replicated row sent by node is the owner's: node is the
+-- owner as this site's copy (old_md) names it, and the row's owner_epoch is
+-- not below this site's. True for any sender while the owner is unknown here
+-- (no owner_site, no hub named); false while a subscription forwards origins.
+CREATE OR REPLACE FUNCTION goat_row_from_owner(node text, old_md jsonb, new_md jsonb) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
-  SELECT CASE WHEN goat_identity_owner(goat_meta_object(md)) IS NULL THEN true
+  SELECT CASE WHEN goat_identity_owner(goat_meta_object(old_md)) IS NULL THEN true
               WHEN goat_forwards_origins() THEN false
-              ELSE goat_node_is_site(goat_sending_node(), goat_identity_owner(goat_meta_object(md))) END;
+              ELSE goat_node_is_site(node, goat_identity_owner(goat_meta_object(old_md)))
+                   AND goat_owner_epoch(new_md) >= goat_owner_epoch(old_md) END;
 $$;
 
 DO $$
@@ -541,8 +546,7 @@ BEGIN
     np jsonb := goat_meta_object(NEW.metadata_public::jsonb);
   BEGIN
     IF goat_sending_node() IS NULL OR goat_local_node() IS NULL
-       OR (goat_from_owner(OLD.metadata_admin::jsonb)
-           AND goat_owner_epoch(NEW.metadata_admin::jsonb) >= goat_owner_epoch(OLD.metadata_admin::jsonb)) THEN
+       OR goat_row_from_owner(goat_sending_node(), OLD.metadata_admin::jsonb, NEW.metadata_admin::jsonb) THEN
       RETURN NEW;
     END IF;
     NEW.traits := OLD.traits;
@@ -591,7 +595,7 @@ BEGIN
       RETURN NEW;
     END IF;
     SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = NEW.identity_id;
-    IF NOT FOUND OR goat_from_owner(md) THEN
+    IF NOT FOUND OR goat_row_from_owner(goat_sending_node(), md, md) THEN
       RETURN NEW;
     END IF;
     IF EXISTS (SELECT 1 FROM public.identity_credentials
