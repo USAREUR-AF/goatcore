@@ -3572,6 +3572,63 @@ mod tests {
         }
     }
 
+    /// The relay's unattended-renewal proof (`certbot renew --dry-run`, a full
+    /// ACME round trip) runs beside phases 8 to 12 on an internet site: phase
+    /// 7's relay tier is told to leave it, it starts right after that step
+    /// (relay-renewal-proof.yml, the same inventory), and it is joined before
+    /// phase 13, so its result still holds the run before acceptance. A run
+    /// that does not reach phase 13 keeps the proof inside the relay tier.
+    /// The script runs the same rows.
+    #[test]
+    fn the_relay_renewal_proof_runs_beside_phases_8_to_12_and_joins_before_13() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: true, graph: GraphView::Main, bundle: None, check: false };
+        let mut s = test_site(false);
+        s.profile = "internet".into();
+        let tag = |e: &Event| -> String {
+            let d = format!("{e:?}");
+            match e {
+                Event::Phase(p) if p.label.starts_with("[internet] relay tier") => "relay".into(),
+                Event::Phase(p) => format!("{}", p.n),
+                _ if d.contains("relay-renewal-proof.yml") => "renewal".into(),
+                _ if d.starts_with("RenewalJoin") => "join".into(),
+                _ => "other".into(),
+            }
+        };
+        let ev = plan(&repo_root(), &s, &o, "RESUME");
+        let seq: Vec<String> = ev.iter().map(tag).collect();
+        let relay = seq.iter().position(|x| x == "relay").unwrap_or_else(|| panic!("{seq:?}"));
+        let start = seq.iter().position(|x| x == "renewal").unwrap_or_else(|| panic!("no renewal proof beside the phases: {seq:?}"));
+        let join = seq.iter().position(|x| x == "join").unwrap_or_else(|| panic!("the renewal proof is never joined: {seq:?}"));
+        assert_eq!(start, relay + 1, "{seq:?}");
+        assert_eq!(seq[join + 1..].iter().find(|x| x.parse::<u32>().is_ok()).map(String::as_str), Some("13"), "joined before phase 13: {seq:?}");
+        assert!(seq[start + 1..join].iter().all(|x| x.parse::<u32>().is_ok_and(|n| (7..=12).contains(&n)) || x == "other"), "{seq:?}");
+        let relay_cmd = match &ev[relay] { Event::Phase(p) => p.cmd.clone(), _ => unreachable!() };
+        assert!(relay_cmd.contains("relay-server.yml") && relay_cmd.contains("-e relay_renewal_proof_later=true"), "{relay_cmd}");
+        let proof = format!("{:?}", ev[start]);
+        assert!(proof.contains("-i inventory/hosts-zagros.ini relay-renewal-proof.yml"), "{proof}");
+        assert!(proof.contains("/s/standup-zagros-relay-renewal.log"), "{proof}");
+
+        // A run that stops before acceptance proves renewal inside the relay tier, as before.
+        let short = plan(&repo_root(), &s, &Options { to: 12, ..o }, "RESUME");
+        assert!(!short.iter().any(|e| { let t = tag(e); t == "renewal" || t == "join" }), "--to 12");
+        let relay_short = short.iter().find_map(|e| match e { Event::Phase(p) if p.label.starts_with("[internet] relay tier") => Some(p.cmd.clone()), _ => None }).unwrap();
+        assert!(!relay_short.contains("relay_renewal_proof_later"), "{relay_short}");
+        // A LAN site has no relay tier and no proof.
+        let lan = plan(&repo_root(), &test_site(false), &o, "RESUME");
+        assert!(!lan.iter().any(|e| tag(e) == "renewal"));
+
+        // The plays: the relay tier skips the dry-run when told to; the proof play runs it.
+        let relay_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-server.yml")).unwrap();
+        let task = relay_play.split("- name: Prove unattended renewal actually works (certbot --dry-run)").nth(1).unwrap().split("- name:").next().unwrap();
+        assert!(task.contains("not (relay_renewal_proof_later | default(false) | bool)"), "{task}");
+        let proof_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-renewal-proof.yml")).unwrap();
+        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("certbot renew --dry-run --non-interactive"), "{proof_play}");
+
+        // The script avenue: the same start after the relay tier and the same join.
+        let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
+        assert!(sh.contains("relay-renewal-proof.yml") && sh.contains("relay_renewal_proof_later=true") && sh.contains("renewal_join 13"), "the script runs the same rows");
+    }
+
     /// Phase 12's ACL is one ansible-playbook run: the groups play, then the
     /// cutover in enforce mode (which creates the declared policies before it
     /// applies the Default-policy action). A joiner applies none.
