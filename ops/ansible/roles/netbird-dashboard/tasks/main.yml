@@ -6,7 +6,9 @@
 # Required vars:
 #   site_id                                  short site identifier
 #   site_dns_zone                            mesh-internal DNS suffix
-#   netbird_dashboard_oidc_client_secret     32+ chars, 1Password-backed
+#   netbird_dashboard_oidc_client_secret     32+ chars, 1Password-backed; not
+#                                            for a read-only dashboard, whose
+#                                            client is public
 #
 # Optional vars (with defaults in defaults/main.yml):
 #   netbird_dashboard_image

@@ -9,8 +9,8 @@
 # the hub, and replicates to every site's Hydra. A joining site's read-only
 # dashboard (dashboard-deploy.yml with netbird_dashboard_read_only=true;
 # docs/design/mesh-change-control.md §2) therefore gets its client here, under
-# its own id, `netbird-dashboard-<site_id>`, with its own redirect URIs, its
-# own secret, and the joining site's management audience (its `auth_audience`,
+# its own id, `netbird-dashboard-<site_id>`, with its own redirect URIs and
+# the joining site's management audience (its `auth_audience`,
 # management.json AuthAudience), which management checks on every token.
 #
 # The client is public, as a read-only dashboard's is: no secret,
