@@ -2179,7 +2179,33 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
                 }
             }
         } else {
-            ev.push(p(13, "A", &e.tagged(&converged.name, &v13), v13.command(&e.plays, &r, &pre, &inv_after, &format!(" -l {node}"))));
+            // A play phase 5 of this run already ran on this node, with the
+            // same values (the obs baseline leg repeats the site cache client,
+            // the disk encryption and the baseline), is not run again: nothing
+            // between phase 5 and here reboots the node or changes its values.
+            // A run that starts after phase 5 runs every play, as before.
+            let label = e.tagged(&converged.name, &v13);
+            let in_phase5 = |pl: &targets::Play| {
+                o.from <= 5 && !pl.is_from_source() && {
+                    let tail = format!(" {} {} -l {node}", pl.play, v13.render(&pl.args));
+                    ev.iter().any(|x| x.n == 5 && x.kind == "A" && x.cmd.ends_with(&tail))
+                }
+            };
+            let (done, rest): (Vec<&targets::Play>, Vec<&targets::Play>) = e.plays.iter().partition(|pl| in_phase5(pl));
+            let mut seen: Vec<&str> = Vec::new();
+            for pl in &done {
+                if !seen.contains(&pl.play.as_str()) {
+                    seen.push(&pl.play);
+                }
+            }
+            if done.is_empty() {
+                ev.push(p(13, "A", &label, v13.command(&e.plays, &r, &pre, &inv_after, &format!(" -l {node}"))));
+            } else if rest.is_empty() {
+                ev.push(p(13, "SKIP", &label, format!("echo {}", sh_quote(&format!(">> phase 5 of this run already ran {} on {node}", seen.join(", "))))));
+            } else {
+                let rest: Vec<targets::Play> = rest.into_iter().cloned().collect();
+                ev.push(p(13, "A", &format!("{label} — without {}, which phase 5 of this run already ran on the node", seen.join(", ")), v13.command(&rest, &r, &pre, &inv_after, &format!(" -l {node}"))));
+            }
         }
     }
     // A declared sensor whose kid has no pin is refused, never skipped: the node
@@ -3117,8 +3143,10 @@ mod tests {
             assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &blank).is_some(), "{class}: blank lines are no key");
             let key = |n: &str| (n == "PLATFORM_ADMIN_SSH_PUBKEYS").then(|| "ssh-ed25519 AAAAC3Nza admin@example.org\n".to_string());
             assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &key).is_none(), "{class}");
-            // An obs node converges with the baseline again in phase 13 (ops/goatbuilder/targets/obs.yaml).
-            let from6 = admin_roster_refusal(t.path(), &ph, 6, 99, &none).map(|e| e.to_string());
+            // An obs node converges with the baseline again in phase 13 (ops/goatbuilder/targets/obs.yaml)
+            // when the run starts after phase 5: its own plan, as a --from 6 run makes.
+            let ph6 = plan(t.path(), &Options { from: 6, ..opts("zagros-b", class, "zagros") }).unwrap();
+            let from6 = admin_roster_refusal(t.path(), &ph6, 6, 99, &none).map(|e| e.to_string());
             match class {
                 "obs" => assert!(from6.as_deref().is_some_and(|t| t.starts_with("phase 13 (")), "{from6:?}"),
                 _ => assert!(from6.is_none(), "{class}: the baseline is outside --from 6: {from6:?}"),
