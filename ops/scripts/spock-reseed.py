@@ -1344,6 +1344,12 @@ def self_test():
         raise AssertionError("a missing role was not refused")
     except RuntimeError as err:
         assert "nothing was truncated" in str(err) and "secret" not in str(err)
+    # Run again after its truncate, the step says so instead.
+    try:
+        copy_members(Roles({}), Roles({"replicator": "f"}), "netbird", "s", state="netbird was truncated by an earlier run")
+        raise AssertionError("a missing role was not refused")
+    except RuntimeError as err:
+        assert "netbird was truncated by an earlier run" in str(err) and "nothing was truncated" not in str(err), err
     # A connection string whose role cannot be read here stops the step before
     # the truncate: the copy would run as a role no one checked.
     for dsn in ("host=node service=rep", "host=node user=", "host=node dbname=netbird", "postgresql://node/netbird?service=rep"):
@@ -1428,6 +1434,15 @@ def self_test():
         out = step_export(None, None, {}, jt, B)
         assert out["export"] == side_file(B, ".export.json") and out["digest"] == accept_digest(exported), out
         assert out["rows_digest"] == rows_digest(exported) and out["db_digests"] == {"kratos": rows_digest({"kratos": exported["kratos"]})}, out
+        # A file whose rows no longer give the digest written in it is not kept.
+        doc = json.load(open(side_file(B, ".export.json")))
+        doc["databases"]["kratos"]["site_only"]["t"]["replay"].append({"key": "(9)"})
+        write_private(side_file(B, ".export.json"), doc)
+        try:
+            step_export(None, None, {}, jt, B)
+            raise AssertionError("an export file whose rows do not give its digest was kept")
+        except RuntimeError as err:
+            assert "digest" in str(err), err
         jt.put("export", ok=False, code="GB-388", line="x", digest="another")
         try:
             step_export(None, None, {}, jt, B)
