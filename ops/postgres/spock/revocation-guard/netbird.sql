@@ -42,6 +42,54 @@
 -- works. A site whose users table has no role column installs without the
 -- triggers, and applies no cap.
 --
+-- A revocation of a subject (inventory rule X5): an offboard or a portal
+-- machine cut acts through the NetBird API on the peers and keys its own
+-- site lists, so a key minted or a peer enrolled for the same person or
+-- machine at another site while the sites were cut off has ids no row-keyed
+-- kind names. goat_revoke_netbird_subject(subject, actor) records kind
+-- netbird.subject. A subject is one of three forms, checked on every ledger
+-- row however it arrives: an operator stem peer-<handle>[-<org tag>]-<goatnet>
+-- (the anchor the revoke selector uses, ops/identity/peer-name-grammar.yaml)
+-- or a machine key stem machine-<handle> (the portal's key name), each
+-- matching a name that is the stem or starts with the stem and '-'; or
+-- =<name>, matching that exact name (a machine renamed to its bare handle).
+-- The recording step records every form a principal's names take (both the
+-- tagged and the untagged stem when the tag is the handle). Recording, and
+-- the row landing at any site, waits for peers and keys being written there
+-- to commit, then deletes the subject's peers and revokes its keys there.
+-- While it stands, a local new key or peer of the subject, or a rename into
+-- it, is refused; a replicated key of the subject is stored revoked and a
+-- replicated peer of it dropped, so every site ends with no usable key and
+-- no peer of the subject. goat_reinstate('netbird.subject', subject, actor)
+-- is the re-grant. The guard stands down at a site whose apply no longer
+-- acts on the kind (an older copy installed over this one), since that site
+-- can no longer take a reinstatement of it. A site whose peers and
+-- setup_keys have no name column installs without the subject guard and
+-- records no subject.
+--
+-- A hold (inventory rule X6): the quarantine lane moves a peer out of its
+-- groups into a probation group, a privilege removal another writer (the
+-- warrant timer, a group save built from a stale list) would undo.
+-- goat_netbird_hold(peer, groups, probation group, actor) records kind
+-- netbird.hold once per group the peer is held out of, subject
+-- <peer id>/<group id>, and once for the probation group it is kept in,
+-- subject <peer id>/+<group id>, so the hold's record is in the replicated
+-- ledger at every site. Every call records new events, so a release at
+-- another site that saw only an earlier hold does not end this one.
+-- Recording, and the rows landing at any site, wait for group saves in
+-- flight there to commit, then take the peer out of each held group and put
+-- it in the probation group there. While it stands, every write putting the
+-- peer back in a held group, local or replicated, is dropped (a refusal
+-- would fail the whole group save, and every other member's change with
+-- it), and a delete or move of the peer's probation row, local or
+-- replicated, is undone when its transaction commits if the peer and the
+-- group still exist. goat_netbird_hold_release(peer,
+-- actor) is the release: it reinstates the holds this site holds for the
+-- peer and returns the groups it was held out of, which the lane then puts
+-- the peer back into; a hold made at another site and not yet seen here
+-- still stands. The guards stand down at a site whose apply no longer acts
+-- on the kind. A site with no group_peers table records no hold.
+--
 -- Rollout: a kind added after the first release of this file is staged. A
 -- site records a staged kind only while it is live there:
 -- goat_revocation_kinds_reconcile, run by the installer with what every peer
@@ -50,7 +98,9 @@
 -- when a peer has a kind live that this copy does not accept. A peer with an
 -- older copy would discard the row for good (its kind check refuses it, and
 -- Spock discards the change). Rolling this file back to a copy without the
--- role kinds: run revocation-guard/netbird-role-caps-remove.sql first.
+-- role kinds: run revocation-guard/netbird-role-caps-remove.sql first;
+-- without the subject kind: revocation-guard/netbird-subject-remove.sql;
+-- without the hold kind: revocation-guard/netbird-hold-remove.sql.
 --
 -- Idempotent: safe to re-run. Requires the NetBird tables to exist (NetBird
 -- creates them on first start), so it runs after the management service has
@@ -98,11 +148,16 @@ LANGUAGE sql IMMUTABLE AS $$
                'netbird.user.role',                -- users.role capped at user
                'netbird.user.role.auditor',        -- users.role capped at auditor
                'netbird.user.role.network_admin',  -- users.role capped at network_admin
-               'netbird.user.role.admin']          -- users.role capped at admin
+               'netbird.user.role.admin',          -- users.role capped at admin
+               'netbird.subject',                  -- a name stem's peers and keys cut
+               'netbird.hold']                     -- a peer held out of a group
 $$;
 ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_kind_check;
+-- NOT VALID: the ledger keeps every row, so a copy installed over a ledger
+-- that holds a kind it does not list (a rollback) must not check old rows.
+-- New rows are checked.
 ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_kind_check
-  CHECK (kind = ANY (goat_revocation_kinds()));
+  CHECK (kind = ANY (goat_revocation_kinds())) NOT VALID;
 
 -- Staged kinds: recorded at this site only once marked live here. Local to
 -- the site, never in a replication set.
@@ -113,17 +168,29 @@ LANGUAGE sql IMMUTABLE AS $$
 $$;
 CREATE OR REPLACE FUNCTION goat_revocation_staged_kinds() RETURNS text[]
 LANGUAGE sql IMMUTABLE AS $$
-  SELECT goat_netbird_role_kinds()
+  SELECT goat_netbird_role_kinds() || ARRAY['netbird.subject', 'netbird.hold']
 $$;
 CREATE TABLE IF NOT EXISTS public.goat_revocation_kinds_live (
     kind  text        PRIMARY KEY,
     at    timestamptz NOT NULL DEFAULT clock_timestamp(),
     actor text        NOT NULL DEFAULT current_user
 );
+-- A staged kind counts only while this site's goat_revocation_apply acts on
+-- it. An older copy of this file installed over this one (a rollback without
+-- netbird-role-caps-remove.sql) replaces goat_revocation_apply and leaves the
+-- role triggers and this function: the kinds then read as not live and not
+-- accepted, so capture stops, a local demotion still saves, and each peer
+-- stops recording them at its next reconcile.
+CREATE OR REPLACE FUNCTION goat_revocation_kind_applies(p_kind text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce((SELECT position(quote_literal(p_kind) IN p.prosrc) > 0 FROM pg_proc p
+                    WHERE p.oid = to_regprocedure('public.goat_revocation_apply(text,text)')), false)
+$$;
 CREATE OR REPLACE FUNCTION goat_revocation_kind_live(p_kind text) RETURNS boolean
 LANGUAGE sql STABLE AS $$
   SELECT NOT (p_kind = ANY (goat_revocation_staged_kinds()))
-      OR EXISTS (SELECT 1 FROM public.goat_revocation_kinds_live WHERE kind = p_kind)
+      OR (EXISTS (SELECT 1 FROM public.goat_revocation_kinds_live WHERE kind = p_kind)
+          AND goat_revocation_kind_applies(p_kind))
 $$;
 -- peers: a JSON array with one object per peer, {"site": its name,
 -- "accepts": its goat_revocation_kinds(), "live": its live staged kinds}
@@ -148,7 +215,8 @@ BEGIN
     RAISE EXCEPTION '% records revocation kind %, which this guard does not accept: install the newer guard here', peer, k;
   END IF;
   FOREACH k IN ARRAY goat_revocation_staged_kinds() LOOP
-    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(peers) e WHERE NOT (e->'accepts' ? k)) THEN
+    IF goat_revocation_kind_applies(k)
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(peers) e WHERE NOT (e->'accepts' ? k)) THEN
       INSERT INTO public.goat_revocation_kinds_live (kind) VALUES (k) ON CONFLICT (kind) DO NOTHING;
     ELSE
       DELETE FROM public.goat_revocation_kinds_live WHERE kind = k;
@@ -160,8 +228,11 @@ END $$;
 CREATE OR REPLACE FUNCTION goat_revocation_kinds_report() RETURNS jsonb
 LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object('site', nullif(current_setting('cluster_name', true), ''),
-                            'accepts', to_jsonb(goat_revocation_kinds()),
-                            'live', coalesce((SELECT jsonb_agg(kind ORDER BY kind) FROM public.goat_revocation_kinds_live), '[]'::jsonb))
+                            'accepts', to_jsonb(ARRAY(SELECT k FROM unnest(goat_revocation_kinds()) k
+                                                       WHERE NOT (k = ANY (goat_revocation_staged_kinds()))
+                                                          OR goat_revocation_kind_applies(k))),
+                            'live', coalesce((SELECT jsonb_agg(kind ORDER BY kind) FROM public.goat_revocation_kinds_live
+                                               WHERE goat_revocation_kind_applies(kind)), '[]'::jsonb))
 $$;
 DROP FUNCTION IF EXISTS goat_revocation_kind_enable(jsonb);
 
@@ -356,6 +427,188 @@ BEGIN
      ORDER BY 1, 2$q$;
 END $$;
 
+-- Subjects (rule X5). The subject guard and cut act where peers and
+-- setup_keys have the name column NetBird gives them.
+CREATE OR REPLACE FUNCTION goat_netbird_names_exist() RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT count(*) = 2 FROM pg_attribute
+   WHERE attrelid IN ('public.peers'::regclass, 'public.setup_keys'::regclass)
+     AND attname = 'name' AND NOT attisdropped
+$$;
+-- Every stem a name can belong to: each prefix ending before a '-', and the
+-- name itself.
+CREATE OR REPLACE FUNCTION goat_netbird_name_stems(p_name text) RETURNS text[]
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT array_append(ARRAY(SELECT left(p_name, i - 1) FROM generate_series(2, length(p_name)) i
+                             WHERE substr(p_name, i, 1) = '-'), p_name)
+$$;
+-- A subject names one principal, in one of three forms: an operator stem
+-- with a handle and a goatnet, a machine key stem, or an exact name.
+CREATE OR REPLACE FUNCTION goat_netbird_subject_valid(p_stem text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(p_stem ~ '^peer-[^-[:space:]]+(-[^-[:space:]]+)+$'
+               OR p_stem ~ '^machine-[^-[:space:]]+(-[^-[:space:]]+)*$'
+               OR p_stem ~ '^=[^[:space:]]+$', false)
+$$;
+-- The standing subject a name belongs to, or NULL.
+CREATE OR REPLACE FUNCTION goat_netbird_subject_of(p_name text) RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT r.subject_id FROM public.goat_revocations r
+   WHERE p_name IS NOT NULL AND r.kind = 'netbird.subject' AND r.action = 'revoke'
+     AND r.subject_id = ANY (goat_netbird_name_stems(p_name) || ('=' || p_name))
+     AND goat_netbird_subject_valid(r.subject_id)
+     AND goat_revoked('netbird.subject', r.subject_id)
+   ORDER BY length(r.subject_id) DESC LIMIT 1
+$$;
+-- Whether a name belongs to a subject.
+CREATE OR REPLACE FUNCTION goat_netbird_name_in_subject(p_name text, p_subject text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN left(p_subject, 1) = '=' THEN p_name = substr(p_subject, 2)
+              ELSE p_name = p_subject OR left(p_name, length(p_subject) + 1) = p_subject || '-' END
+$$;
+-- A subject revoke names one principal, however it arrives (local,
+-- replicated or imported): a row naming 'peer' would cut every operator.
+-- NOT VALID, as the kind check; a row from before it is not acted on (the
+-- apply and the guard skip it) and can still be reinstated.
+ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_subject_check;
+ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_subject_check
+  CHECK (kind <> 'netbird.subject' OR action <> 'revoke' OR goat_netbird_subject_valid(subject_id)) NOT VALID;
+
+-- A hold revoke names one peer and one group: <peer>/<group> or
+-- <peer>/+<group>. NOT VALID, as the kind check.
+ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_hold_check;
+ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_hold_check
+  CHECK (kind <> 'netbird.hold' OR action <> 'revoke' OR subject_id ~ '^[^/]+/\+?[^/+][^/]*$') NOT VALID;
+
+-- Records the subject's revocation, once, and cuts its peers and keys at
+-- this site. Recording a standing subject again re-runs the cut. Returns 1
+-- when it recorded the subject, 0 when the subject already stood.
+CREATE OR REPLACE FUNCTION goat_revoke_netbird_subject(p_stem text, p_actor text) RETURNS integer
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'record a NetBird subject in a READ COMMITTED transaction: under %, the cut cannot see keys and peers that commit while it waits', current_setting('transaction_isolation');
+  END IF;
+  IF NOT goat_netbird_subject_valid(p_stem) THEN
+    RAISE EXCEPTION 'NetBird subject % names no one principal: give peer-<handle>[-<org tag>]-<goatnet>, machine-<handle>, or =<exact name>', quote_literal(coalesce(p_stem, ''));
+  END IF;
+  IF NOT goat_netbird_names_exist() THEN
+    RAISE EXCEPTION 'peers and setup_keys have no name column here; no subject can be recorded';
+  END IF;
+  IF NOT goat_revocation_kind_live('netbird.subject') THEN
+    RAISE EXCEPTION 'revocation kind netbird.subject is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
+  END IF;
+  IF NOT goat_revoked('netbird.subject', p_stem) THEN
+    PERFORM goat_revoke('netbird.subject', p_stem, p_actor);
+    -- The ledger insert's trigger has cut the subject here.
+    RETURN 1;
+  END IF;
+  PERFORM goat_revocation_apply('netbird.subject', p_stem);
+  RETURN 0;
+END $$;
+
+-- Holds (rule X6), where NetBird keeps group membership in group_peers.
+CREATE OR REPLACE FUNCTION goat_netbird_group_peers_exist() RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT count(*) = 2 FROM pg_attribute
+   WHERE attrelid = to_regclass('public.group_peers') AND attname IN ('group_id', 'peer_id') AND NOT attisdropped
+$$;
+-- Every standing hold subject of the peer at this site, held-out groups
+-- as <group id>, the probation group as +<group id>.
+CREATE OR REPLACE FUNCTION goat_netbird_hold_subjects(p_peer text) RETURNS text[]
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce(array_agg(DISTINCT substr(r.subject_id, length(p_peer) + 2) ORDER BY substr(r.subject_id, length(p_peer) + 2)), '{}')
+    FROM public.goat_revocations r
+   WHERE r.kind = 'netbird.hold' AND r.action = 'revoke'
+     AND left(r.subject_id, length(p_peer) + 1) = p_peer || '/'
+     AND goat_revoked('netbird.hold', r.subject_id)
+$$;
+-- Puts the peer in the group here when both exist, the account taken from
+-- the peer (NetBird's peers.account_id) or else the group. Returns rows written.
+CREATE OR REPLACE FUNCTION goat_netbird_hold_place(p_peer text, p_group text) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE acct text; n integer := 0;
+BEGIN
+  IF to_regclass('public.peers') IS NULL THEN
+    RETURN 0;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.peers'::regclass AND attname = 'account_id' AND NOT attisdropped) THEN
+    EXECUTE 'SELECT account_id FROM public.peers WHERE id = $1' INTO acct USING p_peer;
+  ELSIF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT account_id FROM public.groups WHERE id = $1' INTO acct USING p_group;
+  END IF;
+  IF acct IS NULL THEN
+    RETURN 0;
+  END IF;
+  IF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT 1 FROM public.groups WHERE id = $1' INTO n USING p_group;
+    IF n IS NULL THEN
+      RETURN 0;
+    END IF;
+  END IF;
+  INSERT INTO public.group_peers (account_id, group_id, peer_id) VALUES (acct, p_group, p_peer) ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+-- The groups a standing hold keeps the peer out of, at this site.
+CREATE OR REPLACE FUNCTION goat_netbird_holds(p_peer text) RETURNS text[]
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce(array_agg(g ORDER BY g), '{}')
+    FROM unnest(goat_netbird_hold_subjects(p_peer)) g WHERE left(g, 1) <> '+'
+$$;
+DROP FUNCTION IF EXISTS goat_netbird_hold(text, text[], text);
+-- Records the peer's hold out of each group and in the probation group, and
+-- moves it here. Returns the number of held groups recorded.
+CREATE OR REPLACE FUNCTION goat_netbird_hold(p_peer text, p_groups text[], p_hold_group text, p_actor text) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE g text; n integer := 0;
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'record a NetBird hold in a READ COMMITTED transaction: under %, it cannot see group saves that commit while it waits', current_setting('transaction_isolation');
+  END IF;
+  IF coalesce(p_peer, '') = '' OR position('/' IN p_peer) > 0 THEN
+    RAISE EXCEPTION 'a hold names one NetBird peer id, got %', quote_literal(coalesce(p_peer, ''));
+  END IF;
+  IF coalesce(cardinality(p_groups), 0) = 0
+     OR EXISTS (SELECT 1 FROM unnest(p_groups) x WHERE coalesce(x, '') = '' OR position('/' IN x) > 0 OR left(x, 1) = '+') THEN
+    RAISE EXCEPTION 'a hold names the NetBird group ids the peer is held out of, got %', coalesce(p_groups::text, 'none');
+  END IF;
+  IF coalesce(p_hold_group, '') = '' OR position('/' IN p_hold_group) > 0 OR left(p_hold_group, 1) = '+'
+     OR p_hold_group = ANY (p_groups) THEN
+    RAISE EXCEPTION 'a hold names the NetBird probation group id the peer is kept in, not one it is held out of, got %', quote_literal(coalesce(p_hold_group, ''));
+  END IF;
+  IF NOT goat_netbird_group_peers_exist() THEN
+    RAISE EXCEPTION 'no group_peers table here; no hold can be recorded';
+  END IF;
+  IF NOT goat_revocation_kind_live('netbird.hold') THEN
+    RAISE EXCEPTION 'revocation kind netbird.hold is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
+  END IF;
+  -- NetBird locks a group row FOR UPDATE before writing group_peers; take
+  -- the rows of every named group first, in the same order, so recording
+  -- does not deadlock with a group write in flight.
+  IF to_regclass('public.groups') IS NOT NULL THEN
+    EXECUTE 'SELECT 1 FROM public.groups WHERE id = ANY ($1) ORDER BY id FOR KEY SHARE'
+      USING p_groups || p_hold_group;
+  END IF;
+  FOR g IN SELECT DISTINCT x FROM unnest(p_groups) x ORDER BY 1 LOOP
+    PERFORM goat_revoke('netbird.hold', p_peer || '/' || g, p_actor);
+    n := n + 1;
+  END LOOP;
+  PERFORM goat_revoke('netbird.hold', p_peer || '/+' || p_hold_group, p_actor);
+  RETURN n;
+END $$;
+-- The release: cancels every hold of the peer this site holds now and
+-- returns the groups they kept it out of.
+CREATE OR REPLACE FUNCTION goat_netbird_hold_release(p_peer text, p_actor text) RETURNS text[]
+LANGUAGE plpgsql AS $$
+DECLARE gs text[] := goat_netbird_holds(p_peer); g text;
+BEGIN
+  FOREACH g IN ARRAY goat_netbird_hold_subjects(p_peer) LOOP
+    PERFORM goat_reinstate('netbird.hold', p_peer || '/' || g, p_actor);
+  END LOOP;
+  RETURN gs;
+END $$;
+
 -- Apply one revocation to this site's copy. Returns rows changed.
 CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
 LANGUAGE plpgsql AS $$
@@ -388,6 +641,40 @@ BEGIN
           USING p_subject, goat_netbird_role_cap(p_kind);
         GET DIAGNOSTICS n = ROW_COUNT;
         PERFORM set_config('goat.revocation_applying', 'off', true);
+      END IF;
+    WHEN 'netbird.subject' THEN
+      IF goat_netbird_names_exist() AND goat_netbird_subject_valid(p_subject) THEN
+        -- Wait for peers and keys being written to commit, and hold new ones
+        -- off until this commits; the guard then sees the subject.
+        LOCK TABLE public.peers, public.setup_keys IN SHARE ROW EXCLUSIVE MODE;
+        EXECUTE 'DELETE FROM public.peers WHERE goat_netbird_name_in_subject(name, $1)'
+          USING p_subject;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        EXECUTE 'UPDATE public.setup_keys SET revoked = true
+                  WHERE goat_netbird_name_in_subject(name, $1) AND NOT revoked'
+          USING p_subject;
+        GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
+      END IF;
+    WHEN 'netbird.hold' THEN
+      -- A probation subject (<peer>/+<group>) puts the peer in that group
+      -- here when the peer and the group exist, so a site that took the
+      -- lane's row out before the hold arrived holds it again.
+      IF goat_netbird_group_peers_exist() AND position('/+' IN p_subject) > 1 THEN
+        -- NetBird locks the group row FOR UPDATE before writing group_peers;
+        -- take the row first, in the same order, so the two do not deadlock.
+        IF to_regclass('public.groups') IS NOT NULL THEN
+          EXECUTE 'SELECT 1 FROM public.groups WHERE id = $1 FOR KEY SHARE'
+            USING substr(p_subject, position('/+' IN p_subject) + 2);
+        END IF;
+        LOCK TABLE public.group_peers IN SHARE ROW EXCLUSIVE MODE;
+        n := goat_netbird_hold_place(split_part(p_subject, '/+', 1), substr(p_subject, position('/+' IN p_subject) + 2));
+      ELSIF goat_netbird_group_peers_exist() AND position('/' IN p_subject) > 1 THEN
+        -- Wait for group saves in flight to commit, and hold new ones off
+        -- until this commits; the guard then sees the hold.
+        LOCK TABLE public.group_peers IN SHARE ROW EXCLUSIVE MODE;
+        EXECUTE 'DELETE FROM public.group_peers WHERE peer_id = $1 AND group_id = $2'
+          USING split_part(p_subject, '/', 1), substr(p_subject, position('/' IN p_subject) + 1);
+        GET DIAGNOSTICS n = ROW_COUNT;
       END IF;
     ELSE
       -- A kind this copy accepts but does not act on.
@@ -567,6 +854,104 @@ BEGIN
   CREATE TRIGGER goat_capture_role AFTER UPDATE OF role ON public.users
     FOR EACH ROW EXECUTE FUNCTION goat_capture_users_role();
 END $$;
+-- Subject guard, where peers and setup_keys have a name column. BEFORE,
+-- ALWAYS, on both tables. A local insert of a standing subject's peer or key,
+-- or a local rename into it, is refused. Any other write of one is kept from
+-- bringing it back: a key is written revoked, a peer's write is dropped (the
+-- revocation's arrival deletes it at the site that made it).
+DO $$
+BEGIN
+  IF NOT goat_netbird_names_exist() THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_guard_subject() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE s text;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.goat_revocations WHERE kind = 'netbird.subject')
+       OR NOT goat_revocation_kind_applies('netbird.subject') THEN
+      RETURN NEW;
+    END IF;
+    s := goat_netbird_subject_of(NEW.name);
+    IF s IS NULL THEN RETURN NEW; END IF;
+    IF current_setting('session_replication_role') <> 'replica'
+       AND (TG_OP = 'INSERT' OR NEW.name IS DISTINCT FROM OLD.name) THEN
+      RAISE EXCEPTION 'NetBird name % belongs to subject %, which is revoked; reinstate it (goat_reinstate(''netbird.subject'', ...)) first', NEW.name, s;
+    END IF;
+    IF TG_TABLE_NAME = 'setup_keys' THEN
+      NEW.revoked := true;
+      RETURN NEW;
+    END IF;
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_guard_subject ON public.setup_keys;
+  CREATE TRIGGER goat_guard_subject BEFORE INSERT OR UPDATE ON public.setup_keys
+    FOR EACH ROW EXECUTE FUNCTION goat_guard_subject();
+  ALTER TABLE public.setup_keys ENABLE ALWAYS TRIGGER goat_guard_subject;
+  DROP TRIGGER IF EXISTS goat_guard_subject ON public.peers;
+  CREATE TRIGGER goat_guard_subject BEFORE INSERT OR UPDATE ON public.peers
+    FOR EACH ROW EXECUTE FUNCTION goat_guard_subject();
+  ALTER TABLE public.peers ENABLE ALWAYS TRIGGER goat_guard_subject;
+END $$;
+
+-- Hold guards, where group_peers exists, both enabled ALWAYS. Each stands
+-- down while no hold is recorded, or when the apply no longer acts on the
+-- kind (an older copy installed over this one). goat_guard_hold, BEFORE: a
+-- write putting a peer in a group a standing hold keeps it out of is
+-- dropped. goat_guard_hold_keep, a constraint trigger deferred to commit: a
+-- deleted or moved row of a peer's probation group is written back while that hold
+-- stands and the peer and the group still exist. Deferred, so a whole-group
+-- save that deletes every member and writes the list again, and a peer or
+-- group delete, act as written.
+CREATE OR REPLACE FUNCTION goat_netbird_hold_enforced() RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM public.goat_revocations WHERE kind = 'netbird.hold')
+     AND goat_revocation_kind_applies('netbird.hold')
+$$;
+DO $$
+BEGIN
+  IF NOT goat_netbird_group_peers_exist() THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_guard_hold() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  BEGIN
+    IF goat_netbird_hold_enforced() AND goat_revoked('netbird.hold', NEW.peer_id || '/' || NEW.group_id) THEN
+      RETURN NULL;
+    END IF;
+    RETURN NEW;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_guard_hold ON public.group_peers;
+  CREATE TRIGGER goat_guard_hold BEFORE INSERT OR UPDATE ON public.group_peers
+    FOR EACH ROW EXECUTE FUNCTION goat_guard_hold();
+  ALTER TABLE public.group_peers ENABLE ALWAYS TRIGGER goat_guard_hold;
+
+  CREATE OR REPLACE FUNCTION goat_guard_hold_keep() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE peer_there boolean := true; group_there boolean := true;
+  BEGIN
+    IF NOT (goat_netbird_hold_enforced()
+            AND goat_revoked('netbird.hold', OLD.peer_id || '/+' || OLD.group_id)) THEN
+      RETURN NULL;
+    END IF;
+    IF to_regclass('public.peers') IS NOT NULL THEN
+      EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.peers WHERE id = $1)' INTO peer_there USING OLD.peer_id;
+    END IF;
+    IF to_regclass('public.groups') IS NOT NULL THEN
+      EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.groups WHERE id = $1)' INTO group_there USING OLD.group_id;
+    END IF;
+    IF peer_there AND group_there THEN
+      INSERT INTO public.group_peers SELECT OLD.* ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_guard_hold_keep ON public.group_peers;
+  CREATE CONSTRAINT TRIGGER goat_guard_hold_keep AFTER DELETE OR UPDATE ON public.group_peers
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION goat_guard_hold_keep();
+  ALTER TABLE public.group_peers ENABLE ALWAYS TRIGGER goat_guard_hold_keep;
+END $$;
+
 -- An earlier copy of this file exempted an account's only owner from caps.
 DROP FUNCTION IF EXISTS goat_netbird_sole_owner(text, text, text);
 
