@@ -295,7 +295,10 @@ is the way back.
    a view, including one put under that name while the count waits (built); `postgres-encoding-migrate` passes table and column names as
    psql variables, never inside SQL text, and its reconcile reads only plain tables
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
-   database postgres does not own (built).
+   database postgres does not own (built); `spock-reseed.py` reads a table's rows
+   only under the table's lock, after checking it is still the plain table it looked
+   up, with the same owner and every column type in pg_catalog (GB-495), and writes
+   replayed rows over the table owner's own connection (built).
    The databases postgres owns keep their own path, guarded by an owner check on each
    host before its own tasks. `spock-mesh-peering` also reads each peer's
    `goat_revocation_kinds_report()` with that path, relying on the check the peer

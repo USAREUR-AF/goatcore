@@ -172,6 +172,46 @@ def redact(text):
 # database starts with this line, so names resolve only from pg_catalog and every
 # other name in the SQL carries its schema.
 CATALOG_PATH = "SET search_path = pg_catalog, pg_temp;\n"
+# Every session starts with these, whoever owns the database: a string literal
+# reads a backslash as itself (lit() doubles only quotes), and the session reads
+# no view or foreign table outside the system catalogs.
+SESSION = ("SET standard_conforming_strings = on;\n"
+           "SET restrict_nonsystem_relation_kind = 'view, foreign-table';\n")
+# restrict_nonsystem_relation_kind exists from Postgres 16.4.
+SESSION_FLOOR = 160004
+
+# A read of a table's rows takes the table's lock first, then checks in the same
+# transaction that the name still means the plain table first looked up, with the
+# same owner, and that each column's type (with a domain's base type, an array's
+# element type, a composite type's members and a range's subtype) is defined in
+# pg_catalog; otherwise it refuses (GB-495) before reading. Rows are read only as
+# pg_catalog.format('%s', ...) or row_to_json, which use the columns' own output
+# functions; with every type in pg_catalog no cast is defined by the table's owner.
+READ_CHECK = """CREATE FUNCTION pg_temp.reseed_check(t regclass, want oid, owner name) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+DECLARE r record; bad text;
+BEGIN
+  SELECT c.oid, c.relkind::text AS kind, pg_get_userbyid(c.relowner) AS who INTO r FROM pg_class c WHERE c.oid = t;
+  IF r.oid IS DISTINCT FROM want OR r.kind IS DISTINCT FROM 'r' OR r.who IS DISTINCT FROM owner THEN
+    RAISE EXCEPTION 'GB-495: % is not the plain table owned by % that the rebuild looked up (relkind %, owner %)',
+      t, owner, r.kind, r.who;
+  END IF;
+  WITH RECURSIVE ty(oid, col) AS (
+      SELECT a.atttypid, a.attname::text FROM pg_attribute a WHERE a.attrelid = t AND a.attnum > 0 AND NOT a.attisdropped
+    UNION
+      SELECT v.x, ty.col FROM ty JOIN pg_type y ON y.oid = ty.oid
+      CROSS JOIN LATERAL (SELECT y.typbasetype UNION ALL SELECT y.typelem
+                          UNION ALL SELECT g.rngsubtype FROM pg_range g WHERE g.rngtypid = y.oid OR g.rngmultitypid = y.oid
+                          UNION ALL SELECT m.atttypid FROM pg_attribute m
+                                    WHERE y.typrelid <> 0 AND m.attrelid = y.typrelid AND m.attnum > 0 AND NOT m.attisdropped) v(x)
+      WHERE v.x <> 0)
+  SELECT string_agg(DISTINCT format('%s (%s)', ty.col, format_type(ty.oid, NULL)), ', ') INTO bad
+    FROM ty JOIN pg_type y ON y.oid = ty.oid WHERE y.typnamespace <> 'pg_catalog'::regnamespace;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'GB-495: % has a column whose type is defined outside pg_catalog: %', t, bad;
+  END IF;
+END $f$;
+"""
 
 
 class Side:
@@ -180,6 +220,57 @@ class Side:
     def __init__(self, name, prefix):
         self.name, self.prefix = name, shlex.split(prefix)
         self.owners = {}
+        self.rels = {}
+        self.floor_checked = False
+
+    def check_floor(self):
+        """The server takes SESSION's options (16.4 or later), else GB-490."""
+        if self.floor_checked:
+            return
+        r = subprocess.run(self.prefix + ["-d", "postgres", "-tAXq"],
+                           input="SELECT current_setting('server_version_num') || '|' || current_setting('server_version');",
+                           capture_output=True, text=True, timeout=300)
+        num, _, ver = r.stdout.strip().partition("|")
+        if r.returncode != 0 or not num.isdigit():
+            err = redact(" ".join(r.stderr.split()))[-600:]
+            raise RuntimeError(f"{self.name}: psql in postgres failed: {err or r.returncode}")
+        if int(num) < SESSION_FLOOR:
+            raise Refused("GB-490", f"the Postgres server at the {self.name} runs version {ver} (server_version_num {num}); "
+                                    "the rebuild's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later")
+        self.floor_checked = True
+
+    def as_user(self, user):
+        """The same server, over `user`'s own connection: the prefix's -U names
+        that user instead of postgres."""
+        if user == "postgres":
+            return self
+        p = list(self.prefix)
+        idx = [i for i, a in enumerate(p[:-1]) if a in ("-U", "--username") and p[i + 1] == "postgres"]
+        if len(idx) != 1:
+            raise RuntimeError(f"{self.name}: the psql command must name -U postgres once, so the rebuild can connect as {user} instead")
+        p[idx[0] + 1] = user
+        other = Side(f"{self.name} as {user}", "")
+        other.prefix, other.floor_checked = p, self.floor_checked
+        return other
+
+    def rel(self, db, t):
+        """(oid, owner) of the table `t` names in `db`, looked up once."""
+        if (db, t) not in self.rels:
+            rows = self.q(db, f"SELECT c.oid::text, pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = to_regclass({lit(t)});")
+            if not rows or len(rows[0]) < 2:
+                raise RuntimeError(f"{self.name}: {db} {t}: no such table")
+            self.rels[(db, t)] = (rows[0][0], rows[0][1])
+        return self.rels[(db, t)]
+
+    def read(self, db, t, sql, prelude=""):
+        """`sql` (reading `t`) in one transaction after `t`'s lock and READ_CHECK."""
+        oid, owner = self.rel(db, t)
+        return self.q(db, READ_CHECK + prelude + f"""BEGIN;
+LOCK TABLE ONLY {t} IN ACCESS SHARE MODE;
+SELECT pg_temp.reseed_check({lit(t)}::regclass, {lit(oid)}::oid, {lit(owner)});
+{sql}
+COMMIT;
+""")
 
     def path_line(self, db):
         """CATALOG_PATH for a database postgres does not own, else nothing."""
@@ -192,14 +283,18 @@ class Side:
         return self._q(db, self.path_line(db) + sql)
 
     def _q(self, db, sql):
+        self.check_floor()
         # -z separates fields with a zero byte: no argument that a shell on the
         # way (ssh) would split or interpret.
         r = subprocess.run(self.prefix + ["-d", db, "-tAXqz", "-v", "ON_ERROR_STOP=1"],
-                           input=sql, capture_output=True, text=True, timeout=300)
+                           input=SESSION + sql, capture_output=True, text=True, timeout=300)
         if r.returncode != 0:
             # psql's own error, without the SQL (it may carry a connection string).
             # psql's error lines, with any password in them removed.
             err = redact(" ".join(r.stderr.split()))[-600:]
+            m = re.search(r"GB-495: (.*?)(?: CONTEXT:|$)", err)
+            if m:
+                raise Refused("GB-495", f"{db}: {m.group(1)}")
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err or r.returncode}")
         return [line.split("\0") for line in r.stdout.splitlines() if line != ""]
 
@@ -207,7 +302,8 @@ class Side:
         """A script that may have statements refused (ON_ERROR_ROLLBACK): its
         error lines, without passwords. A side that cannot be reached is not
         a refused statement: psql's exit 2 raises."""
-        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=self.path_line(db) + script,
+        self.check_floor()
+        r = subprocess.run(self.prefix + ["-d", db, "-tAXq"], input=SESSION + self.path_line(db) + script,
                            capture_output=True, text=True, timeout=600)
         if r.returncode == 2:
             err = redact(" ".join(r.stderr.split()))[-600:]
@@ -437,7 +533,7 @@ def plan_copy(node, site, d):
     differ = [t for t in tables if digest(node, db, t) != digest(site, db, t)]
     reach = referrers(fk_edges(node, db), differ)
     copy = sorted(t for t in reach if t in tables)
-    emptied = {t: int(node.one(db, f"SELECT count(*) FROM {t};") or 0) for t in sorted(reach - set(tables))}
+    emptied = {t: int(count_rows(node, db, t)) for t in sorted(reach - set(tables))}
     return {"copy": copy, "emptied": emptied, "same": sorted(set(tables) - set(copy))}
 
 
@@ -458,11 +554,12 @@ def classify(node, site, d):
         cols = pk_cols(node, db, t)
         if not cols:
             raise Refused("GB-390", f"{db} {t} has no primary key: the rebuild cannot tell which of its rows only the node holds, so it does not truncate it")
-        key = "ROW(" + ",".join(f"x.{qi(c)}" for c in cols) + ")::text"
-        mine = {r[0]: r[1:] for r in node.q(db, CTS + f"""SELECT {key}, md5(x::text), coalesce(c.roident::text, ''),
+        key = row_key(cols)
+        mine = {r[0]: r[1:] for r in node.read(db, t, f"""SELECT {key}, {ROW_MD5}, coalesce(c.roident::text, ''),
                                                                 coalesce({newer}, false)::text
-                                                         FROM {t} x LEFT JOIN LATERAL pg_temp.cts(x.xmin) c ON true;""")}
-        theirs = {r[0]: r[1] for r in site.q(db, f"SELECT {key}, md5(x::text) FROM {t} x;")}
+                                                         FROM ONLY {t} x LEFT JOIN LATERAL pg_temp.cts(x.xmin) c ON true;""",
+                                                    prelude=CTS)}
+        theirs = {r[0]: r[1] for r in site.read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x;")}
         replay, review, replaced = [], [], []
         for k in sorted(mine):
             md5, ro, new = mine[k]
@@ -483,7 +580,7 @@ def classify(node, site, d):
         added = sorted(k for k in theirs if k not in mine)
         keep = replay + review
         if keep:
-            rows = {r[0]: json.loads(r[1]) for r in node.q(db, f"SELECT {key}, row_to_json(x)::text FROM {t} x WHERE {key} = ANY({arr([r['key'] for r in keep])});")}
+            rows = {r[0]: json.loads(r[1]) for r in node.read(db, t, f"SELECT {key}, row_to_json(x)::text FROM ONLY {t} x WHERE {key} = ANY({arr([r['key'] for r in keep])});")}
             for r in keep:
                 r["row"] = rows.get(r["key"])
             out["site_only"][t] = {"key": cols, "replay": replay, "review": review}
@@ -920,7 +1017,7 @@ def emptied_by(node, db, d, copy):
     empties by its cascade, with their row counts."""
     tables = tables_of(node, db, d["founder_sub"]["sets"])
     reach = referrers(fk_edges(node, db), copy)
-    return {t: int(node.one(db, f"SELECT count(*) FROM {t};") or 0) for t in sorted(reach - set(tables))}
+    return {t: int(count_rows(node, db, t)) for t in sorted(reach - set(tables))}
 
 
 def marked_for_copy(side, db, sub, table):
@@ -1329,23 +1426,17 @@ def step_replay(node, site, peers, j, a):
             rows = entry["replay"]
             if not rows:
                 continue
-            key = "ROW(" + ",".join(f"x.{qi(c)}" for c in entry["key"]) + ")::text"
+            key = row_key(entry["key"])
             keys = [r["key"] for r in rows]
 
             def present():
-                return {r[0]: r[1] for r in node.q(db, f"SELECT {key}, md5(x::text) FROM {t} x WHERE {key} = ANY({arr(keys)});")}
+                return {r[0]: r[1] for r in node.read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x WHERE {key} = ANY({arr(keys)});")}
 
             have = present()
             todo = [r for r in rows if r["key"] not in have]
             errors = []
             if todo:
-                # Each row in its own statement: ON_ERROR_ROLLBACK keeps the
-                # rows that apply when one is refused, and the refusal's
-                # reason is kept with it.
-                script = "\\set ON_ERROR_ROLLBACK on\nBEGIN;\n" + "".join(
-                    f"INSERT INTO {t} OVERRIDING SYSTEM VALUE SELECT * FROM json_populate_record(NULL::{t}, {lit(json.dumps(r['row']))}::json);\n"
-                    for r in todo) + "COMMIT;\n"
-                errors = node.run(db, script)
+                errors = replay_rows(node, db, t, todo)
                 have = present()
             for r in rows:
                 if have.get(r["key"]) == r["md5"]:
@@ -1369,8 +1460,35 @@ def step_replay(node, site, peers, j, a):
     return {"handback": hb, "applied": applied, "arrived": arrived, "not_applied": n_not, "review": n_rev}
 
 
+# A row's key and digest, from the columns' output functions alone (no cast).
+ROW_MD5 = "md5(pg_catalog.format('%s', x))"
+
+
+def row_key(cols):
+    return "pg_catalog.format('%s', ROW(" + ",".join(f"x.{qi(c)}" for c in cols) + "))"
+
+
+def count_rows(side, db, t):
+    rows = side.read(db, t, f"SELECT pg_catalog.count(*) FROM ONLY {t};")
+    return rows[0][0] if rows and rows[0] else 0
+
+
 def digest(side, db, t):
-    return side.one(db, f"SELECT count(*) || ' ' || coalesce(md5(string_agg(md5(x::text), ',' ORDER BY md5(x::text))), '') FROM {t} x;")
+    rows = side.read(db, t, f"SELECT pg_catalog.count(*) || ' ' || coalesce(md5(string_agg({ROW_MD5}, ',' ORDER BY {ROW_MD5})), '') FROM ONLY {t} x;")
+    return rows[0][0] if rows and rows[0] else ""
+
+
+def replay_rows(node, db, t, rows):
+    """Write `rows` (each with its exported 'row') into `t` again, each in its own
+    statement (ON_ERROR_ROLLBACK keeps the rows that apply when one is refused,
+    with its reason). The insert runs over the table owner's own connection, so
+    its triggers and constraints run as that owner; a table postgres owns is
+    written as postgres."""
+    _, owner = node.rel(db, t)
+    script = "\\set ON_ERROR_ROLLBACK on\nBEGIN;\n" + "".join(
+        f"INSERT INTO {t} OVERRIDING SYSTEM VALUE SELECT * FROM json_populate_record(NULL::{t}, {lit(json.dumps(r['row']))}::json);\n"
+        for r in rows) + "COMMIT;\n"
+    return node.as_user(owner).run(db, script)
 
 
 def step_converged(node, site, peers, j, a):
@@ -1495,6 +1613,17 @@ RUN = {"lost": step_lost, "caught-up": step_caught_up, "export": step_export, "s
 def self_test():
     assert lit("a'b") == "'a''b'"
     assert arr(["default", "x'y"]) == "ARRAY['default','x''y']::text[]"
+    # every session reads a backslash in a literal as itself and no non-system view
+    assert "standard_conforming_strings = on" in SESSION and "restrict_nonsystem_relation_kind" in SESSION
+    assert row_key(["id", "x"]) == """pg_catalog.format('%s', ROW(x."id",x."x"))"""
+    owner_side = Side("node", "ssh goat@100.127.0.20 sudo docker exec -i postgres-a psql -U postgres").as_user("store")
+    assert owner_side.prefix[-2:] == ["-U", "store"], owner_side.prefix
+    assert Side("node", "docker exec -i c psql -U postgres").as_user("postgres").prefix[-1] == "postgres"
+    try:
+        Side("node", "docker exec -i c psql").as_user("store")
+        raise AssertionError("a psql command without -U postgres gave an owner connection")
+    except RuntimeError:
+        pass
     assert list(RUN) == list(STEPS)
     j = Journal(None)
     j.put("lost", ok=True, dbs=[{"db": "netbird"}])
@@ -1730,8 +1859,9 @@ def self_test():
                 return [["b", "a"], ["audit", "x"], ["sess", "a"]]
             raise AssertionError(sql)
 
-        def one(self, db, sql):
-            return {"audit": "5", "sess": "2"}[sql.split("FROM ")[1].rstrip(";")]
+        def read(self, db, t, sql, prelude=""):
+            assert f"FROM ONLY {t}" in sql, sql
+            return [[{"audit": "5", "sess": "2"}[t]]]
     fd = {"founder_sub": {"sets": ["default"]}}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b"]) == {"sess": 2}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b", "x"]) == {"audit": 5, "sess": 2}
