@@ -31,6 +31,7 @@ def inventory(paths, verdicts, total=None):
     )
 
 
+ATTESTATIONS = "ops/ansible/files/island-write-class-g3-attestations.json"
 DELAY_ENV = "          IMAGE: postgres-spock:harness\n          HARNESS_MODE: delay\n"
 
 
@@ -62,7 +63,16 @@ class Record(unittest.TestCase):
         (self.root / g3.INVENTORY).write_text(inventory(paths, verdicts, **kw))
         return g3.compute()
 
-    def harness(self, scenarios, delay):
+    def attest(self, names, **over):
+        """The committed attestation of one delay run that ran `names`."""
+        a = {"workflow": g3.WORKFLOW, "job": "harness", "job_id": 11, "run_id": 22,
+             "head_sha": "a" * 40, "conclusion": "success", "names": sorted(names)}
+        a.update(over)
+        (self.root / ATTESTATIONS).write_text(json.dumps({"attestations": [a]}))
+        return a
+
+    def harness(self, scenarios, delay, attested=None):
+        self.attest(delay if attested is None else attested)
         for f in (self.root / g3.SCENARIOS).glob("*.sh"):
             f.unlink()
         for n in scenarios:
@@ -345,6 +355,84 @@ class Record(unittest.TestCase):
             wf.write_text(text)
             with self.assertRaises(g3.Refused, msg=why):
                 g3.compute()
+
+    def test_a_delay_name_no_attested_run_names_holds_its_class(self):
+        self.assertEqual(g3.ATTESTATIONS, ATTESTATIONS)
+        # A name on the delay step counts only once a committed attestation of a
+        # delay run names it.
+        self.harness(["portal-c1-a"], ["portal-c1-a"], attested=[])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        self.assertTrue(g3.compute()["1"])
+        (self.root / ATTESTATIONS).unlink()
+        self.assertTrue(g3.compute()["1"])
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        self.assertEqual(g3.compute()["1"], [])
+
+    def verified(self, job=None, at=None, token="t"):
+        """compute(verify=True) with the Actions API answering `job` for the
+        attested job id and the delay step at the attested sha as `at`."""
+        real_job = {"id": 11, "run_id": 22, "head_sha": "a" * 40, "name": "harness",
+                    "workflow_name": "partition harness", "status": "completed", "conclusion": "success"}
+        if isinstance(job, dict):
+            real_job.update(job)
+        wf = (self.root / g3.WORKFLOW).read_text()
+        calls = []
+
+        def fetch_job(job_id, tok):
+            calls.append(job_id)
+            if job == "error":
+                raise OSError("HTTP 500")
+            return real_job
+
+        old = g3.fetch_job, g3.workflow_at
+        g3.fetch_job, g3.workflow_at = fetch_job, (lambda sha: wf if at is None else at)
+        try:
+            return g3.compute(verify=True, token=token), calls
+        finally:
+            g3.fetch_job, g3.workflow_at = old
+
+    def test_a_verified_delay_run_opens_what_it_ran_and_nothing_else_does(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        wf = self.root / g3.WORKFLOW
+        wf.write_text("name: partition harness\n" + wf.read_text())
+        c, calls = self.verified()
+        self.assertEqual(c["1"], [])
+        self.assertEqual(calls, [11], "one Actions API call per attestation")
+        other = wf.read_text().replace("          portal-c1-a\n", "          portal-c1-b\n")
+        for why, kw in {
+            "a run that failed": {"job": {"conclusion": "failure"}},
+            "a run not finished": {"job": {"status": "in_progress", "conclusion": None}},
+            "another workflow": {"job": {"workflow_name": "other"}},
+            "another job": {"job": {"name": "other"}},
+            "another run": {"job": {"run_id": 23}},
+            "another commit": {"job": {"head_sha": "b" * 40}},
+            "a name not on the delay step at that commit": {"at": other},
+            "a commit that cannot be read": {"at": ""},
+            "an Actions API error": {"job": "error"},
+            "no token": {"token": None},
+        }.items():
+            c, _ = self.verified(**kw)
+            self.assertTrue(c["1"], why)
+        for why, over in {
+            "an attestation that says the run failed": {"conclusion": "failure"},
+            "an attestation of another workflow": {"workflow": "other.yml"},
+            "a sha that is not a commit": {"head_sha": "main"},
+        }.items():
+            self.attest(["portal-c1-a"], **over)
+            c, _ = self.verified()
+            self.assertTrue(c["1"], why)
+
+    def test_without_verify_attested_names_count_and_the_check_says_unverified(self):
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        (self.root / g3.RECORD).write_text(g3.render(g3.compute()))
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(g3.main([]), 0)
+        self.assertIn("unverified: 1 attestation", out.getvalue())
 
     def test_a_workflow_with_no_delay_step_is_refused(self):
         (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
