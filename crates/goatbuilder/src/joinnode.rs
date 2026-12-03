@@ -1295,6 +1295,18 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         // (ADR 1232). GB-297 refuses an unsynchronized node or one over budget.
         p(3, "GATE", "the node's clock, read-only, before anything on it changes: synchronized to an outside reference and within the offset budget (JOIN_NODE_CLOCK_BUDGET_MS, default 250 ms of the router's 500 ms limit)", format!("python3 '{r}/ops/scripts/join-node-clock-check.py' {clock_to}")),
     ]);
+    // Gate rows I3 and C1: the node's disk encryption (#1823). A node that
+    // declares LUKS entries is encrypted in phase 5, before the baseline
+    // installs Docker, so Docker's data-root lands on the mounted encrypted LV.
+    // A node of a family every model of which encrypts with LUKS, declaring no
+    // entry and no exclusion, is refused here, before the node changes (GB-481).
+    let luks = node_luks(repo, &targets, target, site, node)?;
+    if let NodeLuks::Missing(family) = &luks {
+        let why = format!(
+            "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml (the installer's partition and the docker-data LV), or the exclusion. Nothing on the node was changed"
+        );
+        ev.push(p(3, "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
+    }
     // A joining site's core node (and a phone, which converges as one): its
     // secrets, before phase 4 changes the node. The values every site shares
     // are taken from the founder, the site's own are minted, and each shared
@@ -1385,6 +1397,13 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         record,
         p(11, "A", "WireGuard kernel modules again — changed=0 proves the kmod took, now that wt0 exists", format!("cd '{r}/ops/ansible' && {pre} {inv_before} wireguard-kmod.yml -e target={group} -l {node}")),
     ]);
+    let luks_row = match &luks {
+        NodeLuks::Entries => p(5, "A", "the node's disk encryption, narrowed to the node, before the baseline installs Docker: the installer partition's unlock bound, the docker-data LV carved and mounted (mgmt-host-luks.yml)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} mgmt-host-luks.yml -e target={group} -e site_id={site} -l {node}")),
+        NodeLuks::Excluded(at) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry: luks_volumes_mgmt_host: [] in {at} is the declared exclusion")))),
+        NodeLuks::None | NodeLuks::Missing(_) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)")))),
+    };
+    let at = ev.iter().position(|e| e.cmd.contains(" mgmt-host-baseline.yml ")).expect("phase 5 runs the baseline");
+    ev.insert(at, luks_row);
     if reach_declared {
         ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
         let typed_file = target.inventory(site).unwrap_or_default();
@@ -1633,6 +1652,42 @@ fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<(
         ),
     )
     .into())
+}
+
+/// What the node declares about its disk encryption, for phase 5 and GB-481.
+#[derive(Debug, PartialEq)]
+enum NodeLuks {
+    /// It declares at least one LUKS entry: phase 5 runs mgmt-host-luks.yml.
+    Entries,
+    /// It declares none, and `luks_volumes_mgmt_host: []` (where) excludes it.
+    Excluded(String),
+    /// It declares none, and its family does not require any.
+    None,
+    /// It declares none, and every model of its family (named) encrypts with LUKS.
+    Missing(String),
+}
+
+const LUKS_LISTS: [&str; 3] = ["luks_installer_partitions", "luks_encrypted_lvs", "luks_volumes_mgmt_host"];
+
+fn node_luks(repo: &Path, targets: &Targets, t: &TargetType, site: &str, node: &str) -> Result<NodeLuks> {
+    let mut entries = 0;
+    for key in LUKS_LISTS {
+        entries += targets::list_entries(repo, t, site, node, key)?.map_or(0, |(n, _)| n);
+    }
+    if entries > 0 {
+        return Ok(NodeLuks::Entries);
+    }
+    if let Some((0, at)) = targets::list_entries(repo, t, site, node, "luks_volumes_mgmt_host")? {
+        return Ok(NodeLuks::Excluded(at));
+    }
+    // A node that names no family is not judged, as `doctor --target` does not.
+    let Some((family, _)) = targets.declared_family(repo, t, site, node)? else {
+        return Ok(NodeLuks::None);
+    };
+    Ok(match targets.models(&family) {
+        Some(m) if m.every_model_uses_luks() => NodeLuks::Missing(family),
+        _ => NodeLuks::None,
+    })
 }
 
 pub fn join_node(repo: &Path, o: &Options) -> Result<Report> {
@@ -4408,7 +4463,7 @@ mod tests {
         let t = joiner_checkout();
         let ph = plan(t.path(), &opts("zagros-b", "obs", "zagros")).unwrap();
         assert!(ph.iter().all(|p| !p.cmd.contains("ansible-preflight.sh") || !p.cmd.contains("utility-host-bootstrap.yml")), "a joiner never runs the utility play");
-        let skip = ph.iter().find(|p| p.kind == "SKIP").expect("a SKIP line for the utility leg");
+        let skip = ph.iter().find(|p| p.kind == "SKIP" && p.n != 5).expect("a SKIP line for the utility leg");
         assert!(skip.label.contains("state of record stays with the founder zagros"), "{}", skip.label);
         assert!(ph.iter().any(|p| p.cmd.contains("obs-host-bootstrap.yml -e target=zagros_b_obs_hosts")));
 
@@ -4417,7 +4472,7 @@ mod tests {
         std::fs::write(gv.join("vars.yml"), "goatnet_founder: true\n").unwrap();
         std::fs::write(t.path().join("ops/ansible/utility-host-bootstrap.yml"), "---\n").unwrap();
         let ph = plan(t.path(), &opts("zagros", "obs", "zagros")).unwrap();
-        assert!(ph.iter().all(|p| p.kind != "SKIP"));
+        assert!(ph.iter().all(|p| p.kind != "SKIP" || p.n == 5), "only phase 5's disk-encryption line may skip");
         assert!(ph.iter().any(|p| p.cmd.contains("utility-host-bootstrap.yml -e target=zagros_obs_hosts")));
     }
 

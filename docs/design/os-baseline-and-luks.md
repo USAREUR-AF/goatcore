@@ -127,6 +127,8 @@ A single-host site drops `tang_client` (no peer to bind to). Remote unlock over 
 
 **Installer-encrypted root plus a role-managed volume.** List the root under `luks_installer_partitions`; the role keeps the installer's crypttab line for it and refuses to render crypttab if that line is missing.
 
+**Encryption comes before Docker (built).** `goatbuilder join-node` runs `mgmt-host-luks.yml`, limited to the node, as phase 5's first step, before the baseline installs Docker, so Docker's data-root is created on the mounted encrypted LV; a node of a family that encrypts with LUKS and declares no entry is refused before it changes (GB-481). The LV carve refuses to mount an encrypted LV over a directory that holds files and is not a mount, naming it, before it creates the LV: a mount there would hide what a baseline run before the encryption left (Docker's state). Test: `ops/ansible/roles/luks-unlock/tests/test_carve_refuses_nonempty_mountpoint.py`. `goatbuilder standup` still runs the baseline before `mgmt-host-luks.yml` in phase 2 (designed to change, not built).
+
 ---
 
 ## 4. Break-glass order

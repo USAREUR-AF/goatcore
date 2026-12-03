@@ -51,6 +51,40 @@
     label: "{{ item.name }} (vg={{ item.vg }})"
   when: item.vg not in (lvcarve_vg_free.keys() | list)
 
+# Fail-closed: a mount would hide what is under it. A node whose baseline ran
+# before its encryption has Docker's state in the mount point on the root
+# filesystem; mounting the new LV over it would hide that state, and Docker
+# would start empty. Refused before the LV is created, naming each directory,
+# so nothing has changed. A mount point that is already a mount (a re-run),
+# absent, or empty passes.
+- name: "lv-carve | probe each mount point: a mount, absent, empty, or holding files"
+  ansible.builtin.shell:
+    cmd: >-
+      mp={{ item.mount_point | quote }};
+      if mountpoint -q "$mp"; then echo mounted;
+      elif [ ! -e "$mp" ]; then echo absent;
+      elif [ -d "$mp" ] && [ -z "$(ls -A "$mp")" ]; then echo empty;
+      else echo holds-files; fi
+  register: lvcarve_mount_point
+  changed_when: false
+  loop: "{{ luks_encrypted_lvs }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.mount_point }})"
+
+- name: "lv-carve | REFUSE to mount an encrypted LV over a directory that holds files and is not a mount"
+  ansible.builtin.fail:
+    msg: >-
+      REFUSED: {{ item.item.mount_point }} holds files and is not a mount, so
+      mounting the encrypted LV '{{ item.item.name }}' there would hide them
+      (on a node whose baseline ran before its encryption, Docker's state is
+      there). Nothing was changed. Stop Docker, move what is in
+      {{ item.item.mount_point }} aside, and run again; the baseline then puts
+      Docker's data on the encrypted LV.
+  loop: "{{ lvcarve_mount_point.results }}"
+  loop_control:
+    label: "{{ item.item.name }} ({{ item.item.mount_point }})"
+  when: item.stdout == 'holds-files'
+
 - name: "lv-carve | probe whether each LV already exists"
   ansible.builtin.command:
     cmd: "lvs --noheadings -o lv_name {{ item.vg }}"

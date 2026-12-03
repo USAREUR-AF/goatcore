@@ -63,6 +63,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -174,6 +179,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -610,6 +625,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -741,6 +761,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -1192,6 +1222,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -1313,6 +1348,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -1764,6 +1809,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -1895,6 +1945,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -2341,6 +2401,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -2587,6 +2652,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -3339,6 +3414,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -3470,6 +3550,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -3946,6 +4036,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -4067,6 +4162,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -4543,6 +4648,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -4674,6 +4784,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -5145,6 +5265,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -5366,6 +5491,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -6068,6 +6203,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -6199,6 +6339,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -6675,6 +6825,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -6796,6 +6951,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -7272,6 +7437,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -7403,6 +7573,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -7864,6 +8044,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -7985,6 +8170,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -8421,6 +8616,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -8562,6 +8762,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -9013,6 +9223,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -9144,6 +9359,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -9595,6 +9820,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -9736,6 +9966,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -10182,6 +10422,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -10448,6 +10693,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh -F '<home>/.goat/state/join-node-zagros-b-node-x-usb.ssh' operator@node-x 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -11204,6 +11459,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -11325,6 +11585,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -11761,6 +12031,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -11882,6 +12157,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -12343,6 +12628,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -12574,6 +12864,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh operator@192.0.2.9 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
@@ -13331,6 +13631,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  5  the node's disk encryption"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  5  host baseline, narrowed to the node - run detached if ..."
     },
     {
@@ -13582,6 +13887,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "ssh -F '<home>/.goat/state/join-node-delta-node-x-usb.ssh' operator@node-x 'sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 5 [SKIP] the node's disk encryption ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> node-x declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)'"
     },
     {
       "name": "phase",
