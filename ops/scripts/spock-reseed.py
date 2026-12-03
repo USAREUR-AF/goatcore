@@ -627,17 +627,22 @@ def step_size(node, site, peers, j, a):
     return {"bytes": total, "cap": cap}
 
 
-def recreate(sub_side, prov_side, db, s, label):
+def recreate(sub_side, prov_side, db, s, label, before=None):
     """Drop a subscription whose slot at its provider is lost (which drops the
     slot) and create it again with the same provider, replication sets and
     forwarded origins and no initial copy. The provider's connection string is
     read from the subscription before the drop and held in this process; a run
     that stopped between the drop and the create reads the provider's own
-    interface. True when it created the subscription."""
+    interface. True when it created the subscription. `before` is called
+    just before the drop or the create, on the path that creates: a create
+    that commits and is then lost to this run (a dropped connection) is
+    known to the next."""
     sub = s["sub"]
     exists = sub_side.one(db, f"SELECT count(*) FROM spock.subscription WHERE sub_name = {lit(sub)};") == "1"
     slot_now, _ = slot_state(prov_side, s["slot"])
     dsn = None
+    if before and (not exists or slot_now == "lost"):
+        before()
     if exists and slot_now == "lost":
         dsn = sub_side.one(db, f"""SELECT i.if_dsn FROM spock.subscription s
                                    JOIN spock.node_interface i ON i.if_id = s.sub_origin_if
@@ -992,11 +997,13 @@ def step_reseed(node, site, peers, j, a):
                 paused.append(key)
                 save()
                 print(f"reseed: {db} {s['sub']}: disabled while the tables are copied (its slot at {s['provider']} is kept)")
-        for s in d["lost_in"]:
-            prov = site if s["provider"] == d["site_node"] else byname[(db, s["provider"])]
-            if recreate(node, prov, db, s, "the node's") and s["sub"] == fsub and db in truncated and db not in refreshed:
+        def refresh(db=db):
+            if db not in refreshed:
                 refreshed.append(db)
                 save()
+        for s in d["lost_in"]:
+            prov = site if s["provider"] == d["site_node"] else byname[(db, s["provider"])]
+            recreate(node, prov, db, s, "the node's", before=refresh if s["sub"] == fsub and db in truncated else None)
         fresh = db in refreshed
         if d["out_founder"]:
             recreate(site, node, db, d["out_founder"], "the founder's")
