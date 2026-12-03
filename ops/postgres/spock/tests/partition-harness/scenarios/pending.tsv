@@ -1,9 +1,5 @@
 # Inventory §10 scenarios registered but not run yet: <name>TAB<why>.
 # A name moves out of this file when its scenario file lands in this directory.
-console-c2-operator-key-approve-owner-only	scenario not written yet; the console stores are on Postgres and in the harness, with an onboard-runner at each site (admin-stores.sh)
-console-c3-operator-key-revoke-both-sides	scenario not written yet; the console stores are on Postgres and in the harness, with an onboard-runner at each site (admin-stores.sh)
-console-c4-operator-key-both-sides	scenario not written yet; the console stores are on Postgres and in the harness, with an onboard-runner at each site (admin-stores.sh)
-console-c5-operator-key-dir-converges	scenario not written yet; the console stores are on Postgres and in the harness, with an onboard-runner at each site (admin-stores.sh)
 cross-c3-offboard-at-a-reissue-at-b	console offboard runs on SQLite until PR #2076 merges; ledger kind netbird.subject not built (inventory X5)
 cross-c3-hold-at-a-release-at-b	ledger kind netbird.hold and the hold record in Postgres not built (inventory X6, design §5 B3); console C17 is in PR #2076
 cross-x5-revoke-at-a-mint-at-b	ledger kind netbird.subject not built (inventory X5)
