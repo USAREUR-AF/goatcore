@@ -2601,6 +2601,9 @@ export PG_USER=""
 # ops/vm-image/zero-saas/laptop-phase11.sh
 export PHASE10_AVENUE=""
 
+# ops/e2e/vm/laptop-overlay.sh
+export PHASES=""
+
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
 
@@ -3152,6 +3155,15 @@ export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
 export TAP_COUNT_ROOT=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_ID=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_MARGIN=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_SSH=""
 
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
