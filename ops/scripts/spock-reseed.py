@@ -318,6 +318,15 @@ def step_lost(node, site, peers, j, a):
     for label, side in (("node", node), ("founder", site)):
         for c in left_copy_roles(side):
             print("lost: " + copy_role_line(f"the {label}", c))
+    # So is a copy marker a reseed left (the platform-admin guard trusts a copy
+    # only while one names it), and deleted: in a database this rebuild
+    # copies, the marker of its founder subscription stays while that copy is
+    # under way, for its synced step to end.
+    rebuilt = {d["db"]: d["founder_sub"]["sub"] for d in dbs}
+    for db in spock_dbs(node):
+        if has_marker(node, db):
+            for line in clear_left_markers(node, db, "lost", rebuilt.get(db)):
+                print(line)
     if not dbs:
         raise Refused("GB-345", "no slot the site keeps for the node's subscriptions reads wal_status = lost, and neither does the node's slot for the site's subscription from it: there is nothing to seed again, and copying a healthy node again only costs the copy")
     for d in dbs:
@@ -903,6 +912,76 @@ def marked_for_copy(side, db, sub, table):
                               AND format('%I.%I', ls.sync_nspname, ls.sync_relname)::regclass = {lit(table)}::regclass;""") != "0"
 
 
+MARKER = "public.goat_reseed_copy"
+
+
+def has_marker(side, db):
+    """True where the platform-admin guard (hub-authority/kratos.sql) keeps
+    its copy markers: a database whose identities it guards."""
+    return is_true(side.one(db, f"SELECT to_regclass({lit(MARKER)}) IS NOT NULL;"))
+
+
+def clear_left_markers(node, db, step, keep=None):
+    """Delete each copy marker in `db` and name it, in one statement. The one
+    kept is `keep`'s, the subscription from the founder a rebuild of `db`
+    copies through, and only while that copy is under way (the subscription
+    enabled, a table not yet copied): the synced step of that rebuild deletes
+    it. The lines to print."""
+    busy = "SELECT NULL::text WHERE false"
+    if keep:
+        busy = f"""SELECT {lit(keep)}::text WHERE EXISTS (
+                       SELECT 1 FROM spock.local_sync_status ls
+                       JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                       WHERE s.sub_name = {lit(keep)} AND s.sub_enabled
+                         AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r')"""
+    rows = node.q(db, f"""WITH busy(sub) AS ({busy}),
+                         gone AS (DELETE FROM {MARKER} m WHERE m.sub_name NOT IN (SELECT sub FROM busy WHERE sub IS NOT NULL)
+                                  RETURNING m.sub_name, m.copy_user, m.at::text)
+                    SELECT 'deleted', sub_name, copy_user, at FROM gone
+                    UNION ALL
+                    SELECT 'kept', m.sub_name, m.copy_user, m.at::text FROM {MARKER} m WHERE m.sub_name IN (SELECT sub FROM busy)
+                    ORDER BY 2;""")
+    lines = []
+    for what, sub, user, at in rows:
+        if what == "kept":
+            lines.append(f"{step}: {db}: the copy marker for {sub}, the subscription from the founder this rebuild copies through "
+                         f"(role {user}, {at}): its copy is under way: kept; this rebuild's synced step deletes it")
+        else:
+            lines.append(f"{step}: {db}: a copy marker an earlier run left: {sub} (role {user}, {at}): deleted")
+    return lines
+
+
+def copy_name_fits(sub):
+    """Whether the copy's application_name, <sub>_copy, fits the 63 bytes
+    Postgres keeps of it, so the guard can tell this subscription's copy
+    from another's."""
+    return len((sub + "_copy").encode()) <= 63
+
+
+def copy_name_check(node, d, state):
+    """Refuse (GB-489) a copy from the hub whose session name the
+    platform-admin guard cannot tell from another subscription's copy.
+    `state` says what this run has changed in the database so far."""
+    db, fsub = d["db"], d["founder_sub"]["sub"]
+    if not copy_name_fits(fsub) and has_marker(node, db) and founder_is_hub(node, db, d["site_node"]):
+        raise Refused("GB-489", f"{db}: the copy from the hub {d['site_node']} through {fsub} runs as '{fsub}_copy', longer than the 63 bytes "
+                      "Postgres keeps of a session's name, so the platform-admin guard cannot tell it from another subscription's copy and would "
+                      "strip the hub's platform admins: "
+                      f"{state}; give the subscription a name of 58 bytes or fewer")
+
+
+def founder_is_hub(node, db, founder):
+    """True when the node's guard takes `founder` to be the hub."""
+    if not is_true(node.one(db, "SELECT to_regprocedure('goat_is_hub_node(text)') IS NOT NULL;")):
+        return False
+    return is_true(node.one(db, f"SELECT goat_is_hub_node({lit(founder)});"))
+
+
+def admin_ids(side, db):
+    return {r[0] for r in side.q(db, """SELECT id::text FROM public.identities
+                                        WHERE coalesce(metadata_public -> 'groups', '[]'::jsonb) ? 'PLATFORM-ADMIN';""")}
+
+
 def step_reseed(node, site, peers, j, a):
     dbs = lost_dbs(j)
     quiet(node, [d["db"] for d in dbs])
@@ -969,6 +1048,11 @@ def step_reseed(node, site, peers, j, a):
             raise Refused("GB-488", f"{d['db']}: {', '.join(gone)}, which an earlier run of this step truncated and the journal records for the copy, "
                           f"is no longer there (dropped or renamed): {d['db']} was truncated by that run; put the table back under its name, "
                           "or move the journal aside and rebuild from the lost step, with the export kept")
+        # The copy from the hub keeps the hub's platform admins only while the
+        # guard can tell its session by name, <sub>_copy, which Postgres cuts
+        # at 63 bytes. Whatever the export planned: what this step copies is
+        # read after the subscription from the founder stops.
+        copy_name_check(node, d, f"{d['db']} was truncated by an earlier run of this step" if d["db"] in truncated else f"nothing was changed in {d['db']}")
         if planned.get(d["db"]):
             st = f"{d['db']} was truncated by an earlier run of this step, and its copy waits for this one" if d["db"] in truncated else None
             tables = j.get("reseed").get("copied", {}).get(d["db"]) or planned[d["db"]]
@@ -981,6 +1065,11 @@ def step_reseed(node, site, peers, j, a):
             for r in stale_copy_roles(side, prefix):
                 drop_copy_role(side, r)
                 print(f"reseed: at the {label}: the copy role {r} an earlier run left was there: dropped")
+    # So is a copy marker: this run writes its own, when its founder is the hub.
+    for d in dbs:
+        if has_marker(node, d["db"]):
+            for line in clear_left_markers(node, d["db"], "reseed", d["founder_sub"]["sub"]):
+                print(line)
     byname = {}
     for p in peers.values():
         for d in dbs:
@@ -1062,9 +1151,24 @@ def step_reseed(node, site, peers, j, a):
         if copy:
             # The copy runs as the subscription's roles: each side's copy role
             # is made before the truncate, so a refusal here empties nothing.
+            # The name check ran before any change; it runs again here, before
+            # the roles, the marker and the truncate, as the last word.
+            copy_name_check(node, d, state or f"in {db}, the subscription from the founder {fsub} and those this step pauses are disabled, "
+                                              "and no table was truncated")
             members = copy_members(node, site, db, fsub, state)
             copy_checks(node, site, db, members, copy, state)
             roles += make_copy_roles(node, site, db, members, local_node(node, db), d["site_node"], copy)
+            # Where the platform-admin guard runs, the copy's rows come from
+            # the founder only while a marker names the subscription and its
+            # role (hub-authority/kratos.sql), and only the hub's grants pass.
+            if has_marker(node, db):
+                if founder_is_hub(node, db, d["site_node"]):
+                    user = dsn_role(node, db, fsub, "sub_target_if")
+                    node.q(db, f"""INSERT INTO {MARKER} (sub_name, copy_user) VALUES ({lit(fsub)}, {lit(user)})
+                                   ON CONFLICT (sub_name) DO UPDATE SET copy_user = EXCLUDED.copy_user, at = clock_timestamp();""")
+                    print(f"reseed: {db}: the founder {d['site_node']} is the hub: the copy keeps the platform admins it holds (marker for {fsub}, role {user})")
+                else:
+                    print(f"reseed: {db}: the founder {d['site_node']} is not the hub: the copy carries no platform admin (the guard strips and logs each)")
             if marked:
                 # An earlier run truncated and marked these, and stopped before
                 # the subscription was enabled: they are not truncated again
@@ -1134,6 +1238,26 @@ def step_synced(node, site, peers, j, a):
             role = copy_role_name(side, db, name)
             if drop_copy_role(side, role):
                 print(f"synced: {db}: the copy is over, at the {label}: role {role} dropped")
+        # The copy is over: its marker goes.
+        if has_marker(node, db) and node.q(db, f"DELETE FROM {MARKER} WHERE sub_name = {lit(sub)} RETURNING sub_name;"):
+            print(f"synced: {db}: the copy is over: its marker for {sub} deleted")
+    # Every copy is over, its marker and its roles gone: the node's platform
+    # admins must be the hub's; one the hub does not hold is refused, not
+    # stripped, before the node's other subscriptions send anything on.
+    for d in lost_dbs(j):
+        db = d["db"]
+        if has_marker(node, db) and founder_is_hub(node, db, d["site_node"]):
+            while True:
+                extra = sorted(admin_ids(node, db) - admin_ids(site, db))
+                if not extra:
+                    break
+                if time.time() > deadline:
+                    raise Refused("GB-349", f"{db}: {len(extra)} identities hold PLATFORM-ADMIN at the node and not at the hub {d['site_node']}: {', '.join(extra)}; "
+                                  "only the hub makes a platform admin: remove the group from each at the node, or grant it at the hub, then run this step again")
+                time.sleep(2)
+            print(f"synced: {db}: the node's platform admins are the hub's")
+    for d in lost_dbs(j):
+        db = d["db"]
         waits = [(node, s["sub"], "the node's") for s in d["other_in"] if f"{db}:{s['sub']}" in paused]
         for _, s, _ in waits:
             node.q(db, f"SELECT spock.sub_enable({lit(s)}, immediate := true);")
@@ -1619,6 +1743,127 @@ def self_test():
     except RuntimeError as err:
         assert "connection" in str(err), err
     assert told == [0], told
+    # The guard tells the copy by its application_name, <sub>_copy, which
+    # Postgres cuts at 63 bytes: a longer one could match another
+    # subscription's copy.
+    assert copy_name_fits("s" * 58) and not copy_name_fits("s" * 59)
+    assert not copy_name_fits("\u00e9" * 29 + "s")
+    # The reseed step refuses a founder subscription from the hub whose copy
+    # name Postgres would cut (GB-489) before it changes anything, whatever
+    # the export planned: here no export plan, and the plan read at this step
+    # copies a and b.
+    class RecSide:
+        def __init__(self):
+            self.sql = []
+
+        def q(self, db, sql):
+            self.sql.append(sql)
+            return []
+
+        def one(self, db, sql):
+            self.sql.append(sql)
+            return ""
+    stubs = {"quiet": lambda n, dbs: None, "stale_copy_roles": lambda side, prefix: [], "local_node": lambda side, db: "zagros_b",
+             "has_marker": lambda side, db: True, "founder_is_hub": lambda side, db, f: True, "recreate": lambda *x, **k: False,
+             "plan_copy": lambda n, st, d: {"copy": ["a", "b"], "emptied": {}, "same": []}, "export_all": lambda *x: {},
+             "rows_digest": lambda x: "r", "copy_members": lambda *x: [], "copy_checks": lambda *x: None,
+             "make_copy_roles": lambda *x: [], "fk_order": lambda side, db, t: list(t), "dsn_role": lambda *x: "replicator",
+             "emptied_by": lambda *x: {}, "marked_for_copy": lambda *x: False}
+    saved = {k: globals()[k] for k in stubs}
+    globals().update(stubs)
+    try:
+        for long_name, want in (("s" * 60, "GB-489"), ("sub_a_to_b", None)):
+            jd = Journal(None)
+            jd.put("lost", ok=True, dbs=[{"db": "kratos", "founder_sub": {"sub": long_name, "sets": ["default"]}, "site_node": "zagros_a",
+                                          "other_in": [], "lost_in": [], "out_founder": None, "out_peers": []}])
+            jd.put("export", ok=True, rows_digest="r")
+            n_side, s_side = RecSide(), RecSide()
+            got = None
+            try:
+                step_reseed(n_side, s_side, {}, jd, argparse.Namespace(accept=None, journal=None))
+            except Refused as err:
+                got = err.code
+            assert got == want, (long_name, got)
+            truncates = [x for x in n_side.sql if "TRUNCATE" in x]
+            assert bool(truncates) == (want is None), (long_name, truncates)
+            if want:
+                assert not n_side.sql or all(x.lstrip().startswith("SELECT") and "sub_" not in x for x in n_side.sql), n_side.sql
+            else:
+                # The reseed step's sweep keeps only its own founder
+                # subscription's marker while that copy is under way.
+                swept = [" ".join(x.split()) for x in n_side.sql if "DELETE FROM public.goat_reseed_copy" in x]
+                assert len(swept) == 1, n_side.sql
+                assert all(f"s.sub_name = {lit(long_name)}" in x and "s.sub_enabled" in x for x in swept), swept
+    finally:
+        globals().update(saved)
+    # A copy marker is kept only for the subscription from the founder this
+    # rebuild copies through, in a database it rebuilds, while that copy is
+    # under way (enabled, a table not yet copied); every other marker is
+    # deleted and named, in one statement per database.
+    class MarkSide:
+        def __init__(self, rows=()):
+            self.sql, self.rows = [], list(rows)
+
+        def q(self, db, sql):
+            self.sql.append((db, sql))
+            return self.rows if "goat_reseed_copy" in sql else []
+
+        def one(self, db, sql):
+            self.sql.append((db, sql))
+            return ""
+    ms = MarkSide([["deleted", "sub_gone", "replicator", "2026-12-03 14:01:01+00"],
+                   ["kept", "sub_a_to_b", "replicator", "2026-12-03 14:02:02+00"]])
+    lines = clear_left_markers(ms, "kratos", "lost", "sub_a_to_b")
+    assert lines == ["lost: kratos: a copy marker an earlier run left: sub_gone (role replicator, 2026-12-03 14:01:01+00): deleted",
+                     "lost: kratos: the copy marker for sub_a_to_b, the subscription from the founder this rebuild copies through "
+                     "(role replicator, 2026-12-03 14:02:02+00): its copy is under way: kept; this rebuild's synced step deletes it"], lines
+    marker_sql = [x for _, x in ms.sql if "goat_reseed_copy" in x]
+    assert len(ms.sql) == 1 and len(marker_sql) == 1, ms.sql
+    one = " ".join(marker_sql[0].split())
+    assert one.startswith("WITH ") and "DELETE FROM public.goat_reseed_copy" in one and "RETURNING" in one, one
+    assert "s.sub_name = 'sub_a_to_b'" in one and "s.sub_enabled" in one and "ls.sync_status <> 'r'" in one, one
+    # With no subscription to keep, every marker goes.
+    ms = MarkSide()
+    clear_left_markers(ms, "other", "lost", None)
+    one = " ".join(ms.sql[0][1].split())
+    assert "DELETE FROM public.goat_reseed_copy" in one and "sub_enabled" not in one, one
+    # The lost step sweeps every Spock database, keeping nothing in one it
+    # does not rebuild.
+    lost_stubs = {"spock_dbs": lambda side: ["kratos", "other"], "local_node": lambda side, db: None,
+                  "has_marker": lambda side, db: True, "left_copy_roles": lambda side: []}
+    saved = {k: globals()[k] for k in lost_stubs}
+    globals().update(lost_stubs)
+    try:
+        ns = MarkSide()
+        try:
+            step_lost(ns, MarkSide(), {}, Journal(None), argparse.Namespace())
+            raise AssertionError("the lost step found something to rebuild")
+        except Refused as err:
+            assert err.code == "GB-345", err
+        swept = [(db, " ".join(x.split())) for db, x in ns.sql if "goat_reseed_copy" in x]
+        assert [db for db, _ in swept] == ["kratos", "other"], ns.sql
+        assert all("DELETE FROM public.goat_reseed_copy" in x and "sub_enabled" not in x for _, x in swept), swept
+    finally:
+        globals().update(saved)
+    # In a database the lost step finds to rebuild, its sweep keeps the
+    # marker of that database's subscription from the founder while its copy
+    # is under way; in one it does not, nothing.
+    lost_stubs = {"spock_dbs": lambda side: ["kratos", "other"], "has_marker": lambda side, db: True,
+                  "left_copy_roles": lambda side: [],
+                  "local_node": lambda side, db: None if db == "other" else ("zagros_a" if side is fs else "zagros_b"),
+                  "subs_all": lambda side, db: [{"sub": "sub_a_to_b", "provider": "zagros_a", "slot": "spk_a_b"}],
+                  "subs_from": lambda side, db, origin: [], "slot_state": lambda side, slot: ("lost", "")}
+    saved = {k: globals()[k] for k in lost_stubs}
+    ns, fs = MarkSide(), MarkSide()
+    globals().update(lost_stubs)
+    try:
+        out = step_lost(ns, fs, {}, Journal(None), argparse.Namespace())
+        assert [d["db"] for d in out["dbs"]] == ["kratos"], out
+        swept = {db: " ".join(x.split()) for db, x in ns.sql if "goat_reseed_copy" in x}
+        assert "s.sub_name = 'sub_a_to_b'" in swept["kratos"] and "s.sub_enabled" in swept["kratos"], swept
+        assert "sub_enabled" not in swept["other"], swept
+    finally:
+        globals().update(saved)
     print("spock-reseed: self-test ok")
     return 0
 

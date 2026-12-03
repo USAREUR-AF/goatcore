@@ -20,7 +20,7 @@
 # (58081). Images built here are tagged with the run's prefix.
 
 DBS+=(portal_registry id_console_onboard id_console_orgs)
-EXTRA+=("$PFX-console-a" "$PFX-console-b")
+EXTRA+=("$PFX-console-a" "$PFX-console-b" "$PFX-operator-proxy")
 CONSOLE_PORT_a="${HARNESS_PORT_CONSOLE_A:-58080}"
 CONSOLE_PORT_b="${HARNESS_PORT_CONSOLE_B:-58081}"
 CONSOLE_TOKEN="partition-harness-runner-token-not-secret"
@@ -77,6 +77,12 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       "host=$PFX-$s user=postgres password=$PW dbname=portal_registry sslmode=disable"
   done
   echo "  portal registry at the portal's schema at both sites: $("${PY[@]}" tables portal_registry | wc -l | tr -d ' ') declared tables"
+  # The operator pages are reached the way a deployment reaches them: through
+  # one trusted proxy, which sets the X-Forwarded-* identity. Here that proxy is
+  # a curl container on the harness network (op, below), named in each
+  # console's TRUSTED_PROXY_HOSTS. The console trusts that identity from no
+  # other peer (checked below).
+  docker run -d --name "$PFX-operator-proxy" --network "$NET" --entrypoint sleep "$IMAGE" infinity >/dev/null
   for s in a b; do
     port="CONSOLE_PORT_$s"
     ts_run_published "${!port}" docker run -d --name "$PFX-console-$s" --network "$NET" -p "127.0.0.1:${!port}:8080" \
@@ -86,6 +92,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false \
+      -e TRUSTED_PROXY_HOSTS="$PFX-operator-proxy" \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
       -v "$REPO/ops/permissions/group-permissions.yml:/etc/goat-id-console/group-permissions.yml:ro" \
       "$CONSOLE_IMAGE" >/dev/null
@@ -99,6 +106,30 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
   echo "  console at both sites, its two stores migrated by the console"
 }
 
+admin_stores_seed() { # at A, before the baseline: the operator the proxy signs in, an IAM-ADMIN identity
+  # The console checks the signed-in operator against its own Kratos on each
+  # request (liveActor): the identity must exist there, active, with a group
+  # that grants admin on id-admin-console (ops/permissions/group-permissions.yml).
+  kratos_create a operator@example.org "Harness operator" '{"groups": ["IAM-ADMIN"]}' > "$WORK/operator.id"
+  [[ "$(cat "$WORK/operator.id")" =~ ^[0-9a-f-]{36}$ ]] || { echo "::error::the operator identity was not created at A"; exit 1; }
+}
+
+admin_stores_check_proxy() { # the operator identity is taken from the trusted proxy only
+  local s got
+  for s in a b; do
+    got="$(op_code "$s" docker exec "$PFX-operator-proxy")"
+    [[ "$got" == 200 ]] || { echo "::error::site $s: the operator page answered $got through the trusted proxy"; exit 1; }
+    got="$(op_code "$s" docker run --rm --network "$NET" --entrypoint /usr/bin/env "$IMAGE")"
+    [[ "$got" != 200 ]] || { echo "::error::site $s: the console took X-Forwarded-Email from a peer that is not its proxy"; exit 1; }
+  done
+  echo "  operator pages: the identity is taken from the trusted proxy, and refused from another peer"
+}
+op_code() { # op_code <site> <command that runs curl ...>  -> the HTTP status of GET /onboarding with the operator's headers
+  local s="$1"; shift
+  # shellcheck disable=SC2046  # op_headers is a list of words
+  "$@" curl -s -o /dev/null -w '%{http_code}' $(op_headers) "http://$PFX-console-$s:8080/onboarding" || true
+}
+
 admin_stores_wire() {
   wire portal_registry    "$("${PY[@]}" repset portal_registry)"
   wire id_console_onboard "$("${PY[@]}" repset id_console_onboard)"
@@ -106,6 +137,17 @@ admin_stores_wire() {
 }
 
 # ---------------------------------------------------------------- helpers for scenarios
+op_headers() { # the operator's identity as the proxy sets it (admin_stores_seed); words without spaces
+  echo "-H X-Forwarded-Email:operator@example.org -H X-Forwarded-User:$(cat "$WORK/operator.id") -H X-Forwarded-Groups:IAM-ADMIN"
+}
+op() { # op <site> <METHOD> <path> [curl args ...]   an operator page, through the trusted proxy; prints the body
+  local s="$1" m="$2" p="$3"; shift 3
+  # shellcheck disable=SC2046  # op_headers is a list of words
+  docker exec "$PFX-operator-proxy" curl -sS -X "$m" $(op_headers) "$@" "http://$PFX-console-$s:8080$p"
+}
+op_csrf() { # op_csrf <site>  -> the console's form token, read from the invite page's form
+  op "$1" GET /onboarding/invite | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -1
+}
 reg() { q "$1" portal_registry "$2"; }
 cdb() { q "$1" id_console_onboard "$2"; }
 now_s() { date +%s; }
@@ -228,6 +270,63 @@ con_admit() { # con_admit <site> <handle> <email>  -> the proposal id, sponsor-a
   echo "$id"
 }
 
+# Slots, ranges and a slot's enrolment record (schema version 10). The
+# harness's portal databases record no site name, so a scenario about an
+# owner-site class names each site and its hub in its seed (reg_sites); the
+# harness resets every declared table after each scenario, these included.
+reg_sites() { # reg_sites   each site records its own name and site_a as its hub (SetSite, SetHub)
+  local s
+  for s in a b; do
+    reg "$s" "INSERT INTO portal_site (singleton, site, set_at, hub) VALUES (true, 'site_$s', $(now_s), 'site_a')
+              ON CONFLICT (singleton) DO UPDATE SET site = EXCLUDED.site, set_at = EXCLUDED.set_at, hub = EXCLUDED.hub;
+              INSERT INTO portal_hub_views (site, hub, set_at) VALUES ('site_$s', 'site_a', $(now_s))
+              ON CONFLICT (site) DO UPDATE SET hub = EXCLUDED.hub, set_at = EXCLUDED.set_at;" >/dev/null
+  done
+}
+reg_hub_pool() { # reg_hub_pool <n>   n free slots at the hub, as InitializeSlotPool writes them
+  reg a "INSERT INTO slots (slot_id, idx) SELECT 'slot-$RUN-' || i, i FROM generate_series(0, $1 - 1) i;" >/dev/null
+}
+reg_ranges() { # reg_ranges <site:lo-hi> ...   the hub's slot ranges, as ApplySlotRanges writes them at the hub
+  local r
+  for r in "$@"; do
+    reg a "INSERT INTO slot_ranges (site, lo, hi) VALUES ('site_${r%%:*}', $(cut -d: -f2 <<<"$r" | cut -d- -f1), ${r##*-});" >/dev/null
+  done
+}
+reg_claim_idx() { # reg_claim_idx <site> <system>  -> the claimed slot's idx   AllocateSlot: the first free slot this site may claim
+  reg "$1" "UPDATE slots SET assigned_to = '$2', assigned_at = $(now_s), revoked_at = NULL,
+                   assignment_id = gen_random_uuid()::text, generation = generation + 1,
+                   enrolled_by = NULL, node_class = NULL, autonomy = NULL, affiliation = NULL,
+                   workloads = NULL, enrolled_at = NULL
+             WHERE slot_id = (SELECT slot_id FROM slots WHERE assigned_to IS NULL AND portal_slot_claimable(idx)
+                               ORDER BY idx LIMIT 1)
+            RETURNING idx;"
+}
+reg_slot_at() { # reg_slot_at <site> <idx>  -> the slot id at that index
+  reg "$1" "SELECT slot_id FROM slots WHERE idx = $2 AND slot_id LIKE 'slot-$RUN-%';"
+}
+reg_do() { # reg_do <site> <word> <sql>  -> word, or "refused: <reason>"
+  local out
+  if out="$(reg "$1" "$3" 2>&1)"; then
+    echo "$2"
+  else
+    echo "refused: $(grep -E 'ERROR' <<<"$out" | sed -E 's/^.*ERROR: *//' | paste -sd ' ' -)"
+  fi
+}
+reg_enrol() { # reg_enrol <site> <slot id> <custodian>  -> enrolled | refused: ...   RecordMachineEnrollment
+  reg_do "$1" enrolled "SELECT portal_enrol_slot('$2', '$3', 'SENSOR', 'manual', 'unit-x', '');"
+}
+reg_restamp() { # reg_restamp <site> <slot id> <custodian>  -> restamped | refused: ...   RestampMachineCustody
+  reg_do "$1" restamped "SELECT portal_restamp_slot('$2', '$3', 'SENSOR', 'manual', 'unit-x', '', 'harness-operator');"
+}
+reg_reallocate() { # reg_reallocate <site> <slot id> <system>   RevokeSlot, then AllocateSlot of the same slot
+  reg "$1" "UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $(now_s), generation = generation + 1
+             WHERE slot_id = '$2';
+            UPDATE slots SET assigned_to = '$3', assigned_at = $(now_s), revoked_at = NULL,
+                   assignment_id = gen_random_uuid()::text, generation = generation + 1,
+                   enrolled_by = NULL, node_class = NULL, autonomy = NULL, affiliation = NULL,
+                   workloads = NULL, enrolled_at = NULL, identity_id = NULL
+             WHERE slot_id = '$2';" >/dev/null
+}
 con_ledger() { # con_ledger <site> <kind> <subject>  -> ledger rows for that subject (design §3.1 class 3)
   # The design gives the console's onboard database the ADR 1193 ledger,
   # goat_revocations; a database without one has no ledger, and the answer says so.
@@ -281,6 +380,8 @@ admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>
 }
 
 admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   each mint's NetBird key and Kratos identity
+  # The identity carries metadata_public.groups, empty, as the real mint always writes it
+  # (crates/goat-cli/src/cmd/admin.rs): with no groups list the console ranks a person at the platform tier.
   local s="$1" handle email key code
   [[ -f "$2" ]] || return 0
   while IFS=$'\t' read -r handle email key; do
@@ -292,7 +393,7 @@ admin_stores_apply_mints() { # admin_stores_apply_mints <site> <mints.tsv>   eac
     code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${!port}/admin/identities" \
       -H 'Content-Type: application/json' \
       -d "$(jq -cn --arg e "$email" --arg n "$handle" --arg o "site_$s" \
-            '{schema_id: "default", traits: {email: $e, name: $n}, metadata_admin: {owner_site: $o}}')")"
+            '{schema_id: "default", traits: {email: $e, name: $n}, metadata_public: {groups: []}, metadata_admin: {owner_site: $o}}')")"
     case "$code" in
       201|409) ;;  # 409: the identity is already at this site, as the native mint's Ory leg allows
       *) echo "admin_stores_apply_mints: Kratos at site $s answered $code for $email" >&2; return 1 ;;
