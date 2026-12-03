@@ -208,7 +208,7 @@ linked to its authoritative upstream source.
 | 0818 | [Incident response runbook + drills](0818-incident-response-runbook.md) | Accepted | goat core | — |
 | 0820 | [Continuous vulnerability scanning — Trivy + grype + osquery drift](0820-continuous-vuln-scanning.md) | Accepted | |
 | 0821 | [Mission partner sharing — `release/` namespace + bring-your-own-OIDC + four-facet expectations](0821-mission-partner-sharing-pattern.md) | Proposed | |
-| 0822 | [Wide-event observability via OpenTelemetry + OpenObserve](0822-wide-event-observability-otlp-openobserve.md) | Proposed | |
+| 0822 | [Wide-event observability via OpenTelemetry + OpenObserve](0822-wide-event-observability-otlp-openobserve.md) | Proposed; built in part (collector role and bucket; no OpenObserve backend role) | |
 | 0823 | [Daily cross-site state reconciliation as a low-tech fallback to Spock](0823-daily-state-reconciliation.md) | Proposed | goat core | — |
 | 0824 | [Video fabric: MediaMTX-only v1, Zenoh control plane, post-Spike-A/B verdicts](0824-video-fabric-mediamtx-only-v1.md) | Proposed | |
 | 0825 | [Replay substrate](0825-replay-substrate.md) | Proposed | |
