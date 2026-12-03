@@ -8,8 +8,8 @@ phase 13 (GB-267). Now the controller stops at phase 13 with a hand-off
 that carries, by sha256, what phase 9 rendered for the edge group, and no
 SPIRE bundle file. The edge driver runs the hand-off's command, which runs
 `peering-spire.yml` with `peering_spire_half=edge`: the bundle forwards on
-the edge alone, writing where the edge listens for our SPIRE server and
-whether each forward socket is active. It needs every carried file named
+the edge alone, writing, for each edge host, where it listens for our
+SPIRE server and whether each forward socket is active. It needs every carried file named
 with `--expect`, reads them under its own `<work>` only, and refuses a
 file in the rendered folder that was not carried (GB-278). On the
 controller, `goatbuilder federate import <peering> 13 <file> --sha256
@@ -23,8 +23,11 @@ setting differs from what this controller's own Ansible reads for the edge
 with `peering_spire_half=values` and `ansible_connection=local`, which
 gathers no facts, reaches no host and changes nothing, and records each
 edge host's values as Ansible resolves them; a play that fails gives no
-hand-off, and edge hosts that read different values, a missing value or a
-port that is not a decimal number are refused at the import (GB-277).
+hand-off, as does a checkout that moved while it ran. Edge hosts that
+read different values on either driver, an edge result naming other edge
+hosts than the controller's answer, a missing value or a port that is not
+a decimal number are refused at the import (GB-277, naming the host and
+the key).
 `goatbuilder federate <peering> --from 13` runs `peering_spire_half=core`,
 the tasks on our SPIRE server host alone, told where the edge listens. It uses an imported result
 only for the stop it was imported for: each new stop needs a new edge run

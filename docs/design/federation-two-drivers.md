@@ -436,8 +436,9 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   Ansible resolves them, whether SPIRE is on (`peering_spire_enabled | bool`), the partner, the
   inbound forward's address and port, the declared outbound listen address and the outbound port,
   and the controller writes them all as `goatbuilder.phase13-values/v1`. A play that fails or
-  leaves no answer gives no object (GB-277). The stop journals the commit, the digest of the
-  carried set, as phase 11's does, and the sha256 of the answer.
+  leaves no answer gives no object (GB-277), and so does a checkout that is no longer clean at the
+  stop's commit once the play ran, since the answer would not be that commit's. The stop journals
+  the commit, the digest of the carried set, as phase 11's does, and the sha256 of the answer.
 - **`command`** (`--side edge --from 13 --to 13`) checks the commit and every carried file
   (GB-278), each named with `--expect` and read under the edge driver's `<work>` alone (a copy in
   the checkout does not stand in for one), and the rendered folder there holding exactly the
@@ -446,22 +447,29 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   `peering_spire_result=<work>/handoff/13/edge.json` and `peering_spire_peering=<peering>`
   (`handoff::phase_13_half`). The edge half runs the forwards (their units, sockets and the
   refusal of another peering's forward on the same address) and nothing on our SPIRE server host.
-  Its last task (`roles/goat-peering-spire/tasks/edge-result.yml`) writes on the driver the
-  address the edge listens on for our SPIRE server (`peering_spire_outbound_listen`, read from the
-  edge's route when not set), and each forward socket's unit, listen address and whether
-  `systemctl is-active` says it is active (`goatbuilder.phase13-edge/v1`). With SPIRE off on the
-  edge (`peering_spire_enabled: false`), the result says so and nothing else. The edge driver's
-  goatbuilder stamps the result with the commit it ran at and the digest of what it was carried.
+  Each edge host sets its own entry (`roles/goat-peering-spire/tasks/edge-result.yml`): the
+  address it listens on for our SPIRE server (`peering_spire_outbound_listen`, read from the edge's
+  route when not set), and each forward socket's unit, listen address and whether `systemctl
+  is-active` says it is active; with SPIRE off on that host (`peering_spire_enabled: false`), its
+  entry says so and nothing else. The play's last play writes every edge host's entry once, keyed
+  by host, on the driver (`goatbuilder.phase13-edge/v2`), and fails when an edge host has no entry,
+  so edge hosts whose forwards differ show as different entries rather than one overwriting
+  another. The edge driver's goatbuilder stamps the result with the commit it ran at and the
+  digest of what it was carried.
 - **`import`** checks the confirm code, then that the file is this peering's edge result: the
-  schema, the peering, the edge side, and either SPIRE off, or both forwards active, the listen
+  schema, the peering, the edge side, at least one edge host and every edge host's entry the same
+  (`phase_13_edge_entry`; edge hosts whose entries differ are refused, naming both hosts and the
+  key), and in that entry either SPIRE off, or both forwards active, the listen
   address an IPv4 address (the role writes it unbracketed into the forwards and our bundle
   endpoint URL, so an IPv6 one is refused) and the outbound forward listening on it. Under the
   peering's lock it holds the result to the stop: the commit and carried digest the stop
   journaled, the checkout here still at that commit, and what phase 9 rendered for the edge group
   still that carried set. It then holds the result to this controller's answer at the stop
   (`phase_13_agrees`): the answer still the one the stop journaled, every edge host's entry whole
-  and the same as the others' (a multi-host edge group whose hosts read different values is
-  refused), each port a decimal port number, and the result agreeing with it on whether SPIRE is
+  and the same as the others' on each side (a multi-host edge group whose hosts read different
+  values, on the controller or on the edge, is refused naming the hosts and the key), the edge
+  result naming exactly the edge hosts the answer names, each port a decimal port number, and the
+  result agreeing with it on whether SPIRE is
   on, the partner, the inbound forward's address and port, the outbound port and, when one is
   declared for the edge, the outbound listen address (the core half is given the edge's, and an
   extra variable outranks a declared one). Both sides are Ansible's own reading of the same commit
@@ -470,6 +478,7 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   templated defaults and `ansible.cfg` are read by Ansible on each side, and a difference between
   the two drivers' Ansible, its configuration or its environment shows as a difference
   (`phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_with`,
+  `phase_13s_import_holds_every_edge_host_to_the_controllers_answer`,
   `tests/test_peering_spire_values.py`). Each refusal is GB-277 naming the key, and nothing is
   placed or recorded. Phase 13 does not pass at the import.
 - **`then`** (`--from 13`) hashes the imported file again, reads it again, and uses it only for
@@ -491,7 +500,7 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   stops. Phase 13 passes when the core half does.
 
 Status: built (`crates/goatbuilder/src/federate/handoff.rs`, `phase_13_carry`, `phase_13_half`,
-`phase_13_edge_result`, `phase_13_bound`, `phase_13_values`, `phase_13_agrees`,
+`phase_13_edge_result`, `phase_13_edge_entry`, `phase_13_bound`, `phase_13_values`, `phase_13_agrees`,
 `phase_13_current`; `federate/run.rs`, `bind_handoff`, `bind_values`; `federate/mod.rs`;
 `roles/goat-peering-spire/tasks/main.yml`, `roles/goat-peering-spire/tasks/values.yml`;
 tests
@@ -508,13 +517,16 @@ tests
 `phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge`,
 `phase_13s_stop_records_this_controllers_answer_without_reaching_the_edge`,
 `phase_13s_stop_gives_no_hand_off_when_this_controllers_answer_fails`,
+`phase_13s_stop_gives_no_hand_off_when_the_checkout_moves_during_its_answer`,
+`phase_13s_import_holds_every_edge_host_to_the_controllers_answer`,
 `phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_with` and
 `phase_13s_import_refuses_an_ipv6_listen_address` in
 `crates/goatbuilder/tests/federate_two_drivers.rs`, against stand-in plays;
 `tests/test_peering_spire_halves.py` runs the real play's two halves, each against a host it must
 not reach, with stand-in `docker` and `systemctl`, the edge half in check mode;
 `tests/test_peering_spire_values.py` runs the real play's values half with a stand-in `ssh` that
-must not be called, once for each way of setting a value that Ansible honours). Not measured: the
+must not be called, once for each way of setting a value that Ansible honours, and once with each
+of its two guards alone: no facts gathered, and `ansible_connection=local`). Not measured: the
 test environment's two-driver scenario has not run phase 13.
 
 ### Each hand-off, filled in

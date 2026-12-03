@@ -775,9 +775,10 @@ fn applied_carry(work: &Path, edge_group: &str, refuse: impl Fn(String) -> Check
     Ok(out)
 }
 
-/// Phase 13's edge result: what the SPIRE play's edge half left on the edge
-/// (`peering-spire.yml` with `peering_spire_half=edge` and `peering_spire_result`).
-pub const PHASE_13_SCHEMA: &str = "goatbuilder.phase13-edge/v1";
+/// Phase 13's edge result: what the SPIRE play's edge half left on each edge
+/// host, one entry per host under `hosts` (`peering-spire.yml` with
+/// `peering_spire_half=edge` and `peering_spire_result`).
+pub const PHASE_13_SCHEMA: &str = "goatbuilder.phase13-edge/v2";
 
 /// Every file phase 13's edge half reads from the controller's `<work>`: what
 /// phase 9 rendered for the edge group, which names the partner, its trust
@@ -885,8 +886,9 @@ pub const PHASE_13_VALUES: &str = "handoff/13/values.json";
 /// at the stop's commit with `ansible_connection=local` and no facts, so it
 /// reaches no host and changes nothing. Its answer is placed at
 /// [`PHASE_13_VALUES`] and its sha256 returned for the stop to journal. A
-/// play that fails, or leaves no answer, is GB-277 and no hand-off.
-pub fn phase_13_values(repo: &Path, work: &Path, cmd: &str) -> Result<String, Check> {
+/// play that fails or leaves no answer, or a checkout that is no longer clean
+/// at `commit` after it, is GB-277 and no hand-off.
+pub fn phase_13_values(repo: &Path, work: &Path, cmd: &str, commit: &str) -> Result<String, Check> {
     let refuse = |why: String| Check {
         name: "handoff".into(),
         ok: false,
@@ -909,7 +911,13 @@ pub fn phase_13_values(repo: &Path, work: &Path, cmd: &str) -> Result<String, Ch
         return Err(refuse(format!("the play failed (exit {})", status.code().map(|c| c.to_string()).unwrap_or_else(|| "by signal".into()))));
     }
     let bytes = std::fs::read(&answer).map_err(|e| refuse(format!("the play left no answer at {} ({e})", answer.display())))?;
-    Ok(hex_sha256(&bytes))
+    // The answer is the stop's commit's only if the checkout did not move
+    // or change while the play ran.
+    match clean_commit(repo) {
+        Ok(now) if now == commit => Ok(hex_sha256(&bytes)),
+        Ok(now) => Err(refuse(format!("the checkout moved from commit {commit} to {now} while the play ran, so its answer is not the stop's commit's"))),
+        Err(c) => Err(refuse(format!("the checkout is no longer clean at commit {commit} after the play ran ({})", c.detail))),
+    }
 }
 
 /// The key a field of the values answer comes from.
@@ -967,6 +975,50 @@ fn values_entry(host: &str, e: &serde_json::Value) -> Result<serde_json::Map<Str
     Ok(e.clone())
 }
 
+/// The key behind a field of an edge host's entry in phase 13's edge result.
+fn edge_entry_key(path: &str, a: &serde_json::Value, b: &serde_json::Value) -> String {
+    let (a, b) = (a.as_str().unwrap_or_default(), b.as_str().unwrap_or_default());
+    match path {
+        "enabled" => "peering_spire_enabled".into(),
+        "partner" | "forwards.in.unit" | "forwards.out.unit" => "peering_spire_partner_id".into(),
+        "outbound_listen" => "peering_spire_outbound_listen".into(),
+        "forwards.in.listen" => in_listen_keys(a, b),
+        "forwards.out.listen" => match (a.rsplit_once(':'), b.rsplit_once(':')) {
+            (Some((ha, _)), Some((hb, _))) if ha == hb => "peering_spire_outbound_port".into(),
+            _ => "peering_spire_outbound_listen and peering_spire_outbound_port".into(),
+        },
+        other => format!("{other} (whether that forward socket is active)"),
+    }
+}
+
+/// The entry every edge host holds in phase 13's edge result: the result
+/// names at least one edge host, and each host's entry is the same, since
+/// the core half is told one address and the partner one bundle endpoint.
+/// Edge hosts whose entries differ are the reason, naming both hosts and
+/// the key.
+fn phase_13_edge_entry(doc: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let hosts = doc["hosts"].as_object().filter(|h| !h.is_empty()).ok_or("it names no edge host (hosts)")?;
+    let mut hosts = hosts.iter();
+    let (h0, e0) = hosts.next().expect("hosts is not empty");
+    if !e0.is_object() {
+        return Err(format!("its entry for the edge host {h0} is not an object"));
+    }
+    let paths = ["enabled", "partner", "outbound_listen", "forwards.in.unit", "forwards.in.listen", "forwards.in.active", "forwards.out.unit", "forwards.out.listen", "forwards.out.active"];
+    let at = |e: &serde_json::Value, path: &str| path.split('.').fold(e.clone(), |v, k| v[k].clone());
+    for (h, e) in hosts {
+        if e == e0 {
+            continue;
+        }
+        let path = paths.iter().find(|p| at(e0, p) != at(e, p));
+        let (key, a, b) = match path {
+            Some(p) => (edge_entry_key(p, &at(e0, p), &at(e, p)), at(e0, p), at(e, p)),
+            None => ("an entry field".to_string(), e0.clone(), e.clone()),
+        };
+        return Err(format!("the edge hosts {h0} and {h} hold different values for {key} ({a} and {b}), and phase 13 has one edge result for the peering"));
+    }
+    Ok(e0.clone())
+}
+
 /// Phase 13's edge result held to this controller's own answer at the stop
 /// ([`phase_13_values`]): the answer is the one the stop journaled, every
 /// edge host's entry is whole and the same as the others', and the result
@@ -1011,6 +1063,17 @@ fn phase_13_agrees(doc: &serde_json::Value, state: &super::state::State, work: &
         }
     }
     let (_, want) = first.expect("hosts is not empty");
+    let theirs: std::collections::BTreeSet<&String> = doc["hosts"].as_object().map(|h| h.keys().collect()).unwrap_or_default();
+    let ours: std::collections::BTreeSet<&String> = hosts.keys().collect();
+    let missing: Vec<&str> = ours.difference(&theirs).map(|h| h.as_str()).collect();
+    if !missing.is_empty() {
+        return Err(format!("the edge hosts {} are in this controller's answer and not in the edge driver's result: the edge half did not run on them", missing.join(", ")));
+    }
+    let extra: Vec<&str> = theirs.difference(&ours).map(|h| h.as_str()).collect();
+    if !extra.is_empty() {
+        return Err(format!("the edge hosts {} are in the edge driver's result and not in this controller's answer: the two drivers' inventories name different edge hosts", extra.join(", ")));
+    }
+    let doc = &phase_13_edge_entry(doc)?;
     let on = want["enabled"] == true;
     match doc["enabled"].as_bool() {
         Some(e) if e == on => {}
@@ -1071,6 +1134,7 @@ pub fn phase_13_edge_result(doc: &serde_json::Value, with: &str) -> Result<Optio
     if doc["side"] != "edge" {
         return Err(format!("it is the {} side's result, not the edge's", doc["side"]));
     }
+    let doc = &phase_13_edge_entry(doc)?;
     match doc["enabled"].as_bool() {
         Some(false) => return Ok(None),
         Some(true) => {}

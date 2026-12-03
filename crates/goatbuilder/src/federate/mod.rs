@@ -1315,7 +1315,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     // the edge's result to.
                     let mut values = None;
                     if ph.n == 13 {
-                        match handoff::phase_13_values(repo, Path::new(&work), &ph.cmd) {
+                        match handoff::phase_13_values(repo, Path::new(&work), &ph.cmd, &commit) {
                             Ok(d) => values = Some(d),
                             Err(refusal) => {
                                 let d = refusal.detail.clone();
