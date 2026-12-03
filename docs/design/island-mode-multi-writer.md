@@ -303,6 +303,10 @@ is the way back.
    place of a table is refused; and phase 5 of `postgres-encoding-migrate` restores each
    data and post-data entry that a role other than postgres owns over that role's own
    connection (`files/pg-restore-owners.py`) (built).
+   `spock-reseed.py` reads a table's rows only under the table's lock, after checking it
+   is still the plain table it looked up, with the same owner and every column type in
+   pg_catalog (GB-495), and writes replayed rows over the table owner's own connection
+   (built).
    The databases postgres owns keep their own path, guarded by an owner check on each
    host before its own tasks. `spock-mesh-peering` also reads each peer's
    `goat_revocation_kinds_report()` with that path, relying on the check the peer
