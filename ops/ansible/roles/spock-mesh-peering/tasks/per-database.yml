@@ -561,9 +561,12 @@
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    owner: root
-    group: root
-  loop: [/usr/local/libexec, /etc/goat]
+    owner: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
+    group: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
+  loop:
+    - "{{ spock_mesh_reinstatement_libexec_dir }}"
+    - "{{ spock_mesh_reinstatement_etc_dir }}"
+  become: "{{ spock_mesh_reinstatement_become | bool }}"
   when:
     - spock_mesh_revocation_guard | bool
     - spock_db.name == 'netbird'
@@ -571,10 +574,11 @@
 - name: "spock-mesh | [{{ spock_db.name }}] install explicit NetBird role reinstatement helper"
   ansible.builtin.copy:
     src: "{{ role_path }}/../../../postgres/spock/revocation-guard/reinstate_netbird_role.py"
-    dest: /usr/local/libexec/goat-reinstate-netbird-role
-    owner: root
-    group: root
+    dest: "{{ spock_mesh_reinstatement_libexec_dir }}/goat-reinstate-netbird-role"
+    owner: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
+    group: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
     mode: '0700'
+  become: "{{ spock_mesh_reinstatement_become | bool }}"
   when:
     - spock_mesh_revocation_guard | bool
     - spock_db.name == 'netbird'
@@ -582,10 +586,11 @@
 - name: "spock-mesh | [{{ spock_db.name }}] configure NetBird role reinstatement for this site's PostgreSQL"
   ansible.builtin.copy:
     content: "{{ {'postgres_container': spock_mesh_postgres_container, 'database': spock_db.name} | to_json }}"
-    dest: /etc/goat/reinstatement-netbird.json
-    owner: root
-    group: root
+    dest: "{{ spock_mesh_reinstatement_etc_dir }}/reinstatement-netbird.json"
+    owner: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
+    group: "{{ 'root' if spock_mesh_reinstatement_become | bool else omit }}"
     mode: '0600'
+  become: "{{ spock_mesh_reinstatement_become | bool }}"
   when:
     - spock_mesh_revocation_guard | bool
     - spock_db.name == 'netbird'
