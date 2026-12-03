@@ -232,6 +232,16 @@ docker network connect "$NET" "$PFX-b"
 ev "B back at $(now)"
 sleep 10
 
+# Grants the replication role holds before the rebuild, which the copy role
+# also holds: each must still be held after it. A copy role a stopped run of
+# B's left behind: the detector and the lost step must name it, and the
+# reseed step must drop it and say so.
+q b "$DB" "GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_reset() TO replicator;"
+q a "$DB" "GRANT SELECT ON TABLE child TO replicator;"
+B_NODE="$(q b "$DB" "SELECT n.node_name FROM spock.local_node l JOIN spock.node n ON n.node_id = l.node_id;")"
+STALE="spock_reseed_copy_$(printf %s "$B_NODE" | sha256sum | cut -c1-12)_999999"
+q b postgres "CREATE ROLE $STALE NOLOGIN; GRANT $STALE TO replicator;"
+
 # The detector, for B, with A and C.
 rc=0
 python3 "$HELPER" slots --node-psql "$(psql_of b)" --site-psql "$(psql_of a)" --peer-psql "c=$(psql_of c)" \
@@ -240,15 +250,6 @@ sed 's/^/  b slots: /' "$OUT/b-slots-before.txt" >> "$EV"
 ev "detector on B: exit $rc, $(grep -c 'cannot recover:' "$OUT/b-slots-before.txt" || true) lines that cannot recover"
 ok=1
 if [[ "$rc" != 1 ]] || ! grep -q '^GB-387: 3 Spock slot' "$OUT/b-slots-before.txt"; then ev "FAIL: the detector did not name the three lost slots"; ok=0; fi
-
-# Grants the replication role holds before the rebuild, which the copy role
-# also holds: each must still be held after it. A copy role a stopped run of
-# B's left behind: the reseed step must drop it and say so.
-q b "$DB" "GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_reset() TO replicator;"
-q a "$DB" "GRANT SELECT ON TABLE child TO replicator;"
-B_NODE="$(q b "$DB" "SELECT n.node_name FROM spock.local_node l JOIN spock.node n ON n.node_id = l.node_id;")"
-STALE="spock_reseed_copy_$(printf %s "$B_NODE" | sha256sum | cut -c1-12)_999999"
-q b postgres "CREATE ROLE $STALE NOLOGIN; GRANT $STALE TO replicator;"
 
 # B's rebuild. The export step refuses until its digest is accepted.
 R0="$(date +%s)"
@@ -311,6 +312,10 @@ done
   || { ev "FAIL: B's replication role lost the EXECUTE it held before the rebuild"; ok=0; }
 [[ "$(q a "$DB" "SELECT has_table_privilege('replicator', 'child', 'SELECT');")" == t ]] \
   || { ev "FAIL: A's replication role lost the SELECT on child it held before the rebuild"; ok=0; }
+grep -q "^slots: at the node: a copy role a reseed left: $STALE" "$OUT/b-slots-before.txt" \
+  || { ev "FAIL: the detector on B did not name the copy role a stopped run left"; ok=0; }
+grep -q "^lost: at the node: a copy role a reseed left: $STALE" "$OUT/b-lost.txt" \
+  || { ev "FAIL: B's lost step did not name the copy role a stopped run left"; ok=0; }
 grep -q "at the node: the copy role $STALE an earlier run left was there: dropped" "$OUT/b-reseed.txt" \
   || { ev "FAIL: B's reseed step did not drop and name the copy role a stopped run left"; ok=0; }
 for side in node founder; do
