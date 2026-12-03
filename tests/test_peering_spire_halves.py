@@ -1,8 +1,8 @@
 """Phase 13's two halves for a two-driver peering (ops/ansible/peering-spire.yml).
 
 peering_spire_half=edge (the edge driver) runs the forwards on the edge and nothing on
-our SPIRE server host, and with `peering_spire_result` writes what the forwards hold to
-that file on the driver, as `goatbuilder.phase13-edge/v1`. peering_spire_half=core (the
+our SPIRE server host, and with `peering_spire_result` writes what the forwards hold on
+each edge host to that file on the driver, once, as `goatbuilder.phase13-edge/v2`. peering_spire_half=core (the
 controller) runs only the tasks delegated to our SPIRE server host and never reaches
 the edge host: it gathers no facts there, and it is told where the edge listens for our
 server (`peering_spire_outbound_listen`, from the edge result). Unset, the play runs
@@ -78,7 +78,7 @@ esac""")
                      f"echo \"{name}: nothing answers $*\" >&2; exit 1\n")
         p.chmod(0o755)
 
-    def play(self, half, extra=None, check=False, edge_local=True):
+    def play(self, half, extra=None, check=False, edge_local=True, more_edges=""):
         # The edge is this machine for the edge half; for the core half it is an
         # address nothing answers on, and our SPIRE server host is this machine.
         inv = self.tmp / "inventory.ini"
@@ -88,7 +88,7 @@ esac""")
         spire = ("spire-1 ansible_host=192.0.2.2 ansible_connection=ssh "
                  "ansible_ssh_common_args='-o ConnectTimeout=2 -o BatchMode=yes'" if edge_local else
                  "spire-1 ansible_connection=local")
-        inv.write_text(f"[peering_edges]\n{edge}\n[spire]\n{spire}\n")
+        inv.write_text(f"[peering_edges]\n{edge}\n{more_edges}[spire]\n{spire}\n")
         v = {
             "peering_spire_enabled": True,
             "peering_spire_server_host": "spire-1",
@@ -147,17 +147,36 @@ esac""")
         self.assertIn("forward units", r.stdout)
         doc = json.loads(result.read_text())
         self.assertEqual(doc, {
-            "schema": "goatbuilder.phase13-edge/v1",
+            "schema": "goatbuilder.phase13-edge/v2",
             "peering": "hello-ally",
             "side": "edge",
+            "hosts": {"edge-1": self.entry("8443")},
+        })
+
+    @staticmethod
+    def entry(port):
+        return {
             "enabled": True,
             "partner": "xab",
             "outbound_listen": "192.0.2.10",
             "forwards": {
-                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.20.0:8443", "active": True},
+                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": f"169.254.20.0:{port}", "active": True},
                 "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": "192.0.2.10:18443", "active": True},
             },
-        })
+        }
+
+    def test_the_edge_result_names_each_edge_host_with_what_its_forwards_hold(self):
+        # Every edge host writes into the one result: each its own entry, so edge
+        # hosts that read different values show as different entries.
+        result = self.tmp / "driver" / "handoff/13/edge.json"
+        r = self.play("edge", {"peering_spire_outbound_listen": "192.0.2.10",
+                               "peering_spire_result": str(result),
+                               "peering_spire_peering": "hello-ally",
+                               "peering_wg_extra_ports": [8443, 9443]}, check=True,
+                      more_edges="edge-2 ansible_connection=local peering_spire_bundle_port=9443\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        doc = json.loads(result.read_text())
+        self.assertEqual(doc["hosts"], {"edge-1": self.entry("8443"), "edge-2": self.entry("9443")})
 
     def test_an_edge_with_spire_off_writes_that_it_is_off(self):
         result = self.tmp / "driver" / "handoff/13/edge.json"
@@ -165,7 +184,8 @@ esac""")
                                "peering_spire_peering": "hello-ally"}, check=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(result.read_text()), {
-            "schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": False,
+            "schema": "goatbuilder.phase13-edge/v2", "peering": "hello-ally", "side": "edge",
+            "hosts": {"edge-1": {"enabled": False}},
         })
 
     def test_a_half_that_is_neither_is_refused(self):

@@ -71,16 +71,19 @@ class SpireValues(unittest.TestCase):
         p.write_text(text)
         p.chmod(mode)
 
-    def values(self, inventories=("inventory/peering-edges.ini",)):
+    def values(self, inventories=("inventory/peering-edges.ini",), local=True):
         """The values half as goatbuilder runs it: the edge command's inventories and
-        limit, each value its own -e, and ansible_connection=local."""
+        limit, each value its own -e, and ansible_connection=local (unless `local` is
+        false, to test the play's own guard alone)."""
         argv = ["ansible-playbook"]
         for i in inventories:
             argv += ["-i", i]
         argv += ["--limit", "hello-ally_edge", "-e", "fed_edge_group=hello-ally_edge",
                  "-e", f"fed_work={self.work}", "-e", "peering_spire_half=values",
-                 "-e", f"peering_spire_values_result={self.result}",
-                 "-e", "ansible_connection=local", "peering-spire.yml"]
+                 "-e", f"peering_spire_values_result={self.result}"]
+        if local:
+            argv += ["-e", "ansible_connection=local"]
+        argv.append("peering-spire.yml")
         env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
         env.update(PATH=f"{self.bin}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
                    ANSIBLE_RETRY_FILES_ENABLED="0", ANSIBLE_LOCALHOST_WARNING="0",
@@ -107,6 +110,22 @@ class SpireValues(unittest.TestCase):
                 "outbound_port": "18443",
             }},
         })
+
+    def test_the_play_gathers_no_facts_in_the_values_half(self):
+        # One guard alone: without ansible_connection=local, the edge host's ssh
+        # connection stands, and only the play gathering no facts keeps ssh away.
+        self.assertEqual(self.port(self.values(local=False)), "8443")
+
+    def test_ansible_connection_local_alone_keeps_the_values_half_off_the_edge(self):
+        # The other guard alone: a copy of the play that gathers facts (as this
+        # user, never with become), reached only through ansible_connection=local.
+        play = (self.root / "peering-spire.yml").read_text()
+        gathers = play.replace("  gather_facts: \"{{ (peering_spire_half | default('both')) not in ['core', 'values'] }}\"\n",
+                               "  gather_facts: true\n", 1).replace("  become: true\n", "  become: false\n", 1)
+        self.assertEqual(gathers.count("gather_facts: true"), 1)
+        self.assertIn("  become: false\n", gathers)
+        self.write("peering-spire.yml", gathers)
+        self.assertEqual(self.port(self.values()), "8443")
 
     def test_spire_off_is_written_as_off(self):
         self.write("group_vars/hello-ally_edge.yml", "peering_spire_enabled: false\n")

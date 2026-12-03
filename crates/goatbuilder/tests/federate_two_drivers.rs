@@ -2735,16 +2735,18 @@ fn work_sha(w: &World, f: &str) -> String {
 /// active.
 fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> String {
     serde_json::json!({
-        "schema": "goatbuilder.phase13-edge/v1",
+        "schema": "goatbuilder.phase13-edge/v2",
         "peering": peering,
         "side": side,
-        "enabled": true,
-        "partner": "xab",
-        "outbound_listen": listen,
-        "forwards": {
-            "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.10.0:8443", "active": active},
-            "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "active": active},
-        },
+        "hosts": {"edge-1": {
+            "enabled": true,
+            "partner": "xab",
+            "outbound_listen": listen,
+            "forwards": {
+                "in": {"unit": "goat-peering-bundle-in-xab.socket", "listen": "169.254.10.0:8443", "active": active},
+                "out": {"unit": "goat-peering-bundle-out-xab.socket", "listen": format!("{listen}:18443"), "active": active},
+            },
+        }},
     })
     .to_string()
 }
@@ -2759,7 +2761,8 @@ fn acting_play_ran(w: &World) -> bool {
 /// writes when its Ansible reads what made `body`: edge-1's values, the
 /// outbound listen address not declared here.
 fn values_answer(body: &str) -> String {
-    let b: serde_json::Value = serde_json::from_str(body).unwrap();
+    let r: serde_json::Value = serde_json::from_str(body).unwrap();
+    let b = &r["hosts"]["edge-1"];
     let entry = if b["enabled"] == true {
         serde_json::json!({
             "enabled": true,
@@ -2780,7 +2783,8 @@ fn values_answer(body: &str) -> String {
 /// controller's answer there (`<root>/values13.override.json` when a test
 /// set one, else [`values_answer`] of `body`). While `<root>/fail-core-13`
 /// exists, phase 13's core half fails; while `<root>/fail-values-13` exists,
-/// its values half does.
+/// its values half does; while `<root>/commit-during-values-13` exists, the
+/// values half makes a commit in the checkout.
 fn plays_writing_phase_13(w: &World, body: &str) {
     let r = w.root.path();
     federate_world::write(&w.repo.join("ops/ansible/roles/goat-peering-spire/defaults/main.yml"), "peering_spire_bundle_port: 8443\n");
@@ -2789,13 +2793,15 @@ fn plays_writing_phase_13(w: &World, body: &str) {
     federate_world::exe(
         &w.repo.join("ops/scripts/ansible-preflight.sh"),
         &format!(
-            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_spire_half=core) [ -e '{fail}' ] && exit 2;; peering_spire_half=values) [ -e '{failv}' ] && exit 3;; esac; done\nfor a; do case $a in peering_spire_result=*) f=${{a#peering_spire_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; peering_spire_values_result=*) f=${{a#peering_spire_values_result=}}; mkdir -p \"$(dirname \"$f\")\"; if [ -e '{over}' ]; then cp '{over}' \"$f\"; else cp '{vals}' \"$f\"; fi;; esac; done\nexit 0\n",
+            "#!/bin/sh\nfor a; do last=$a; done\necho \"play $last args: $*\" >> '{log}'\nfor a; do case $a in peering_spire_half=core) [ -e '{fail}' ] && exit 2;; peering_spire_half=values) [ -e '{failv}' ] && exit 3; [ -e '{movev}' ] && git -C '{repo}' -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false commit -q --allow-empty -m moved;; esac; done\nfor a; do case $a in peering_spire_result=*) f=${{a#peering_spire_result=}}; mkdir -p \"$(dirname \"$f\")\"; cp '{body}' \"$f\";; peering_spire_values_result=*) f=${{a#peering_spire_values_result=}}; mkdir -p \"$(dirname \"$f\")\"; if [ -e '{over}' ]; then cp '{over}' \"$f\"; else cp '{vals}' \"$f\"; fi;; esac; done\nexit 0\n",
             log = w.log.display(),
             body = r.join("phase13.json").display(),
             vals = r.join("values13.json").display(),
             over = r.join("values13.override.json").display(),
             fail = r.join("fail-core-13").display(),
             failv = r.join("fail-values-13").display(),
+            movev = r.join("commit-during-values-13").display(),
+            repo = w.repo.display(),
         ),
     );
 }
@@ -2940,10 +2946,10 @@ fn a_phase_13_edge_result_that_does_not_hold_is_not_imported() {
 fn a_phase_13_edge_with_spire_off_imports_and_the_core_half_names_no_address() {
     let w = world();
     let off = serde_json::json!({
-        "schema": "goatbuilder.phase13-edge/v1",
+        "schema": "goatbuilder.phase13-edge/v2",
         "peering": "hello-ally",
         "side": "edge",
-        "enabled": false,
+        "hosts": {"edge-1": {"enabled": false}},
     })
     .to_string();
     let h = at_phase_13(&w, &off);
@@ -3182,10 +3188,10 @@ fn phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_e
         w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
     };
     for (why, body) in [
-        ("another partner", with(&|v| v["partner"] = "xac".into())),
-        ("the inbound forward on another address", with(&|v| v["forwards"]["in"]["listen"] = "169.254.20.0:8443".into())),
-        ("the inbound forward on another port", with(&|v| v["forwards"]["in"]["listen"] = "169.254.10.0:9443".into())),
-        ("another outbound listen than the declared one", with(&|v| { v["outbound_listen"] = "192.0.2.11".into(); v["forwards"]["out"]["listen"] = "192.0.2.11:18443".into(); })),
+        ("another partner", with(&|v| v["hosts"]["edge-1"]["partner"] = "xac".into())),
+        ("the inbound forward on another address", with(&|v| v["hosts"]["edge-1"]["forwards"]["in"]["listen"] = "169.254.20.0:8443".into())),
+        ("the inbound forward on another port", with(&|v| v["hosts"]["edge-1"]["forwards"]["in"]["listen"] = "169.254.10.0:9443".into())),
+        ("another outbound listen than the declared one", with(&|v| { v["hosts"]["edge-1"]["outbound_listen"] = "192.0.2.11".into(); v["hosts"]["edge-1"]["forwards"]["out"]["listen"] = "192.0.2.11:18443".into(); })),
     ] {
         let (out, _) = import(&body);
         let all = says(&out);
@@ -3352,7 +3358,7 @@ fn phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_wit
         v.to_string()
     };
     let port = |p: &str| answer(&|v| v["hosts"]["edge-1"]["in_listen"] = format!("169.254.10.0:{p}").into());
-    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": false}).to_string();
+    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v2", "peering": "hello-ally", "side": "edge", "hosts": {"edge-1": {"enabled": false}}}).to_string();
     let cases: Vec<(&str, String, String, &str)> = vec![
         ("B1 a line break Ansible splits on sets the port here", port("9443"), good.clone(), "peering_spire_bundle_port"),
         ("B2 an executable inventory sets the port here", port("9443"), good.clone(), "peering_spire_bundle_port"),
@@ -3407,4 +3413,88 @@ fn phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_wit
         wrong.push("an answer changed since the stop: not refused".into());
     }
     assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The edge driver's result names every edge host with what its forwards
+/// hold. The import refuses (GB-277, naming the host and the key) edge hosts
+/// whose forwards differ, and an edge result whose hosts are not the hosts
+/// this controller's answer names; nothing is placed or recorded.
+#[test]
+fn phase_13s_import_holds_every_edge_host_to_the_controllers_answer() {
+    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let two = |v: &mut serde_json::Value| {
+        let e = v["hosts"]["edge-1"].clone();
+        v["hosts"]["edge-2"] = e;
+    };
+    let edge = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&good).unwrap();
+        f(&mut v);
+        v.to_string()
+    };
+    let answer = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&values_answer(&good)).unwrap();
+        f(&mut v);
+        v.to_string()
+    };
+    let cases: Vec<(&str, String, String, Vec<&str>)> = vec![
+        ("the edge hosts' inbound forwards listen on different ports", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-1"]["forwards"]["in"]["listen"] = "169.254.10.0:9443".into(); }),
+         vec!["edge-1", "edge-2", "peering_spire_bundle_port"]),
+        ("the edge hosts listen for our SPIRE server on different addresses", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-2"]["outbound_listen"] = "192.0.2.11".into(); v["hosts"]["edge-2"]["forwards"]["out"]["listen"] = "192.0.2.11:18443".into(); }),
+         vec!["edge-1", "edge-2", "peering_spire_outbound_listen"]),
+        ("SPIRE on at one edge host and off at the other", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-2"] = serde_json::json!({"enabled": false}); }),
+         vec!["edge-1", "edge-2", "peering_spire_enabled"]),
+        ("an edge host this controller names is missing from the result", answer(&|v| two(v)), good.clone(), vec!["edge-2"]),
+        ("the result names an edge host this controller does not", values_answer(&good), edge(&|v| two(v)), vec!["edge-2"]),
+        ("the result names no edge host", values_answer(&good), edge(&|v| v["hosts"] = serde_json::json!({})), vec!["hosts"]),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (why, controller, result, names) in cases {
+        let w = world();
+        federate_world::write(&w.root.path().join("values13.override.json"), &controller);
+        let h = at_phase_13(&w, &good);
+        let journal = w.state();
+        let body = stamped(&h, &result);
+        let f = w.root.path().join("hosts-13.json");
+        std::fs::write(&f, &body).unwrap();
+        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+        let all = says(&out);
+        if out.status.success() || !all.contains("GB-277") {
+            wrong.push(format!("{why}: not refused"));
+        } else if let Some(n) = names.iter().find(|n| !all.contains(**n)) {
+            wrong.push(format!("{why}: the refusal does not name {n}"));
+        } else if w.work.join("handoff/13/edge.json").exists() || w.state() != journal {
+            wrong.push(format!("{why}: placed or recorded"));
+        }
+    }
+    // Two edge hosts that agree with each other and with this controller.
+    let w = world();
+    federate_world::write(&w.root.path().join("values13.override.json"), &answer(&|v| two(v)));
+    let h = at_phase_13(&w, &good);
+    let body = stamped(&h, &edge(&|v| two(v)));
+    let f = w.root.path().join("hosts-13.json");
+    std::fs::write(&f, &body).unwrap();
+    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
+    if !out.status.success() {
+        wrong.push(format!("two edge hosts that agree: refused: {}", says(&out)));
+    }
+    assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A commit made in the checkout while the values half runs: its answer is
+/// not the stop's commit's, so phase 13 gives no hand-off (GB-277).
+#[test]
+fn phase_13s_stop_gives_no_hand_off_when_the_checkout_moves_during_its_answer() {
+    let w = world();
+    federate_world::write(&w.root.path().join("commit-during-values-13"), "");
+    rendered_for_the_edge(&w);
+    plays_writing_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    two_drivers(&w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    let all = says(&out);
+    assert!(w.log().contains("peering_spire_half=values"), "the values half did not run: {}", w.log());
+    assert!(!out.status.success() && all.contains("GB-277"), "{all}");
+    assert!(v["handoff"].is_null(), "{all}");
 }
