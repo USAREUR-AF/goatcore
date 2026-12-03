@@ -213,7 +213,7 @@ linked to its authoritative upstream source.
 | 0824 | [Video fabric: MediaMTX-only v1, Zenoh control plane, post-Spike-A/B verdicts](0824-video-fabric-mediamtx-only-v1.md) | Proposed | |
 | 0825 | [Replay substrate](0825-replay-substrate.md) | Proposed | |
 | 0830 | [`[relay-engineering]` Spike-tolerant relay capacity via warm-stopped EC2 + pre-baked AMI](0830-spike-tolerant-relay-capacity.md) | Proposed | goat core | — |
-| 0834 | [Per-site NTS server tier on each mgmt-host (interim stratum-2, future stratum-1)](0834-per-site-nts-server-tier.md) | Proposed | |
+| 0834 | [Per-site NTS server tier on each mgmt-host (interim stratum-2, future stratum-1)](0834-per-site-nts-server-tier.md) | Accepted — built in part (server tier built; chrony peer cross-check not built) | |
 | 0835 | [Secure messaging substrate (tuwunel) — supersedes ADR 0812](0835-secure-messaging-substrate-tuwunel.md) | Proposed | |
 | 0836 | [Matrix push gateway (hedwig) with named iOS-via-FCM-proxy waiver](0836-matrix-push-gateway-hedwig.md) | Proposed | |
 | 0837 | [RCA-by-construction substrate](0837-rca-by-construction-substrate.md) | Proposed | |
