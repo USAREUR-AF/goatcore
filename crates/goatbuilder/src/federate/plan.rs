@@ -2778,7 +2778,8 @@ mod tests {
         let c = cfg_of(peering());
         let opt_in = |env: &dyn Fn(&str) -> Option<String>| {
             let plan = effective_inputs_with(r.path(), &c, &peering(), &ws, "velmara_edge", env);
-            let plain = preflight::derive_inputs(r.path(), &c, &peering(), &ws, "velmara_edge", None);
+            let plain =
+                preflight::derive_inputs(r.path(), &c, &peering(), &ws, "velmara_edge", None);
             let exported: Option<String> = preflight::unset_derived(&plain, env)
                 .into_iter()
                 .find(|(k, _)| *k == "FED_CA_KEY_FROM_AGE")
@@ -2797,7 +2798,11 @@ mod tests {
         assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
         let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
         std::fs::create_dir_all(&gv).unwrap();
-        std::fs::write(gv.join("zz-federation.yml"), "goat_federation_ca_key_from_age: true\n").unwrap();
+        std::fs::write(
+            gv.join("zz-federation.yml"),
+            "goat_federation_ca_key_from_age: true\n",
+        )
+        .unwrap();
         assert_eq!(opt_in(&none).as_deref(), Some("1"));
         assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
     }
