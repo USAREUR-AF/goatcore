@@ -550,7 +550,8 @@ phases:
     then brings the site's own nodes to the host baseline (docker and containerd data roots,
     sysctls,
     the clock presync unit):
-    each host is encrypted before the baseline installs Docker.
+    each host is encrypted before the baseline installs Docker,
+    and LUKS runs again after the baseline to reopen what its reboot locked.
     On an obs-only run it does the same for the obs host,
     then its utility half (Forgejo).
   why: >-
@@ -1148,7 +1149,7 @@ phases:
   what: >-
     On a site with an obs host,
     starts with phase 2 in the background:
-    the obs host's site cache, Tang and LUKS, then its baseline,
+    the obs host's site cache, Tang and LUKS, then its baseline, then LUKS again,
     then its utility half (the docker data root on the NVMe,
     then Forgejo).
   why: Nothing in the obs host's host half depends on the core, so it runs alongside phases 2 to 6.
@@ -1430,6 +1431,8 @@ phases:
     the docker and containerd data roots,
     sysctls,
     and reboot waves.
+    Then, for a node with LUKS entries, mgmt-host-luks.yml again:
+    it reopens and mounts a volume the baseline's reboot locked.
   why: >-
     Every service phase 13 deploys runs on this baseline,
     and Docker's data-root must be on the encrypted LV before Docker is installed.

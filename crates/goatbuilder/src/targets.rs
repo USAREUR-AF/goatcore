@@ -1145,6 +1145,12 @@ pub(crate) fn value_of(repo: &Path, t: &TargetType, site: &str, node: &str, key:
     Ok(declared_var(repo, t, site, node, key, false)?.map(|(v, _)| v.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
+/// The text `key` is set to for the machine, templated or not, and where; `None`
+/// when it is unset, empty, or a YAML list or mapping.
+pub(crate) fn text_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(String, String)>> {
+    Ok(declared_var(repo, t, site, node, key, true)?.map(|(v, at)| (v.trim().to_string(), at)).filter(|(v, _)| !v.is_empty()))
+}
+
 /// Whether a machine resolves `key` where Ansible reads it for that machine
 /// (its host_vars, its inventory lines, its group's vars, then all), a
 /// templated value counting as set. Unset, or set to an empty string, is not.

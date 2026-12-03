@@ -3,7 +3,7 @@
 # else installs packages on it: the baseline's own site-cache-client role
 # (docs/design/goatbuilder-speed.md sink 6), as a play of its own.
 #
-# join-node phase 5 runs it before mgmt-host-luks.yml, whose role installs
+# join-node phase 5 and standup phase 2 run it before mgmt-host-luks.yml, whose role installs
 # cryptsetup and clevis: a site that reaches apt only through its cache would
 # otherwise fail there. mgmt-host-baseline.yml still runs the same role.
 # Nothing is overridden: with site_cache_host empty the role removes its two

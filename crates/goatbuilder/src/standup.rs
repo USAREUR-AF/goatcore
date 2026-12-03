@@ -609,11 +609,14 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // Each host is encrypted before the baseline installs Docker, so Docker's
     // data-root is created on the mounted encrypted LV: apt reaches the site
     // cache first (the baseline's own role, as a play of its own), then Tang
-    // (each LUKS volume binds to its siblings' Tang), LUKS, and the baseline.
+    // (each LUKS volume binds to its siblings' Tang), LUKS, and the baseline;
+    // then LUKS again, because the baseline reboots a host whose upgrade asks
+    // for it, which locks a volume that does not unlock at boot (passphrase or
+    // FIDO2), and only the LUKS play reopens and mounts it.
     // A goatlite has no obs host, so no site cache, and its first run may not
     // grow (gate row G2): it skips the cache step.
     let cache = if s.lite { String::new() } else { format!("{pre} {inv} site-cache-client.yml -e target={g} && ") };
-    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site}")));
+    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
     // A run that stops before a leg's phase starts no leg: `--to 1` runs the
     // gates and changes no host. A leg is joined only by a run that reaches
     // the phase that needs it.

@@ -32,6 +32,9 @@ on:
     paths:
       - 'ops/ansible/**'
       - 'ops/ci/check-ansible-inventory-groups.sh'
+      # The order test (tests/encrypt-before-baseline) reads these two.
+      - 'ops/scripts/goat-standup.sh'
+      - 'ops/goatbuilder/targets/obs.yaml'
       - '.github/workflows/ansible-syntax-check.yml'
 
 concurrency:

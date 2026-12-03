@@ -1362,11 +1362,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // GB-481: at the run's first phase, so a run resumed after phase 3 is refused
     // too, before phase 5's baseline puts Docker on unencrypted storage. A run
     // that ends before phase 5 never reaches the encryption, and is not refused.
-    if let NodeLuks::Missing(family) = &luks {
+    let refused_luks = match &luks {
+        NodeLuks::Missing(family) => Some(format!(
+            "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml: the installer's partition under luks_installer_partitions and the docker-data LV under luks_encrypted_lvs, each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them; or declare the exclusion. Nothing on the node was changed"
+        )),
+        NodeLuks::NotAList { key, at, value } => Some(format!(
+            "GB-481: {at} sets {key} to '{value}' for {node}, which is not a list and not a template, so the plan cannot tell whether {node} declares a LUKS entry. Declare {key} as a YAML list in host_vars/{node}.yml (each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them), or as a template the play resolves. Nothing on the node was changed"
+        )),
+        _ => None,
+    };
+    if let Some(why) = refused_luks {
         if o.from <= 5 && o.to >= 5 {
-            let why = format!(
-                "GB-481: {node} is {family}, every model of which encrypts its disk with LUKS, and {node} declares no LUKS entry: none of luks_installer_partitions, luks_encrypted_lvs or luks_volumes_mgmt_host resolves for it, and its site declares no exclusion (luks_volumes_mgmt_host: []). Declare its entries in host_vars/{node}.yml: the installer's partition under luks_installer_partitions and the docker-data LV under luks_encrypted_lvs, each entry's fields as ops/ansible/roles/luks-unlock/defaults/main.yml documents them; or declare the exclusion. Nothing on the node was changed"
-            );
             ev.insert(0, p(o.from.max(1), "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
         }
     }
@@ -1406,7 +1412,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let luks_row = match &luks {
         NodeLuks::Entries => p(5, "A", "the node's disk encryption, narrowed to the node, before the baseline installs Docker: the installer partition's unlock bound, the docker-data LV carved and mounted (mgmt-host-luks.yml)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} mgmt-host-luks.yml -e target={group} -e site_id={site} -l {node}")),
         NodeLuks::Excluded(at) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry: luks_volumes_mgmt_host: [] in {at} is the declared exclusion")))),
-        NodeLuks::None | NodeLuks::Missing(_) => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)")))),
+        NodeLuks::None | NodeLuks::Missing(_) | NodeLuks::NotAList { .. } => p(5, "SKIP", "the node's disk encryption", format!("echo {}", sh_quote(&format!(">> {node} declares no LUKS entry (luks_installer_partitions, luks_encrypted_lvs, luks_volumes_mgmt_host)")))),
     };
     let at = ev.iter().position(|e| e.cmd.contains(" mgmt-host-baseline.yml ")).expect("phase 5 runs the baseline");
     // Before the LUKS role installs its packages, apt reaches the site cache:
@@ -1414,6 +1420,12 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // site that reaches apt only through its cache does not fail there. A node
     // with no LUKS step leaves this to the baseline, as before.
     if matches!(luks, NodeLuks::Entries) {
+        // LUKS runs again right after the baseline: the baseline reboots a node
+        // whose upgrade asks for it, which locks a volume that does not unlock
+        // at boot (passphrase or FIDO2, `noauto` in crypttab), and only the LUKS
+        // play reopens and mounts it. On a volume still open it changes nothing.
+        let again = p(5, "A", "the node's disk encryption again, after the baseline: reopens and mounts what the baseline's reboot locked (mgmt-host-luks.yml)", luks_row.cmd.clone());
+        ev.insert(at + 1, again);
         ev.insert(at, p(5, "A", "apt points at the site cache before any package is installed (site-cache-client.yml: the baseline's own role; nothing changes where the site declares no cache)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} site-cache-client.yml -e target={group} -l {node}")));
         ev.insert(at + 1, luks_row);
     } else {
@@ -1680,6 +1692,9 @@ enum NodeLuks {
     None,
     /// It declares none, and every model of its family (named) encrypts with LUKS.
     Missing(String),
+    /// A LUKS list is set to text that is neither a list nor a template (an
+    /// inventory line `luks_encrypted_lvs=[]`): refused, GB-481.
+    NotAList { key: &'static str, at: String, value: String },
 }
 
 const LUKS_LISTS: [&str; 3] = ["luks_installer_partitions", "luks_encrypted_lvs", "luks_volumes_mgmt_host"];
@@ -1689,10 +1704,14 @@ fn node_luks(repo: &Path, targets: &Targets, t: &TargetType, site: &str, node: &
     for key in LUKS_LISTS {
         match targets::list_entries(repo, t, site, node, key)? {
             Some((n, _)) => entries += n,
-            // Not a list as written: a template (`"{{ site_lvs }}"`) that Ansible
-            // resolves, so it is declared and the LUKS play reads it.
-            None if targets::resolves(repo, t, site, node, key)? => return Ok(NodeLuks::Entries),
-            None => {}
+            // Not a list as written. A template (`"{{ site_lvs }}"`) is
+            // declared: Ansible resolves it and the LUKS play reads it. Any
+            // other text cannot be read as entries, and is refused.
+            None => match targets::text_of(repo, t, site, node, key)? {
+                Some((v, _)) if v.contains("{{") => return Ok(NodeLuks::Entries),
+                Some((value, at)) => return Ok(NodeLuks::NotAList { key, at, value }),
+                None => {}
+            },
         }
     }
     if entries > 0 {
