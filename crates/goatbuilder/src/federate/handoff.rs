@@ -802,6 +802,10 @@ pub enum Half13<'a> {
     /// where the edge listens for our server; none when SPIRE is off on the
     /// edge, so this side's own setting decides.
     Core(Option<std::net::IpAddr>),
+    /// This controller's read-only answer to what the edge half reads, at
+    /// phase 13's stop, written to the path given: no facts, and
+    /// `ansible_connection=local`, so it reaches no host.
+    Values(&'a Path),
 }
 
 /// One half of phase 13's command, its one `peering-spire.yml` run with the
@@ -821,6 +825,10 @@ pub fn phase_13_half(cmd: &str, half: Half13) -> Option<String> {
         ),
         Half13::Core(Some(listen)) => format!(" -e peering_spire_half=core -e peering_spire_outbound_listen={}", sq(&listen.to_string())),
         Half13::Core(None) => " -e peering_spire_half=core".to_string(),
+        Half13::Values(answer) => format!(
+            " -e peering_spire_half=values -e peering_spire_values_result={} -e ansible_connection=local",
+            sq(&answer.display().to_string())
+        ),
     };
     Some(format!("{}{vars}{PLAY}", &cmd[..cmd.len() - PLAY.len()]))
 }
@@ -864,523 +872,173 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     Ok(())
 }
 
-/// The stop's commit as the edge's clean checkout holds it: every entry under
-/// ops/ansible with its mode (`git ls-tree`), each file read as its committed
-/// blob (`git cat-file blob`), never the file here, so a file changed here but
-/// hidden from `git status`, an ignored or untracked file, and a symlink's
-/// target are never read.
-struct AtCommit<'a> {
-    repo: &'a Path,
-    commit: String,
-    modes: std::collections::BTreeMap<String, String>,
-    read: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+/// Phase 13's values answer: what this controller's own Ansible reads for
+/// each edge host at the stop's commit, written by `peering-spire.yml` with
+/// `peering_spire_half=values` ([`Half13::Values`]).
+pub const PHASE_13_VALUES_SCHEMA: &str = "goatbuilder.phase13-values/v1";
+
+/// Where phase 13's stop places this controller's answer, under `<work>`.
+pub const PHASE_13_VALUES: &str = "handoff/13/values.json";
+
+/// Phase 13's stop asks this controller's Ansible what the edge half will
+/// read: `cmd` (phase 13's play) with `peering_spire_half=values`, run here
+/// at the stop's commit with `ansible_connection=local` and no facts, so it
+/// reaches no host and changes nothing. Its answer is placed at
+/// [`PHASE_13_VALUES`] and its sha256 returned for the stop to journal. A
+/// play that fails, or leaves no answer, is GB-277 and no hand-off.
+pub fn phase_13_values(repo: &Path, work: &Path, cmd: &str) -> Result<String, Check> {
+    let refuse = |why: String| Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: format!("{UNIMPORTABLE}: phase 13's stop asks this controller's Ansible what the edge half will read on each edge host (peering-spire.yml with peering_spire_half=values, which reaches no host), and {why}; no hand-off is given, and nothing of phase 13 ran"),
+        fix: Some("read the play's output above, correct what it names, then run the same command again".into()),
+    };
+    let answer = work.join(PHASE_13_VALUES);
+    match std::fs::remove_file(&answer) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(refuse(format!("the earlier answer {} cannot be removed ({e})", answer.display()))),
+        _ => {}
+    }
+    let run = phase_13_half(cmd, Half13::Values(&answer)).ok_or_else(phase_13_not_built)?;
+    let status = super::runenv::command("bash")
+        .args(["-euo", "pipefail", "-c", &run])
+        .current_dir(repo)
+        .stdout(std::process::Stdio::from(std::io::stderr()))
+        .status()
+        .map_err(|e| refuse(format!("bash could not start ({e})")))?;
+    if !status.success() {
+        return Err(refuse(format!("the play failed (exit {})", status.code().map(|c| c.to_string()).unwrap_or_else(|| "by signal".into()))));
+    }
+    let bytes = std::fs::read(&answer).map_err(|e| refuse(format!("the play left no answer at {} ({e})", answer.display())))?;
+    Ok(hex_sha256(&bytes))
 }
 
-impl<'a> AtCommit<'a> {
-    fn load(repo: &'a Path, commit: &str) -> Result<Self, String> {
-        if commit.is_empty() {
-            return Err("phase 13's stop journaled no commit to read the edge's values at: run --from 13 again for a new hand-off".into());
-        }
-        let out = crate::runner::Cmd::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["ls-tree", "-r", "-z", commit, "--", "ops/ansible"])
-            .output()
-            .map_err(|e| format!("git ls-tree cannot run in {} ({e})", repo.display()))?;
-        if !out.status.success() {
-            return Err(format!("git ls-tree cannot list commit {commit} in {}: {}", repo.display(), String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        let mut modes = std::collections::BTreeMap::new();
-        for entry in out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-            let entry = String::from_utf8(entry.to_vec()).map_err(|_| format!("commit {commit} names a file under ops/ansible that is not UTF-8"))?;
-            let Some((meta, path)) = entry.split_once('\t') else {
-                return Err(format!("git ls-tree gave a line the import cannot read: {entry}"));
-            };
-            let mode = meta.split(' ').next().unwrap_or_default().to_string();
-            modes.insert(path.to_string(), mode);
-        }
-        Ok(AtCommit { repo, commit: commit.to_string(), modes, read: Default::default() })
+/// The key a field of the values answer comes from.
+fn values_key(field: &str) -> &'static str {
+    match field {
+        "enabled" => "peering_spire_enabled",
+        "partner" => "peering_spire_partner_id",
+        "outbound_listen" => "peering_spire_outbound_listen",
+        "outbound_port" => "peering_spire_outbound_port",
+        _ => "peering_spire_local_link_ip and peering_spire_bundle_port",
     }
+}
 
-    /// `path` as shown in a refusal: relative to ops/ansible.
-    fn shown(path: &str) -> &str {
-        path.strip_prefix("ops/ansible/").unwrap_or(path)
+/// The keys behind two inbound listen values that differ: the link address,
+/// the bundle port, or both.
+fn in_listen_keys(a: &str, b: &str) -> String {
+    let split = |s: &str| s.rsplit_once(':').map(|(h, p)| (h.to_string(), p.to_string())).unwrap_or((s.to_string(), String::new()));
+    let ((ha, pa), (hb, pb)) = (split(a), split(b));
+    match (ha != hb, pa != pb) {
+        (true, false) => "peering_spire_local_link_ip".into(),
+        (false, true) => "peering_spire_bundle_port".into(),
+        _ => "peering_spire_local_link_ip and peering_spire_bundle_port".into(),
     }
+}
 
-    /// The text of `path` at the commit. A symlink or submodule entry, and a
-    /// blob that cannot be read or is not UTF-8, is refused naming the file.
-    fn text(&self, path: &str) -> Result<String, String> {
-        if let Some(t) = self.read.borrow().get(path) {
-            return Ok(t.clone());
-        }
-        let shown = Self::shown(path);
-        match self.modes.get(path).map(String::as_str) {
-            None => return Err(format!("{shown} is not at commit {}", self.commit)),
-            Some("120000") => return Err(format!("{shown} is a symlink at the stop's commit, which the import does not follow: make it a file")),
-            Some("160000") => return Err(format!("{shown} is a submodule at the stop's commit, which the import does not read")),
-            Some(_) => {}
-        }
-        let out = crate::runner::Cmd::new("git")
-            .arg("-C")
-            .arg(self.repo)
-            .args(["cat-file", "blob", &format!("{}:{path}", self.commit)])
-            .output()
-            .map_err(|e| format!("{shown} cannot be read at the stop's commit ({e})"))?;
-        if !out.status.success() {
-            return Err(format!("{shown} cannot be read at the stop's commit: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        let t = String::from_utf8(out.stdout).map_err(|_| format!("{shown} is not UTF-8 text at the stop's commit"))?;
-        self.read.borrow_mut().insert(path.to_string(), t.clone());
-        Ok(t)
+/// One edge host's entry in the values answer, every field present and of
+/// its kind, each port a decimal port number.
+fn values_entry(host: &str, e: &serde_json::Value) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let e = e.as_object().ok_or_else(|| format!("its entry for {host} is not an object"))?;
+    let enabled = e.get("enabled").and_then(|v| v.as_bool()).ok_or_else(|| format!("it does not say whether peering_spire_enabled is true for {host}"))?;
+    if !enabled {
+        return Ok(e.clone());
     }
-
-    /// The vars files Ansible loads for `name` under the folder `dir`
-    /// (group_vars or host_vars, beside the playbook or the inventory), as
-    /// ansible-core finds them: `<name>` and `<name>.yml|.yaml|.json`, each a
-    /// file or a folder; in a folder, files ending .yml, .yaml, .json or with
-    /// no extension, in folders with no extension, skipping any name that
-    /// starts with `.` or ends with `~`. In name order. Only one of those
-    /// four may be at the commit (ansible-core loads the first and ignores the
-    /// rest): two are refused, naming both.
-    fn vars_files(&self, dir: &str, name: &str) -> Result<Vec<String>, String> {
-        let skip = |c: &str| c.starts_with('.') || c.ends_with('~');
-        let ext = |c: &str| Path::new(c).extension().and_then(|e| e.to_str()).map(String::from);
-        let mut out = Vec::new();
-        let mut present: Vec<String> = Vec::new();
-        for cand in [name.to_string(), format!("{name}.yml"), format!("{name}.yaml"), format!("{name}.json")] {
-            let path = format!("{dir}/{cand}");
-            let inside = format!("{path}/");
-            if self.modes.contains_key(&path) || self.modes.keys().any(|f| f.starts_with(&inside)) {
-                present.push(path.clone());
-            }
-            if self.modes.contains_key(&path) {
-                out.push(path);
-                continue;
-            }
-            for f in self.modes.keys().filter(|f| f.starts_with(&inside)) {
-                let parts: Vec<&str> = f[inside.len()..].split('/').collect();
-                let (file, folders) = parts.split_last().expect("a path under a folder");
-                if folders.iter().any(|d| skip(d) || ext(d).is_some()) || skip(file) {
-                    continue;
-                }
-                if matches!(ext(file).as_deref(), None | Some("yml" | "yaml" | "json")) {
-                    out.push(f.clone());
-                }
+    for f in ["partner", "in_listen", "outbound_listen", "outbound_port"] {
+        if !e.get(f).is_some_and(|v| v.is_string()) {
+            return Err(format!("it holds no {} for {host}", values_key(f)));
+        }
+    }
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u16>().is_ok_and(|n| n > 0);
+    let in_listen = e["in_listen"].as_str().unwrap_or_default();
+    match in_listen.rsplit_once(':') {
+        Some((ip, port)) if decimal(port) => {
+            if ip.is_empty() {
+                return Err(format!("peering_spire_local_link_ip is empty for {host}"));
             }
         }
-        if present.len() > 1 {
-            let shown: Vec<&str> = present.iter().map(|p| Self::shown(p)).collect();
-            return Err(format!("{} are each vars for {name}, and Ansible loads only the first: keep one", shown.join(" and ")));
-        }
-        out.sort();
-        out.dedup();
-        Ok(out)
+        _ => return Err(format!("peering_spire_bundle_port for {host} is not a decimal port number (the inbound forward reads {in_listen})")),
     }
-
-    /// The vars file `path` as a document the import reads: no anchor or
-    /// alias, no merge key and no YAML tag anywhere (a `!vault` value is a
-    /// tag), each refused naming the file (and the top-level key that holds
-    /// a tag). `key` is only for the message.
-    fn document(&self, path: &str, key: &str) -> Result<serde_yaml::Value, String> {
-        let shown = Self::shown(path);
-        let text = self.text(path)?;
-        if anchor_or_alias(&text) {
-            return Err(format!("{shown} uses a YAML anchor or alias, which the import does not read: write each value out"));
-        }
-        let ext = Path::new(path).extension().and_then(|e| e.to_str());
-        let doc: serde_yaml::Value = if ext == Some("json") {
-            let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("{shown} is not JSON, so the import cannot read {key} there"))?;
-            serde_yaml::to_value(v).map_err(|_| format!("{shown} cannot be read, so the import cannot read {key} there"))?
-        } else {
-            serde_yaml::from_str(&text).map_err(|_| format!("{shown} is not YAML, so the import cannot read {key} there"))?
-        };
-        fn odd(v: &serde_yaml::Value) -> Option<&'static str> {
-            match v {
-                serde_yaml::Value::Tagged(_) => Some("a YAML tag (a !vault value is one)"),
-                serde_yaml::Value::Mapping(m) => m.iter().find_map(|(k, v)| if k.as_str() == Some("<<") { Some("a merge key (<<)") } else { odd(k).or_else(|| odd(v)) }),
-                serde_yaml::Value::Sequence(s) => s.iter().find_map(odd),
-                _ => None,
-            }
-        }
-        if let serde_yaml::Value::Mapping(m) = &doc {
-            for (k, v) in m {
-                if let Some(what) = odd(v) {
-                    let under = k.as_str().unwrap_or("a key");
-                    return Err(format!("{shown} has {what} under {under}, which the import does not read"));
-                }
-                if k.as_str() == Some("<<") {
-                    return Err(format!("{shown} has a merge key (<<), which the import does not read"));
-                }
-            }
-        } else if let Some(what) = odd(&doc) {
-            return Err(format!("{shown} has {what}, which the import does not read"));
-        }
-        Ok(doc)
+    if !decimal(e["outbound_port"].as_str().unwrap_or_default()) {
+        return Err(format!("peering_spire_outbound_port for {host} is not a decimal port number ({})", e["outbound_port"]));
     }
-
-    /// `key` in the vars file `path`, as text (a string, number or boolean),
-    /// or none when the file does not set it. Refused, naming the file: one
-    /// that cannot be read or parsed, or is not a mapping (a whole-file vault
-    /// is a string); naming the file and `key`: a value that is not plain
-    /// text (a `!vault` value, a mapping, a sequence, null), and a file ending
-    /// .json or with no extension that sets it.
-    fn value(&self, path: &str, key: &str) -> Result<Option<String>, String> {
-        let shown = Self::shown(path);
-        let ext = Path::new(path).extension().and_then(|e| e.to_str());
-        let doc = self.document(path, key)?;
-        let map = match doc {
-            serde_yaml::Value::Null => return Ok(None),
-            serde_yaml::Value::Mapping(m) => m,
-            _ => return Err(format!("{shown} is not a mapping of variables (a vaulted file is not), so the import cannot read {key} there")),
-        };
-        let Some(v) = map.get(key) else { return Ok(None) };
-        if !matches!(ext, Some("yml" | "yaml")) {
-            return Err(format!("{key} is set in {shown}, a vars file ending .json or with no extension, which the import does not read: move it to a .yml file"));
-        }
-        match v {
-            serde_yaml::Value::String(s) => Ok(Some(s.clone())),
-            serde_yaml::Value::Number(n) => Ok(Some(n.to_string())),
-            serde_yaml::Value::Bool(b) => Ok(Some(b.to_string())),
-            _ => Err(format!("{key} in {shown} is not a plain value (a !vault value, a mapping, a list or null), which the import cannot read")),
-        }
+    if e["partner"].as_str().unwrap_or_default().is_empty() {
+        return Err(format!("peering_spire_partner_id is empty for {host}"));
     }
+    Ok(e.clone())
 }
 
-/// Whether YAML `text` holds an anchor (`&name`) or an alias (`*name`): a
-/// `&` or `*` at the start of a value (after a space, `[`, `{` or `,`, or at
-/// the start of a line) followed by a name character. A quoted string that
-/// looks so is refused too; the import fails closed.
-fn anchor_or_alias(text: &str) -> bool {
-    text.lines().filter(|l| !l.trim_start().starts_with('#')).any(|line| {
-        let c: Vec<char> = line.chars().collect();
-        (0..c.len()).any(|i| {
-            (c[i] == '&' || c[i] == '*')
-                && (i == 0 || matches!(c[i - 1], ' ' | '\t' | '[' | '{' | ','))
-                && c.get(i + 1).is_some_and(|n| n.is_alphanumeric() || *n == '_' || *n == '-')
-        })
-    })
-}
-
-/// A plain inventory name: letters, digits, `_`, `-` and `.`; no port, range
-/// or quote.
-fn plain_name(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-}
-
-/// A plain `key=value` inventory token: a variable name, `=`, and a value
-/// with no quote or backslash.
-fn plain_assignment(s: &str) -> Option<&str> {
-    let (k, v) = s.split_once('=')?;
-    (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.contains(['\'', '"', '\\'])).then_some(k)
-}
-
-/// The peering inventory at the stop's commit (inventory/peering-edges.ini
-/// and each inventory/peering-*.ini, read as committed): which hosts each
-/// group lists, its child groups, and the variables set inline, as
-/// (file, host or group, key).
-#[derive(Default)]
-struct Inventory {
-    hosts: std::collections::BTreeMap<String, Vec<String>>,
-    children: std::collections::BTreeMap<String, Vec<String>>,
-    host_vars: Vec<(String, String, String)>,
-    group_vars: Vec<(String, String, String)>,
-}
-
-impl Inventory {
-    fn at(at: &AtCommit) -> Result<Self, String> {
-        let mut inv = Inventory::default();
-        let files: Vec<String> = at
-            .modes
-            .keys()
-            .filter(|f| f.strip_prefix("ops/ansible/inventory/").is_some_and(|n| !n.contains('/') && n.starts_with("peering-") && n.ends_with(".ini")))
-            .cloned()
-            .collect();
-        for f in files {
-            let text = at.text(&f)?;
-            let shown = AtCommit::shown(&f).to_string();
-            let mut section: Option<(String, String)> = None;
-            for raw in text.lines() {
-                let line = raw.trim();
-                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-                    continue;
-                }
-                let odd = |what: &str| format!("{shown} has {what}, which the import does not read: write the inventory as plain [group] sections of plain host names and key=value");
-                if let Some(rest) = line.strip_prefix('[') {
-                    let name = rest.strip_suffix(']').map(str::trim).unwrap_or_default();
-                    let (g, k) = name.split_once(':').unwrap_or((name, ""));
-                    if !plain_name(g) || !matches!(k, "" | "children" | "vars") {
-                        return Err(odd("a section header that is not [group], [group:children] or [group:vars]"));
-                    }
-                    section = Some((g.to_string(), k.to_string()));
-                    continue;
-                }
-                let Some((g, kind)) = &section else {
-                    return Err(odd("a line before its first section"));
-                };
-                let body = line.split(" #").next().unwrap_or(line).trim();
-                match kind.as_str() {
-                    "" => {
-                        let mut words = body.split_whitespace();
-                        let Some(host) = words.next() else { continue };
-                        if !plain_name(host) {
-                            return Err(odd("a host that is not a plain name (a port, a range or quotes)"));
-                        }
-                        inv.hosts.entry(g.clone()).or_default().push(host.to_string());
-                        for w in words {
-                            let Some(k) = plain_assignment(w) else {
-                                return Err(odd("a host variable that is not a plain key=value (quotes or no =)"));
-                            };
-                            inv.host_vars.push((shown.clone(), host.to_string(), k.to_string()));
-                        }
-                    }
-                    "children" => {
-                        if !plain_name(body) {
-                            return Err(odd("a child group that is not a plain name"));
-                        }
-                        inv.children.entry(g.clone()).or_default().push(body.to_string());
-                    }
-                    _ => {
-                        let k = body.split_once('=').map(|(k, _)| k.trim()).unwrap_or_default();
-                        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                            return Err(odd("a group variable that is not a plain key=value"));
-                        }
-                        inv.group_vars.push((shown.clone(), g.clone(), k.to_string()));
+/// Phase 13's edge result held to this controller's own answer at the stop
+/// ([`phase_13_values`]): the answer is the one the stop journaled, every
+/// edge host's entry is whole and the same as the others', and the result
+/// agrees with it on whether SPIRE is on, the partner, the inbound forward's
+/// address and port, the outbound port, and, when one is declared, the
+/// outbound listen address. Both sides are read by Ansible, so nothing here
+/// predicts how Ansible reads a variable. Anything else is the reason, naming
+/// the key.
+fn phase_13_agrees(doc: &serde_json::Value, state: &super::state::State, work: &Path) -> Result<(), String> {
+    let rec = state.phases.get(&13).ok_or("no phase 13 is journaled here")?;
+    if rec.handoff_values.is_empty() {
+        return Err("phase 13's stop journaled no answer of this controller's Ansible to hold the result to: run goatbuilder federate <peering> --from 13 again for a new hand-off".into());
+    }
+    let path = work.join(PHASE_13_VALUES);
+    let shown = path.display();
+    let bytes = std::fs::read(&path).map_err(|e| format!("this controller's answer at phase 13's stop, {shown}, cannot be read ({e}): run --from 13 again for a new hand-off"))?;
+    if hex_sha256(&bytes) != rec.handoff_values {
+        return Err(format!("this controller's answer, {shown}, changed since phase 13's stop: run --from 13 again for a new hand-off"));
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("this controller's answer, {shown}, is not JSON ({e})"))?;
+    if answer["schema"] != PHASE_13_VALUES_SCHEMA {
+        return Err(format!("this controller's answer, {shown}, is not {PHASE_13_VALUES_SCHEMA} (schema {})", answer["schema"]));
+    }
+    let hosts = answer["hosts"].as_object().filter(|h| !h.is_empty()).ok_or_else(|| format!("this controller's answer, {shown}, names no edge host"))?;
+    let mut first: Option<(&String, serde_json::Map<String, serde_json::Value>)> = None;
+    for (host, e) in hosts {
+        let e = values_entry(host, e).map_err(|why| format!("this controller's answer, {shown}: {why}"))?;
+        match &first {
+            None => first = Some((host, e)),
+            Some((h0, e0)) => {
+                let mut fields: Vec<&String> = e0.keys().chain(e.keys()).collect();
+                fields.sort();
+                fields.dedup();
+                for f in fields {
+                    let (a, b) = (e0.get(f).cloned().unwrap_or_default(), e.get(f).cloned().unwrap_or_default());
+                    if a != b {
+                        let key = if f == "in_listen" { in_listen_keys(a.as_str().unwrap_or_default(), b.as_str().unwrap_or_default()) } else { values_key(f).to_string() };
+                        return Err(format!("the edge hosts {h0} and {host} read different values for {key} ({a} and {b}), and the edge driver's result is one answer for them all"));
                     }
                 }
             }
         }
-        Ok(inv)
     }
-
-    /// Every host of `group`, its child groups' included.
-    fn members(&self, group: &str) -> std::collections::BTreeSet<String> {
-        let mut out = std::collections::BTreeSet::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut next = vec![group.to_string()];
-        while let Some(g) = next.pop() {
-            if !seen.insert(g.clone()) {
-                continue;
-            }
-            out.extend(self.hosts.get(&g).into_iter().flatten().cloned());
-            next.extend(self.children.get(&g).into_iter().flatten().cloned());
+    let (_, want) = first.expect("hosts is not empty");
+    let on = want["enabled"] == true;
+    match doc["enabled"].as_bool() {
+        Some(e) if e == on => {}
+        Some(e) => {
+            let said = |b: bool| if b { "on" } else { "off" };
+            return Err(format!("peering_spire_enabled: it says SPIRE is {} at the edge, and this controller's Ansible reads it {} for the edge at the stop's commit", said(e), said(on)));
         }
-        out
+        None => return Err(format!("peering_spire_enabled: it does not say whether SPIRE is on at the edge (enabled is {})", doc["enabled"])),
     }
-
-    /// The groups `group` is a child of, each parent's own parents after it,
-    /// nearest first; `all` is not named.
-    fn ancestors(&self, group: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut next = vec![group.to_string()];
-        while !next.is_empty() {
-            let mut later = Vec::new();
-            for g in next {
-                for (p, kids) in &self.children {
-                    if kids.contains(&g) && p != "all" && p != group && !out.contains(p) {
-                        out.push(p.clone());
-                        later.push(p.clone());
-                    }
-                }
-            }
-            next = later;
-        }
-        out
-    }
-
-    /// Every group (but `all`) that has any of `hosts` as a member.
-    fn groups_of(&self, hosts: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
-        let names: std::collections::BTreeSet<&String> = self.hosts.keys().chain(self.children.keys()).collect();
-        names.into_iter().filter(|g| *g != "all" && self.members(g).iter().any(|h| hosts.contains(h))).cloned().collect()
-    }
-}
-
-/// Refuses `key` set where it outranks every vars file the import reads: in
-/// the goat-peering-spire role's vars, or in peering-spire.yml's play vars or
-/// role parameters; and a play with vars_files or vars_prompt, which may set
-/// it. Each names the file (and `key`).
-fn outranking(at: &AtCommit, key: &str) -> Result<(), String> {
-    for f in at.vars_files("ops/ansible/roles/goat-peering-spire/vars", "main")? {
-        if at.value(&f, key)?.is_some() {
-            return Err(format!("{key} is set in {}, the role's vars, which outrank group_vars and host_vars and which the import does not read", AtCommit::shown(&f)));
-        }
-    }
-    let play = "ops/ansible/peering-spire.yml";
-    if !at.modes.contains_key(play) {
+    if !on {
         return Ok(());
     }
-    let shown = AtCommit::shown(play);
-    let doc = at.document(play, key)?;
-    let plays = doc.as_sequence().ok_or_else(|| format!("{shown} is not a list of plays, so the import cannot read {key} there"))?;
-    let sets = |v: Option<&serde_yaml::Value>| v.is_some_and(|v| !v.as_mapping().is_some_and(|m| !m.contains_key(key)));
-    for p in plays {
-        if p.get("vars_files").is_some() || p.get("vars_prompt").is_some() {
-            return Err(format!("{shown} has vars_files or vars_prompt, which the import does not read"));
-        }
-        if sets(p.get("vars")) {
-            return Err(format!("{key} may be set in {shown}'s play vars, which outrank group_vars and host_vars and which the import does not read"));
-        }
-        for r in p.get("roles").and_then(|r| r.as_sequence()).into_iter().flatten() {
-            if r.as_mapping().is_some_and(|m| m.contains_key(key)) || sets(r.get("vars")) {
-                return Err(format!("{key} is set as a parameter of a role in {shown}, which outranks every vars file and which the import does not read"));
-            }
-        }
+    if doc["partner"] != want["partner"] {
+        return Err(format!("peering_spire_partner_id: it names partner {}, and this controller's Ansible reads {}", doc["partner"], want["partner"]));
     }
-    Ok(())
-}
-
-/// `key` as the edge's play reads it, highest first: what phase 9 rendered
-/// (`carry`, which the play loads with include_vars), the host_vars of the
-/// edge group's hosts, the edge group's group_vars, the group_vars of its
-/// parent groups in the peering inventory (the play runs on `peering_edges`),
-/// then group_vars/all; with the value and where it was read. Hosts, or
-/// files of one level, that set it differently are refused. Every file is
-/// read as the stop's commit holds it ([`AtCommit`]). What the import does not
-/// read as Ansible does is refused naming the file and `key`, never the
-/// value: `key` set inline in the inventory for an edge host or any group it
-/// belongs to; set in the group_vars of a group of an edge host that is not
-/// the edge group, its parents or all; set in group_vars or host_vars beside
-/// the inventory; and any vars file of those that cannot be read
-/// ([`AtCommit::value`]).
-fn as_played(work: &Path, at: &AtCommit, edge_group: &str, carry: &[Carry], key: &str) -> Result<Option<(String, String)>, String> {
-    outranking(at, key)?;
-    let rendered: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.file.clone())).collect();
-    let mut found: Option<(String, String)> = None;
-    for (file, shown) in rendered {
-        if let Some(v) = yaml_value(&work.join(&file), key)? {
-            match &found {
-                Some((before, at)) if before != &v => return Err(format!("{key} is {before} in {at} and {v} in {shown}")),
-                _ => found = Some((v, shown)),
-            }
-        }
+    let got = doc["forwards"]["in"]["listen"].as_str().unwrap_or_default();
+    let wanted = want["in_listen"].as_str().unwrap_or_default();
+    if got != wanted {
+        return Err(format!("{}: the edge's inbound forward listens on {}, and this controller's Ansible reads {wanted}", in_listen_keys(got, wanted), doc["forwards"]["in"]["listen"]));
     }
-    if found.is_some() {
-        return Ok(found);
+    let declared = want["outbound_listen"].as_str().unwrap_or_default();
+    if !declared.is_empty() && doc["outbound_listen"].as_str() != Some(declared) {
+        return Err(format!("peering_spire_outbound_listen: the edge listens for our SPIRE server on {}, and this controller's Ansible reads {declared}", doc["outbound_listen"]));
     }
-    let inv = Inventory::at(at)?;
-    let hosts = inv.members(edge_group);
-    let ancestors = inv.ancestors(edge_group);
-    let groups = inv.groups_of(&hosts);
-    for (file, host, k) in &inv.host_vars {
-        if k == key && hosts.contains(host) {
-            return Err(format!("{key} is set inline in {file} (host {host}'s line), which the import does not read: move it to a .yml file in host_vars"));
-        }
-    }
-    for (file, group, k) in &inv.group_vars {
-        if k == key && (group == "all" || group == edge_group || groups.contains(group)) {
-            return Err(format!("{key} is set inline in {file} ([{group}:vars]), which the import does not read: move it to a .yml file in group_vars"));
-        }
-    }
-    // Read every level first, so no file the edge reads is left unread.
-    let level = |dir: &str, names: &[String]| -> Result<Vec<(String, String)>, String> {
-        let mut out = Vec::new();
-        for n in names {
-            for f in at.vars_files(dir, n)? {
-                if let Some(v) = at.value(&f, key)? {
-                    out.push((v, AtCommit::shown(&f).to_string()));
-                }
-            }
-        }
-        Ok(out)
-    };
-    let hosts: Vec<String> = hosts.into_iter().collect();
-    let mut all_groups: Vec<String> = groups.iter().cloned().collect();
-    all_groups.push(edge_group.to_string());
-    all_groups.push("all".into());
-    for (dir, names) in [("ops/ansible/inventory/host_vars", &hosts), ("ops/ansible/inventory/group_vars", &all_groups)] {
-        if let Some((_, f)) = level(dir, names)?.into_iter().next() {
-            return Err(format!("{key} is set in {f}, beside the inventory, which the import does not read: move it to group_vars or host_vars beside the playbooks"));
-        }
-    }
-    let others: Vec<String> = groups.iter().filter(|g| *g != edge_group && !ancestors.contains(g)).cloned().collect();
-    if let Some((_, f)) = level("ops/ansible/group_vars", &others)?.into_iter().next() {
-        return Err(format!("{key} is set in {f}, the group_vars of another group of the edge's hosts, whose order against the edge group's the import does not decide: set it for the edge group"));
-    }
-    let levels = [
-        level("ops/ansible/host_vars", &hosts)?,
-        level("ops/ansible/group_vars", &[edge_group.to_string()])?,
-        level("ops/ansible/group_vars", &ancestors)?,
-        level("ops/ansible/group_vars", &["all".to_string()])?,
-    ];
-    for files in levels {
-        let mut found: Option<(String, String)> = None;
-        for (v, shown) in files {
-            match &found {
-                Some((before, at)) if before != &v => return Err(format!("{key} is {before} in {at} and {v} in {shown}")),
-                _ => found = Some((v, shown)),
-            }
-        }
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    Ok(None)
-}
-
-/// Phase 13's result held to what the controller rendered and declared for
-/// the edge, each value read as the edge's play reads it ([`as_played`],
-/// else the goat-peering-spire role's default): SPIRE on at the edge when
-/// `peering_spire_enabled` is; the partner it names (`peering_spire_partner_id`,
-/// else `goat_peering_partner_sovereign`); the inbound forward on our link
-/// address (`peering_spire_local_link_ip`, else `goat_peering_local_link_ip`)
-/// and `peering_spire_bundle_port`; and, when `peering_spire_outbound_listen`
-/// is set, that address, which the core half would otherwise be given from
-/// the edge over it.
-fn phase_13_rendered(doc: &serde_json::Value, state: &super::state::State, work: &Path, repo: &Path, edge_group: &str) -> Result<(), String> {
-    let carry = phase_13_carry(work, edge_group).map_err(|c| c.detail)?;
-    let commit = state.phases.get(&13).map(|r| r.handoff_commit.clone()).unwrap_or_default();
-    let at_commit = AtCommit::load(repo, &commit)?;
-    let defaults = "ops/ansible/roles/goat-peering-spire/defaults/main.yml";
-    // Each value with where it was read.
-    let value = |keys: &[&str], default: bool| -> Result<Option<(String, String)>, String> {
-        for k in keys {
-            if let Some((v, at)) = as_played(work, &at_commit, edge_group, &carry, k)? {
-                if v.contains("{{") {
-                    return Err(format!("{k} is the template {v} in {at}, which the import cannot resolve"));
-                }
-                return Ok(Some((v, at)));
-            }
-        }
-        if default {
-            outranking(&at_commit, keys[0])?;
-            let set = if at_commit.modes.contains_key(defaults) { at_commit.value(defaults, keys[0])? } else { None };
-            if let Some(v) = set.filter(|v| !v.contains("{{")) {
-                return Ok(Some((v, AtCommit::shown(defaults).to_string())));
-            }
-        }
-        Ok(None)
-    };
-    let plain = |keys: &[&str], default: bool| value(keys, default).map(|o| o.map(|(v, _)| v));
-    // The role reads it with `| bool`, which takes more spellings than YAML's
-    // true and false: the import reads only those two, and refuses another.
-    let enabled = match value(&["peering_spire_enabled"], true)? {
-        None => false,
-        Some((v, _)) if v == "true" => true,
-        Some((v, _)) if v == "false" => false,
-        Some((_, at)) => return Err(format!("peering_spire_enabled in {at} is not true or false, the only spellings the import reads")),
-    };
-    if doc["enabled"] == false {
-        if enabled {
-            return Err("it says SPIRE is off at the edge, and peering_spire_enabled is true for the edge".into());
-        }
-        return Ok(());
-    }
-    let need = |keys: &[&str], default: bool| -> Result<String, String> {
-        plain(keys, default)?.ok_or_else(|| format!("neither what phase 9 rendered nor the edge's host_vars or group_vars (its group or all) set {}", keys.join(" or ")))
-    };
-    let partner = need(&["peering_spire_partner_id", "goat_peering_partner_sovereign"], false)?;
-    if doc["partner"].as_str() != Some(partner.as_str()) {
-        return Err(format!("it names partner {}, and what was rendered for the edge names {partner}", doc["partner"]));
-    }
-    let ip = need(&["peering_spire_local_link_ip", "goat_peering_local_link_ip"], false)?;
-    let port = need(&["peering_spire_bundle_port"], true)?;
-    let want = format!("{ip}:{port}");
-    if doc["forwards"]["in"]["listen"].as_str() != Some(want.as_str()) {
-        return Err(format!("the edge's inbound forward listens on {}, and what was rendered and declared for the edge puts it on {want}", doc["forwards"]["in"]["listen"]));
-    }
-    if let Some(listen) = plain(&["peering_spire_outbound_listen"], false)?.filter(|v| !v.is_empty()) {
-        if doc["outbound_listen"].as_str() != Some(listen.as_str()) {
-            return Err(format!("the edge listens for our SPIRE server on {}, and peering_spire_outbound_listen is {listen} for the edge", doc["outbound_listen"]));
-        }
+    let out = doc["forwards"]["out"]["listen"].as_str().unwrap_or_default();
+    let port = want["outbound_port"].as_str().unwrap_or_default();
+    if out.rsplit_once(':').map(|(_, p)| p) != Some(port) {
+        return Err(format!("peering_spire_outbound_port: the edge's outbound forward listens on {}, and this controller's Ansible reads port {port}", doc["forwards"]["out"]["listen"]));
     }
     Ok(())
 }
@@ -1395,7 +1053,7 @@ pub fn phase_13_current(doc: &serde_json::Value, state: &super::state::State, wo
     if rec.outcome != super::state::Outcome::Stopped || !rec.detail.starts_with(WAITING) {
         return Err("phase 13 is no longer the stop it was imported for (it ran or passed since)".into());
     }
-    phase_13_bound(doc, state, work, repo, edge_group)
+    phase_13_bound(doc, state, work, repo, edge_group).and_then(|_| phase_13_agrees(doc, state, work))
 }
 
 /// Whether `doc` is phase 13's edge result for `with`, and where the edge
@@ -2210,7 +1868,7 @@ fn place(
             .map_err(|e| unimportable(format!("import: {} is not JSON ({e})", a.result.display())))?;
         let edge_group = a.edge_group.clone().unwrap_or_else(|| format!("{}_edge", a.with));
         phase_13_bound(&doc, &state, work, repo, &edge_group)
-            .and_then(|_| phase_13_rendered(&doc, &state, work, repo, &edge_group))
+            .and_then(|_| phase_13_agrees(&doc, &state, work))
             .map_err(|why| unimportable(format!("import: {} is not phase 13's edge result for {}: {why}", a.result.display(), a.with)))?;
     }
     let rel = result_of(a.phase);

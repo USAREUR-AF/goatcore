@@ -1310,6 +1310,24 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             }
             match handoff::clean_commit(repo) {
                 Ok(commit) => {
+                    // Phase 13: this controller's own answer to what the edge
+                    // half will read, at this commit, which the import holds
+                    // the edge's result to.
+                    let mut values = None;
+                    if ph.n == 13 {
+                        match handoff::phase_13_values(repo, Path::new(&work), &ph.cmd) {
+                            Ok(d) => values = Some(d),
+                            Err(refusal) => {
+                                let d = refusal.detail.clone();
+                                checks.push(refusal);
+                                if let Some(r) = run.as_mut() {
+                                    r.end(ph, state::Outcome::Failed, &d);
+                                }
+                                exit = EXIT_REFUSED;
+                                break;
+                            }
+                        }
+                    }
                     let us = o.r#as.map(String::from).or_else(|| our_id(&work));
                     let mut scope = vec!["--edge-group".to_string(), edge_group.to_string()];
                     if let Some(env) = o.env {
@@ -1323,6 +1341,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         if matches!(ph.n, 11 | 13) {
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
+                        if let Some(d) = &values {
+                            r.bind_values(ph.n, d);
                         }
                     }
                     stopped = true;

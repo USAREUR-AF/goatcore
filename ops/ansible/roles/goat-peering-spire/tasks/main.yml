@@ -9,15 +9,22 @@
 # the controller (edge-result.yml). peering_spire_half=core, on the controller: the
 # tasks delegated to our SPIRE server host alone, never the edge host, told where the
 # edge listens for our server (peering_spire_outbound_listen, from the edge result).
-# both (the default) runs everything, as with one driver.
-- name: peering-spire | the half to run is edge, core or both
+# both (the default) runs everything, as with one driver. peering_spire_half=values, on
+# the controller at the hand-off's commit, changes nothing and reaches no host: it
+# writes what the edge half will read on each edge host (values.yml).
+- name: peering-spire | the half to run is edge, core, values or both
   ansible.builtin.assert:
     that:
-      - peering_spire_half in ['both', 'edge', 'core']
+      - peering_spire_half in ['both', 'edge', 'core', 'values']
     fail_msg: >-
       peering_spire_half is '{{ peering_spire_half }}': it is edge (the edge driver's half
-      of phase 13), core (the controller's) or both (one driver).
+      of phase 13), core (the controller's), values (the controller's read-only answer
+      to what the edge half reads) or both (one driver).
     quiet: true
+
+- name: peering-spire | the values half writes what the edge half will read, and stops
+  ansible.builtin.include_tasks: values.yml
+  when: peering_spire_half == 'values'
 
 - name: peering-spire | no SPIRE server on this side
   ansible.builtin.debug:

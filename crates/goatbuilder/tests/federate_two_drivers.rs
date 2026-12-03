@@ -2749,6 +2749,12 @@ fn phase_13_result(peering: &str, side: &str, listen: &str, active: bool) -> Str
     .to_string()
 }
 
+/// Whether a play other than phase 13's values half ran: the values half
+/// changes nothing and reaches no host, and every phase 13 stop runs it.
+fn acting_play_ran(w: &World) -> bool {
+    w.log().lines().any(|l| l.starts_with("play ") && !l.contains("peering_spire_half=values"))
+}
+
 /// What the values half (`peering_spire_half=values`) on this controller
 /// writes when its Ansible reads what made `body`: edge-1's values, the
 /// outbound listen address not declared here.
@@ -2833,7 +2839,7 @@ fn phase_13_stops_with_the_spire_hand_off_carrying_what_its_edge_half_reads() {
         assert_eq!(*sha, work_sha(&w, file), "{file}");
         assert!(command.windows(2).any(|p| p[0] == "--expect" && p[1] == format!("{file}={sha}")), "{command:?}");
     }
-    assert!(!w.log().contains("play "), "the controller ran a play: {}", w.log());
+    assert!(!acting_play_ran(&w), "the controller ran a play: {}", w.log());
     let st = w.state();
     assert_eq!(st["phases"]["13"]["outcome"], "stopped", "{st}");
     assert!(st["phases"]["13"]["detail"].as_str().unwrap().starts_with("GB-265"), "{st}");
@@ -3121,7 +3127,7 @@ fn an_imported_phase_13_result_is_used_only_for_the_stop_it_was_imported_for() {
         w.clear_log();
         let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
         let all = says(&out);
-        assert!(!w.log().contains("play "), "{why}: a play ran on the old result: {}", w.log());
+        assert!(!acting_play_ran(&w), "{why}: a play ran on the old result: {}", w.log());
         assert!(out.status.success(), "{why}: {all}");
         let h = &v["handoff"];
         assert_eq!(h["phase"], 13, "{why}: no new hand-off: {all}");
@@ -3154,17 +3160,19 @@ fn the_edge_driver_refuses_when_its_old_result_cannot_be_removed() {
     assert!(!w.log().contains("play "), "a play ran: {}", w.log());
 }
 
-/// Phase 13's import holds the result to what the controller rendered and
-/// declared for the edge: the partner it names, the inbound forward on our
-/// rendered link address and the bundle port, and the address the edge
-/// listens on for our SPIRE server when the edge group declares one (the core
-/// half is told the edge's, which would outrank a declared one). Anything
-/// else is GB-277, and nothing is placed or recorded.
+/// Phase 13's import holds the result to this controller's answer at the
+/// stop: the partner it names, the inbound forward on the link address and
+/// bundle port, and the address the edge listens on for our SPIRE server
+/// when one is declared for the edge (the core half is told the edge's,
+/// which would outrank a declared one). Anything else is GB-277, and nothing
+/// is placed or recorded.
 #[test]
 fn phase_13s_import_holds_the_result_to_what_was_rendered_and_declared_for_the_edge() {
     let w = world();
-    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/spire.yml"), "peering_spire_outbound_listen: 192.0.2.10\n");
     let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
+    let mut declared: serde_json::Value = serde_json::from_str(&values_answer(&good)).unwrap();
+    declared["hosts"]["edge-1"]["outbound_listen"] = "192.0.2.10".into();
+    federate_world::write(&w.root.path().join("values13.override.json"), &declared.to_string());
     let h = at_phase_13(&w, &good);
     let journal = w.state();
     let with = |f: &dyn Fn(&mut serde_json::Value)| { let mut v: serde_json::Value = serde_json::from_str(&stamped(&h, &good)).unwrap(); f(&mut v); v.to_string() };
@@ -3234,7 +3242,7 @@ fn stops_again_at_13(w: &World, why: &str) {
     w.clear_log();
     let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
     let all = says(&out);
-    assert!(!w.log().contains("play "), "{why}: a play ran on an earlier stop's import: {}", w.log());
+    assert!(!acting_play_ran(w), "{why}: a play ran on an earlier stop's import: {}", w.log());
     assert!(out.status.success(), "{why}: {all}");
     assert_eq!(v["handoff"]["phase"], 13, "{why}: no new hand-off: {all}");
     let st = w.state();
@@ -3285,399 +3293,6 @@ fn a_phase_13_import_that_is_gone_or_changed_gives_a_new_hand_off() {
         stops_again_at_13(&w, why);
         stops_again_at_13(&w, &format!("{why}, again"));
     }
-}
-
-/// Phase 13's import reads each value as the edge's play does, highest
-/// first: what phase 9 rendered, then the edge host's host_vars, the edge
-/// group's group_vars, group_vars/all, then the role's default; and it reads
-/// them at the stop's commit, so a checkout moved since is refused. A bundle
-/// port set in all.yml is the port the inbound forward must listen on; an
-/// outbound listen address declared in all.yml or in the edge host's
-/// host_vars holds the edge's; a declared `peering_spire_enabled: true`
-/// refuses an edge result that says SPIRE is off. Each refusal is GB-277,
-/// with nothing placed or recorded.
-#[test]
-fn phase_13s_import_reads_each_value_as_the_play_does_at_the_stops_commit() {
-    let try_import = |w: &World, h: &serde_json::Value, body: &str| {
-        let body = stamped(h, body);
-        let f = w.root.path().join("as-ansible-13.json");
-        std::fs::write(&f, &body).unwrap();
-        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
-    };
-    let refused = |w: &World, h: &serde_json::Value, body: &str, why: &str| {
-        let journal = w.state();
-        let (out, _) = try_import(w, h, body);
-        let all = says(&out);
-        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
-        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
-        assert_eq!(w.state(), journal, "{why}: the journal changed");
-    };
-    let with_port = |port: u16| {
-        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", "192.0.2.10", true)).unwrap();
-        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
-        v.to_string()
-    };
-    // The bundle port from group_vars/all.yml.
-    let w = world();
-    federate_world::write(&w.repo.join("ops/ansible/group_vars/all.yml"), "peering_spire_bundle_port: 9443\n");
-    let h = at_phase_13(&w, &with_port(9443));
-    refused(&w, &h, &with_port(8443), "the role's default port, with 9443 in all.yml");
-    let (out, _) = try_import(&w, &h, &with_port(9443));
-    assert!(out.status.success(), "the port from all.yml: {}", says(&out));
-    // An outbound listen address declared in all.yml, then in host_vars.
-    for (file, why) in [("ops/ansible/group_vars/all.yml", "all.yml"), ("ops/ansible/host_vars/edge-1.yml", "the edge host's host_vars")] {
-        let w = world();
-        federate_world::write(&w.repo.join(file), "peering_spire_outbound_listen: 192.0.2.10\n");
-        let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
-        let h = at_phase_13(&w, &good);
-        let mut v: serde_json::Value = serde_json::from_str(&good).unwrap();
-        v["outbound_listen"] = "192.0.2.11".into();
-        v["forwards"]["out"]["listen"] = "192.0.2.11:18443".into();
-        refused(&w, &h, &v.to_string(), &format!("another outbound listen than the one declared in {why}"));
-    }
-    // SPIRE declared on for the edge, and the edge says it is off.
-    let w = world();
-    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/spire-on.yml"), "peering_spire_enabled: true\n");
-    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
-    let h = at_phase_13(&w, &good);
-    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": false}).to_string();
-    refused(&w, &h, &off, "SPIRE off at the edge, declared on");
-    // The checkout moved after the stop.
-    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/later.yml"), "peering_spire_bundle_port: 9443\n");
-    git(&w, &["add", "-A"]);
-    git(&w, &["commit", "-q", "-m", "later"]);
-    refused(&w, &h, &good, "a checkout moved since the stop");
-}
-
-/// The edge's play runs on `hosts: peering_edges`, so the group_vars of the
-/// edge group's parent groups in the peering inventory (`[<parent>:children]`)
-/// are read too, below the edge group's own and above all.yml: a bundle port
-/// and an outbound listen address set in group_vars/peering_edges.yml hold the
-/// edge's result, and the edge group's own value wins over its parent's. Each
-/// refusal is GB-277, with nothing placed or recorded.
-#[test]
-fn phase_13s_import_reads_the_edge_groups_parent_groups() {
-    let parented = |w: &World, parent_vars: &str, own: Option<&str>| {
-        let inv = w.repo.join("ops/ansible/inventory/peering-edges.ini");
-        let mut text = std::fs::read_to_string(&inv).unwrap();
-        text.push_str("\n[peering_edges:children]\nhello-ally_edge\n");
-        std::fs::write(&inv, text).unwrap();
-        federate_world::write(&w.repo.join("ops/ansible/group_vars/peering_edges.yml"), parent_vars);
-        if let Some(own) = own {
-            federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/own-port.yml"), own);
-        }
-    };
-    let result = |port: u16, listen: &str| {
-        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", listen, true)).unwrap();
-        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
-        v.to_string()
-    };
-    let try_import = |w: &World, h: &serde_json::Value, body: &str| {
-        let body = stamped(h, body);
-        let f = w.root.path().join("parent-13.json");
-        std::fs::write(&f, &body).unwrap();
-        w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())])
-    };
-    let refused = |w: &World, h: &serde_json::Value, body: &str, why: &str| {
-        let journal = w.state();
-        let (out, _) = try_import(w, h, body);
-        let all = says(&out);
-        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
-        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
-        assert_eq!(w.state(), journal, "{why}: the journal changed");
-    };
-    // The port and the outbound listen from the parent group.
-    let w = world();
-    parented(&w, "peering_spire_bundle_port: 9443\npeering_spire_outbound_listen: 192.0.2.10\n", None);
-    let h = at_phase_13(&w, &result(9443, "192.0.2.10"));
-    refused(&w, &h, &result(8443, "192.0.2.10"), "the role's default port, with 9443 in peering_edges.yml");
-    let mut other = serde_json::from_str::<serde_json::Value>(&result(9443, "192.0.2.11")).unwrap();
-    other["forwards"]["out"]["listen"] = "192.0.2.11:18443".into();
-    refused(&w, &h, &other.to_string(), "another outbound listen than the one in peering_edges.yml");
-    let (out, _) = try_import(&w, &h, &result(9443, "192.0.2.10"));
-    assert!(out.status.success(), "the parent group's port and listen: {}", says(&out));
-    // The edge group's own value wins over its parent's.
-    let w = world();
-    parented(&w, "peering_spire_bundle_port: 9443\n", Some("peering_spire_bundle_port: 7443\n"));
-    let h = at_phase_13(&w, &result(7443, "192.0.2.10"));
-    refused(&w, &h, &result(9443, "192.0.2.10"), "the parent's port over the edge group's own");
-    let (out, _) = try_import(&w, &h, &result(7443, "192.0.2.10"));
-    assert!(out.status.success(), "the edge group's own port: {}", says(&out));
-}
-
-/// Phase 13's import reads only the files the edge's clean checkout at the
-/// stop's commit holds: a gitignored group_vars file here (a local override)
-/// is never read, so the edge's result, made without it, imports.
-#[test]
-fn phase_13s_import_never_reads_a_file_the_commit_does_not_hold() {
-    let w = world();
-    federate_world::write(&w.repo.join(".gitignore"), "ops/ansible/group_vars/hello-ally_edge/local.yml\n");
-    federate_world::write(&w.repo.join("ops/ansible/group_vars/hello-ally_edge/local.yml"), "peering_spire_bundle_port: 9443\n");
-    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
-    let h = at_phase_13(&w, &good);
-    let body = stamped(&h, &good);
-    let f = w.root.path().join("ignored-13.json");
-    std::fs::write(&f, &body).unwrap();
-    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-    assert!(out.status.success(), "the ignored file was read: {}", says(&out));
-}
-
-/// What phase 13's import cannot read as Ansible does is refused, never
-/// passed silently: a key it reads set inline in the inventory, for the edge
-/// host, the edge group, a parent group or all; and a group_vars or host_vars
-/// file ending .json or with no extension that sets it. Each is GB-277 naming
-/// the file and the key, with nothing placed or recorded. An inline var the
-/// import does not read (`ansible_host`) refuses nothing.
-#[test]
-fn phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does() {
-    const INV: &str = "ops/ansible/inventory/peering-edges.ini";
-    type Setup = Box<dyn Fn(&World)>;
-    let inline = |extra: &str| -> Setup {
-        let extra = extra.to_string();
-        Box::new(move |w: &World| {
-            let p = w.repo.join(INV);
-            let text = std::fs::read_to_string(&p).unwrap();
-            std::fs::write(&p, format!("{text}\n{extra}")).unwrap();
-        })
-    };
-    let file = |path: &'static str, body: &'static str| -> Setup { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
-    let host_line = |w: &World| {
-        let p = w.repo.join(INV);
-        let text = std::fs::read_to_string(&p).unwrap().replace("edge-1 ansible_host=192.0.2.10", "edge-1 ansible_host=192.0.2.10 peering_spire_bundle_port=9443");
-        std::fs::write(&p, text).unwrap();
-    };
-    let cases: Vec<(&str, Setup, &str)> = vec![
-        ("an inline host var", Box::new(host_line), "peering-edges.ini"),
-        ("the edge group's inline vars", inline("[hello-ally_edge:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
-        ("a parent group's inline vars", inline("[peering_edges:children]\nhello-ally_edge\n\n[peering_edges:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
-        ("all's inline vars", inline("[all:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
-        ("a .json group_vars file", file("ops/ansible/group_vars/hello-ally_edge/port.json", "{\"peering_spire_bundle_port\": 9443}\n"), "port.json"),
-        ("a group_vars file with no extension", file("ops/ansible/group_vars/all", "peering_spire_bundle_port: 9443\n"), "group_vars/all"),
-        ("a host_vars file with no extension", file("ops/ansible/host_vars/edge-1/port", "peering_spire_bundle_port: 9443\n"), "host_vars/edge-1/port"),
-    ];
-    for (why, setup, names) in cases {
-        let w = world();
-        setup(&w);
-        let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
-        let h = at_phase_13(&w, &good);
-        let journal = w.state();
-        let body = stamped(&h, &good);
-        let f = w.root.path().join("unread-13.json");
-        std::fs::write(&f, &body).unwrap();
-        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-        let all = says(&out);
-        assert!(!out.status.success() && all.contains("GB-277"), "{why}: {all}");
-        assert!(all.contains(names) && all.contains("peering_spire_bundle_port"), "{why}: the refusal names neither the file nor the key: {all}");
-        assert!(!w.work.join("handoff/13/edge.json").exists(), "{why}: placed");
-        assert_eq!(w.state(), journal, "{why}: the journal changed");
-    }
-    // An inline var the import does not read refuses nothing.
-    let w = world();
-    inline("[hello-ally_edge:vars]\nansible_user=goat\n")(&w);
-    let good = phase_13_result("hello-ally", "edge", "192.0.2.10", true);
-    let h = at_phase_13(&w, &good);
-    let body = stamped(&h, &good);
-    let f = w.root.path().join("other-inline-13.json");
-    std::fs::write(&f, &body).unwrap();
-    let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-    assert!(out.status.success(), "an inline var the import does not read: {}", says(&out));
-}
-
-/// Phase 13's import reads each vars file as the stop's commit holds it (the
-/// committed blob, never the file here) and refuses, with GB-277 naming the
-/// file (and the key, where it is set), what the edge's Ansible would read
-/// and the import cannot: a symlinked or submodule entry, a vaulted file or
-/// value, another group the edge host belongs to setting the key inline or
-/// in its group_vars, and group_vars/host_vars beside the inventory. Nothing
-/// is placed or recorded. A file Ansible skips in a vars folder is not read,
-/// and a file changed here but hidden from `git status` is read as committed.
-#[test]
-fn phase_13s_import_reads_vars_as_the_commit_holds_them() {
-    type Setup = Box<dyn Fn(&World)>;
-    const INV: &str = "ops/ansible/inventory/peering-edges.ini";
-    let with_port = |port: u16| {
-        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", "192.0.2.10", true)).unwrap();
-        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
-        v.to_string()
-    };
-    let write = |path: &'static str, body: &'static str| -> Setup { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
-    let inventory = |extra: &'static str| -> Setup {
-        Box::new(move |w: &World| {
-            let p = w.repo.join(INV);
-            let text = std::fs::read_to_string(&p).unwrap();
-            std::fs::write(&p, format!("{text}\n{extra}")).unwrap();
-        })
-    };
-    let dir_link = |link: &'static str| -> Setup {
-        Box::new(move |w: &World| {
-            federate_world::write(&w.repo.join("ops/ansible/shared_vars/port.yml"), "peering_spire_bundle_port: 9443\n");
-            let l = w.repo.join(link);
-            std::fs::create_dir_all(l.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink("../shared_vars", &l).unwrap();
-        })
-    };
-    let refused: Vec<(&str, Setup, &str, Option<&str>)> = vec![
-        ("a host_vars folder that is a symlink", dir_link("ops/ansible/host_vars/edge-1"), "host_vars/edge-1", None),
-        ("a parent group's group_vars folder that is a symlink", Box::new(move |w: &World| {
-            inventory("[peering_edges:children]\nhello-ally_edge\n")(w);
-            dir_link("ops/ansible/group_vars/peering_edges")(w);
-        }), "group_vars/peering_edges", None),
-        ("a vars file that is a symlink out of the checkout", Box::new(|w: &World| {
-            let outside = w.root.path().join("outside/ext.yml");
-            federate_world::write(&outside, "peering_spire_bundle_port: 9443\n");
-            let l = w.repo.join("ops/ansible/host_vars/edge-1/ext.yml");
-            std::fs::create_dir_all(l.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(&outside, &l).unwrap();
-        }), "host_vars/edge-1/ext.yml", None),
-        ("a submodule in a vars folder", Box::new(|w: &World| {
-            // An unpopulated submodule: a gitlink in the index, an empty folder here.
-            git(w, &["init", "-q"]);
-            std::fs::create_dir_all(w.repo.join("ops/ansible/group_vars/hello-ally_edge/sub")).unwrap();
-            git(w, &["update-index", "--add", "--cacheinfo", &format!("160000,{},ops/ansible/group_vars/hello-ally_edge/sub", "1".repeat(40))]);
-        }), "group_vars/hello-ally_edge/sub", None),
-        ("a whole-file vault", write("ops/ansible/host_vars/edge-1/vault.yml", "$ANSIBLE_VAULT;1.1;AES256\n6162636465660a\n"), "host_vars/edge-1/vault.yml", None),
-        ("a vaulted value", write("ops/ansible/group_vars/hello-ally_edge/port.yml", "peering_spire_bundle_port: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162636465660a\n"), "group_vars/hello-ally_edge/port.yml", Some("peering_spire_bundle_port")),
-        ("another group of the edge host, inline", inventory("[monitoring]\nedge-1\n\n[monitoring:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini", Some("peering_spire_bundle_port")),
-        ("another group of the edge host, group_vars with no extension", Box::new(move |w: &World| {
-            inventory("[monitoring]\nedge-1\n")(w);
-            write("ops/ansible/group_vars/monitoring", "peering_spire_bundle_port: 9443\n")(w);
-        }), "group_vars/monitoring", Some("peering_spire_bundle_port")),
-        ("another group of the edge host, group_vars .yml", Box::new(move |w: &World| {
-            inventory("[monitoring]\nedge-1\n")(w);
-            write("ops/ansible/group_vars/monitoring.yml", "peering_spire_bundle_port: 9443\n")(w);
-        }), "group_vars/monitoring.yml", Some("peering_spire_bundle_port")),
-        ("group_vars beside the inventory", write("ops/ansible/inventory/group_vars/hello-ally_edge.yml", "peering_spire_bundle_port: 9443\n"), "inventory/group_vars/hello-ally_edge.yml", Some("peering_spire_bundle_port")),
-        ("host_vars beside the inventory", write("ops/ansible/inventory/host_vars/edge-1.yml", "peering_spire_bundle_port: 9443\n"), "inventory/host_vars/edge-1.yml", Some("peering_spire_bundle_port")),
-    ];
-    // Every case runs; the wrong ones are listed together.
-    let mut wrong: Vec<String> = Vec::new();
-    for (why, setup, file, key) in refused {
-        let w = world();
-        setup(&w);
-        let h = at_phase_13(&w, &with_port(8443));
-        let journal = w.state();
-        let body = stamped(&h, &with_port(8443));
-        let f = w.root.path().join("commit-13.json");
-        std::fs::write(&f, &body).unwrap();
-        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-        let all = says(&out);
-        if out.status.success() || !all.contains("GB-277") {
-            wrong.push(format!("{why}: not refused"));
-        } else if !all.contains(file) || key.is_some_and(|k| !all.contains(k)) {
-            wrong.push(format!("{why}: the refusal does not name {file} {key:?}: {all}"));
-        } else if all.contains("9443") {
-            wrong.push(format!("{why}: the refusal shows the value: {all}"));
-        } else if w.work.join("handoff/13/edge.json").exists() || w.state() != journal {
-            wrong.push(format!("{why}: placed or recorded"));
-        }
-    }
-    // Files Ansible skips in a vars folder are not read: the default holds.
-    let skipped: Vec<(&str, Setup)> = vec![
-        ("a backup file ending ~", Box::new(move |w: &World| {
-            write("ops/ansible/group_vars/hello-ally_edge/port.yml~", "peering_spire_bundle_port: 9443\n")(w);
-            git(w, &["init", "-q"]);
-            git(w, &["add", "-f", "ops/ansible/group_vars/hello-ally_edge/port.yml~"]);
-        })),
-        ("a hidden folder", write("ops/ansible/group_vars/hello-ally_edge/.old/port.yml", "peering_spire_bundle_port: 9443\n")),
-        ("a folder with an extension", write("ops/ansible/group_vars/hello-ally_edge/old.d/port.yml", "peering_spire_bundle_port: 9443\n")),
-    ];
-    for (why, setup) in skipped {
-        let w = world();
-        setup(&w);
-        let h = at_phase_13(&w, &with_port(8443));
-        let body = stamped(&h, &with_port(8443));
-        let f = w.root.path().join("skipped-13.json");
-        std::fs::write(&f, &body).unwrap();
-        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-        if !out.status.success() {
-            wrong.push(format!("{why}: read a file Ansible skips: {}", says(&out)));
-        }
-    }
-    // A vars file changed here but hidden from `git status` is read as committed.
-    let w = world();
-    federate_world::write(&w.repo.join("ops/ansible/host_vars/edge-1/port.yml"), "peering_spire_bundle_port: 7443\n");
-    let h = at_phase_13(&w, &with_port(7443));
-    git(&w, &["update-index", "--skip-worktree", "ops/ansible/host_vars/edge-1/port.yml"]);
-    federate_world::write(&w.repo.join("ops/ansible/host_vars/edge-1/port.yml"), "peering_spire_bundle_port: 9443\n");
-    for (port, ok) in [(9443, false), (7443, true)] {
-        let body = stamped(&h, &with_port(port));
-        let f = w.root.path().join("hidden-13.json");
-        std::fs::write(&f, &body).unwrap();
-        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-        if out.status.success() != ok {
-            wrong.push(format!("port {port} with 7443 committed and 9443 here: {}", if ok { "refused" } else { "imported" }));
-        }
-    }
-    assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
-}
-
-/// Phase 13's import reads only a narrow shape of inventory and vars, and
-/// refuses everything else with GB-277 naming the file (and the key, where it
-/// is set), never the value, with nothing placed or recorded: a host line
-/// before the first section, a host or token that is not a plain name or
-/// `key=value` (a port, a range, quotes), a vars file with a merge key, an
-/// anchor or alias, both `group_vars/<g>/` and `group_vars/<g>.yml`, the
-/// role's vars or the play's vars setting a key it checks, and
-/// `peering_spire_enabled` spelled other than true or false.
-#[test]
-fn phase_13s_import_accepts_only_the_shape_it_reads() {
-    type Setup = Box<dyn Fn(&World)>;
-    const INV: &str = "ops/ansible/inventory/peering-edges.ini";
-    let with_port = |port: u16| {
-        let mut v: serde_json::Value = serde_json::from_str(&phase_13_result("hello-ally", "edge", "192.0.2.10", true)).unwrap();
-        v["forwards"]["in"]["listen"] = format!("169.254.10.0:{port}").into();
-        v.to_string()
-    };
-    let write = |path: &'static str, body: &'static str| -> Setup { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
-    let inventory = |f: fn(&str) -> String| -> Setup {
-        Box::new(move |w: &World| {
-            let p = w.repo.join(INV);
-            let text = std::fs::read_to_string(&p).unwrap();
-            std::fs::write(&p, f(&text)).unwrap();
-        })
-    };
-    let off = serde_json::json!({"schema": "goatbuilder.phase13-edge/v1", "peering": "hello-ally", "side": "edge", "enabled": false}).to_string();
-    let port = Some("peering_spire_bundle_port");
-    let cases: Vec<(&str, Setup, String, &str, Option<&str>)> = vec![
-        ("a host line before the first section", inventory(|t| format!("edge-1 peering_spire_bundle_port=9443\n{t}")), with_port(8443), "peering-edges.ini", None),
-        ("a quoted key=value on a host line", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-1 ansible_host=192.0.2.10 'peering_spire_bundle_port=9443'")), with_port(8443), "peering-edges.ini", None),
-        ("a host with a port", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-1:22 ansible_host=192.0.2.10")), with_port(8443), "peering-edges.ini", None),
-        ("a host range", inventory(|t| t.replace("edge-1 ansible_host=192.0.2.10", "edge-[1:2]")), with_port(8443), "peering-edges.ini", None),
-        ("a merge key", write("ops/ansible/group_vars/hello-ally_edge/port.yml", "x: &b {peering_spire_bundle_port: 9443}\n<<: *b\n"), with_port(8443), "group_vars/hello-ally_edge/port.yml", None),
-        ("an anchor and alias", write("ops/ansible/group_vars/hello-ally_edge/port.yml", "x: &p 9443\npeering_spire_bundle_port: *p\n"), with_port(8443), "group_vars/hello-ally_edge/port.yml", None),
-        ("a group_vars folder and a .yml for one group", Box::new(move |w: &World| {
-            write("ops/ansible/group_vars/hello-ally_edge.yml", "peering_spire_bundle_port: 8443\n")(w);
-            write("ops/ansible/group_vars/all.yml", "peering_spire_bundle_port: 9443\n")(w);
-        }), with_port(8443), "group_vars/hello-ally_edge.yml", None),
-        ("the role's vars", write("ops/ansible/roles/goat-peering-spire/vars/main.yml", "peering_spire_bundle_port: 9443\n"), with_port(8443), "roles/goat-peering-spire/vars/main.yml", port),
-        ("the play's vars", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  vars:\n    peering_spire_bundle_port: 9443\n  roles:\n    - role: goat-peering-spire\n"), with_port(8443), "peering-spire.yml", port),
-        ("a role parameter in the play", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  roles:\n    - role: goat-peering-spire\n      peering_spire_bundle_port: 9443\n"), with_port(8443), "peering-spire.yml", port),
-        ("the play's vars_files", write("ops/ansible/peering-spire.yml", "- hosts: peering_edges\n  vars_files: [more.yml]\n  roles:\n    - role: goat-peering-spire\n"), with_port(8443), "peering-spire.yml", None),
-        ("SPIRE on spelled on", write("ops/ansible/group_vars/hello-ally_edge/spire.yml", "peering_spire_enabled: on\n"), off.clone(), "group_vars/hello-ally_edge/spire.yml", Some("peering_spire_enabled")),
-        ("SPIRE on spelled yes", write("ops/ansible/group_vars/hello-ally_edge/spire.yml", "peering_spire_enabled: yes\n"), off.clone(), "group_vars/hello-ally_edge/spire.yml", Some("peering_spire_enabled")),
-    ];
-    let mut wrong: Vec<String> = Vec::new();
-    for (why, setup, result, file, key) in cases {
-        let w = world();
-        setup(&w);
-        let h = at_phase_13(&w, &result);
-        let journal = w.state();
-        let body = stamped(&h, &result);
-        let f = w.root.path().join("shape-13.json");
-        std::fs::write(&f, &body).unwrap();
-        let (out, _) = w.run(&["import", "hello-ally", "13", f.to_str().unwrap(), "--sha256", &confirm_code(body.as_bytes())]);
-        let all = says(&out);
-        if out.status.success() || !all.contains("GB-277") {
-            wrong.push(format!("{why}: not refused"));
-        } else if !all.contains(file) || key.is_some_and(|k| !all.contains(k)) {
-            wrong.push(format!("{why}: the refusal does not name {file} {key:?}: {}", all.lines().filter(|l| l.contains("GB-277")).collect::<Vec<_>>().join(" ")));
-        } else if all.contains("9443") {
-            wrong.push(format!("{why}: the refusal shows the value"));
-        } else if w.work.join("handoff/13/edge.json").exists() || w.state() != journal {
-            wrong.push(format!("{why}: placed or recorded"));
-        }
-    }
-    assert!(wrong.is_empty(), "{} case(s) wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// Phase 13's stop asks this controller's own Ansible, at the stop's commit,
