@@ -93,7 +93,7 @@ class StandbyConfig(unittest.TestCase):
         self.assertNotIn("standby", cfg)
         self.assertEqual(cfg["portal_url"], "http://goat-zenoh-portal:8090")
         for off in (False, "false", "no"):
-            self.assertNotIn("standby", self.render({"grant_keyd_standby": off}))
+            self.assertNotIn("standby", self.render({"grant_keyd_standby": off, "portal_cert_sign_uri_prefix": "urn:goat:zagros:org="}))
         self.assertEqual(cfg["portal_uri_prefix"], "urn:goat:zagros:org=")
 
 

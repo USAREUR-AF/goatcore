@@ -16,6 +16,9 @@
 #      reloaded — else the bundle PUTs are silently denied.
 #   4. CA root present at {{ grant_keyd_ca_root_src }}.
 
+- name: grant-keyd | the key service is a standby exactly when the site is not the founder
+  ansible.builtin.import_tasks: standby-matches-site.yml
+
 - name: grant-keyd | pre-flight CA root exists
   ansible.builtin.stat:
     path: "{{ grant_keyd_ca_root_src }}"

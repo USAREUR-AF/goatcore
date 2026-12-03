@@ -1082,14 +1082,17 @@ fn keyd_pinned_digest(repo: &Path, site_group: &str) -> Option<String> {
 /// otherwise a SKIP line names the image to pin, and the join continues.
 fn key_service(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, node: &str, pre: &str, inv: &str) -> Result<()> {
     let declared = group_value(repo, site_group, "grant_keyd_standby");
-    let truthy = |v: &serde_yaml::Value| v.as_bool() == Some(true) || v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("true"));
+    // As Ansible's bool reads it: true, yes, on or 1, in any case.
+    let truthy = |v: &serde_yaml::Value| {
+        v.as_bool() == Some(true) || v.as_i64() == Some(1) || v.as_str().is_some_and(|t| ["true", "yes", "on", "1"].contains(&t.trim().to_ascii_lowercase().as_str()))
+    };
     if group_value(repo, "all", "grant_keyd_standby").as_ref().is_some_and(truthy) {
         return Err(goat_errors::coded("GB-487", format!("group_vars/all sets grant_keyd_standby: true, which puts every site's key service in standby, the founder's too, and leaves the goatnet's release-sets with no writer of keys/**. Remove it from group_vars/all and set grant_keyd_standby: true in group_vars/{site_group} alone")).into());
     }
     match &declared {
         Some(v) if truthy(v) => {}
         Some(v) => {
-            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} sets grant_keyd_standby to {}: {site}'s key service would publish keys/** beside the founder's. grant-keyd has one writer per goatnet (ADR 1285; single_homed_role in ops/pins/fleet-pins.yaml), and a joining site taking over as the writer is designed, not built. Set grant_keyd_standby: true in group_vars/{site_group}", serde_yaml::to_string(v).unwrap_or_default().trim())).into());
+            return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} sets grant_keyd_standby to {}: {site}'s key service would publish keys/** beside the founder's. grant-keyd has one writer per goatnet (ADR 1285; single_homed_role in ops/pins/fleet-pins.yaml), and a joining site taking over as the writer is designed, not built. Set grant_keyd_standby: true in group_vars/{site_group} (true, yes, on or 1, as Ansible reads it)", serde_yaml::to_string(v).unwrap_or_default().trim())).into());
         }
         None => {
             return Err(goat_errors::coded("GB-487", format!("group_vars/{site_group} does not declare {site}'s key service a standby. grant-keyd has one writer of keys/** per goatnet, the founder's (ADR 1285; single_homed_role in ops/pins/fleet-pins.yaml), and every later run of grant-keyd-deploy.yml for the site reads its group_vars, so the standby is declared there, not passed by join-node. Add grant_keyd_standby: true to group_vars/{site_group}")).into());
@@ -1102,7 +1105,8 @@ fn key_service(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, n
         ev.push(p13("A", &format!("[key service] {site}'s key service in standby (grant-keyd-deploy.yml, grant_keyd_standby: true in group_vars/{site_group}), limited to the node: running and admitted by the site's router, publishing nothing while the founder's answers; taking over is designed, not built"), format!("cd '{r}/ops/ansible' && {pre} {inv} grant-keyd-deploy.yml -e target={site_group} -l {node}")));
         return Ok(());
     }
-    let min = known.first().map(|d| format!("grant-keyd@sha256:{d}")).unwrap_or_else(|| "a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml lists none yet)".to_string());
+    let listed = if repo.join("ops/goatbuilder/image-features.yaml").is_file() { "lists none yet" } else { "is not in this checkout" };
+    let min = known.first().map(|d| format!("grant-keyd@sha256:{d}")).unwrap_or_else(|| format!("a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml {listed})"));
     let pinned_text = pinned.map(|d| format!("sha256:{d}")).unwrap_or_else(|| "no digest".to_string());
     let why = format!("[key service] grant-keyd standby: skipped, needs grant_keyd_image >= {min} (group_vars/{site_group} pins {pinned_text}); pin it to add the standby");
     ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));

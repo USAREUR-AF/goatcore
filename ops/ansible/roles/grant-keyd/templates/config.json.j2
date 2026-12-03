@@ -15,7 +15,11 @@
   "portal_token": {{ grant_keyd_portal_token | to_json }},
 {% endif %}
   "poll_interval_secs": {{ grant_keyd_poll_interval_secs }},
-  "standby": {{ grant_keyd_standby | default(false) | bool | to_json }},
+{# Written only in standby: an image that does not know the key refuses the
+   config, and the founder's writer may run such an image (ADR 1285). #}
+{% if grant_keyd_standby | default(false) | bool %}
+  "standby": true,
+{% endif %}
   "zenoh_connect": ["{{ grant_keyd_zenoh_endpoint }}"],
   "zenoh_tls_root_ca": "/ca/ca-root.pem",
   "zenoh_tls_cert": "/svid/grant-keyd-cert.pem",
