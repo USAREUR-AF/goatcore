@@ -88,8 +88,13 @@ def main() -> int:
         return self_test()
     tracked = subprocess.check_output(["git", "ls-files"], text=True).split("\n")
     modules = [f[: -len("/go.mod")] for f in tracked if f.endswith("/go.mod")]
-    listed = [l.strip() for l in open(LIST, encoding="utf-8") if l.strip() and not l.startswith("#")]
-    files = {f: open(f, encoding="utf-8", errors="replace").read() for f in tracked if f.endswith(".go")}
+    with open(LIST, encoding="utf-8") as fh:
+        listed = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
+    files = {}
+    for f in tracked:
+        if f.endswith(".go"):
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                files[f] = fh.read()
     found = gaps(files, modules, listed, lambda p: os.path.exists(p))
     if found:
         print(f"REFUSED: Go code reads {len(found)} path(s) outside the modules that {LIST} does not cover:")
