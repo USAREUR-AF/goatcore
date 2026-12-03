@@ -82,8 +82,8 @@ class LuksPassphrase(unittest.TestCase):
         }
         rc, out = run(hosts, {"ZAGROS_OBS_A_LUKS_PASS": "lab-a"})
         self.assertNotEqual(rc, 0, out)
-        self.assertIn("failed: [obs-b]", out)
-        self.assertNotIn("failed: [obs-a]", out)
+        self.assertRegex(out, r"(failed|fatal): \[obs-b\]")
+        self.assertNotRegex(out, r"(failed|fatal): \[obs-a\]")
         self.assertIn("'root'", out)
 
     def test_an_entry_with_no_passphrase_is_refused(self):

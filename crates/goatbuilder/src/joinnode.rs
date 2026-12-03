@@ -1529,8 +1529,8 @@ fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result
 /// The site facts an obs machine's own plays read: the client it enrols with
 /// (netbird-client-pin does nothing without it), where it enrols and against
 /// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
-/// role's registry row and secret names). The name of its LUKS passphrase
-/// variable, or the router_role it is built from, is checked beside them.
+/// role's registry row and secret names). Its LUKS entries carry their own
+/// passphrases, which mgmt-host-luks.yml checks, so no LUKS name is a site fact.
 const OBS_SITE_FACTS: &[&str] = &["netbird_version", "mesh_enrollment_url", "site_id", "site_dns_zone", "site_enrollment_dns", "join_founder_site"];
 
 /// GB-454: an obs machine at a joining site sits in its own group, not under
@@ -1549,11 +1549,6 @@ fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<(
         if !targets::resolves(repo, t, o.site, o.node, key)? {
             missing.push(*key);
         }
-    }
-    // mgmt-host-luks.yml names the LUKS passphrase variable from router_role, a
-    // management host's line fact, unless the machine declares the name itself.
-    if !targets::resolves(repo, t, o.site, o.node, "luks_passphrase_envvar")? && !targets::resolves(repo, t, o.site, o.node, "router_role")? {
-        missing.push("luks_passphrase_envvar, or router_role on the machine's line");
     }
     if missing.is_empty() {
         return Ok(());
