@@ -73,6 +73,11 @@ unit_main() {
   say "two drivers per sovereign: the topology the contract asks for, enforced by the network"
   for s in "$A" "$B"; do td_topology_checks "$s"; done
 
+  # Each controller holds its operator's goat context (profile, CA roots, the declaration) and
+  # its working directory, as peer_agree gives the one-driver units; A listens first.
+  prepare_edge "$A" "$B" true
+  prepare_edge "$B" "$A" false
+
   # The operator's declaration that this peering is run from two drivers: `drivers: two` on
   # its peerings: entry, in the controller's checkout, committed (a hand-off needs a clean tree).
   for s in "$A" "$B"; do td_declare_two "$s" "$(other "$s")"; done
