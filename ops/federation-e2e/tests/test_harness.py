@@ -264,6 +264,15 @@ def handoff_checks():
         write_text(os.path.join(d, "bad.json"), json.dumps(way))
         r = run("wayback", os.path.join(d, "bad.json"))
         check(r.returncode == 2, "handoff wayback refuses a confirm code that is not the result's")
+        # goatbuilder writes result_sha256 as sha256:<hex>, as in its journal and carry entries.
+        way["handoff"]["confirm_code"], way["handoff"]["result_sha256"] = code, "sha256:" + sha
+        write_text(os.path.join(d, "way2.json"), json.dumps(way))
+        r = run("wayback", os.path.join(d, "way2.json"))
+        check(r.returncode == 0 and json.loads(r.stdout)["confirm_code"] == code, f"handoff wayback refuses goatbuilder's sha256:<hex>: {r.stderr.strip()}")
+        way["handoff"]["confirm_code"] = "0000 " * 8
+        write_text(os.path.join(d, "bad2.json"), json.dumps(way))
+        r = run("wayback", os.path.join(d, "bad2.json"))
+        check(r.returncode == 2, "handoff wayback refuses a confirm code that is not a sha256:<hex> result's")
         r = run("fill", json.dumps(stop["handoff"]["import"]), "--result", "/tmp/r.json", "--code", code)
         check(r.returncode == 0 and json.loads(r.stdout)[5:] == ["/tmp/r.json", "--sha256", code], f"handoff fill replaces whole-element tokens: {r.stderr.strip()}")
         r = run("fill", json.dumps(["x", "--file={result}"]), "--result", "/tmp/r.json")
