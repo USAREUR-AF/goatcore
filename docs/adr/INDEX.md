@@ -230,7 +230,7 @@ linked to its authoritative upstream source.
 |---|---|---|---|---|
 | 0856 | [Partner-peering capability mint via offline-CA URI-SAN cert](0856-partner-peering-capability-mint.md) | Proposed | goat core | — · Amended by [ADR 1239](1239-a-moon-pod-is-a-learning-tool-and-not-a-sovereignty-guarantee.md) (the moon pod is a learning tool, not a sovereignty guarantee) |
 | 0857 | [Overlay-patch the Ory consent UI to forward Kratos `traits.groups` into the JWT](0857-patched-selfservice-ui-for-groups-claim.md) | Accepted | |
-| 0858 | [Zenoh runtime image: pivot from build-from-source to upstream off-the-shelf](0858-zenoh-image-upstream-pivot.md) | Proposed | goat core | Partially supersedes 0708 |
+| 0858 | [Zenoh runtime image: pivot from build-from-source to upstream off-the-shelf](0858-zenoh-image-upstream-pivot.md) | Accepted — built | goat core | Partially supersedes 0708 |
 | 0859 | [Easy rollback as an engineering principle](0859-easy-rollback-engineering-principle.md) | Proposed | |
 | 0860 | [id-admin-console as a separate admin tenant](0860-id-admin-console-separate-tenant.md) | Proposed | |
 | 0861 | [Minimalism under network constraints (doctrine adoption)](0861-minimalism-under-network-constraints.md) | Proposed | |
