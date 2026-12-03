@@ -235,6 +235,7 @@ class DashboardClientAtHub(unittest.TestCase):
         rc, out = self.run_play(extra=("-e", "dashboard_oidc_client_check_only=true"))
         self.assertEqual(rc, 0, out)
         self.assertIn("Check only", out)
+        self.assertIn("no client was written", out)
         self.assertNotIn("Write the client", out)
         self.assertEqual(Hydra.seen, [], out)
 

@@ -216,6 +216,13 @@
       ansible.builtin.ping:
       when: dashboard_oidc_client_check_only | default(false) | bool
 
+    - name: Check only — say that nothing was written
+      ansible.builtin.debug:
+        msg: >-
+          Check only: the checks passed and no client was written for
+          {{ joining_site_group }} (dashboard_oidc_client_check_only is true).
+      when: dashboard_oidc_client_check_only | default(false) | bool
+
     - name: Check only — end before any call to Hydra
       ansible.builtin.meta: end_play
       when: dashboard_oidc_client_check_only | default(false) | bool
