@@ -3403,22 +3403,23 @@ fn phase_13s_import_never_reads_a_file_the_commit_does_not_hold() {
 /// import does not read (`ansible_host`) refuses nothing.
 #[test]
 fn phase_13s_import_refuses_a_value_it_cannot_read_as_ansible_does() {
-    let inv = "ops/ansible/inventory/peering-edges.ini";
-    let inline = |extra: &str| -> Box<dyn Fn(&World)> {
+    const INV: &str = "ops/ansible/inventory/peering-edges.ini";
+    type Setup = Box<dyn Fn(&World)>;
+    let inline = |extra: &str| -> Setup {
         let extra = extra.to_string();
         Box::new(move |w: &World| {
-            let p = w.repo.join(inv);
+            let p = w.repo.join(INV);
             let text = std::fs::read_to_string(&p).unwrap();
             std::fs::write(&p, format!("{text}\n{extra}")).unwrap();
         })
     };
-    let file = |path: &'static str, body: &'static str| -> Box<dyn Fn(&World)> { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
+    let file = |path: &'static str, body: &'static str| -> Setup { Box::new(move |w: &World| federate_world::write(&w.repo.join(path), body)) };
     let host_line = |w: &World| {
-        let p = w.repo.join(inv);
+        let p = w.repo.join(INV);
         let text = std::fs::read_to_string(&p).unwrap().replace("edge-1 ansible_host=192.0.2.10", "edge-1 ansible_host=192.0.2.10 peering_spire_bundle_port=9443");
         std::fs::write(&p, text).unwrap();
     };
-    let cases: Vec<(&str, Box<dyn Fn(&World)>, &str)> = vec![
+    let cases: Vec<(&str, Setup, &str)> = vec![
         ("an inline host var", Box::new(host_line), "peering-edges.ini"),
         ("the edge group's inline vars", inline("[hello-ally_edge:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
         ("a parent group's inline vars", inline("[peering_edges:children]\nhello-ally_edge\n\n[peering_edges:vars]\npeering_spire_bundle_port=9443\n"), "peering-edges.ini"),
