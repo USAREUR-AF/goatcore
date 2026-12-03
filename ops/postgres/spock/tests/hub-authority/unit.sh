@@ -253,6 +253,31 @@ check "empty search_path at a non-owner: a credential type removed" \
 echo "== the hub's name comes from goat_hub_site only"
 sethub zagros_a
 check "the setting goat.hub_site is not read" "$(q "SET goat.hub_site = 'zagros_b'; SELECT goat_is_hub_node('zagros_b');")" f
+# A login that may insert identities, at zagros_b (not the hub): a local grant
+# of PLATFORM-ADMIN stays refused however its session names goat.hub_site.
+q "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'unit_login') THEN CREATE ROLE unit_login LOGIN; END IF; END \$\$;
+   GRANT USAGE ON SCHEMA public TO unit_login;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON identities, identity_credentials TO unit_login;" >/dev/null
+node zagros_b_kratos
+as_login() { # as_login <extra docker exec args...> -- <sql>   -> allowed | refused
+  local args=() sql
+  while [[ "$1" != -- ]]; do args+=("$1"); shift; done; shift; sql="$1"
+  if docker exec -i ${args[@]+"${args[@]}"} "$C" psql -U unit_login -d kratos -v ON_ERROR_STOP=1 -tAXq -c "$sql" >/dev/null 2>&1; then
+    echo allowed; else echo refused; fi
+}
+check "unit_login signs in" "$(as_login -- "SELECT 1;")" allowed
+PAGRANT="INSERT INTO identities (metadata_public) VALUES ('{\"groups\":[\"PLATFORM-ADMIN\"]}');"
+check "unit_login at zagros_b: a local PLATFORM-ADMIN grant" "$(as_login -- "$PAGRANT")" refused
+check "  with SET goat.hub_site to this site" "$(as_login -- "SET goat.hub_site = 'zagros_b'; $PAGRANT")" refused
+check "  with PGOPTIONS -c goat.hub_site=zagros_b" "$(as_login -e PGOPTIONS=-cgoat.hub_site=zagros_b -- "$PAGRANT")" refused
+q "ALTER ROLE unit_login SET goat.hub_site = 'zagros_b';" >/dev/null
+check "  with ALTER ROLE unit_login SET goat.hub_site" "$(as_login -- "$PAGRANT")" refused
+q "ALTER ROLE unit_login RESET goat.hub_site; ALTER DATABASE kratos SET goat.hub_site = 'zagros_b';" >/dev/null
+check "  with ALTER DATABASE kratos SET goat.hub_site" "$(as_login -- "$PAGRANT")" refused
+q "ALTER DATABASE kratos RESET goat.hub_site;" >/dev/null
+sethub zagros_b
+check "unit_login at zagros_b, goat_hub_site names zagros_b: the grant" "$(as_login -- "$PAGRANT")" allowed
+sethub zagros_a
 check "a role other than the installer cannot write goat_hub_site" \
   "$(q "SET ROLE unit_app; INSERT INTO goat_hub_site (name) VALUES ('zagros_b');" >/dev/null 2>&1 && echo written || echo refused)" refused
 
