@@ -1465,11 +1465,109 @@ pub fn phase_12_carry(work: &Path, edge_group: &str) -> Result<Vec<Carry>, Check
     Ok(out)
 }
 
+/// Phase 12's core checks' record, under `<work>`: the controller's run of
+/// `peering-zenoh-core-checks.yml` on our core writes it before the stop, and
+/// the stop carries it, so the edge play is told the grant they checked.
+pub const PHASE_12_CORE_CHECKS: &str = "handoff/12/core-checks.json";
+
+/// Where `--from 12` writes the core checks it runs again, beside the record
+/// the stop carried, to compare the two.
+pub const PHASE_12_CORE_CHECKS_AGAIN: &str = "handoff/12/core-checks.again.json";
+
+const PHASE_12_CORE_CHECKS_SCHEMA: &str = "goatbuilder.phase12-core-checks/v1";
+
+/// `--from 12`'s exit when the core checks run again record another grant or
+/// core configuration than the stop carried: the import is set aside.
+pub const PHASE_12_CORE_CHANGED: i32 = 75;
+
+/// Phase 12's core checks, `peering-zenoh-core-checks.yml`, from the
+/// controller on our core alone (the republisher's `--limit` and values),
+/// writing their record to `out` under `work`. None when phase 12 is not its
+/// two plays.
+pub fn phase_12_core_checks(cmd: &str, work: &Path, out: &str) -> Option<String> {
+    let core = phase_12_half(cmd, Half12::Core)?;
+    let base = core.strip_suffix(" peering-republisher.yml")?;
+    let at = work.join(out).display().to_string();
+    Some(format!("{base} -e goat_zenoh_edge_core_checks_out='{}' peering-zenoh-core-checks.yml", at.replace('\'', "'\\''")))
+}
+
+/// `--from 12`'s core half: the core checks again, compared with the record
+/// the stop carried (both written by the same task, so the same grant and
+/// core configuration are the same bytes), then the republisher. A record
+/// that differs exits [`PHASE_12_CORE_CHANGED`] before the republisher runs.
+pub fn phase_12_core_again(cmd: &str, work: &Path) -> Option<String> {
+    let checks = phase_12_core_checks(cmd, work, PHASE_12_CORE_CHECKS_AGAIN)?;
+    let republisher = phase_12_half(cmd, Half12::Core)?;
+    let q = |rel: &str| format!("'{}'", work.join(rel).display().to_string().replace('\'', "'\\''"));
+    Some(format!(
+        "rm -f -- {again} && {checks} && {{ cmp -s {carried} {again} || {{ echo 'phase 12: our core no longer holds what the stop checked ({carried} and {again} differ)' >&2; exit {PHASE_12_CORE_CHANGED}; }}; }} && {republisher}",
+        again = q(PHASE_12_CORE_CHECKS_AGAIN),
+        carried = q(PHASE_12_CORE_CHECKS),
+    ))
+}
+
+/// Removes a core checks record an earlier run left, before the checks run:
+/// what the stop carries is then only ever what this run's checks wrote.
+pub fn clear_phase_12_core_checks(work: &Path) -> Result<(), Check> {
+    let path = work.join(PHASE_12_CORE_CHECKS);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Check {
+            name: "handoff".into(),
+            ok: false,
+            detail: format!("phase 12 cannot remove the core checks record an earlier run left at {} ({e}), so its checks do not run: the stop would carry that run's record", path.display()),
+            fix: Some(format!("remove {}, then run the same command again", path.display())),
+        }),
+    }
+}
+
+/// The grant phase 12's core checks recorded under `work`, a
+/// `sha256:<64 hex>`; their core configuration digest is the same or empty.
+pub fn phase_12_core_checked(work: &Path) -> Result<String, String> {
+    let at = work.join(PHASE_12_CORE_CHECKS);
+    let bytes = std::fs::read(&at).map_err(|e| format!("{} cannot be read ({e})", at.display()))?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("{} is not JSON ({e})", at.display()))?;
+    if doc["schema"] != PHASE_12_CORE_CHECKS_SCHEMA {
+        return Err(format!("{} is not a {PHASE_12_CORE_CHECKS_SCHEMA} record (schema {})", at.display(), doc["schema"]));
+    }
+    let digest = |v: &serde_json::Value| v.as_str().and_then(|s| s.strip_prefix("sha256:")).is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    if !digest(&doc["grant"]) {
+        return Err(format!("{} names no grant as sha256:<64 lowercase hex> ({})", at.display(), doc["grant"]));
+    }
+    if !(doc["core_config"] == "" || digest(&doc["core_config"])) {
+        return Err(format!("{}'s core_config is neither empty nor sha256:<64 lowercase hex> ({})", at.display(), doc["core_config"]));
+    }
+    Ok(doc["grant"].as_str().unwrap_or_default().to_string())
+}
+
+/// Phase 12's core checks failed, or wrote no record that holds: phase 12
+/// failed, and no hand-off is given.
+pub fn phase_12_core_checks_failed(why: String, with: &str) -> Check {
+    Check {
+        name: "failed".into(),
+        ok: false,
+        detail: format!("GB-183: phase 12's checks against our core (peering-zenoh-core-checks.yml on {with}_core, from this controller) {why}; no hand-off was given, so the edge does not run on an unchecked core (docs/design/federation-two-drivers.md)"),
+        fix: Some(format!("read the play's output above, fix what it names on our core or in what phase 9 rendered for the edge group, then goatbuilder federate {with} --from 12")),
+    }
+}
+
+/// Phase 12's carry as the stop gives it: [`phase_12_carry`] and the core
+/// checks' record, which must hold.
+pub fn phase_12_carry_checked(work: &Path, edge_group: &str) -> Result<Vec<Carry>, Check> {
+    let mut out = phase_12_carry(work, edge_group)?;
+    phase_12_core_checked(work).map_err(|why| phase_12_carry_refused(format!("the core checks' record, and {why}")))?;
+    let bytes = std::fs::read(work.join(PHASE_12_CORE_CHECKS)).map_err(|e| phase_12_carry_refused(format!("the core checks' record, and it cannot be read ({e})")))?;
+    out.push(Carry { file: PHASE_12_CORE_CHECKS.into(), r#in: "work", sha256: hex_sha256(&bytes) });
+    Ok(out)
+}
+
 /// Which half of phase 12 a command runs.
 pub enum Half12<'a> {
     /// The edge router play alone, on the edge driver, told the edge holds
-    /// its own keys, writing its result to the path for the peering.
-    Edge(&'a Path, &'a str),
+    /// its own keys and the grant the controller's core checks checked,
+    /// writing its result to the path for the peering.
+    Edge(&'a Path, &'a str, &'a str),
     /// The republisher play alone, on our core, from the controller.
     Core,
 }
@@ -1486,11 +1584,12 @@ pub fn phase_12_half(cmd: &str, half: Half12) -> Option<String> {
     let at = cmd.find(JOIN)?;
     let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     Some(match half {
-        Half12::Edge(result, with) => format!(
-            "{} -e goat_zenoh_edge_keys_on_edge=true -e peering_edge_router_result={} -e peering_edge_router_peering={}{EDGE}",
+        Half12::Edge(result, with, checked) => format!(
+            "{} -e goat_zenoh_edge_keys_on_edge=true -e peering_edge_router_result={} -e peering_edge_router_peering={} -e goat_zenoh_edge_core_checked={}{EDGE}",
             &cmd[..at],
             sq(&result.display().to_string()),
-            sq(with)
+            sq(with),
+            sq(checked)
         ),
         Half12::Core => cmd[at + JOIN.len()..].to_string(),
     })
@@ -1583,10 +1682,10 @@ fn phase_12_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     if commit != rec.handoff_commit {
         return Err(format!("the checkout here is at commit {commit}, and phase 12's stop names {}: what the edge ran on is not what is here", rec.handoff_commit));
     }
-    let carry = phase_12_carry(work, edge_group).map_err(|c| c.detail)?;
+    let carry = phase_12_carry_checked(work, edge_group).map_err(|c| c.detail)?;
     let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
     if carried_digest(&pairs) != rec.handoff_carried {
-        return Err(format!("what phase 12 carries from here (what phase 9 rendered for {edge_group}, the agreement and the certificates) is not what its stop carried: it changed here since; run --from 12 again for a new hand-off"));
+        return Err(format!("what phase 12 carries from here (what phase 9 rendered for {edge_group}, the agreement, the certificates and the core checks' record) is not what its stop carried: it changed here since; run --from 12 again for a new hand-off"));
     }
     if doc["commit"].as_str() != Some(rec.handoff_commit.as_str()) {
         return Err(format!("it was made at commit {}, and phase 12's stop names {}: it is not this hand-off's result", doc["commit"], rec.handoff_commit));
