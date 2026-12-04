@@ -316,6 +316,7 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
 
 @test "clone: an ignored file among the roles or group_vars is refused; the ignored inventory is not" {
   clone_fixture
+  mkdir -p "$C/ops/ansible/inventory" "$C/ops/ansible/group_vars/zagros_hosts"
   echo 'x: 1' > "$C/ops/ansible/inventory/hosts.ini"
   fresh --reviewed
   [ "$status" -eq 0 ]

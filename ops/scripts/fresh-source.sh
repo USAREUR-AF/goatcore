@@ -30,10 +30,13 @@
 #               <remote>/main and say so. Also GOAT_DEPLOY_OFFLINE=1, which the
 #               rollback-ledger role records in the row it writes.
 #   --quiet     print nothing on success (the per-play call under a pinned trunk)
-#   --reviewed  the source must also be reviewed: no uncommitted or untracked file
-#               in ops/ansible or ops/pins, and no commit not on the trunk that
-#               changes them (GB-537, exit 1; a warning without it). An assembled
-#               tree: its overlay commit must be on the overlay's main. The
+#   --reviewed  the source must also be reviewed (GB-537, exit 1): no uncommitted
+#               or untracked file under ops/ (roles copy files from all of it), no
+#               ignored file in ops/ansible or ops/pins but the local inventory,
+#               no commit not on the trunk that changes ops/ (a warning without
+#               the option), and a pinned trunk must be on the trunk. An assembled
+#               tree: no ignored file the overlay did not supply in ops/ansible or
+#               ops/pins, and its overlay commit on the overlay's main. The
 #               one-role route (ops/ansible/one-role.yml) runs with it.
 # Prints the trunk commit it judged against on stdout (empty when there is none).
 #
@@ -83,6 +86,10 @@ while [ $# -gt 0 ]; do
 done
 [ "$OFFLINE" = 1 ] || OFFLINE=0
 PATHS=(ops/ansible ops/pins)
+# Under --reviewed: what a role deploys from (roles copy files from all of ops/),
+# and the local files ignored there that are not part of a deploy's source.
+REVIEWED_PATHS=(ops)
+IGNORED_OK='^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)__pycache__/|\.pyc$|\.retry$'
 
 # --- an assembled tree: goatcore at goatcore.ref with an overlay copied over it ---
 # Its source of record is the pair (goatcore commit, overlay commit), not a trunk
@@ -114,13 +121,16 @@ else
   FIX="git -C $REPO fetch $REMOTE main && git -C $REPO rebase $TRUNK"
 fi
 
-# --- reviewed: nothing uncommitted or untracked in what a deploy reads -----------
+# --- reviewed: nothing uncommitted, untracked or ignored in what a deploy reads ---
 if [ "$REVIEWED" = 1 ]; then
-  DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=all -- "${PATHS[@]}" 2>/dev/null || echo "?? (git status failed)")"
+  DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=all -- "${REVIEWED_PATHS[@]}" 2>/dev/null || echo "?? (git status failed)")"
+  IGNORED="$(git -C "$REPO" status --porcelain --untracked-files=all --ignored=matching -- "${PATHS[@]}" 2>/dev/null \
+    | sed -n 's/^!! //p' | grep -Ev "$IGNORED_OK" | sed 's/^/!! /' || true)"
+  DIRTY="$(printf '%s\n%s\n' "$DIRTY" "$IGNORED" | grep . || true)"
   if [ -n "$DIRTY" ]; then
     N="$(printf '%s\n' "$DIRTY" | grep -c .)"
     {
-      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted or untracked file(s) in what a deploy reads (${PATHS[*]}), and this run needs a reviewed source; refusing before any host is touched."
+      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; ignored files in ${PATHS[*]} but the local inventory), and this run needs a reviewed source; refusing before any host is touched."
       printf '%s\n' "$DIRTY" | sed -n '1,10s/^/    /p'
       if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
       echo "  fix: land the change on $TRUNK through review, bring this checkout onto it, and re-run; a run renders only what a reviewed commit records."
@@ -236,11 +246,19 @@ fi
 
 # --- reviewed: no commit outside the trunk changes what a deploy reads -------------
 if [ "$REVIEWED" = 1 ]; then
-  UNREVIEWED="$(git -C "$REPO" log --format='%h %s' "$SHA..HEAD" -- "${PATHS[@]}" 2>/dev/null || true)"
+  # A pinned trunk is the commit the driver judged against; it must be on the trunk.
+  if [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && ! git -C "$REPO" merge-base --is-ancestor "$SHA" "$TRUNK" 2>/dev/null; then
+    {
+      echo "fresh-source: GB-537 REFUSE — the pinned trunk GOAT_FRESH_SOURCE_TRUNK=$GOAT_FRESH_SOURCE_TRUNK is not on $TRUNK in this checkout, so it does not show a reviewed source; refusing before any host is touched."
+      echo "  fix: unset GOAT_FRESH_SOURCE_TRUNK, or set it to the trunk commit the run's driver judged, and re-run."
+    } >&2
+    exit 1
+  fi
+  UNREVIEWED="$(git -C "$REPO" log --format='%h %s' "$SHA..HEAD" -- "${REVIEWED_PATHS[@]}" 2>/dev/null || true)"
   if [ -n "$UNREVIEWED" ]; then
     N="$(printf '%s\n' "$UNREVIEWED" | grep -c .)"
     {
-      echo "fresh-source: GB-537 REFUSE — this checkout carries $N commit(s) not on $TRUNK that change what a deploy reads (${PATHS[*]}), and this run needs a reviewed source; refusing before any host is touched."
+      echo "fresh-source: GB-537 REFUSE — this checkout carries $N commit(s) not on $TRUNK that change what a deploy reads (${REVIEWED_PATHS[*]}), and this run needs a reviewed source; refusing before any host is touched."
       printf '%s\n' "$UNREVIEWED" | sed -n '1,10s/^/    /p'
       if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
       echo "  fix: land them on $TRUNK through review, then run from a checkout of $TRUNK that carries them."

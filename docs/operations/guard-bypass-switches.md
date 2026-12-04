@@ -27,6 +27,15 @@ ops/scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini one-role.yml \
   -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>
 ```
 
-Only a role listed in `ops/ansible/one-role-roles.txt` runs this way, and only on hosts named on the command line, never `all`. The route needs a reviewed source: no uncommitted or untracked file in `ops/ansible` or `ops/pins`, no commit off the trunk that changes them, and, in an assembled tree, an overlay commit on the overlay's main. Anything else is refused with GB-537. Every other preflight check runs as for any play.
+Only a role listed in `ops/ansible/one-role-roles.txt` runs this way. The hosts must be plain group or host names given on the command line, never `all`, a pattern, a range or an exclusion. Extra vars are accepted only as `-e key=value`, and the route refuses `GOAT_SKIP_ANSIBLE_PREFLIGHT=1`.
+
+The route also needs a reviewed source:
+
+- no uncommitted or untracked file under `ops/`;
+- no ignored file in `ops/ansible` or `ops/pins`, apart from the local inventory;
+- no commit off the trunk that changes `ops/`;
+- in an assembled tree, an overlay commit on the overlay's main.
+
+Anything else is refused with GB-537. Every other preflight check runs as for any play.
 
 Known hardcoded uses, which the switch's own rule says should not exist: `ops/federation-partnerenv/drill/lib/tunnel.sh:80` and `fabric.sh:119` set `GOAT_SKIP_ANSIBLE_PREFLIGHT=1` for the drill's generated plays, so those runs never see the stale-tree check. Open item in the guard-cull review.

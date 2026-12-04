@@ -429,13 +429,22 @@ goat_ladder_gate "$@"
 
 # The one-role route (ops/ansible/one-role.yml, ops/scripts/lib/one_role.py): a
 # role listed in ops/ansible/one-role-roles.txt, on hosts named on the command
-# line and never all, else GB-537. Checked before the bypass, which is not a
-# claim that the command is right. A run that takes the route also asks the
-# fresh-source check below for a reviewed source (--reviewed): nothing
-# uncommitted or untracked, and nothing outside the trunk, in what it deploys.
+# line by plain name and never all, extra vars only as -e key=value, else
+# GB-537. Checked before the bypass, and the route refuses the bypass switch:
+# it exists so that a one-role fix runs with every check. A run that takes the
+# route also asks the fresh-source check below for a reviewed source
+# (--reviewed): nothing uncommitted, untracked or ignored, and nothing off the
+# trunk, in what it deploys from.
 ONE_ROLE=""
 if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
   ONE_ROLE="$(python3 "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
+else
+  for a in "$@"; do
+    case "$a" in -*) ;; *one-role.yml)
+      echo "ansible-preflight: GB-537 REFUSE — ops/scripts/lib/one_role.py is missing, so the one-role route cannot be checked; nothing was run." >&2
+      exit 1 ;;
+    esac
+  done
 fi
 
 # The source of record this play renders from, for the deploy ledger row
@@ -526,7 +535,11 @@ FS_ARGS=(--repo "$REPO_ROOT")
 [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && FS_ARGS+=(--quiet)
 if [ "$ONE_ROLE" = one-role ]; then FS_ARGS+=(--reviewed); fi
 if ! trunk_sha="$("$SCRIPT_DIR/fresh-source.sh" "${FS_ARGS[@]}")"; then
-  echo "ansible-preflight: REFUSE — see fresh-source above. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>" >&2
+  if [ "$ONE_ROLE" = one-role ]; then
+    echo "ansible-preflight: REFUSE — see fresh-source above. The one-role route has no bypass: fix what it names and re-run." >&2
+  else
+    echo "ansible-preflight: REFUSE — see fresh-source above. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>" >&2
+  fi
   exit 1
 fi
 TRUNK_CMP="${trunk_sha:-$TRUNK_REMOTE/main}"

@@ -11,11 +11,12 @@
 # Only a role listed in one-role-roles.txt runs here. A role is listed when its
 # own play is that role and nothing more, so this play does what the role's own
 # play does, on the hosts named. ansible-preflight.sh refuses (GB-537) a role
-# not on the list, hosts that are missing or `all`, and a source that is not
-# reviewed: uncommitted or untracked files in what a deploy reads, or commits not
-# on the trunk (ops/scripts/lib/one_role.py, fresh-source.sh --reviewed). Every
-# other preflight check runs as for any play, the release ladder included, which
-# judges this play as the role's own play.
+# not on the list, hosts that are missing, `all` or a pattern, extra vars in any
+# form but -e key=value, the bypass switch, and a source that is not reviewed:
+# uncommitted, untracked or ignored files, or commits not on the trunk, in what
+# the role deploys from (ops/scripts/lib/one_role.py, fresh-source.sh
+# --reviewed). Every other preflight check runs as for any play, the release
+# ladder included, which judges this play as the role's own play.
 
 - name: One listed role on the named hosts
   hosts: "{{ goat_one_role_hosts }}"
@@ -28,11 +29,12 @@
           - goat_one_role is defined
           - goat_one_role in _listed
           - goat_one_role_hosts is defined
-          - goat_one_role_hosts | trim not in ['', 'all', '*']
+          - goat_one_role_hosts is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*([:,][A-Za-z0-9_][A-Za-z0-9_.-]*)*$')
+          - "'all' not in (goat_one_role_hosts | split(':') | map('split', ',') | flatten)"
         fail_msg: >-
           GB-537: one-role.yml runs only a role listed in one-role-roles.txt, on the
-          hosts given in goat_one_role_hosts (never all). Run it through
-          ops/scripts/ansible-preflight.sh.
+          groups or hosts named in goat_one_role_hosts (plain names, never all). Run
+          it through ops/scripts/ansible-preflight.sh.
       vars:
         _listed: >-
           {{ lookup('ansible.builtin.file', playbook_dir ~ '/one-role-roles.txt').splitlines()

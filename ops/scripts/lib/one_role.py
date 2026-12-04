@@ -11,10 +11,16 @@ one-role.yml runs one role on the hosts the command names:
 Only a role listed in ops/ansible/one-role-roles.txt may run this way. Each line
 names a role and its own play, a play that is that role and nothing more (no
 pre_tasks, tasks, post_tasks or vars), so running the role alone is running its
-own play on other hosts (tests/one-role-route.bats checks every line). The hosts
-are named on the command line and are never `all`.
+own play on the hosts named (tests/one-role-route.bats checks every line).
 
     one_role.py check --repo DIR -- <ansible-playbook arguments>
+
+The route is taken when any argument names one-role.yml. On it, one-role.yml is
+the only playbook, extra vars are given only as -e key=value with plain values
+(no @file, JSON, quotes, or attached or abbreviated options, any of which could
+set a value other than the one checked), the hosts are plain group or host
+names (no pattern, range, exclusion or `all`), and GOAT_SKIP_ANSIBLE_PREFLIGHT
+is refused: the route exists so that a one-role fix runs with every check.
 
 Exit 0 with nothing on stdout when the play is not one-role.yml; exit 0 printing
 `one-role` when the route's checks pass (ansible-preflight.sh then asks
@@ -35,6 +41,11 @@ VALUE_FLAGS = {"-i", "--inventory", "-e", "--extra-vars", "-l", "--limit", "-t",
                "--connection", "-T", "--timeout", "--private-key", "--ssh-common-args",
                "--start-at-task", "--become-method"}
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+# Plain group or host names, joined by ":" or ",": no pattern, range, exclusion or intersection.
+NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+HOSTS = re.compile(rf"{NAME}(?:[:,]{NAME})*")
+# One -e value on the route: key=value pairs, each value without quotes, spaces or braces.
+VAR_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]]*)*")
 
 
 def listed(repo):
@@ -52,29 +63,16 @@ def listed(repo):
     return out
 
 
-def playbook(args):
-    for i, a in enumerate(args):
-        if a.endswith((".yml", ".yaml")) and not a.startswith("@") and (i == 0 or args[i - 1] not in VALUE_FLAGS):
-            return os.path.basename(a)
-    return None
+def playbooks(args):
+    """Positional arguments that name a playbook (not an option's value)."""
+    return [a for i, a in enumerate(args)
+            if a.endswith((".yml", ".yaml")) and not a.startswith(("-", "@"))
+            and (i == 0 or args[i - 1] not in VALUE_FLAGS)]
 
 
-def inline_vars(args):
-    """The key=value pairs given with -e on the command line (not @file or JSON)."""
-    out = {}
-    for i, a in enumerate(args):
-        val = None
-        if a in ("-e", "--extra-vars") and i + 1 < len(args):
-            val = args[i + 1]
-        elif a.startswith("--extra-vars="):
-            val = a.split("=", 1)[1]
-        if val is None or val.startswith("@") or val.strip().startswith("{"):
-            continue
-        for tok in val.split():
-            if "=" in tok:
-                k, v = tok.split("=", 1)
-                out[k] = v.strip('"').strip("'")
-    return out
+def on_route(args):
+    """Whether any argument names one-role.yml, wherever it sits."""
+    return any(os.path.basename(a) == PLAY for a in args if not a.startswith("-"))
 
 
 def refuse(what, fixes):
@@ -84,14 +82,39 @@ def refuse(what, fixes):
     sys.exit(1)
 
 
+def route_vars(args, usage):
+    """The extra vars of a route command. Only `-e key=value` (or --extra-vars key=value)
+    with plain values: an @file, JSON, a quoted value or an attached or abbreviated
+    option could set a value other than the one judged here, and is refused."""
+    out = {}
+    plain = f"on {PLAY}, give every extra var as -e key=value, one plain value each, so the values judged are the ones the play gets"
+    for i, a in enumerate(args):
+        if (a.startswith("-e") and a != "-e") or (a.startswith("--ex") and a != "--extra-vars"):
+            refuse(f"{a!r} sets extra vars in a form the route does not read", [plain, usage])
+        if a in ("-e", "--extra-vars"):
+            val = args[i + 1] if i + 1 < len(args) else ""
+            if not VAR_LIST.fullmatch(val):
+                refuse(f"the extra vars {val!r} are not plain key=value pairs", [plain, usage])
+            for tok in val.split():
+                k, v = tok.split("=", 1)
+                out[k] = v
+    return out
+
+
 def check(repo, args):
-    if playbook(args) != PLAY:
+    if not on_route(args):
         return
     usage = f"run: ansible-preflight.sh -i <inventory> {PLAY} -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>"
+    if os.environ.get("GOAT_SKIP_ANSIBLE_PREFLIGHT") == "1":
+        refuse(f"{PLAY} does not run with GOAT_SKIP_ANSIBLE_PREFLIGHT=1: the route exists so that a one-role fix runs with every check",
+               ["unset GOAT_SKIP_ANSIBLE_PREFLIGHT and re-run; a refusal names what to fix"])
+    books = playbooks(args)
+    if [os.path.basename(b) for b in books] != [PLAY]:
+        refuse(f"{PLAY} runs alone; this command names the playbooks {books}", [usage])
     roles = listed(repo)
     if roles is None:
         refuse(f"{LIST} is missing, so no role may run through {PLAY}", [usage])
-    ev = inline_vars(args)
+    ev = route_vars(args, usage)
     role = ev.get("goat_one_role", "")
     if not role:
         refuse(f"{PLAY} needs the role on the command line, -e goat_one_role=<role>", [usage, f"the roles it may run are listed in {LIST}"])
@@ -101,12 +124,12 @@ def check(repo, args):
                 "a role is listed only when its own play is that role and nothing more; run any other role through its own play"])
     if not os.path.isdir(os.path.join(repo, "ops/ansible/roles", role)):
         refuse(f"the role {role!r} is listed but this tree has no ops/ansible/roles/{role}", [usage])
-    hosts = ev.get("goat_one_role_hosts", "").strip()
+    hosts = ev.get("goat_one_role_hosts", "")
     if not hosts:
         refuse(f"{PLAY} needs the hosts on the command line, -e goat_one_role_hosts=<group or host>", [usage])
-    terms = [t.strip().lstrip("!&") for t in re.split(r"[:,]", hosts)]
-    if any(t in ("all", "*", "") for t in terms):
-        refuse(f"goat_one_role_hosts={hosts} names every host; {PLAY} runs on the group or host it is given, never all", [usage])
+    if not HOSTS.fullmatch(hosts) or "all" in re.split(r"[:,]", hosts):
+        refuse(f"goat_one_role_hosts={hosts} is not a plain list of group or host names; {PLAY} runs on the groups or hosts it is "
+               "given by name, never all, a pattern, a range or an exclusion", [usage])
     print("one-role")
 
 

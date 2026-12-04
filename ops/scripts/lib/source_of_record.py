@@ -71,8 +71,10 @@ for in the tree; any other difference is refused (GB-064, naming the path).
         2 (usage). Prints the goatcore commit on stdout, the value the drivers
         pin in GOAT_FRESH_SOURCE_TRUNK. With GOAT_FRESH_SOURCE_TRUNK set it
         fetches nothing and re-checks the tree against the pinned commit.
-        --reviewed (the one-role route, ops/ansible/one-role.yml): the overlay
-        commit must also be on the overlay's main in what a deploy reads, judged
+        --reviewed (the one-role route, ops/ansible/one-role.yml): no ignored file
+        in ops/ansible or ops/pins that no layer supplied (the local inventory and
+        caches aside), and the overlay commit on the overlay's main in what a
+        deploy reads, judged
         against the cached main when the trunk is pinned or the run is offline;
         an overlay ahead of it, or one that cannot be judged, is refused (GB-537).
     source_of_record.py patched-paths --repo DIR
@@ -299,6 +301,20 @@ def stray_core_edits(repo, overlay_paths):
         if path not in overlay_paths:
             stray.append(path)
     return stray, ""
+
+
+# Under --reviewed: ignored files in these paths that no layer supplied are refused,
+# except the local inventory and caches, which are not part of a deploy's source.
+REVIEWED_IGNORED = ["ops/ansible", "ops/pins"]
+IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)__pycache__/|\.pyc$|\.retry$")
+
+
+def ignored_files(repo, supplied):
+    """Ignored files under REVIEWED_IGNORED that no layer supplied and IGNORED_OK does not cover."""
+    rc, out, err = git(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--", *REVIEWED_IGNORED, raw=True)
+    if rc != 0:
+        return None, err
+    return [r[3:] for r in out.split("\0") if r.startswith("!! ") and r[3:] not in supplied and not IGNORED_OK.search(r[3:])], ""
 
 
 def embargo_entries(m):
@@ -590,6 +606,15 @@ def check(repo, offline, quiet, reviewed=False):
         refuse("GB-064", f"{len(stray)} goatcore file(s) this tree deploys from were changed in the tree and come from neither goatcore {ref[:12]}" + ("".join(f" nor {n}" for n, _, _ in public)) + " nor the overlay",
                ["changed:\n    " + shown,
                 "A change to goatcore lands in goatcore and reaches the tree by moving goatcore.ref; an environment's change lands in the overlay.", reassemble])
+    if reviewed:
+        ign, err = ignored_files(repo, supplied | embargoed)
+        if ign is None:
+            refuse("GB-065", f"could not read this tree's git status ({err})", [reassemble])
+        if ign:
+            shown = "\n    ".join(ign[:10]) + (f"\n    … and {len(ign) - 10} more" if len(ign) > 10 else "")
+            refuse("GB-537", f"{len(ign)} ignored file(s) in {' and '.join(REVIEWED_IGNORED)} come from no layer of this tree, and this run needs a reviewed source",
+                   ["ignored:\n    " + shown,
+                    "An environment's change lands in the overlay; remove the file, or commit it there, re-assemble, and re-run.", reassemble])
     if pinned and not reviewed:
         print(ref); return  # judged once by the driver; no fetch, same commits for every play
     remote = os.environ.get("GOAT_OVERLAY_TRUNK_REMOTE") or os.environ.get("GOAT_OVERLAY_REMOTE") or "origin"

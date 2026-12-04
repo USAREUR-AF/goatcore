@@ -3,10 +3,10 @@
 # The roles one-role.yml may run, each with its own play: <role> <its own play>.
 #
 # A role is listed only when its own play is that role and nothing more: one
-# play with become: true, facts gathered, no pre_tasks, tasks, post_tasks, vars,
-# serial or any_errors_fatal, and the role entry carries nothing but its name.
-# Running the role through one-role.yml is then running its own play on the
-# hosts named. tests/one-role-route.bats checks every line against its play, so
+# play on the hosts its command names ("{{ target | mandatory }}"), with become:
+# true, facts gathered, no pre_tasks, tasks, post_tasks, vars, serial or
+# any_errors_fatal, and the role entry carries nothing but its name. Running the
+# role through one-role.yml is then running its own play on the hosts named. tests/one-role-route.bats checks every line against its play, so
 # a role whose play does more setup cannot be run half-done. A role whose own
 # play only a driver runs with inputs it verified (release-file) is not listed.
 audit-fifo-evict            audit-fifo-evict.yml
@@ -22,7 +22,6 @@ enrolment-watch             enrolment-watch.yml
 goat-docs                   goat-docs-deploy.yml
 goat-get                    goat-get-deploy.yml
 goat-logship                goat-logship-deploy.yml
-goat-peering-forwarder      peering-forwarder.yml
 host-net-publish            host-net-publish-deploy.yml
 machine-provenance-guard    machine-provenance-guard.yml
 mesh-membership-reconcile   mesh-membership-reconcile.yml
