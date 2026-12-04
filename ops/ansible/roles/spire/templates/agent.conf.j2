@@ -13,7 +13,9 @@ agent {
     server_address = "{{ spire_agent_server_address }}"
     server_port    = "{{ spire_agent_server_port }}"
 {% else %}
-    server_address = "spire-server"
+    # The agent shares the server's network namespace
+    # (docker-compose.spire.yml): an address, so no DNS question is asked.
+    server_address = "127.0.0.1"
     server_port    = "8081"
 {% endif %}
     trust_domain   = "{{ spire_trust_domain }}"

@@ -78,9 +78,25 @@ services:
     container_name: spire-agent
     restart: unless-stopped
     command: ["-config", "/run/spire/config/agent.conf", "-expandEnv"]
+    # The agent runs in the server's network namespace and dials it at
+    # 127.0.0.1:8081 (agent.conf). Dialled by name, its gRPC resolver asks for
+    # the SRV record _grpclb._tcp.spire-server, which Docker's DNS forwards to
+    # the host's upstream resolver; an address asks no DNS question.
+    network_mode: "service:spire-server"
     depends_on:
       spire-server:
         condition: service_healthy
+        # A server restarted or recreated by Compose restarts the agent with
+        # it, into the server's new network namespace. A restart by Docker's
+        # restart policy does not: docs/design/spire-agent-server-link.md.
+        restart: true
+    healthcheck:
+      # Tests the Workload API socket only; it does not see the server.
+      test: ["CMD", "/opt/spire/bin/spire-agent", "healthcheck", "-socketPath", "/run/spire/sockets/agent.sock"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     environment:
       # SPIRE_JOIN_TOKEN — one-time node-attestation token, rendered into
       # .env.spire by the `spire` role after `spire-server token generate`.
@@ -96,8 +112,6 @@ services:
       # Expose the Workload API socket on a host dir for sidecars in other
       # compose projects (fabric-health spiffe-helper) to mount.
       - "/run/spire/sockets:/run/spire/sockets"
-    networks:
-      - mgmt
 
 networks:
   mgmt:

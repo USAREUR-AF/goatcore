@@ -130,6 +130,31 @@ groups:
               docker inspect {{ $labels.name }} | jq '.[0].State.Health'
               docker logs --tail 80 {{ $labels.name }}
 
+      # A container started in another container's network namespace
+      # (network_mode service:/container:) that is no longer in it. Docker's
+      # restart policy gives a restarted peer a new namespace and leaves the
+      # follower in the old one with loopback only; Compose restarts the
+      # follower with its peer, Docker does not. The case it was written for:
+      # spire-agent, which dials spire-server at 127.0.0.1 and cannot reach it
+      # until it is restarted (docs/design/spire-agent-server-link.md).
+      - alert: ContainerNetnsDetached
+        expr: goat_container_netns_detached == 1
+        for: 10m
+        labels:
+          severity: warning
+          component: container-health
+        annotations:
+          summary: "container {{ $labels.name }} is no longer in {{ $labels.peer }}'s network namespace (10m+)"
+          description: |
+            {{ $labels.name }} was started in {{ $labels.peer }}'s network
+            namespace. {{ $labels.peer }} has since been restarted outside
+            Compose (crash under its restart policy, or docker restart), and
+            {{ $labels.name }} stayed in the old namespace with loopback only:
+            it cannot reach anything, and its own healthcheck may still pass.
+            Restart it with its peer's compose project on the host, for
+            example:
+              docker compose -f docker-compose.yml -f docker-compose.spire.yml up -d {{ $labels.name }}
+
       # The publisher itself died — without this, the last-written
       # health state persists in the textfile forever and masks any
       # later wedge. Canary metric has existed since F-242; this is
