@@ -14,6 +14,7 @@
     portal_image: goat-zenoh-portal:schema-test
     portal_container_name: goat-zenoh-portal
     goatnet_hub_site: site_a
+    goatnet_site: site_a
     portal_hub_installer_sql: "{{ playbook_dir }}/../../../../../goat-zenoh-portal/installer/hub.sql"
   tasks:
     - name: The registry schema
