@@ -1317,8 +1317,10 @@ fn a_dry_run_or_mock_of_each_stage_plans_it_and_changes_nothing() {
 
     let a = announced_world();
     plan(&a, &[], &["rotate", "hello-ally", "ca", "switch", "--dry-run"]);
+    // A fixture: --mock reads the deployment's goatbuilder.yaml from it.
     let mock = a.w.root.path().join("mock");
     std::fs::create_dir_all(&mock).unwrap();
+    std::fs::copy(a.w.repo.join("ops/goatbuilder/goatbuilder.yaml"), mock.join("goatbuilder.yaml")).unwrap();
     plan(&a, &["--mock", &mock.display().to_string()], &["rotate", "hello-ally", "ca", "switch"]);
 
     let a = switched_world();
