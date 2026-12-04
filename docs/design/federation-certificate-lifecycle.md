@@ -217,6 +217,9 @@ acceptance from both sides. `allocate`'s own render of those paths did not run t
      equal to that CN, and `basicConstraints` `CA:FALSE`; a leaf whose DER is our
      CA or the partner CA is refused. A leaf minted for another peering, or our
      CA with its own key in a leaf's place, fails here;
+   - a CA file holds only CERTIFICATE blocks in the standard form, and the
+     edge's CA files are written from the certificates the check read, in
+     standard form (this check, phase 5 and admission);
    - our CA file holds a certificate for each CA the agreement names for us: our
      `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242
      decision 4, our CA file follows our own set). When the role installs it

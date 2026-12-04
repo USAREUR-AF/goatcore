@@ -191,6 +191,11 @@
     _ze_certs_sums: >-
       {{ _ze_certs_check.stdout_lines | select('match', '^checksums: ') | first
          | regex_replace('^checksums: ', '') | from_json }}
+    # The edge's CA files are written from the certificates the check read, in
+    # standard form, never as the source files' bytes were given.
+    _ze_certs_written: >-
+      {{ _ze_certs_check.stdout_lines | select('match', '^ca-files: ') | first
+         | regex_replace('^ca-files: ', '') | from_json }}
 
 - name: edge certs | list what an unmarked directory already holds
   ansible.builtin.find:
@@ -220,8 +225,8 @@
       peering-outward-key.pem: "{{ _ze_certs_sums[goat_zenoh_edge_cert_src_dir ~ '/peering-outward-key.pem'] }}"
       peering-inward.pem: "{{ _ze_certs_sums[goat_zenoh_edge_cert_src_dir ~ '/peering-inward.pem'] }}"
       peering-inward-key.pem: "{{ _ze_certs_sums[goat_zenoh_edge_cert_src_dir ~ '/peering-inward-key.pem'] }}"
-      partner-ca.pem: "{{ _ze_certs_sums[goat_zenoh_edge_partner_ca_src] }}"
-      our-ca.pem: "{{ (_ze_certs_our_ca.content | b64decode | hash('sha1')) if _ze_certs_our_ca_installs | bool else '' }}"
+      partner-ca.pem: "{{ _ze_certs_written['partner-ca.pem'] | hash('sha1') }}"
+      our-ca.pem: "{{ (_ze_certs_written['our-ca.pem'] | hash('sha1')) if _ze_certs_our_ca_installs | bool else '' }}"
     _ze_certs_foreign: >-
       {%- set out = [] -%}
       {%- for f in _ze_certs_existing.files | default([]) -%}
