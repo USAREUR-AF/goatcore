@@ -134,9 +134,6 @@ pub struct Finished {
 struct Run {
     dir: PathBuf,
     seq: u32,
-    /// Test builds: the thread that began the run (`owner`).
-    #[cfg(test)]
-    owner: u64,
     /// Whether the run's log path has printed: with the first phase heading.
     log_shown: bool,
     /// The open phase's failure, for its `step-finish` event: why, the matched
@@ -156,10 +153,10 @@ struct Run {
     inputs: serde_json::Value,
     wrote: Vec<String>,
     /// Unit tests share one process: a run belongs to the test thread that
-    /// began it, so another test's command never joins it. A real run is the
-    /// whole process, its worker threads included.
+    /// began it (`owner`), so another test's phase, command or end never joins
+    /// it. A real run is the whole process, its worker threads included.
     #[cfg(test)]
-    owner: std::thread::ThreadId,
+    owner: u64,
 }
 
 fn now() -> String {
@@ -461,8 +458,6 @@ pub fn begin(
     *RUN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Run {
         dir: dir.clone(),
         seq: 0,
-        #[cfg(test)]
-        owner: owner::token(),
         log_shown: false,
         failure: None,
         pending: Vec::new(),
@@ -477,7 +472,7 @@ pub fn begin(
         inputs: serde_json::Value::Array(Vec::new()),
         wrote: Vec::new(),
         #[cfg(test)]
-        owner: std::thread::current().id(),
+        owner: owner::token(),
     });
     dir
 }
@@ -949,10 +944,6 @@ impl Cmd {
     fn open(&self, streamed: bool) -> Option<CommandEntry> {
         let mut guard = lock_run();
         let run = guard.as_mut()?;
-        #[cfg(test)]
-        if run.owner != std::thread::current().id() {
-            return None;
-        }
         run.seq += 1;
         let phase_id = run.phase.as_ref().map(|p| p.id.clone());
         let log_name = format!(
