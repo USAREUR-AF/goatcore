@@ -1,0 +1,25 @@
+# goat-dropbear (dracut module 60goat-dropbear): SSH in the initramfs, for
+# answering the LUKS passphrase prompt over the network. Enabled in the initrd
+# only; it stops before the switch to the real root. Pattern: dracut-sshd's
+# sshd.service, with dropbear.
+#   -F foreground   -E log to stderr (the journal)   -s no password logins
+#   -j -k no local or remote port forwarding   -p 22 the 24.04 step's port
+#   -c every login runs /usr/bin/goat-unlock, whatever the client asks for
+# It listens on every address, so it is reachable as soon as the network
+# module brings the interface up. If it fails, the console prompt is unchanged.
+[Unit]
+Description=goat: SSH in the initramfs to answer the disk passphrase prompt
+DefaultDependencies=no
+Wants=network-online.target
+After=network-online.target
+Conflicts=initrd-switch-root.target shutdown.target
+Before=initrd-switch-root.target shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dropbear -F -E -s -j -k -p 22 -r /etc/dropbear/goat_ed25519_host_key -c /usr/bin/goat-unlock -P /run/goat-dropbear.pid
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=initrd.target

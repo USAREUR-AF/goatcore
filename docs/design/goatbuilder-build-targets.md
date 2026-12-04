@@ -225,7 +225,7 @@ Three lines of the kit exist today, and none installs the way the kit's original
 | Public platform (`open-billie`, 3ad730f) | 24.04 only, arm64 and amd64. Its bootstrap play refuses any other version, so a 26.04 Billie node waits for the platform to support 26.04 |
 | Prototype | no version check; its one recorded node run is on 24.04, arm64. 26.04 is not measured |
 | Original design | 26.04 is its standard Pi baseline, and its deploy role was re-verified on a 26.04 Pi (2026-08-01). It was written against 24.04 |
-| goatcore's Pi steps (`ops/rpi-base-image/`) | 24.04: they download and describe the 24.04 image. 26.04 is not built |
+| goatcore's Pi steps (`ops/rpi-base-image/`) | 24.04: they download and describe the 24.04 image. 26.04 is not built as a whole. Its headless unlock step on dracut (`dracut/03b-headless-unlock.sh`) is built and tested on a 26.04 arm64 initramfs in a container; it is not run by goatbuilder and not measured on a Pi |
 
 `doctor --target` reports the version a machine runs, and a version the type accepts but a declared component does not support is refused for that component, naming both.
 

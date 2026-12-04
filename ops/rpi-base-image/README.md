@@ -393,6 +393,14 @@ piece is missing it **refuses and exits non-zero** — because `03` has already
 set `cryptdevice=`, a reboot with a broken dropbear strands the box in an
 unreachable initramfs. Do not reboot until `03b` prints "Safe to reboot".
 
+On Ubuntu 26.04, which builds its initramfs with dracut, the same step is
+`dracut/03b-headless-unlock.sh`. It takes the same `PUBKEY` and addresses. It
+adds a small dracut module (`dracut/modules.d/60goat-dropbear/`) that runs
+dropbear in the initramfs, and every login there answers the disk passphrase
+prompt and nothing else. It also checks the initramfs the Pi loads from
+`/boot/firmware` before it changes `cmdline.txt`. goatbuilder does not run it
+yet.
+
 ```bash
 # 3. Reboot into the initramfs, then unlock the encryption from your workstation
 sudo reboot
