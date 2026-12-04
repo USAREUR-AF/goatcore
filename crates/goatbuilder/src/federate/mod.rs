@@ -44,6 +44,8 @@ use std::path::Path;
 
 pub mod backout;
 pub mod rotation;
+pub mod ca_rotation;
+pub mod ca_stages;
 
 use anyhow::Result;
 
@@ -169,7 +171,7 @@ fn shell_safe(s: &str) -> bool {
 
 /// The directory step (ops/federation/standup/directory.py), run inside
 /// phase 5 before it stops. `None` when FED_DIRECTORY_URL is unset, or when it,
-/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds anything but plain URL
+/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or FED_NEXT_CA_CERT holds anything but plain URL
 /// characters: the values are printed into the plan and passed to the helper.
 fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let url = env_or("FED_DIRECTORY_URL", String::new());
@@ -179,8 +181,9 @@ fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let pkg = env_or("FED_PACKAGE_URL", String::new());
     let id = env_or("FED_COUNTERPARTY_ID", String::new());
     let ca = env_or("FED_CA_CERT", String::new());
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
     let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/?=&%~+@-".contains(c));
-    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca)) {
+    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca) && plain(&next)) {
         return None;
     }
     Some((url, Some(pkg).filter(|v| !v.is_empty()), Some(id).filter(|v| !v.is_empty())))
@@ -228,7 +231,7 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
             ),
             None if !env_or("FED_DIRECTORY_URL", String::new()).is_empty() => (
                 directory_label,
-                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds\n     characters outside a plain URL; phase 1 refuses this run.".to_string(),
+                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or\n     FED_NEXT_CA_CERT holds characters outside a plain URL; phase 1 refuses this run.".to_string(),
             ),
             None => (
                 directory_label,
@@ -243,8 +246,10 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
 }
 
 /// The directory step's arguments, for a real run of phase 5. No shell: each
-/// value is one argument.
-fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
+/// value is one argument. `confirmed` is the partner's CA set phase 5
+/// confirmed (`confirm::confirmed_ca_set`), passed as `--confirmed-ca` once
+/// for each, so the step places that set and no other (ADR 1242).
+fn directory_args(repo: &Path, work: &str, confirmed: &[String]) -> Option<Vec<String>> {
     let (url, pkg, id) = directory_step()?;
     let mut a = vec![repo.join("ops/federation/standup/directory.py").display().to_string(), "--url".into(), url, "--ours".into(), format!("{work}/ours.canonical.json")];
     if let Some(p) = pkg {
@@ -258,6 +263,11 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
     if !ca.is_empty() {
         a.extend(["--ca".into(), ca]);
     }
+    // Our next CA's certificate, when our package announces one (ADR 1242).
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
+    if !next.is_empty() {
+        a.extend(["--next-ca".into(), next]);
+    }
     a.extend(["--theirs".into(), env_or("FED_COUNTERPARTY", format!("{work}/theirs.canonical.json"))]);
     if let Some(i) = id {
         a.extend(["--their-id".into(), i]);
@@ -265,6 +275,9 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
     a.extend(["--keyring".into(), env_or("FED_KEYRING", format!("{work}/keys.txt")), "--work".into(), work.to_string()]);
     if per_counterparty_by_default() {
         a.push("--per-counterparty".into());
+    }
+    for fp in confirmed {
+        a.extend(["--confirmed-ca".into(), fp.clone()]);
     }
     Some(a)
 }
@@ -411,7 +424,7 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         None => {
             let shown = if transport.is_empty() { "unknown".to_string() } else { transport.clone() };
             let unreadable = if transport.is_empty() { "<unreadable>".to_string() } else { transport.clone() };
-            ev.push(p(11, "GATE", &format!("open the transport — REFUSED, no play for '{shown}'"), format!(
+            ev.push(p(11, "GATE", &format!("open the transport — REFUSED, no play for '{shown}' (GB-553)"), format!(
                 "echo \"    The agreement selected transport '{unreadable}' and this repository\";\n     echo \"    has no play that stands one up: wireguard is peering-wg.yml, ipsec-fips is peering-edge.yml.\";\n     echo \"\";\n     echo \"    Do NOT substitute the other transport: a tunnel the two parties did not\";\n     echo \"    agree is exactly the drift between what was agreed and what got deployed\";\n     echo \"    that this flow exists to prevent.\";\n     false")));
         }
     }
@@ -712,7 +725,7 @@ pub(super) fn declares_two_drivers(repo: &Path, o: &Options) -> bool {
     })
 }
 
-fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
+pub(super) fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
     match o.mock {
         Some(m) => m.join("goatbuilder.yaml"),
         None => repo.join("ops/goatbuilder/goatbuilder.yaml"),
@@ -937,6 +950,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // Phase 5 confirmed in this run writes the keyring phase 6 reads: the
     // phases after it are planned again from what is there now.
     let mut replanned: Option<Vec<Phase>> = None;
+    let mut incoming_named = false;
+    let mut at_end: Option<Check> = None;
     for planned in &phases {
         if migration_stopped {
             break;
@@ -948,6 +963,15 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // Before each phase after 5 this run reaches, run or skipped: the
         // partner's package on disk is the one the last confirmation names. A
         // phase in between (compose, a play) could have replaced it.
+        // A package of the partner's waiting unconfirmed is named once, by the
+        // first phase from 5 this run reaches, when nothing in the run asks
+        // about it (phase 5 with values asks, confirm::incoming).
+        if ph.n >= 5 && !incoming_named && !s.values.active() {
+            if let Some(d) = run.as_ref().and_then(|r| confirm::incoming_waiting(&r.paths, &r.state)) {
+                checks.push(Check { name: "warn".into(), ok: true, detail: format!("WARN: {d}"), fix: None });
+            }
+            incoming_named = true;
+        }
         if ph.n > 5 {
             if let Some(r) = run.as_mut() {
                 if let Some(step) = confirm::compose_guard(&r.paths, &r.state, ph.n) {
@@ -1014,16 +1038,17 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         let mut half: Option<HalfWords> = None;
         if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
             let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
-            // Phase 13's import is used only for the stop it was imported
-            // for; otherwise a new hand-off is made below, bound to what is
-            // here now.
-            if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
-                let why = match handoff::check_imported(Path::new(&work), 13, file, bound) {
-                    Ok(doc) => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+            // Phases 13's and 14's imports are used only for the stop they
+            // were imported for; otherwise a new hand-off is made below, bound
+            // to what is here now.
+            if let (13 | 14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+                let why = match handoff::check_imported(Path::new(&work), ph.n, file, bound) {
+                    Ok(doc) if ph.n == 13 => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+                    Ok(_) => handoff::phase_14_current(file, bound, &r.state, Path::new(&work), repo).err(),
                     Err(c) => Some(c.detail),
                 };
                 if let Some(why) = why {
-                    checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                    checks.push(row("handoff", format!("phase {}'s edge result imported at {bound} is not used: {why}; a new hand-off is made", ph.n)));
                     imported = None;
                 }
             }
@@ -1354,13 +1379,33 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    // Phases 11 and 13: the stop's own value, which the edge's result must carry.
+                    let own = if matches!(ph.n, 11 | 13) {
+                        match handoff::new_stop_value() {
+                            Ok(v) => Some(v),
+                            Err(refusal) => {
+                                let d = refusal.detail.clone();
+                                checks.push(refusal);
+                                if let Some(r) = run.as_mut() {
+                                    r.end(ph, state::Outcome::Failed, &d);
+                                }
+                                exit = EXIT_REFUSED;
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), own.as_deref(), &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
                         if matches!(ph.n, 11 | 13) {
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
+                        if let Some(v) = &stop.stop {
+                            r.bind_stop(ph.n, v);
                         }
                         if let Some(d) = &values {
                             r.bind_values(ph.n, d);
@@ -1386,7 +1431,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // advisory: its exit status is never read.
             let phase_started = std::time::SystemTime::now();
             if ph.n == 5 {
-                let directory_ran = if let Some(args) = directory_args(repo, &work) {
+                let ca_set = confirm::confirmed_ca_set(&s.values, run.as_ref().map(|r| &r.state));
+                let directory_ran = if let Some(args) = directory_args(repo, &work, &ca_set) {
                     let _ = runenv::command("python3").args(&args).current_dir(repo).status();
                     checks.push(row("directory", "the directory step ran; it is advisory and its result changes no phase".into()));
                     true
@@ -1425,7 +1471,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
                 // The directory step again, its report on stderr (stdout
                 // carries -o json); success is judged by what it placed.
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 if let Some(step) = confirm::pointer(&r.paths, s, &mut r.state, &r.id.clone(), Some(phase_started), &rerun) {
                     checks.extend(step.rows);
                     match step.verdict {
@@ -1455,7 +1502,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         // confirmation 1 is not asked again: phase 5 is done, and
                         // the phases after it are planned again from the new package.
                         confirm::Verdict::Continue if s.values.partner_key.is_none()
-                            && s.values.partner_ca_fingerprint.is_none()
+                            && s.values.partner_ca_fingerprint.is_empty()
                             && confirm::keys_unchanged(&r.paths, &r.state) =>
                         {
                             checks.push(row("confirm", "the keys confirmed before are unchanged for the new package: confirmation 1 is not asked again".into()));
@@ -1485,7 +1532,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // Confirmation 1, when asked for: the command binds the keys
             // and carries on instead of stopping.
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 let step = confirm::exchange(&r.paths, s, &mut r.state, &r.id.clone(), &rerun);
                 checks.extend(step.rows);
                 match step.verdict {
@@ -1588,7 +1636,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), None, &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
@@ -1710,12 +1758,20 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     break;
                 }
             }
-            r.end(ph, state::Outcome::Passed, "");
+            // Phase 14's summary names a package still waiting unconfirmed, in
+            // its journaled detail and as the run's last row (below), so a run
+            // that reaches the end does not leave it in a row before the phase.
+            let waiting = (ph.n == 14).then(|| confirm::incoming_waiting(&r.paths, &r.state)).flatten();
+            r.end(ph, state::Outcome::Passed, &waiting.as_ref().map(|d| format!("WARN: {d}")).unwrap_or_default());
+            if let Some(d) = waiting {
+                at_end = Some(Check { name: "warn".into(), ok: true, detail: format!("WARN at phase 14: {d}"), fix: None });
+            }
             for w in rotation::after_phase(s, ph.n, Path::new(&work)) {
                 checks.push(row("warning", w));
             }
         }
     }
+    checks.extend(at_end);
     if let Some(r) = run.as_mut() {
         checks.extend(r.finish(if exit != EXIT_OK { "failed" } else if stopped { "stopped" } else { "passed" }));
     }
@@ -2372,7 +2428,7 @@ mod tests {
         assert!(phases[1].starts_with("=== Phase 2 [A] prepare what the package measures"));
         assert!(phases[4].starts_with("=== Phase 5 [MANUAL] exchange through the directory"));
         assert!(phases[9].starts_with("=== Phase 10 [MANUAL] review what apply rendered"));
-        assert!(phases[10].starts_with("=== Phase 11 [GATE] open the transport — REFUSED, no play for 'unknown'"), "{}", phases[10]);
+        assert!(phases[10].starts_with("=== Phase 11 [GATE] open the transport — REFUSED, no play for 'unknown' (GB-553)"), "{}", phases[10]);
         assert!(phases[12].starts_with("=== Phase 13 [A] federate the SPIRE trust domains"));
         assert!(phases[13].starts_with("=== Phase 14 [GATE] acceptance"));
         let cmds: Vec<&str> = r.checks.iter().filter(|c| c.name == "cmd").map(|c| c.detail.as_str()).collect();
@@ -2412,10 +2468,11 @@ mod tests {
     }
 
     /// F-495: a transport with no play refuses and never substitutes one that has.
+    /// Its label carries GB-553, so the failed row the run prints is coded.
     #[test]
     fn an_unknown_transport_refuses_and_substitutes_nothing() {
         let (phases, cmd) = phase_11("quic");
-        assert_eq!(phases, ["=== Phase 11 [GATE] open the transport — REFUSED, no play for 'quic' ==="]);
+        assert_eq!(phases, ["=== Phase 11 [GATE] open the transport — REFUSED, no play for 'quic' (GB-553) ==="]);
         assert!(cmd.trim_end().ends_with("false"), "{cmd}");
     }
 

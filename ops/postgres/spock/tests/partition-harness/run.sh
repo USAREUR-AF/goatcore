@@ -18,6 +18,8 @@
 #   write_a     at A while cut off
 #   write_b     at B while cut off
 #   after_heal  optional, the hub (A) after heal
+#               then one run of spock-hub-directives.sh at each site, as its
+#               timer does, with the owner's re-assert on
 #   check       the scenario's own pass condition
 #   EXPECT      every spock.exception_log / spock.resolutions row the
 #               scenario accounts for: "<site> <db> <exception|resolution> <table> <type> <count>"
@@ -309,18 +311,20 @@ for s in a b; do
     || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
 echo "  goat_hub_site = site_a at both sites"
-# The portal registry reads the hub only from the record the installer keeps
-# in its database (ops/goat-zenoh-portal/installer/hub.sql), written here as
-# the goat-zenoh-portal-store role writes it (tasks/hub-record.yml).
+# The portal registry reads the hub and this site's name only from the record
+# the installer keeps in its database (ops/goat-zenoh-portal/installer/hub.sql),
+# written here as the goat-zenoh-portal-store role writes it
+# (tasks/hub-record.yml).
 for s in a b; do
   { cat "$HERE/../../../../goat-zenoh-portal/installer/hub.sql"
     printf '%s\n' "BEGIN;" "DELETE FROM goat_installer.hub;" \
-      "INSERT INTO goat_installer.hub (site, epoch) VALUES ('site_a', '$HUB_EPOCH');" "COMMIT;"
+      "INSERT INTO goat_installer.hub (site, epoch) VALUES ('site_a', '$HUB_EPOCH');" \
+      "DELETE FROM goat_installer.site;" "INSERT INTO goat_installer.site (name) VALUES ('site_$s');" "COMMIT;"
   } | docker exec -i "$PFX-$s" psql -U postgres -d portal_registry -v ON_ERROR_STOP=1 -q >/dev/null
-  [[ "$(q "$s" portal_registry "SELECT portal_hub_site();")" == site_a ]] \
-    || { echo "::error::$PFX-$s: the portal registry does not read the recorded hub"; exit 1; }
+  [[ "$(q "$s" portal_registry "SELECT portal_hub_site() || '/' || portal_site();")" == "site_a/site_$s" ]] \
+    || { echo "::error::$PFX-$s: the portal registry does not read the recorded hub and site"; exit 1; }
 done
-echo "  portal registry: hub site_a recorded at both sites"
+echo "  portal registry: hub site_a and each site's name recorded at both sites"
 
 # Every site's slots have confirmed the other's current WAL, twice: once for
 # the writes, once for what the guard's re-apply triggers wrote on arrival.
@@ -393,6 +397,7 @@ HUB_DIRECTIVES_DBS="${DBS[*]}"
 HUB_DIRECTIVES_KRATOS=http://127.0.0.1:${!kport}
 HUB_DIRECTIVES_TEXTFILE=
 HUB_DIRECTIVES_POSTGRES=$PFX-$s
+HUB_DIRECTIVES_OWNER_REASSERT=true
 ENV
 done
 directive() { # directive <site> <kind> <subject> [body json]  -> prints the directive id
@@ -561,6 +566,10 @@ run_scenario() { # run_scenario <file>
     ts_wait_replicating "${DBS[@]}"
     sync_all
     if declare -F after_heal >/dev/null; then after_heal; sync_all; fi
+    # One tick of each site's directives timer, as after any heal: it
+    # decides what is pending and re-issues the identities a site queued
+    # (the owner's re-assert, island-mode-write-inventory.md section 11).
+    apply_directives a || true; apply_directives b || true; sync_all
     dump_logs "$LOGDUMP"
     check
   )

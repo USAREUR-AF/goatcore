@@ -88,13 +88,13 @@ jobs:
         # goat-zenoh-portal, airdefenders, isitup, …). Without these,
         # ansible-playbook --syntax-check warns "No module named
         # 'ansible_collections.<ns>.<col>'" and the syntax-check.sh
-        # scripts exit non-zero. Pin major versions to keep the gate
-        # stable; bump explicitly when a role takes a new module.
+        # scripts exit non-zero. The versions are those every other job
+        # installs: the image this repository publishes, by the digest in
+        # ops/ci/ansible-collections/pin.txt (ops/ci/ansible-collections.sh);
+        # Galaxy only when ops/ansible/requirements.yml changed.
+        timeout-minutes: 8
         run: |
-          ansible-galaxy collection install \
-            'ansible.posix:>=1.5,<3.0' \
-            'community.general:>=8.0,<11.0' \
-            'community.docker:>=3.4,<5.0'
+          ops/ci/ansible-collections.sh install
           ansible-galaxy collection list | grep -E 'ansible\.posix|community\.general|community\.docker'
 
       - name: Run every roles/*/tests/syntax-check.sh
@@ -119,6 +119,10 @@ jobs:
 
       - name: pgBackRest retires the runner sidecar (a running container, its overlay and .env block)
         run: bash ops/ansible/roles/pgbackrest/tests/retire-runner-test.sh
+
+      - name: wal-retention-governor switches archive_timeout by slot lag (real PostgreSQL 16)
+        timeout-minutes: 10
+        run: bash ops/ansible/roles/pgbackrest/tests/wal-retention-governor/run.sh
 
       - name: no secret on a docker exec command line in the checked roles (ory, pgbackrest)
         run: |
@@ -179,13 +183,13 @@ jobs:
         # goat-zenoh-portal, airdefenders, isitup, …). Without these,
         # ansible-playbook --syntax-check warns "No module named
         # 'ansible_collections.<ns>.<col>'" and the syntax-check.sh
-        # scripts exit non-zero. Pin major versions to keep the gate
-        # stable; bump explicitly when a role takes a new module.
+        # scripts exit non-zero. The versions are those every other job
+        # installs: the image this repository publishes, by the digest in
+        # ops/ci/ansible-collections/pin.txt (ops/ci/ansible-collections.sh);
+        # Galaxy only when ops/ansible/requirements.yml changed.
+        timeout-minutes: 8
         run: |
-          ansible-galaxy collection install \
-            'ansible.posix:>=1.5,<3.0' \
-            'community.general:>=8.0,<11.0' \
-            'community.docker:>=3.4,<5.0'
+          ops/ci/ansible-collections.sh install
           ansible-galaxy collection list | grep -E 'ansible\.posix|community\.general|community\.docker'
 
       - name: Back out one peering of two on one edge, core and forwarder (localhost only)
@@ -298,17 +302,22 @@ jobs:
         # goat-zenoh-portal, airdefenders, isitup, …). Without these,
         # ansible-playbook --syntax-check warns "No module named
         # 'ansible_collections.<ns>.<col>'" and the syntax-check.sh
-        # scripts exit non-zero. Pin major versions to keep the gate
-        # stable; bump explicitly when a role takes a new module.
+        # scripts exit non-zero. The versions are those every other job
+        # installs: the image this repository publishes, by the digest in
+        # ops/ci/ansible-collections/pin.txt (ops/ci/ansible-collections.sh);
+        # Galaxy only when ops/ansible/requirements.yml changed.
+        timeout-minutes: 8
         run: |
-          ansible-galaxy collection install \
-            'ansible.posix:>=1.5,<3.0' \
-            'community.general:>=8.0,<11.0' \
-            'community.docker:>=3.4,<5.0'
+          ops/ci/ansible-collections.sh install
           ansible-galaxy collection list | grep -E 'ansible\.posix|community\.general|community\.docker'
 
       - name: A joining site's Grafana client is written only at the hub (localhost only)
         run: python3 ops/ansible/tests/grafana-client-at-hub/test_grafana_client_at_hub.py
+
+      - name: A joining site's OIDC-gated surfaces take their clients from the hub (localhost only)
+        run: |
+          python3 ops/ansible/tests/site-oidc-client-at-hub/test_site_oidc_client_at_hub.py
+          python3 ops/ansible/tests/site-oidc-client-at-hub/test_surface_client_at_hub_switch.py
 
   # Its own job: per-role-syntax-check is near its limit.
   netbird-dashboard-read-only:
@@ -331,13 +340,13 @@ jobs:
         # goat-zenoh-portal, airdefenders, isitup, …). Without these,
         # ansible-playbook --syntax-check warns "No module named
         # 'ansible_collections.<ns>.<col>'" and the syntax-check.sh
-        # scripts exit non-zero. Pin major versions to keep the gate
-        # stable; bump explicitly when a role takes a new module.
+        # scripts exit non-zero. The versions are those every other job
+        # installs: the image this repository publishes, by the digest in
+        # ops/ci/ansible-collections/pin.txt (ops/ci/ansible-collections.sh);
+        # Galaxy only when ops/ansible/requirements.yml changed.
+        timeout-minutes: 8
         run: |
-          ansible-galaxy collection install \
-            'ansible.posix:>=1.5,<3.0' \
-            'community.general:>=8.0,<11.0' \
-            'community.docker:>=3.4,<5.0'
+          ops/ci/ansible-collections.sh install
           ansible-galaxy collection list | grep -E 'ansible\.posix|community\.general|community\.docker'
 
       - name: A read-only NetBird dashboard reaches management only to read (localhost only)

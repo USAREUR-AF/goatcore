@@ -198,6 +198,11 @@ Options:
           checkout, and the sha256 the hand-off names. The run refuses a file that is not there or
           has another digest (GB-278)
 
+      --stop <STOP>
+          With --side edge at phase 11 or 13: the stop's own value, as the hand-off's command names
+          it. The edge's result carries it, and the controller imports only a result for the stop
+          that waits
+
       --plan <FILE>
           deploy: the plan to execute (default <work>/plan.json)
 
@@ -218,7 +223,9 @@ Options:
           Phase 5: the partner's verifying key, as read aloud on the call
 
       --partner-ca-fingerprint <SHA256>
-          Phase 5: the partner's CA fingerprint, as read aloud on the call
+          Phase 5: the partner's CA fingerprint, as read aloud on the call. Give it once per CA
+          their package names: its current CA and, on package v2 during a planned rotation, the next
+          CA it announces (ADR 1242)
 
       --agreement-digest <SHA256>
           Phase 6: the agreement digest, as compared with the partner

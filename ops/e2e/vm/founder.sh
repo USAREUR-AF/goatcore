@@ -783,6 +783,15 @@ on_laptop "mkdir -p ~/goatcore/ops/ansible/group_vars/${NET}_hosts && cat > ~/go
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
 EOF
+# With --then network-jump the jump box's SPIRE agent attests to the founder's SPIRE server
+# over the LAN they share (ADR 1164; join-node refuses otherwise, GB-490), so the server
+# publishes its attestation port on the founder's LAN address. The founder's host_vars
+# declare it, before the standup builds the server: a joining site, which takes the
+# founder's group_vars, keeps its own server on loopback.
+if [ "$THEN" = network-jump ]; then
+  on_laptop "mkdir -p ~/goatcore/ops/ansible/host_vars && printf 'spire_server_bind_address: 10.88.0.2\n' > ~/goatcore/ops/ansible/host_vars/mgmt-$NET-01.yml"
+  DECLS+=("the founder's SPIRE server publishes its attestation port on its LAN address 10.88.0.2, which the network-jump machine shares with it: spire_server_bind_address in host_vars/mgmt-$NET-01.yml, before the standup")
+fi
 if [ -n "${FOUNDER_HOOK:-}" ]; then FOUNDER_PORT="$PORT" FOUNDER_KEY="$WORK/laptop-key" $FOUNDER_HOOK || die "FOUNDER_HOOK"; fi
 step founder-to-10 "$TO10" || STOPPED="the founder did not reach phase 10"
 [ "$ANSWER11" = 1 ] || NOT_RUN+=("standup phases 11 to 15: phase 11 is a person's step, the declared stop")
@@ -932,6 +941,11 @@ for line in open(src).read().split("\n"):
 open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: what it says differently from the founder this was copied from.\n" + add)
 PY
     DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
+    # Its LAN zone: the copied group_vars turn the site's LAN DNS on, and join-node
+    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520): the founder's
+    # names, and the name the play's smoke test asks at the node's own address.
+    on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
+    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
     # --then goat-processors: the runner publishes on this site's own router, which
     # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
     # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so

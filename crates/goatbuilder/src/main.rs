@@ -14,10 +14,12 @@
 mod ansible_yaml;
 #[cfg(test)]
 mod argv_secrets;
+mod authorized_keys;
 mod assay;
 mod awake;
 mod billie_machine;
 mod bundle;
+mod bundle_coverage;
 mod complete;
 mod config;
 mod controller;
@@ -285,6 +287,12 @@ pub enum Cmd {
         /// Print the steps, what each runs and what proves it; run and read nothing
         #[arg(long)]
         dry_run: bool,
+        /// The Ubuntu release to build (24.04); needed when the model's builder builds more than one
+        #[arg(long)]
+        ubuntu: Option<String>,
+        // Its own function, so the command tree's one large function grows by a call, not an argument.
+        #[command(flatten)]
+        keys: image::KeyArgs,
     },
     /// Declared against recorded, per machine: converged, pending or unknown
     /// (C7, C8). Reads only. Exit 3 while any machine is not converged.
@@ -720,9 +728,11 @@ pub enum Cmd {
         /// Phase 5: the partner's verifying key, as read aloud on the call.
         #[arg(long, value_name = "BASE64")]
         partner_key: Option<String>,
-        /// Phase 5: the partner's CA fingerprint, as read aloud on the call.
+        /// Phase 5: the partner's CA fingerprint, as read aloud on the call. Give it once
+        /// per CA their package names: its current CA and, on package v2 during a planned
+        /// rotation, the next CA it announces (ADR 1242).
         #[arg(long, value_name = "SHA256")]
-        partner_ca_fingerprint: Option<String>,
+        partner_ca_fingerprint: Vec<String>,
         /// Phase 6: the agreement digest, as compared with the partner.
         #[arg(long, value_name = "SHA256")]
         agreement_digest: Option<String>,
@@ -1634,9 +1644,10 @@ fn long_running(cmd: &Cmd) -> bool {
 
 /// The verbs that are not long-running but have steps of their own, framed by
 /// the runner and kept in a run record (goatbuilder-output-levels.md, "Where it
-/// applies"): a real `grow`'s hand-over.
+/// applies"): a real `grow`'s hand-over, and a real `image --step`. `image`
+/// without a step, with `--check` or `--dry-run`, only reads.
 fn has_steps_of_its_own(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Grow { dry_run: false })
+    matches!(cmd, Cmd::Grow { dry_run: false } | Cmd::Image { step: Some(_), check: false, dry_run: false, .. })
 }
 
 /// A command line clap cannot parse: its own message, then the catalog code
@@ -1870,6 +1881,13 @@ fn main() {
             None => std::path::Path::new(&settings::state_dir_abs(&repo)).join("runs"),
         };
         progress::start(&root, progress_verb(&cli.cmd));
+        // Only a read-only verb's child processes show as probes outside a run.
+        // With -o json or -o yaml their probes go to the log alone: stdout is
+        // the caller's document, and callers read stdout and stderr together.
+        runner::show_probes_outside_a_run(
+            matches!(cli.cmd, Cmd::Doctor { .. } | Cmd::Status { .. } | Cmd::Preflight { .. } | Cmd::Validate { .. }),
+            matches!(cli.output, OutputFormat::Table),
+        );
         progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
         progress::run_start(progress_verb(&cli.cmd));
     }
@@ -1925,9 +1943,9 @@ fn main() {
             let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own });
             config::validate_report(&path)
         }
-        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run } => image::run(
+        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu, keys } => image::run(
             &repo,
-            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run },
+            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
         Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
@@ -2183,12 +2201,15 @@ fn main() {
         }
         Cmd::Federate { verb: Some(federate::plan::Stage::Rotate(r)), .. } => {
             // A key this build does not rotate is refused before anything else.
-            if let Err(e) = federate::rotation::refused(&r.partner, &r.key) {
+            if let Err(e) = federate::rotation::refused(&r.partner, &r.key)
+                .and_then(|()| federate::rotation::refused_stage(&r.partner, &r.key, r.stage.as_deref()))
+            {
                 Err(e)
-            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !(r.key == "ca" && r.stage.is_none()) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                // `rotate <partner> ca` with no stage only reads: it is not a mutation.
                 Err(goat_errors::coded("GB-008", "federate rotate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref())
+                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), &r.ca_args())
             }
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {
@@ -2230,8 +2251,8 @@ fn main() {
                         federate::federate_with(&repo, &o, &mut s)
                     })
                 }
-            } else if edge_run.expect_commit.is_some() || !edge_run.expect.is_empty() {
-                Err(goat_errors::coded("GB-189", "--expect-commit and --expect belong to the edge driver's run, `goatbuilder federate <partner> --side edge`").into())
+            } else if edge_run.expect_commit.is_some() || !edge_run.expect.is_empty() || edge_run.stop.is_some() {
+                Err(goat_errors::coded("GB-189", "--expect-commit, --expect and --stop belong to the edge driver's run, `goatbuilder federate <partner> --side edge`").into())
             } else if with == "status" {
                 let format = match cli.output {
                     OutputFormat::Table => federate::status::Format::Table,
@@ -2243,7 +2264,7 @@ fn main() {
                 Err(goat_errors::coded("GB-189", format!("`goatbuilder federate {with}` needs the partner: goatbuilder federate {with} <partner>")).into())
             } else if partner.is_some() && !matches!(with, "deploy" | "test" | "allocate") {
                 Err(goat_errors::coded("GB-189", format!("unexpected argument '{}': only a stage word (status, deploy, test) takes a partner after it, and `allocate` the one peering to allocate", partner.as_deref().unwrap_or_default())).into())
-            } else if (partner_key.is_some() || partner_ca_fingerprint.is_some() || agreement_digest.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && matches!(with, "deploy" | "test") {
+            } else if (partner_key.is_some() || !partner_ca_fingerprint.is_empty() || agreement_digest.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && matches!(with, "deploy" | "test") {
                 Err(goat_errors::coded("GB-189", format!("--partner-key, --partner-ca-fingerprint, --agreement-digest, --place-pointer-package and --accept-partner-package belong to phases 5 and 6 of `goatbuilder federate <partner>`, not to {with}")).into())
             } else if bilateral.is_some() && with != "test" {
                 Err(goat_errors::coded("GB-189", "--bilateral belongs to `goatbuilder federate test <partner>`: it runs phase 14 on a session both sides derive").into())
@@ -2253,7 +2274,7 @@ fn main() {
                 Err(goat_errors::coded("GB-189", "--approve-admission, --review-in-pr and --confirm are for phase 10, and deploy --from 11 starts after it").into())
             } else if (approve_admission.is_some() || *review_in_pr) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--approve-admission and --review-in-pr belong to `goatbuilder federate deploy <partner>`: phase 10 is admitted by the command only from an approved plan").into())
-            } else if ((partner_key.is_some() || partner_ca_fingerprint.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
+            } else if ((partner_key.is_some() || !partner_ca_fingerprint.is_empty() || place_pointer_package.is_some() || accept_partner_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
                 Err(goat_errors::coded("GB-189", "--partner-key, --partner-ca-fingerprint, --place-pointer-package and --accept-partner-package are for phase 5 and --agreement-digest for phase 6; this run's --from/--to leave that phase out").into())
             } else if (plan.is_some() || approve_plan.is_some()) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--plan and --approve-plan belong to `goatbuilder federate deploy <partner>`").into())
@@ -2384,14 +2405,22 @@ fn main() {
                         eprintln!("{done}");
                     }
                 }
-                // The human line stays on stderr; the structured document goes
-                // to stdout like every report, so a consumer parses one stream.
+                // The human line stays on stderr, with its code as in table
+                // mode, so a log of stderr alone names it; the structured
+                // document goes to stdout like every report, so a consumer
+                // parses one stream.
                 OutputFormat::Json => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_json::to_string_pretty(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
                 OutputFormat::Yaml => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
             }
@@ -2442,11 +2471,19 @@ mod deprecation_tests {
     use super::Cli;
     use clap::CommandFactory;
 
+    /// The whole command tree parsed on a thread with the main thread's stack
+    /// (8 MiB): a test thread's 2 MiB default is too small for it in a debug build.
+    fn on_main_sized_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(8 << 20).spawn(f).unwrap().join().unwrap()
+    }
+
     fn warnings_for(list: &str, argv: &[&str]) -> Vec<String> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        let (list, argv): (String, Vec<String>) = (list.to_string(), argv.iter().map(|s| s.to_string()).collect());
+        on_main_sized_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     const STATUS_COMPONENT: &str = "deprecations:\n  - {command: goatbuilder status, flag: --component, replacement: --only, deprecated_in: goatbuilder/v0.7.0}\n";
@@ -2463,10 +2500,12 @@ mod deprecation_tests {
     }
 
     fn used_for(list: &str, argv: &[&str]) -> Vec<crate::deprecation::Used> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        let (list, argv): (String, Vec<String>) = (list.to_string(), argv.iter().map(|s| s.to_string()).collect());
+        on_main_sized_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     /// The run's document carries the deprecated items it used, under

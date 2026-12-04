@@ -153,10 +153,10 @@ struct Run {
     inputs: serde_json::Value,
     wrote: Vec<String>,
     /// Unit tests share one process: a run belongs to the test thread that
-    /// began it, so another test's command never joins it. A real run is the
-    /// whole process, its worker threads included.
+    /// began it (`owner`), so another test's phase, command or end never joins
+    /// it. A real run is the whole process, its worker threads included.
     #[cfg(test)]
-    owner: std::thread::ThreadId,
+    owner: u64,
 }
 
 fn now() -> String {
@@ -338,9 +338,73 @@ fn event(name: &str, fields: serde_json::Value) {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 /// Where the frame goes: stderr, or a file a test reads.
 static SINK: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Test builds: the thread whose test set the sink.
+#[cfg(test)]
+static SINK_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A process runs one verb, so one run. Tests run side by side in one process,
+/// and many of them reach the runner (standup's teardown, push, federate): in
+/// test builds the run and the frame sink belong to the thread that opened them,
+/// and to the ticker thread the runner starts for that run. A call from any
+/// other thread sees no run and writes its lines to stderr.
+#[cfg(test)]
+mod owner {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    thread_local! {
+        static TOKEN: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// This thread's token, given on first use.
+    pub(super) fn token() -> u64 {
+        TOKEN.with(|t| {
+            if t.get() == 0 {
+                t.set(NEXT.fetch_add(1, Ordering::Relaxed));
+            }
+            t.get()
+        })
+    }
+
+    /// A helper thread the runner starts for a run acts as that run's thread.
+    pub(super) fn adopt(token: u64) {
+        TOKEN.with(|t| t.set(token));
+    }
+}
+
+/// Whether a command outside a run is a probe (`probe_without_a_run`): logged,
+/// and printed on stderr at verbose and debug.
+static PROBES_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROBES_PRINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A read-only verb (`doctor`, `status`, `preflight`, `validate`) starts no run,
+/// and its child processes show as probes at verbose and debug
+/// (goatbuilder-output-levels.md, "Where it applies"). Any other verb that starts
+/// no run, a dry run among them, keeps them off stderr as before: the parity
+/// gates read a JSON dry run's stdout and stderr as one document. With `-o json`
+/// or `-o yaml` (`printed` false) a read-only verb's probes go to its log alone,
+/// for the same reason: its document is the caller's, and stays one.
+pub fn show_probes_outside_a_run(on: bool, printed: bool) {
+    PROBES_SHOWN.store(on, std::sync::atomic::Ordering::Relaxed);
+    PROBES_PRINTED.store(on && printed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn probes_printed() -> bool {
+    PROBES_PRINTED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn lock_run() -> std::sync::MutexGuard<'static, Option<Run>> {
-    RUN.lock().unwrap_or_else(|e| e.into_inner())
+    let guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    if guard.as_ref().is_some_and(|r| r.owner != owner::token()) {
+        // Another test's run: this thread has none (`owner`).
+        drop(guard);
+        static NO_RUN: Mutex<Option<Run>> = Mutex::new(None);
+        return NO_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    guard
 }
 
 /// A line of the frame at level `at` (goatbuilder-output-levels.md): always in
@@ -354,6 +418,9 @@ fn say_at(at: Level, line: &str) {
 
 fn say(line: &str) {
     let sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
+    // Test builds: another test's sink is not this thread's (`owner`).
+    #[cfg(test)]
+    let sink = if SINK_OWNER.load(std::sync::atomic::Ordering::Relaxed) == owner::token() { (*sink).clone() } else { None };
     match sink.as_ref() {
         Some(path) => {
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -388,7 +455,7 @@ pub fn begin(
     // verb shows progress; the record goes beside it.
     let dir = crate::progress::run_dir().unwrap_or_else(|| state_dir.join("runs").join(id));
     *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *lock_run() = Some(Run {
+    *RUN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Run {
         dir: dir.clone(),
         seq: 0,
         log_shown: false,
@@ -405,7 +472,7 @@ pub fn begin(
         inputs: serde_json::Value::Array(Vec::new()),
         wrote: Vec::new(),
         #[cfg(test)]
-        owner: std::thread::current().id(),
+        owner: owner::token(),
     });
     dir
 }
@@ -749,6 +816,7 @@ impl Cmd {
     pub fn status(&mut self) -> std::io::Result<ExitStatus> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(true) else {
+            self.probe_without_a_run();
             return self.inner.status();
         };
         let t0 = Instant::now();
@@ -767,7 +835,22 @@ impl Cmd {
     pub fn output(&mut self) -> std::io::Result<Output> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
-            return self.inner.output();
+            if !self.probe_without_a_run() {
+                return self.inner.output();
+            }
+            // The caller gets the output as it is; the log and the terminal get
+            // it redacted, the terminal at verbose.
+            let out = self.inner.output();
+            if let Ok(o) = &out {
+                let (so, se) = (crate::redact::text(&String::from_utf8_lossy(&o.stdout)), crate::redact::text(&String::from_utf8_lossy(&o.stderr)));
+                for l in so.lines().chain(se.lines()) {
+                    crate::progress::log(&format!("[probe] {l}"));
+                    if probes_printed() && crate::progress::shows(Level::Verbose) {
+                        say(&format!("    {l}"));
+                    }
+                }
+            }
+            return out;
         };
         let t0 = Instant::now();
         // The log exists before the command starts, so a command that cannot
@@ -799,6 +882,7 @@ impl Cmd {
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
+            self.probe_without_a_run();
             return self.inner.spawn();
         };
         let log = entry
@@ -841,14 +925,25 @@ impl Cmd {
         }
     }
 
+    /// A child process of a read-only verb, which starts no run
+    /// (`show_probes_outside_a_run`): its command goes to the verb's log, and to
+    /// stderr at debug. False for any other verb, or when no log is open.
+    fn probe_without_a_run(&self) -> bool {
+        if !PROBES_SHOWN.load(std::sync::atomic::Ordering::Relaxed) || crate::progress::run_dir().is_none() {
+            return false;
+        }
+        let line = crate::redact::line(&self.line());
+        crate::progress::log(&format!("[probe] $ {line}"));
+        if probes_printed() && crate::progress::shows(Level::Debug) {
+            say(&format!("  $ {line}"));
+        }
+        true
+    }
+
     /// The entry for this command, and its frame printed; `None` outside a run.
     fn open(&self, streamed: bool) -> Option<CommandEntry> {
         let mut guard = lock_run();
         let run = guard.as_mut()?;
-        #[cfg(test)]
-        if run.owner != std::thread::current().id() {
-            return None;
-        }
         run.seq += 1;
         let phase_id = run.phase.as_ref().map(|p| p.id.clone());
         let log_name = format!(
@@ -1175,10 +1270,11 @@ impl Ticker {
         let redraw = redraws();
         let json = crate::progress::json();
         #[cfg(test)]
-        let test_level = level;
+        let (test_level, test_owner) = (level, owner::token());
         let thread = std::thread::spawn(move || {
             #[cfg(test)]
             {
+                owner::adopt(test_owner);
                 crate::progress::set_level_in_test(Some(test_level));
                 crate::progress::set_json_in_test(Some(json));
             }
@@ -1301,6 +1397,7 @@ mod tests {
         let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = tempfile::NamedTempFile::new().unwrap();
         *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+        SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
         // The frame tests read every line the runner can print: debug.
         crate::progress::set_level_in_test(Some(Level::Debug));
         // A test that panicked mid-run leaves its run open; it is not this one's.
@@ -1638,6 +1735,43 @@ mod tests {
         assert_eq!(failed_step().as_deref(), Some("5"));
     }
 
+    /// A run belongs to the thread that began it. Another test's thread that
+    /// opens a phase, runs a command or ends a run (standup's teardown tests do,
+    /// #2074) leaves this run, its record and its frame alone: before, it closed
+    /// this run's open step on a thread without --progress json, so that step's
+    /// step-finish was never written, and its own step took that step's place.
+    #[test]
+    fn another_threads_runner_calls_leave_this_run_alone() {
+        let (_g, _sink) = capture();
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("4", "certs", "");
+        Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+        let other = std::thread::spawn(|| {
+            phase("teardown-14", "teardown of cross-env", "");
+            Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+            end().is_none()
+        })
+        .join()
+        .unwrap();
+        phase("5", "mgmt-stack", "");
+        Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+        let done = end().expect("this thread's run");
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        assert!(other, "another thread ended this thread's run: {f}");
+        let ids: Vec<&str> = done.phases.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["4", "5"], "{f}");
+        assert!(!f.contains("teardown"), "{f}");
+        let finishes: Vec<serde_json::Value> = f
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .filter(|e| e["event"] == "step-finish")
+            .collect();
+        assert_eq!(finishes.iter().map(|e| e["step"].as_str().unwrap()).collect::<Vec<_>>(), ["4", "5"], "{f}");
+    }
+
     /// The result a step-finish carries, from the step's exit and its commands.
     #[test]
     fn step_result_maps_exit_and_commands() {
@@ -1827,6 +1961,97 @@ mod tests {
         assert_eq!(finishes[0]["result"], "ok", "{f}");
         assert_eq!(finishes[0]["exit"], 0, "{f}");
         assert_eq!(run.phases[0].exit, Some(0), "{:?}", run.phases);
+    }
+
+    /// A read-only verb starts no run: its child processes are probes outside a
+    /// run (goatbuilder-output-levels.md, "Where it applies"). Its run log keeps
+    /// each one's command and output; verbose shows the output, debug the
+    /// command too, normal neither. The caller gets the output as before.
+    #[test]
+    fn a_probe_without_a_run_shows_its_output_at_verbose_and_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        show_probes_outside_a_run(true, true);
+        for (level, output, command) in [(Level::Normal, false, false), (Level::Verbose, true, false), (Level::Debug, true, true)] {
+            crate::progress::set_level_in_test(Some(level));
+            let f = tempfile::NamedTempFile::new().unwrap();
+            *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
+            let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
+            let shown = frame();
+            assert_eq!(shown.contains("probe-said"), output, "{level:?}: {shown}");
+            assert_eq!(shown.contains("$ printf"), command, "{level:?}: {shown}");
+        }
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ printf"), "{log}");
+        assert!(log.contains("[probe] probe-said"), "{log}");
+    }
+
+    /// A probe that streams (`status`) keeps its output on the terminal as
+    /// before; debug shows its command first.
+    #[test]
+    fn a_streamed_probe_without_a_run_shows_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        crate::progress::set_level_in_test(Some(Level::Debug));
+        show_probes_outside_a_run(true, true);
+        let st = Cmd::new("true").status().unwrap();
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        assert!(st.success());
+        let shown = frame();
+        assert!(shown.contains("$ true"), "{shown}");
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ true"), "{log}");
+    }
+
+    /// With `-o json` or `-o yaml` a read-only verb's document on stdout is
+    /// the caller's, and callers read stdout and stderr together as one
+    /// document: its probes go to its log alone, at every level.
+    #[test]
+    fn a_probe_of_a_json_verb_goes_to_its_log_alone_at_every_level() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        show_probes_outside_a_run(true, false);
+        for level in [Level::Normal, Level::Verbose, Level::Debug] {
+            crate::progress::set_level_in_test(Some(level));
+            let f = tempfile::NamedTempFile::new().unwrap();
+            *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
+            let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
+            Cmd::new("true").status().unwrap();
+            let shown = frame();
+            assert!(!shown.contains("probe-said") && !shown.contains("$ "), "{level:?}: {shown}");
+        }
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ printf") && log.contains("[probe] probe-said") && log.contains("[probe] $ true"), "{log}");
+    }
+
+    #[test]
+    fn the_image_builders_scripts_that_prompt_keep_the_terminal() {
+        // Over ssh -t the Pi's prompts (sudo's password, cryptsetup's passphrase,
+        // read -p) come back on ssh's own output; 00 asks with read -p on stderr.
+        for line in [
+            "bash ops/rpi-base-image/00-prerequisites.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/02-clone-to-nvme.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/03-prepare-encryption.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/03b-headless-dropbear-unlock.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/04-enroll-yubikey.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/05-enable-fips.sh",
+        ] {
+            assert!(interactive(line).is_some(), "{line}");
+        }
+        // 01-flash.sh asks for root through sudo, which reads /dev/tty: it streams.
+        assert_eq!(interactive("bash ops/rpi-base-image/01-flash.sh /dev/sdb golden.img.xz"), None);
     }
 
     fn frame_peek() -> String {
