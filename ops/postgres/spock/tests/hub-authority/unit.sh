@@ -486,25 +486,39 @@ check "  its stripped grant is logged, origin unknown" "$(( $(logged) - before )
 
 # The owner's re-assert after a partition heals (island-mode-write-inventory.md
 # section 11). The site that rejected another site's row for an identity
-# queues it when it is the owner or holds a higher owner_epoch than the row;
-# within one cut the owner's credential rows stand; goat_owner_reassert()
-# re-issues the identity (goat_identity_reissue); a site receiving the owner's
-# re-issue drops its own rows of the identity first.
+# queues it when it is the owner, or when the row names it as owner and its
+# stored owner_epoch is higher (the former owner, after a transfer the row's
+# sender had not seen); within one cut the owner's credential rows stand;
+# goat_owner_reassert() re-issues the identity (goat_identity_reissue); a site
+# receiving the owner's re-issue drops its own rows of the identity first.
 echo "== the owner's re-assert after heal: queued, re-issued, taken whole"
 node zagros_b_kratos
+sethub zagros_a
 q "SET session_replication_role = replica; DELETE FROM identity_credential_identifiers; DELETE FROM identity_credentials;" >/dev/null
 q "ALTER TABLE identity_credentials ADD COLUMN IF NOT EXISTS config json;" >/dev/null
+PA=55555555-5555-4555-8555-555555555555
 q "CREATE UNIQUE INDEX IF NOT EXISTS unit_identifier_unique ON identity_credential_identifiers (identifier);
    CREATE TABLE IF NOT EXISTS identity_credential_types (id integer PRIMARY KEY, name text NOT NULL);
    INSERT INTO identity_credential_types VALUES (1, 'password'), (2, 'totp'), (3, 'webauthn'), (4, 'lookup_secret') ON CONFLICT DO NOTHING;
    CREATE TABLE IF NOT EXISTS unit_reissues (identity_id uuid);
    CREATE OR REPLACE FUNCTION goat_identity_reissue(p uuid) RETURNS integer LANGUAGE plpgsql AS
      \$f\$ BEGIN IF p = '77777777-7777-4777-8777-777777777777' THEN RAISE EXCEPTION 'unit: re-issue fails'; END IF;
+             IF p = '$PA' THEN
+               SET LOCAL session_replication_role = replica;
+               CREATE TEMP TABLE unit_r ON COMMIT DROP AS SELECT * FROM identities WHERE id = p;
+               DELETE FROM identities WHERE id = p; INSERT INTO identities SELECT * FROM unit_r;
+             END IF;
              INSERT INTO unit_reissues (identity_id) VALUES (p); RETURN 1; END \$f\$;" >/dev/null
 due() { # due <id>  -> the identity's queue entries
   q "SELECT count(*) FROM goat_owner_reassert_due WHERE identity_id = '$1';" 2>/dev/null || echo "no queue"
 }
-cleardue() { q "DELETE FROM goat_owner_reassert_due; DELETE FROM goat_owner_reassert_done; DELETE FROM unit_reissues;" >/dev/null 2>&1 || true; }
+cleardue() {
+  q "DELETE FROM goat_owner_reassert_due; DELETE FROM goat_owner_reassert_tries; DELETE FROM goat_owner_reship_short;
+     DELETE FROM goat_owner_txn; DELETE FROM unit_reissues;" >/dev/null 2>&1 || true
+}
+queue() { # queue <id> <former owner t|f> [row epoch]
+  q "SELECT goat_owner_reassert_queue('$1', 'fields', ${3:-0}, $2);" >/dev/null 2>&1
+}
 mkat() { # mkat <id> <metadata_admin json>  an identity holding a password (L1) and a lookup secret (L4), as the apply would write it
   local p=8; [[ "$1" == 7* ]] && p=e
   q "SET session_replication_role = replica;
@@ -521,6 +535,38 @@ mkat() { # mkat <id> <metadata_admin json>  an identity holding a password (L1) 
 repq() { rep "$1" 2>/dev/null || echo failed; }
 types() { q "SELECT string_agg(identity_credential_type_id::text || ':' || left(id::text, 1), ',' ORDER BY identity_credential_type_id, id) FROM identity_credentials WHERE identity_id = '$1';"; }
 
+echo "== owner_epoch reads as a whole number of 0 or more"
+check "owner_epoch -1, 2.7 and 1e30" \
+  "$(q "SELECT goat_owner_epoch('{\"owner_epoch\":-1}') || ' ' || goat_owner_epoch('{\"owner_epoch\":2.7}') || ' ' || goat_owner_epoch('{\"owner_epoch\":1e30}');" 2>&1)" "0 2 0"
+
+echo "== the re-assert's local state: one owner role, written through its functions only"
+q "DO \$d\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'unit_login') THEN CREATE ROLE unit_login NOLOGIN; END IF; END \$d\$;
+   GRANT USAGE ON SCHEMA public TO unit_login;" >/dev/null
+check "each table belongs to goat_owner_receiver" \
+  "$(q "SELECT string_agg(tablename || '=' || tableowner, ',' ORDER BY tablename) FROM pg_tables
+         WHERE tablename IN ('goat_owner_txn', 'goat_owner_reassert_due', 'goat_owner_reassert_tries', 'goat_owner_reship_short');" 2>&1)" \
+  "goat_owner_reassert_due=goat_owner_receiver,goat_owner_reassert_tries=goat_owner_receiver,goat_owner_reship_short=goat_owner_receiver,goat_owner_txn=goat_owner_receiver"
+for t in goat_owner_txn goat_owner_reassert_due goat_owner_reassert_tries goat_owner_reship_short; do
+  check "another role: no INSERT, UPDATE or DELETE on $t" \
+    "$(q "SELECT has_table_privilege('unit_login', 'public.$t', 'INSERT') OR has_table_privilege('unit_login', 'public.$t', 'UPDATE')
+              OR has_table_privilege('unit_login', 'public.$t', 'DELETE');" 2>&1)" f
+done
+check "another role's INSERT is refused" \
+  "$(q "SET ROLE unit_login; INSERT INTO goat_owner_txn (xact, kind, ref) VALUES (pg_current_xact_id(), 'held', 'x');" 2>&1 | grep -c 'permission denied')" 1
+for f in "goat_owner_txn_note(text,text,jsonb)" "goat_owner_txn_mark_reissue(uuid)" "goat_owner_reassert_queue(uuid,text,bigint,boolean)" \
+         "goat_owner_due_end(uuid,text)" "goat_owner_reship_short_note(uuid,text,text,text)" "goat_owner_txn_forget_aside(uuid)" \
+         "goat_owner_txn_get(text,text)" "goat_owner_reassert(uuid)"; do
+  check "another role: no EXECUTE on $f" "$(q "SELECT has_function_privilege('unit_login', '$f', 'EXECUTE');" 2>&1)" f
+done
+check "another role's call of a writer is refused" \
+  "$(q "SET ROLE unit_login; SELECT goat_owner_txn_note('held', 'x', NULL);" 2>&1 | grep -c 'permission denied')" 1
+check "a queue row's owner_epoch is 0 or more" \
+  "$(q "INSERT INTO goat_owner_reassert_due (identity_id, reason, row_epoch) VALUES ('$X', 'fields', -1);" 2>&1 | grep -c 'check constraint')" 1
+check "a row tagged with another transaction's id is refused" \
+  "$(q "INSERT INTO goat_owner_txn (xact, kind, ref) VALUES ((pg_current_xact_id()::text::bigint + 1)::text::xid8, 'held', 'x');" 2>&1 | grep -c 'its own transaction')" 1
+check "a transaction's rows are cleared at its commit" \
+  "$(q "SELECT goat_owner_txn_note('held', 'x', NULL);" >/dev/null 2>&1; q "SELECT count(*) FROM goat_owner_txn;" 2>&1)" 0
+
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
 repq "UPDATE identities SET traits = '{\"name\":\"stale\"}' WHERE id = '$X';"
 check "owner: another site's row with other traits is queued"          "$(due "$X")" 1
@@ -529,10 +575,13 @@ repq "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\"],\"k\":1}' WH
 check "owner: another site's row that differs only in groups is not"    "$(due "$X")" 0
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
 repq "UPDATE identities SET traits = '{\"name\":\"stale\"}' WHERE id = '$X';"
-check "neither the owner nor a higher epoch: not queued"                "$(due "$X")" 0
+check "neither the owner nor the former owner: not queued"              "$(due "$X")" 0
 cleardue; mkat "$X" '{"owner_site":"zagros_c","owner_epoch":1}'
 repq "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_b\"}' WHERE id = '$X';"
-check "a higher epoch than the row (a transfer it has not seen): queued" "$(due "$X")" 1
+check "the former owner (the row names this site, at a lower epoch): queued" "$(due "$X") $(q "SELECT former_owner FROM goat_owner_reassert_due WHERE identity_id = '$X';" 2>&1)" "1 t"
+cleardue; mkat "$X" '{"owner_site":"zagros_c","owner_epoch":1}'
+repq "UPDATE identities SET traits = '{\"name\":\"stale\"}', metadata_admin = '{\"owner_site\":\"zagros_a\"}' WHERE id = '$X';"
+check "three sites: a lower-epoch row naming another site is not queued here" "$(due "$X")" 0
 
 # Within one cut the owner's credential rows stand. The non-owner's save
 # deletes the ids it held (here 99..., which the owner replaced with 88...)
@@ -558,50 +607,95 @@ repq "DELETE FROM identity_credentials WHERE id = '88888888-8888-4888-8888-88888
         ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', '$X', 1, '{}'), ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', '$X', 4, '{}');"
 check "owner reset a type, then another site's later save: the reset holds; that save's password is taken" "$(types "$X")" "1:a"
 check "  and the identity is queued"                                     "$(due "$X")" 1
+OWNPW="DELETE FROM identity_credentials WHERE id = '88888888-8888-4888-8888-888888888881';
+       INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', '$X', 1, '{}');
+       INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'pw-own');"
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
-repq "DELETE FROM identity_credentials WHERE id = '88888888-8888-4888-8888-888888888881';
-      INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', '$X', 1, '{}');"
+repq "$OWNPW"
 check "no crossing: the person's own password change at another site is taken" "$(types "$X")" "1:a,4:8"
 check "  and nothing is queued"                                          "$(due "$X")" 0
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+q "SELECT goat_owner_reassert_queue('$X', 'fields', 0, false); SELECT goat_owner_reassert('$X');" >/dev/null 2>&1
+repq "$OWNPW"
+check "another site's save of an identity this site re-issued in the last hour: taken, and queued again" "$(types "$X") $(due "$X")" "1:a,4:8 1"
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
 repq "$CROSS"
-check "a site that is neither owner nor higher epoch queues nothing"     "$(due "$X")" 0
-# What a transaction noted is read by that transaction only: a type noted as
-# held by an earlier transaction does not let another site's new type in.
+check "a site that is neither owner nor former owner queues nothing"     "$(due "$X")" 0
+
+# What a transaction notes is read by that transaction only.
+NEWTYPE="INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', '$X', 2, '{}');
+         INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'new-type');"
+newtype_in() { echo "$(types "$X") $(q "SELECT count(*) FROM identity_credential_identifiers WHERE identifier = 'new-type';")"; }
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
-q "INSERT INTO goat_owner_txn_creds (xact, kind, ref) VALUES ('1', 'held', '$X:2'), ('1', 'dropped', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');" >/dev/null
-repq "INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', '$X', 2, '{}');"
-check "a type noted as held by another transaction: another site's new type is dropped" "$(types "$X")" "1:8,4:8"
-q "DELETE FROM goat_owner_txn_creds;" >/dev/null
+q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;
+   INSERT INTO goat_owner_txn (xact, kind, ref)
+     SELECT (pg_current_xact_id()::text::bigint + g)::text::xid8, 'held', '$X:2' FROM generate_series(1, 50) g;
+   ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
+for _ in 1 2 3; do repq "$NEWTYPE"; done
+check "rows written ahead for the next transactions' ids: another site's new type is dropped" "$(newtype_in)" "1:8,4:8 0"
+q "DELETE FROM goat_owner_txn;" >/dev/null
+for how in database role session; do
+  cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+  case "$how" in
+    database) q "ALTER DATABASE kratos SET goat.creds_held = ' $X:2';" >/dev/null; repq "$NEWTYPE"; q "ALTER DATABASE kratos RESET goat.creds_held;" >/dev/null ;;
+    role)     q "ALTER ROLE postgres SET goat.creds_held = ' $X:2';" >/dev/null; repq "$NEWTYPE"; q "ALTER ROLE postgres RESET goat.creds_held;" >/dev/null ;;
+    session)  repq "SET goat.creds_held = ' $X:2'; $NEWTYPE" ;;
+  esac
+  check "a value preset for the $how does not change what a replicated transaction holds" "$(newtype_in)" "1:8,4:8 0"
+  cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+  case "$how" in
+    database) q "ALTER DATABASE kratos SET goat.creds_dropped = ' aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';" >/dev/null; repq "$OWNPW"; q "ALTER DATABASE kratos RESET goat.creds_dropped;" >/dev/null ;;
+    role)     q "ALTER ROLE postgres SET goat.creds_dropped = ' aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';" >/dev/null; repq "$OWNPW"; q "ALTER ROLE postgres RESET goat.creds_dropped;" >/dev/null ;;
+    session)  repq "SET goat.creds_dropped = ' aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'; $OWNPW" ;;
+  esac
+  check "  nor which identifiers it keeps ($how)" "$(q "SELECT count(*) FROM identity_credential_identifiers WHERE identifier = 'pw-own';")" 1
+done
 
 echo "== goat_owner_reassert: the queue entry's life"
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
 check "nothing queued: nothing to do"                                   "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" nothing
-q "SELECT goat_owner_reassert_queue('$X', 'fields', 0);" >/dev/null 2>&1
+queue "$X" false
 check "owner: re-issued"                                                "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" resaved
 check "  once, and its entry removed in the same transaction"           "$(q "SELECT count(*) FROM unit_reissues; SELECT count(*) FROM goat_owner_reassert_due;" 2>&1 | tr '\n' ' ')" "1 0 "
 check "  a re-run does nothing"                                         "$(q "SELECT goat_owner_reassert('$X');" 2>&1) $(q "SELECT count(*) FROM unit_reissues;")" "nothing 1"
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
-q "SELECT goat_owner_reassert_queue('$X', 'fields', 0);" >/dev/null 2>&1
-check "neither owner nor a higher epoch: not re-issued, entry removed"  "$(q "SELECT goat_owner_reassert('$X');" 2>&1) $(due "$X") $(q "SELECT count(*) FROM unit_reissues;")" "not_owner 0 0"
+queue "$X" false
+check "neither owner nor former owner: not re-issued, entry removed"    "$(q "SELECT goat_owner_reassert('$X');" 2>&1) $(due "$X") $(q "SELECT count(*) FROM unit_reissues;")" "not_owner 0 0"
 cleardue; mkat "$X" '{"owner_site":"zagros_c","owner_epoch":1}'
-q "SELECT goat_owner_reassert_queue('$X', 'fields', 0);" >/dev/null 2>&1
-check "a higher stored epoch than the queued row: re-issued"            "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" resaved
+queue "$X" true
+check "the former owner, at a higher stored epoch than the row: re-issued" "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" resaved
+cleardue; mkat "$X" '{"owner_site":"zagros_c","owner_epoch":1}'
+queue "$X" false
+check "a higher stored epoch, but the row did not name this site: not re-issued" "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" not_owner
 cleardue; mkat "$X" '{"owner_site":"zagros_c"}'
 check "a non-owner's local write of owner_epoch is refused"             "$(try "UPDATE identities SET metadata_admin = '{\"owner_site\":\"zagros_c\",\"owner_epoch\":5}' WHERE id = '$X';")" "refused: zagros_c: a change of metadata_admin"
-q "SELECT goat_owner_reassert_queue('$X', 'fields', 0);" >/dev/null 2>&1
-check "  so it cannot claim the higher-epoch case"                      "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" not_owner
+queue "$X" true
+check "  so it cannot claim the former-owner case"                      "$(q "SELECT goat_owner_reassert('$X');" 2>&1)" not_owner
 F=77777777-7777-4777-8777-777777777777
 cleardue; mkat "$F" '{"owner_site":"zagros_b"}'
-q "SELECT goat_owner_reassert_queue('$F', 'fields', 0);" >/dev/null 2>&1
+queue "$F" false
 check "a failed re-issue keeps the entry and counts the attempt"        "$(q "SELECT goat_owner_reassert('$F');" 2>&1) $(q "SELECT attempts FROM goat_owner_reassert_due WHERE identity_id = '$F';" 2>&1)" "failed 1"
+q "SELECT goat_owner_reassert('$F'); SELECT goat_owner_reassert('$F');" >/dev/null 2>&1
+check "  a fourth attempt within the hour, failures counted, is capped" "$(q "SELECT goat_owner_reassert('$F');" 2>&1)" capped
+check "  counted: pending, capped, failing" "$(q "SELECT pending || ' ' || capped || ' ' || failing FROM goat_owner_reassert_counts();" 2>&1)" "1 1 1"
 q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$F';" >/dev/null
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
-for _ in 1 2 3; do q "SELECT goat_owner_reassert_queue('$X', 'fields', 0); SELECT goat_owner_reassert('$X');" >/dev/null 2>&1; done
-q "SELECT goat_owner_reassert_queue('$X', 'fields', 0);" >/dev/null 2>&1
-check "a fourth re-issue of one identity within the hour is capped"     "$(q "SELECT goat_owner_reassert('$X');" 2>&1) $(q "SELECT count(*) FROM unit_reissues;") $(q "SELECT goat_owner_reassert_capped();" 2>&1)" "capped 3 1"
+for _ in 1 2 3; do q "SELECT goat_owner_reassert_queue('$X', 'fields', 0, false); SELECT goat_owner_reassert('$X');" >/dev/null 2>&1; done
+queue "$X" false
+check "a fourth re-issue of one identity within the hour is capped"     "$(q "SELECT goat_owner_reassert('$X');" 2>&1) $(q "SELECT count(*) FROM unit_reissues;") $(q "SELECT capped FROM goat_owner_reassert_counts();" 2>&1)" "capped 3 1"
 check "goat_owner_reassert: no EXECUTE for PUBLIC" \
   "$(q "SELECT has_function_privilege('public', 'goat_owner_reassert(uuid)', 'EXECUTE');" 2>&1)" f
+# A platform admin owned by a site that is not the hub: its owner's re-issue
+# of the stored row is not a new grant.
+cleardue; mkat "$PA" '{"owner_site":"zagros_b"}'
+q "SET session_replication_role = replica; UPDATE identities SET metadata_public = '{\"groups\":[\"PLATFORM-ADMIN\"]}' WHERE id = '$PA';" >/dev/null
+queue "$PA" false
+check "the owner re-issues a platform admin it holds (the hub is another site)" "$(q "SELECT goat_owner_reassert('$PA');" 2>&1)" resaved
+check "  and the group stays" "$(q "SELECT metadata_public->'groups' FROM identities WHERE id = '$PA';")" '["PLATFORM-ADMIN"]'
+check "a delete and insert granting it here without a re-issue is still refused" \
+  "$(q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$PA';
+        INSERT INTO identities (id, traits, metadata_public, metadata_admin) VALUES ('$PA', '{}', '{\"groups\":[\"PLATFORM-ADMIN\"]}', '{\"owner_site\":\"zagros_b\"}');" 2>&1 | grep -c 'only the hub')" 1
+q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$PA';" >/dev/null
 cleardue
 
 # The runner's re-issue step (spock-hub-directives.sh), against this
@@ -609,29 +703,33 @@ cleardue
 echo "== spock-hub-directives re-issues the queue and logs no row"
 docker exec "$C" psql -U postgres -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE netbird;" >/dev/null 2>&1 || true
 docker exec -i "$C" psql -U postgres -d netbird -v ON_ERROR_STOP=1 -q -c "CREATE OR REPLACE VIEW goat_hub_directives_pending AS
-  SELECT ''::text AS id, ''::text AS kind, ''::text AS subject, '{}'::jsonb AS body, ''::text AS origin WHERE false;" >/dev/null
+  SELECT ''::text AS id, ''::text AS kind, ''::text AS subject, '{}'::jsonb AS body, ''::text AS origin WHERE false;
+  CREATE TABLE IF NOT EXISTS goat_hub_directive_applied (id text, verdict text);" >/dev/null
 RUNENV="${TMPDIR:-/tmp}/hub-authority-unit-$$.env"
+PROM="${TMPDIR:-/tmp}/hub-authority-unit-$$.prom"
 runner() { # runner <true|false>  -> the runner's output
   printf '%s\n' "HUB_DIRECTIVES_SITE=zagros_b" "HUB_DIRECTIVES_HUB=zagros_a" "HUB_DIRECTIVES_DBS=kratos" \
-    "HUB_DIRECTIVES_KRATOS=http://127.0.0.1:9" "HUB_DIRECTIVES_TEXTFILE=" "HUB_DIRECTIVES_POSTGRES=$C" \
+    "HUB_DIRECTIVES_KRATOS=http://127.0.0.1:9" "HUB_DIRECTIVES_TEXTFILE=$PROM" "HUB_DIRECTIVES_POSTGRES=$C" \
     "HUB_DIRECTIVES_OWNER_REASSERT=$1" > "$RUNENV"
   HUB_DIRECTIVES_ENV_FILE="$RUNENV" bash "$REPO/ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh" 2>&1
 }
 cleardue; node zagros_b_kratos; mkat "$X" '{"owner_site":"zagros_b","note":"PLANTED-ADMIN-NOTE"}'
 q "UPDATE identity_credentials SET config = '{\"hashed_password\":\"\$2a\$12\$PLANTEDHASHPLANTEDHASH\"}' WHERE identity_id = '$X' AND identity_credential_type_id = 1;
-   SELECT goat_owner_reassert_queue('$X', 'credentials', 0);" >/dev/null 2>&1
+   SELECT goat_owner_reassert_queue('$X', 'credentials', 0, false);" >/dev/null 2>&1
 check "flag off: nothing re-issued"                                     "$(runner false | grep -c reassert) $(due "$X")" "0 1"
+check "  the pending count is exported all the same"                    "$(grep -c '^goat_owner_reassert_pending{site="zagros_b"} 1$' "$PROM")" 1
 out=$(runner true)
 check "flag on: the queued identity is re-issued and logged"            "$(grep -c "reassert $X credentials resaved attempt 1" <<<"$out") $(due "$X")" "1 0"
 check "  the log carries no credential or admin field"                  "$(grep -c "PLANTED" <<<"$out")" 0
 check "  a re-run re-issues nothing"                                    "$(runner true | grep -c "reassert ") $(q "SELECT count(*) FROM unit_reissues;")" "0 1"
-rm -f "$RUNENV"; cleardue
+check "  failing and short counts are exported"                         "$(grep -c '^goat_owner_reassert_failing\|^goat_owner_reship_short' "$PROM")" 2
+rm -f "$RUNENV" "$PROM"; cleardue
 q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$X';" >/dev/null
 
 # The owner's re-issue, as a receiver sees it. The sending node is named
 # through the re-seed copy path the guard already has (a client backend with
 # an origin session, application_name <sub>_copy, a goat_reseed_copy row):
-# here the provider zagros_a_kratos, the identity's owner.
+# here the provider zagros_a_kratos.
 echo "== a site receiving the owner's re-issue takes it whole"
 docker exec "$C" psql -U postgres -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE unitsrc;" >/dev/null 2>&1 || true
 docker exec -i "$C" psql -U postgres -d unitsrc -v ON_ERROR_STOP=1 -tAXq -c "CREATE EXTENSION IF NOT EXISTS spock;
@@ -648,13 +746,15 @@ from_owner() { # from_owner <sql>  run with zagros_a_kratos as the sending node
 }
 check "the sending node in these cases" \
   "$(q "SET application_name = 'sub_a_to_b_copy'; SELECT pg_replication_origin_session_setup('unit_origin'); SELECT goat_sending_node();" | tail -1)" zagros_a_kratos
-RESHIP="DELETE FROM identity_credential_identifiers WHERE identity_credential_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+reship() { # reship <metadata_admin json> [groups json] [credential sql]  the sender's re-issue of X
+  echo "DELETE FROM identity_credential_identifiers WHERE identity_credential_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
   DELETE FROM identity_credentials WHERE id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
   DELETE FROM identities WHERE id = '$X';
   INSERT INTO identities (id, traits, metadata_public, metadata_admin)
-    VALUES ('$X', '{\"name\":\"owner\"}', '{\"groups\":[\"g1\"],\"k\":1}', '{\"owner_site\":\"zagros_a\"}');
-  INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '$X', 1, '{}');
-  INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'person');"
+    VALUES ('$X', '{\"name\":\"owner\"}', '{\"groups\":${2:-[\"g1\"]},\"k\":1}', '$1');
+  ${3-INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '$X', 1, '{}');
+  INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'person');}"
+}
 local_rows() { # this site's own rows of X: a password whose identifier the owner's also uses, and a second factor
   q "SET session_replication_role = replica;
      DELETE FROM identity_credential_identifiers WHERE identity_credential_id IN (SELECT id FROM identity_credentials WHERE identity_id = '$X');
@@ -667,28 +767,68 @@ local_rows() { # this site's own rows of X: a password whose identifier the owne
 creds() { q "SELECT string_agg(c.identity_credential_type_id::text || ':' || left(c.id::text, 1) || ':' || coalesce(ci.identifier, '-'), ',' ORDER BY c.id)
                FROM identity_credentials c LEFT JOIN identity_credential_identifiers ci ON ci.identity_credential_id = c.id
               WHERE c.identity_id = '$X';"; }
-mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
-check "the owner's re-issue lands"                                      "$(from_owner "$RESHIP")" ""
+shortrec() { q "SELECT coalesce(string_agg(cred_type || ':' || reason, ',' ORDER BY cred_type), '-') FROM goat_owner_reship_short WHERE identity_id = '$X';" 2>&1; }
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+check "the owner's re-issue lands"                                      "$(from_owner "$(reship '{"owner_site":"zagros_a"}')")" ""
 check "  this site's own rows are gone; the owner's are whole"          "$(creds)" "1:b:person"
 check "  the owner's traits are taken"                                  "$(q "SELECT traits->>'name' FROM identities WHERE id = '$X';")" owner
-check "  and nothing is queued here"                                    "$(due "$X")" 0
-mkat "$X" '{"owner_site":"zagros_c"}'; local_rows
-from_owner "$RESHIP" >/dev/null
+check "  nothing is queued here, and no shortfall is recorded (a second factor the owner does not hold)" "$(due "$X") $(shortrec)" "0 -"
+cleardue; mkat "$X" '{"owner_site":"zagros_c"}'; local_rows
+from_owner "$(reship '{"owner_site":"zagros_c"}')" >/dev/null
 check "a re-issue from a sender that is not the owner: this site's rows stay" "$(creds)" "1:c:person,2:c:second"
-mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+check "  and this site's owner-held fields stay; groups are taken" \
+  "$(q "SELECT traits->>'name', metadata_admin->>'owner_site', metadata_public->>'k', metadata_public->'groups' FROM identities WHERE id = '$X';" | tr '|' ' ')" \
+  'n zagros_c 1 ["g1"]'
+# The delay case: this site became the owner at epoch 1 and edited the
+# identity; the former owner, which had not seen the edit, re-issues its copy.
+cleardue; mkat "$X" '{"owner_site":"zagros_b","owner_epoch":1}'; local_rows
+from_owner "$(reship '{"owner_site":"zagros_b","owner_epoch":1}')" >/dev/null
+check "a re-issue from the former owner at the owner: the owner's traits and rows stay" \
+  "$(q "SELECT traits->>'name' FROM identities WHERE id = '$X';") $(creds)" "n 1:c:person,2:c:second"
+check "  and the owner queues the identity" "$(due "$X")" 1
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
 from_owner "INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('dddddddd-dddd-4ddd-8ddd-ddddddddddd3', '$X', 3, '{}');" >/dev/null
 check "an owner's write that does not re-issue the identity leaves this site's rows" "$(creds)" "1:c:person,2:c:second,3:d:-"
-# The deleted row is kept for its own transaction only: one stashed by an
-# earlier transaction, or a setting that a database or role default could
-# carry, does not make the owner's later insert of the identity a re-issue.
-mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
-q "INSERT INTO goat_owner_txn_stash (xact, identity_id, md) VALUES ('1', '$X', '{\"owner_site\":\"zagros_a\"}');
-   SET session_replication_role = replica; DELETE FROM identities WHERE id = '$X';" >/dev/null
-q "ALTER DATABASE kratos SET goat.owner_reship = '$X'; ALTER ROLE postgres SET goat.owner_reship = '$X';" >/dev/null
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$X';" >/dev/null
+q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;
+   INSERT INTO goat_owner_txn (xact, kind, ref, md)
+     SELECT (pg_current_xact_id()::text::bigint + g)::text::xid8, 'stash', '$X',
+            '{\"metadata_admin\":{\"owner_site\":\"zagros_a\"}}' FROM generate_series(0, 50) g;
+   ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
 from_owner "INSERT INTO identities (id, traits, metadata_public, metadata_admin)
               VALUES ('$X', '{\"name\":\"owner\"}', '{\"groups\":[\"g1\"],\"k\":1}', '{\"owner_site\":\"zagros_a\"}');" >/dev/null
-check "a stash from another transaction, ALTER DATABASE SET and ALTER ROLE SET: this site's rows stay" "$(creds)" "1:c:person,2:c:second"
-q "ALTER DATABASE kratos RESET goat.owner_reship; ALTER ROLE postgres RESET goat.owner_reship; DELETE FROM goat_owner_txn_stash;" >/dev/null
+check "a deleted row noted ahead for the next transactions' ids: the owner's later insert is not a re-issue" "$(creds)" "1:c:person,2:c:second"
+q "DELETE FROM goat_owner_txn;" >/dev/null
+# A change the receiver cannot apply (here an identifier another identity
+# holds here) is skipped alone, as Spock's discard does; the re-issue that
+# leaves the identity a credential without its identifier is recorded.
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$N';
+   INSERT INTO identities (id, traits, metadata_public, metadata_admin) VALUES ('$N', '{}', '{}', '{\"owner_site\":\"zagros_a\"}');
+   INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', '$N', 1, '{}');
+   INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', 'taken-here');" >/dev/null
+from_owner "$(reship '{"owner_site":"zagros_a"}' '["g1"]' "INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '$X', 1, '{}');
+  DO \$d\$ BEGIN INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'taken-here');
+              EXCEPTION WHEN unique_violation THEN NULL; END \$d\$;")" >/dev/null
+check "a re-issue that leaves a credential without its identifier is recorded" "$(shortrec)" "1:identifier_gone"
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+from_owner "$(reship '{"owner_site":"zagros_a"}' '["g1"]' '')" >/dev/null
+check "a re-issue that leaves no password is recorded" "$(shortrec)" "1:type_gone"
+q "SET session_replication_role = replica; DELETE FROM identity_credential_identifiers WHERE identity_credential_id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+   DELETE FROM identity_credentials WHERE identity_id = '$N'; DELETE FROM identities WHERE id = '$N';" >/dev/null
+# The ceiling at the receiver: a re-issue of a row that held the group keeps
+# it; one that adds it is still refused (the hub here is zagros_c).
+sethub zagros_c
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
+q "SET session_replication_role = replica; UPDATE identities SET metadata_public = '{\"groups\":[\"PLATFORM-ADMIN\"],\"k\":1}' WHERE id = '$X';" >/dev/null
+from_owner "$(reship '{"owner_site":"zagros_a"}' '["PLATFORM-ADMIN"]')" >/dev/null
+check "a re-issue keeps PLATFORM-ADMIN the row held here" "$(q "SELECT metadata_public->'groups' FROM identities WHERE id = '$X';")" '["PLATFORM-ADMIN"]'
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
+from_owner "$(reship '{"owner_site":"zagros_a"}' '["PLATFORM-ADMIN"]')" >/dev/null
+check "a re-issue that adds PLATFORM-ADMIN from a site that is not the hub: stripped" "$(q "SELECT metadata_public->'groups' FROM identities WHERE id = '$X';")" '[]'
+sethub zagros_a
+cleardue
 q "SELECT spock.sub_drop('sub_a_to_b', true); DELETE FROM goat_reseed_copy;" >/dev/null
 
 if (( fails > 0 )); then
