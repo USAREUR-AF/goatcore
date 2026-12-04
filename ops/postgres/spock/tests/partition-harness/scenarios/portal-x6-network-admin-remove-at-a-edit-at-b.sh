@@ -9,7 +9,7 @@
 # Driven by: SQL in the shape of the registry's SetNetworkAdmin at A and
 # SetMachineQuota at B (ops/goat-zenoh-portal/internal/registry/machines.go),
 # the writes behind POST /api/machines/grant. The portal's own handler is not
-# exercised. At schema version 14 the removal's own trigger appends its
+# exercised. At schema version 15 the removal's own trigger appends its
 # ledger row (kind portal.network_admin) after the row's change.
 
 C="h$(xid | cut -c1-9)"

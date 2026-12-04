@@ -1,4 +1,4 @@
--- Schema version 14: a removed network-admin entitlement holds at every site
+-- Schema version 15: a removed network-admin entitlement holds at every site
 -- (inventory rule X6, row P12; design island-mode-multi-writer.md §5.2).
 --
 -- A local write that clears machine_grants.network_admin (SetNetworkAdmin)

@@ -457,7 +457,7 @@ func (r *Registry) SetNetworkAdmin(ctx context.Context, custodian string, enable
 		return errors.New("network-admin entitlement requires the grant to carry a site (it is site-scoped by design; set it with a machine grant first)")
 	}
 	custodian = r.normalizeCustodian(ctx, custodian)
-	// A removal is a portal.network_admin ledger row (schema version 14), which
+	// A removal is a portal.network_admin ledger row (schema version 15), which
 	// keeps the entitlement off at every site whatever row for the grant
 	// arrives later. The UPDATE's own trigger appends it, after the row's
 	// change; granting it again reinstates it first, here.
