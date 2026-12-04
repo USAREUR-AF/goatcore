@@ -509,6 +509,7 @@ def main():
     parser.add_argument('--rotate', action='store_true')
     parser.add_argument('--next-ca-cert', type=Path)
     parser.add_argument('--next-ca-fingerprint')
+    parser.add_argument('--sign-with-next', action='store_true')
     parser.add_argument('--leaf', action='append', nargs=3, required=True)
     parser.add_argument('--request', action='append', nargs=2, default=[],
                         metavar=('LEAF', 'FILE'),
@@ -540,7 +541,7 @@ def main():
         raise ValueError('--key-record ' + str(args.key_record) + ' is inside --out ' + str(args.out)
                          + ': the key record must live outside the output folder')
     out = args.out.absolute()
-    ca = args.ca_cert.absolute()
+    current = ca = args.ca_cert.absolute()
     if ca.read_text().count('-----BEGIN CERTIFICATE-----') != 1:
         raise ValueError('supply exactly one own CA certificate, not a trust bundle')
     fingerprint = 'sha256:' + hashlib.sha256(openssl('x509', '-in', ca, '-outform', 'DER')).hexdigest()
@@ -550,6 +551,12 @@ def main():
         parser.error('--next-ca-cert and --next-ca-fingerprint go together')
     next_ca = (next_ca_bytes(args.next_ca_cert, args.next_ca_fingerprint, fingerprint)
                if args.next_ca_cert is not None else None)
+    if args.sign_with_next:
+        # Switched (ADR 1242): our leaves are issued and validated under our next
+        # CA; our-ca.pem still holds both.
+        if next_ca is None:
+            parser.error('--sign-with-next needs --next-ca-cert and --next-ca-fingerprint')
+        ca = args.next_ca_cert.absolute()
     if out.is_symlink():
         raise ValueError('output directory must not be a symlink')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -604,7 +611,7 @@ def main():
                     print('  [reused] ' + name + ': existing certificate validated for the edge\'s key')
                 else:
                     print('  [reused] ' + name + ': existing certificate and key validated')
-            place_our_ca(out, ca, next_ca)
+            place_our_ca(out, current, next_ca)
             return
         if args.ca_key is None or not args.ca_key.is_file():
             raise ValueError('issuance requires our CA key; set FED_CA_KEY or --ca-key, '
@@ -653,7 +660,7 @@ def main():
                 for name, _, _ in pending:
                     print('  [issued] ' + name)
                 print('  previous pairs removed: the rotation is done')
-                place_our_ca(out, ca, next_ca)
+                place_our_ca(out, current, next_ca)
                 return
             # The signed keys are recorded before their certificates are placed,
             # so a key placed here is always one the record refuses again.
@@ -681,7 +688,7 @@ def main():
                 print('  [signed] ' + name + ': from the edge\'s request; its key stays on the edge')
             for name in reused:
                 print('  [reused] ' + name + ': existing certificate validated for the edge\'s key')
-            place_our_ca(out, ca, next_ca)
+            place_our_ca(out, current, next_ca)
         finally:
             if stage is not None and stage.exists():
                 shutil.rmtree(stage)

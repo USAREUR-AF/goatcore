@@ -52,13 +52,16 @@
 #
 # Environment: FED_CA_CERT, FED_CA_KEY, FED_CA_KEY_FROM_AGE, FED_CA_KEY_AGE,
 #              FED_AGE_IDENTITY, FED_CA_KEY_TMP, FED_CORE_CN, FED_CORE_SAN, FED_LINK_IP,
-#              FED_LEAF_KEY_RECORD, FED_NEXT_CA_CERT
+#              FED_LEAF_KEY_RECORD, FED_NEXT_CA_CERT, FED_CA_SIGNING
 #
 # OUR CA SET (ADR 1242). When the agreement (v2) names our next CA
 # (ca_fingerprint_next), <out>/our-ca.pem holds our current CA and then that
 # next CA, whose certificate FED_NEXT_CA_CERT gives (goatbuilder sets it while
 # our CA's rotation is announced). The next CA's certificate alone is read:
-# never its key, which announcing does not need.
+# never its key, which announcing does not need. With FED_CA_SIGNING=next
+# (goatbuilder sets it once our CA's rotation is switched), our leaves are issued
+# and validated under that next CA instead, and the CA key read (FED_CA_KEY or
+# the age key, as above) must be the next CA's.
 #
 # THE CA KEY. An explicit key file (--ca-key, FED_CA_KEY) always wins. Opening
 # the deployment's age-encrypted key is opt-in, off by default: only with
@@ -135,7 +138,7 @@ while [ $# -gt 0 ]; do
     --partner-core-cn) PARTNER_CORE_CN="$2"; PROBE_FLAGS=1; shift 2 ;;
     --issued-record) ISSUED_RECORD="$2"; PROBE_FLAGS=1; shift 2 ;;
     --our-leaves) OUR_LEAVES="$2"; PROBE_FLAGS=1; shift 2 ;;
-    -h|--help)  sed -n '2,97p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,100p' "$0"; exit 0 ;;
     -*)         echo "unknown flag $1" >&2; exit 2 ;;
     *)          if [ -z "$AGREEMENT" ]; then AGREEMENT="$1"; else OUT="$1"; fi; shift ;;
   esac
@@ -350,6 +353,14 @@ ARGS=(--out "$OUT" --ca-cert "$CA_CERT" --ca-fingerprint "$CA_FINGERPRINT" --day
 [ -z "$CA_KEY" ] || ARGS+=(--ca-key "$CA_KEY")
 [ "$ROTATE" = 0 ] || ARGS+=(--rotate)
 [ -z "$KEY_RECORD" ] || ARGS+=(--key-record "$KEY_RECORD")
+case "${FED_CA_SIGNING:-}" in
+  ""|current) ;;
+  next)
+    [ "${NEXT_FINGERPRINT:--}" != "-" ] || fail "FED_CA_SIGNING=next, and the agreement names no next CA for us" \
+      "Our leaves are issued under our next CA only once the agreement both sides confirmed names it (rotate <partner> ca switch)."
+    ARGS+=(--sign-with-next) ;;
+  *) fail "FED_CA_SIGNING is next or empty, not '${FED_CA_SIGNING}'" ;;
+esac
 if [ "${NEXT_FINGERPRINT:--}" != "-" ]; then
   [ -n "${FED_NEXT_CA_CERT:-}" ] || fail "the agreement names our next CA $NEXT_FINGERPRINT, and FED_NEXT_CA_CERT is not set" \
     "our-ca.pem holds every CA the agreement names for us. Set FED_NEXT_CA_CERT to our next CA's certificate (goatbuilder sets it while our CA's rotation is announced)."

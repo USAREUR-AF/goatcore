@@ -319,8 +319,10 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         return Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED));
     };
     let to = check(stage, &f)?;
-    if stage == Stage::Announce {
-        return announce(repo, o, &f, &place, to.unwrap_or_default());
+    match stage {
+        Stage::Announce => return announce(repo, o, &f, &place, to.unwrap_or_default()),
+        Stage::Switch => return switch(repo, o, &f, &place),
+        _ => {}
     }
     Err(refuse(
         "GB-189",
@@ -353,7 +355,7 @@ fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: Stri
                 r.partner_retired = old.partner_retired;
                 r.partner_replaced = old.partner_replaced;
             }
-            r.id = format!("ca-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+            r.id = format!("ca-announce-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
             r.next = Some(next.clone());
             r.next_cert_sha256 = Some(digest);
             ca_rotation::write(place, &r)?;
@@ -372,6 +374,32 @@ fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: Stri
     let mut s = super::run::Surface {
         stage: "rotate",
         again: (from <= 3).then(|| format!("goatbuilder federate {} {} ca announce --next-ca <pem>", super::rotation::VERB, o.with)),
+        resume: false,
+        ..Default::default()
+    };
+    super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
+}
+
+/// The switch run (design §2.2): the record first (stage switched, a new id
+/// and time), then phases 8 to 14 with phase 8 re-issuing our leaves under
+/// our next CA (`--rotate`; preflight's FED_CA_SIGNING=next from the record),
+/// and phases 10 and 12 installing them. The agreement does not change. The CA
+/// key is read only by phase 8, by the existing key path (FED_CA_KEY, or the
+/// opt-in age key opened into a private temporary directory), and must be the
+/// next CA's.
+fn switch(repo: &Path, o: &super::Options, f: &Facts, place: &Path) -> Result<crate::Report> {
+    let mut r = f.record.clone().expect("switch's preconditions require a record");
+    r.stage = "switched".into();
+    r.id = format!("ca-switch-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    r.since = super::state::now();
+    ca_rotation::write(place, &r)?;
+    let from = o.from.max(8);
+    let mut s = super::run::Surface {
+        stage: "rotate",
+        // Once phase 8 has re-issued the leaves, the plain resume carries on
+        // (rotation::after_phase), so following a stop never mints another set.
+        again: (from <= 8).then(|| format!("goatbuilder federate {} --from 9", o.with)),
+        rotate_leaves: from <= 8,
         resume: false,
         ..Default::default()
     };

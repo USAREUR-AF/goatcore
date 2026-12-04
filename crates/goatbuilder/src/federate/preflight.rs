@@ -486,6 +486,9 @@ fn from_deployment(
     v.push(input("FED_CA_ROTATION_RECORD", record, record_src));
     v.push(input("FED_NEXT_CA_FINGERPRINT", next_fp, "the CA rotation record, while our CA's rotation is announced or switched".to_string()));
     v.push(input("FED_NEXT_CA_CERT", next_cert, "beside the CA rotation record, while our CA's rotation is announced or switched".to_string()));
+    // Switched: phase 8 issues and validates our leaves under the next CA.
+    let signing = under_way.as_ref().filter(|(_, r)| r.stage == "switched").map(|_| "next".to_string());
+    v.push(input("FED_CA_SIGNING", signing, "the CA rotation record, once our CA's rotation is switched".to_string()));
     let home = crate::federate::runenv::var("HOME").unwrap_or_default();
     let (ident, ident_src) = match gv("goat_federation_age_identity") {
         Some(i) => (Some(i), at("goat_federation_age_identity")),

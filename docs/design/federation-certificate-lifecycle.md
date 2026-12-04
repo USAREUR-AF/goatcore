@@ -102,6 +102,11 @@ whose fingerprint is the one the agreement names for our next CA, and not our
 current CA; otherwise phase 8 refuses and `our-ca.pem` is left as it was. The
 agreement naming our next CA without `FED_NEXT_CA_CERT` is refused. No CA key is
 read: announcing re-issues no leaf (`tests/test_peering_certificate_reuse.py`).
+Once the rotation is switched, `FED_CA_SIGNING=next` (derived from the record)
+makes phase 8 issue and validate our leaves under the next CA: the CA key it
+reads by the usual path must then be the next CA's (a key that does not match
+is refused and nothing changes), and `FED_CA_SIGNING=next` without an agreement
+naming our next CA is refused.
 
 Status: measured (run `8cd5b71721aa-20261114T043329-1599826`, the federation test environment's full matrix on `main` at 8cd5b717: `nothing-hand-written` passed phases 11 to 12 with the rendered edge half, and its list of what was written by hand names no `our-ca.pem`) — gate: nothing-hand-written on the federation test environment
 passes phase 12 with the rendered edge half and no hand-placed `our-ca.pem`.
