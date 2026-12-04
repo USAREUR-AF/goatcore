@@ -137,7 +137,7 @@ Tunable defaults live in [`defaults/main.yml`](defaults/main.yml).
     last 15 times longer; while all keep up, the short value keeps backups
     fresh at no cost. It does nothing on a standby, ignores invalidated and
     physical slots, and on any error changes nothing and exits 2 (the unit
-    shows failed). Switch it off with `wal_retention_governor_enabled: false`.
+    shows failed). While degraded, a part-filled segment is archived only every 15 minutes, so a point-in-time restore from the archive can miss up to the last 15 minutes of changes (1 minute while connected). Switch it off with `wal_retention_governor_enabled: false`.
     Test: `tests/wal-retention-governor/run.sh` (real PostgreSQL 16 in Docker
     or Podman; `DOCKER=podman` to use Podman).
 

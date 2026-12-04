@@ -47,12 +47,18 @@ fail() { log "no change: $*"; exit 2; }
   || fail "segment thresholds must be whole numbers (degrade=$DEGRADE_SEGMENTS recover=$RECOVER_SEGMENTS)"
 (( RECOVER_SEGMENTS < DEGRADE_SEGMENTS )) \
   || fail "recover threshold ($RECOVER_SEGMENTS) must be below degrade threshold ($DEGRADE_SEGMENTS)"
+for v in "$CONNECTED" "$DEGRADED"; do
+  [[ "$v" =~ ^[0-9]+(s|min|h)$ ]] || fail "archive_timeout values must look like 60s, 1min or 1h (got '$v')"
+done
 
-# One query, one value. -q drops command tags; the session pins search_path.
+# One query, one value. -q drops command tags. Every session carries the same
+# hardening options (search_path, no non-system relation kinds a login could
+# own, standard strings, no role), even for catalog-only reads: one form
+# everywhere.
+SESSION_OPTIONS="-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none"
 q() {
-  timeout "$QUERY_TIMEOUT" "$DOCKER" exec -u postgres "$CONTAINER" \
-    psql -X -q -U postgres -At -v ON_ERROR_STOP=1 \
-    -c "SET search_path = pg_catalog, pg_temp" -c "$1"
+  timeout "$QUERY_TIMEOUT" "$DOCKER" exec -u postgres -e PGOPTIONS="$SESSION_OPTIONS" "$CONTAINER" \
+    psql -X -q -U postgres -At -v ON_ERROR_STOP=1 -c "$1"
 }
 
 recovery=$(q "SELECT pg_is_in_recovery()") || fail "cannot reach postgres in $CONTAINER"

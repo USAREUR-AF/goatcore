@@ -12,6 +12,7 @@
 #   5  invalidated slot does not count      -> stays CONNECTED
 #   6  postgres unreachable                 -> exit 2, nothing changed
 #   7  bad thresholds                       -> exit 2 before touching postgres
+#   7b/c malformed archive_timeout values   -> exit 2 before touching postgres
 #   8  standby                              -> exit 0, nothing changed
 set -euo pipefail
 
@@ -62,7 +63,12 @@ psqlp "SELECT pg_replication_slot_advance('wrg_peer', '$lsn_back3'::pg_lsn)" >/d
 gov; check "3 slot 3 segments behind -> kept degraded" "3 got $(timeout_s)s" is "$(timeout_s)" 900
 
 # 4  advance to current: caught up -> 1min
-psqlp "SELECT pg_replication_slot_advance('wrg_peer', pg_current_wal_lsn())" >/dev/null
+# A logical slot's restart_lsn (what holds WAL) moves only past a running-
+# transactions record; write one, then advance past it, twice to be sure.
+for _ in 1 2; do
+  psqlp "SELECT pg_log_standby_snapshot()" >/dev/null
+  psqlp "SELECT pg_replication_slot_advance('wrg_peer', pg_current_wal_lsn())" >/dev/null
+done
 gov; check "4 slot caught up -> connected" "4 got $(timeout_s)s" is "$(timeout_s)" 60
 
 # 5  invalidate the slot past max_slot_wal_keep_size (64MB = 4 segments); a lost slot holds no WAL
@@ -82,6 +88,12 @@ if [[ $rc == 2 && "$(timeout_s)" == "$before" ]]; then ok "6 unreachable -> exit
 # 7  recover threshold not below degrade
 set +e; WRG_CONTAINER="$P" WRG_DEGRADE_SEGMENTS=3 WRG_RECOVER_SEGMENTS=3 "$GOV" >/dev/null 2>&1; rc=$?; set -e
 check "7 bad thresholds -> exit 2" "7 rc=$rc" is "$rc" 2
+
+# 7b archive_timeout values are checked before they reach SQL
+set +e; WRG_CONTAINER="$P" WRG_DEGRADE_SEGMENTS=4 WRG_RECOVER_SEGMENTS=1 WRG_DEGRADED="15min'; SELECT 1; --" "$GOV" >/dev/null 2>&1; rc=$?; set -e
+check "7b malformed interval -> exit 2" "7b rc=$rc" is "$rc" 2
+set +e; WRG_CONTAINER="$P" WRG_DEGRADE_SEGMENTS=4 WRG_RECOVER_SEGMENTS=1 WRG_CONNECTED="1 min" "$GOV" >/dev/null 2>&1; rc=$?; set -e
+check "7c interval with a space -> exit 2" "7c rc=$rc" is "$rc" 2
 
 # 8  standby: base backup of the primary, started in recovery
 psqlp "ALTER SYSTEM SET archive_timeout = '9min'" >/dev/null; psqlp "SELECT pg_reload_conf()" >/dev/null
