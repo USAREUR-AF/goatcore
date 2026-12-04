@@ -15,26 +15,37 @@
 # which moves a claim older than ONBOARD_CLAIM_REQUEUE_AFTER (10 minutes by
 # default) back to approved. It runs every ONBOARD_CLAIM_SWEEP_EVERY, a minute
 # by default; the harness sets CONSOLE_CLAIM_SWEEP_SECONDS (../admin-stores.sh)
-# so that both sites' sweeps run inside the delay run's window.
+# so that both sites' sweeps run inside the delay run's window. A's claim is
+# made and goes stale twice, and each time A's sweep re-queues it: two sweeps
+# a few seconds apart, which a sweep that runs each minute cannot give.
 
 WHO="x10-reaper-$RUN"
 EXPECT=""
 
 status_at() { cdb "$1" "SELECT status FROM onboard_proposals WHERE id = '$(cat "$SCRATCH/id")';"; }
 
-seed() {
-  con_admit a "$WHO" "$WHO@example.org" > "$SCRATCH/id"
+stale_claim() { # stale_claim: A's runner claims the proposal and dies
   con a POST "/api/onboard/proposals/$(cat "$SCRATCH/id")/claim" '{}' > /dev/null
   cdb a "UPDATE onboard_proposals SET claimed_at = claimed_at - 3600 WHERE id = '$(cat "$SCRATCH/id")';" > /dev/null
 }
-write_a() { # wait for A's sweep
+requeued_at_a() { # wait for A's sweep to put the proposal back on the queue
   local i
-  now_s > "$SCRATCH/cut"
   for i in $(seq 1 $(( 3 * CONSOLE_CLAIM_SWEEP_SECONDS + 2 ))); do
     [[ "$(status_at a)" == approved ]] && break
     sleep 1
   done
-  status_at a > "$SCRATCH/a"
+  status_at a
+}
+
+seed() {
+  con_admit a "$WHO" "$WHO@example.org" > "$SCRATCH/id"
+  stale_claim
+}
+write_a() { # A's sweep re-queues the stale claim, then a second one
+  now_s > "$SCRATCH/cut"
+  requeued_at_a > "$SCRATCH/a1"
+  stale_claim
+  requeued_at_a > "$SCRATCH/a"
 }
 write_b() { # B's sweep has run at least twice since the cut
   local left=$(( $(cat "$SCRATCH/cut") + 2 * CONSOLE_CLAIM_SWEEP_SECONDS + 1 - $(now_s) ))
@@ -44,7 +55,8 @@ write_b() { # B's sweep has run at least twice since the cut
 
 check() {
   local s
-  expect_eq "a: the proposal while cut off" "$(cat "$SCRATCH/a")" approved
+  expect_eq "a: the proposal after A's first sweep" "$(cat "$SCRATCH/a1")" approved
+  expect_eq "a: the proposal after A's second sweep" "$(cat "$SCRATCH/a")" approved
   expect_eq "b: the proposal while cut off" "$(cat "$SCRATCH/b")" onboarding
   for s in a b; do
     expect_eq "$s: the proposal after heal" "$(status_at "$s")" approved
