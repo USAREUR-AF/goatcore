@@ -107,8 +107,11 @@ func siteVersions(from, last int) string {
 	if from <= 3 {
 		names = append(names, "owner_site")
 	}
-	if last >= 4 {
+	if from <= 4 && last >= 4 {
 		names = append(names, "value_collisions")
+	}
+	if last >= 5 {
+		names = append(names, "local tables")
 	}
 	if from == last {
 		return fmt.Sprintf("version %d (%s)", last, strings.Join(names, ", "))
