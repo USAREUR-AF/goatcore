@@ -51,6 +51,40 @@
     msg: "{{ inventory_hostname }}: postgres-a already runs {{ postgres_spock_image }}"
   when: _pgs_old_image == postgres_spock_image
 
+- name: postgres-spock-image | read the free space under PGDATA and the slot WAL cap
+  ansible.builtin.shell: |
+    set -euo pipefail
+    q() { docker exec -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ postgres_spock_container | quote }} psql -X -q -At -U postgres -c "$1"; }
+    dd=$(q "SELECT setting FROM pg_settings WHERE name = 'data_directory'")
+    cap=$(q "SELECT pg_size_bytes(current_setting('max_slot_wal_keep_size'))")
+    free=$(docker exec {{ postgres_spock_container | quote }} df -Pk "$dd" | awk 'NR == 2 {print $4 * 1024}')
+    echo "$free|$cap"
+  args:
+    executable: /bin/bash
+  register: _pgs_disk
+  changed_when: false
+  when: _pgs_old_image != postgres_spock_image
+  become: "{{ postgres_spock_become }}"
+
+- name: postgres-spock-image | refuse a host without the disk its slot WAL cap needs
+  vars:
+    _free: "{{ _pgs_disk.stdout.split('|')[0] | int }}"
+    _cap: "{{ _pgs_disk.stdout.split('|')[1] | int }}"
+    _floor: "{{ (postgres_spock_min_free_gib | int) * 1024 * 1024 * 1024 }}"
+    _need: "{{ [_floor | int, 2 * (_cap | int)] | max }}"
+  ansible.builtin.assert:
+    that:
+      - _pgs_disk.stdout is match('^[0-9]+[|]-?[0-9]+$')
+      - (_cap | int) >= 0
+      - (_free | int) >= (_need | int)
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ ((_free | int) / 1073741824) | round(1) }} GiB free under PGDATA;
+      it needs {{ ((_need | int) / 1073741824) | round(0) | int }} GiB (at least {{ postgres_spock_min_free_gib }} GiB, or twice the slot WAL cap)
+      before it moves to {{ postgres_spock_image }}. Nothing was changed. Free space on that volume, or move the data
+      to a larger one, then run this deploy again. Unreadable or unlimited values are refused too: '{{ _pgs_disk.stdout }}'.
+    quiet: true
+  when: _pgs_old_image != postgres_spock_image
+
 - name: postgres-spock-image | move to the pin
   when: _pgs_old_image != postgres_spock_image
   become: "{{ postgres_spock_become }}"
