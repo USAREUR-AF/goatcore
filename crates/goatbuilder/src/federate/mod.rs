@@ -44,6 +44,7 @@ use std::path::Path;
 
 pub mod backout;
 pub mod rotation;
+pub mod ca_rotation;
 
 use anyhow::Result;
 
