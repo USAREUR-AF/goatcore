@@ -113,6 +113,7 @@ The model's own builder runs each step, or its directions are printed where a pe
 | `--headless` | Encrypt over SSH into the initramfs (03b), not at the console |  |
 | `--dry-run` | Print the steps, what each runs and what proves it; run and read nothing |  |
 | `--ubuntu <UBUNTU>` | The Ubuntu release to build (24.04); needed when the model's builder builds more than one |  |
+| `--authorized-key <AUTHORIZED_KEY>` | A file of OpenSSH public keys, one a line, that the image lets in as its user; repeatable, merged. Without it: the file GOATBUILDER_AUTHORIZED_KEYS names. prerequisites, flash, verify-image and boot need one (GB-515) |  |
 
 ## `goatbuilder status`
 
@@ -371,6 +372,7 @@ Each stage also runs alone: `plan <partner>`, `deploy <partner>`, `test <partner
 | `--edge-half-sha256 <EDGE_HALF_SHA256>` | init --over-ssh --side core: the edge half's sha256 as the edge driver printed it, read from there and confirmed here (the full digest, or its first 32 hex digits; spaces and dashes are ignored) |  |
 | `--expect-commit <EXPECT_COMMIT>` | With --side edge: the commit the edge driver's checkout must be at, as a hand-off object names it. The run refuses a checkout at another commit or with changes (GB-278) |  |
 | `--expect <EXPECT>` | With --side edge: a file the controller produced, under the edge driver's <work> or its checkout, and the sha256 the hand-off names. The run refuses a file that is not there or has another digest (GB-278) |  |
+| `--stop <STOP>` | With --side edge at phase 11 or 13: the stop's own value, as the hand-off's command names it. The edge's result carries it, and the controller imports only a result for the stop that waits |  |
 | `--plan <PLAN>` | deploy: the plan to execute (default <work>/plan.json) |  |
 | `--approve-plan <APPROVE_PLAN>` | deploy: approve exactly this plan hash, after reading the plan. --yes never approves a plan |  |
 | `--confirm` | Phases 5, 6 and 10: confirm the keys, the agreement digest and the admission here, at this terminal, instead of stopping for them by hand. The default when both stdin and stderr are a terminal |  |
