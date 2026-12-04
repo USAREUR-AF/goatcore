@@ -332,10 +332,9 @@ WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = {lit(db
   AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%') ORDER BY 1;""")
         found = [r[0] for r in rows if r and r[0]]
         if found:
-            raise Refused("GB-511", f"the database {db} at the {self.name} carries {', '.join(found)}: a database-wide role setting "
-                                    "applies to every session in it, and the rebuild does not read its tables while it does. Find out "
-                                    f"who set it; then, as postgres, run ALTER DATABASE {qi(db)} RESET role (and RESET "
-                                    "session_authorization), and run the step again")
+            raise Refused("GB-511", f"the database {db} at the {self.name} carries {', '.join(found)}, a role setting "
+                                    "(pg_db_role_setting); goatcore never sets one. Check who set it, then, as the bootstrap "
+                                    f"role, ALTER DATABASE {qi(db)} RESET role, and run again")
         self.settings_checked.add(db)
 
     def read(self, db, t, sql, prelude="", raw=False):

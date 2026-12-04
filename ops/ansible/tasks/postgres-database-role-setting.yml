@@ -39,10 +39,9 @@
     that:
       - pgrs_found | length == 0
     fail_msg: >-
-      GB-511: on {{ pgrs_server }}, {{ pgrs_found | join('; ') }}: a database-wide
-      role setting applies to every session in that database. Nothing here reads
-      its tables while it does. Find out who set it; then, as postgres, run
-      ALTER DATABASE <db> RESET role (and RESET session_authorization), and run again.
+      GB-511: on {{ pgrs_server }}, {{ pgrs_found | join('; ') }}: a role setting
+      (pg_db_role_setting); goatcore never sets one. Check who set it, then, as the
+      bootstrap role, ALTER DATABASE <db> RESET role, and run again.
     quiet: true
   vars:
     pgrs_found: >-
