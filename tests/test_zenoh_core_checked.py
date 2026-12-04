@@ -132,6 +132,22 @@ class CoreChecks(unittest.TestCase):
         self.assertEqual(record['core_config'],
                          'sha256:' + hashlib.sha256(self.config.read_text().strip().encode()).hexdigest())
 
+    def test_a_controller_run_that_skipped_the_checks_records_nothing(self):
+        # The record says the core was checked for this grant; a run that read no
+        # core must not write one.
+        out = self.root / 'work/handoff/12/core-checks.json'
+        result = self.run_play(goat_zenoh_edge_core_checks_out=str(out),
+                               goat_zenoh_edge_core_checked=grant_digest(ingress=INGRESS))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(out.exists())
+        self.assertFalse(self.trace.exists())
+
+    def test_the_controllers_play_needs_the_rendered_values_and_one_core(self):
+        play = yaml.safe_load((ROOT / 'ops/ansible/peering-zenoh-core-checks.yml').read_text())
+        text = json.dumps(play)
+        for needed in ('fed_work', 'fed_edge_group', 'ansible_play_hosts_all | length == 1'):
+            self.assertIn(needed, text, needed + ' is not asserted by the controller play')
+
     def test_a_failing_check_records_nothing(self):
         self.config.write_text(config('from/xab/**'))
         out = self.root / 'work/handoff/12/core-checks.json'
