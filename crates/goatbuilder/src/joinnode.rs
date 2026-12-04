@@ -4153,7 +4153,8 @@ mod tests {
     /// founder's management API, at the name the founder declares for its
     /// management (public_mgmt_fqdn): on a LAN goatlite that is netbird.<zone>,
     /// and the zone itself answers nothing. A founder that declares none is
-    /// reached at its zone's apex, as before.
+    /// reached at its zone's apex, as before. A founder that declares neither
+    /// is refused (GB-497): the joining site's zone is never taken for it.
     #[test]
     fn mesh_dns_writes_at_the_founders_declared_management_name() {
         let t = joiner_checkout();
@@ -4166,6 +4167,21 @@ mod tests {
         assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a LAN goatlite's management");
         std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: \"{{ site_enrollment_dns }}\"\n").unwrap();
         assert_eq!(api(&t), "https://zagros.lan/api", "a templated name is not read as one");
+        // Read from any file of the founder's group_vars, as Ansible reads it.
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\n").unwrap();
+        std::fs::write(gvf.join("mgmt.yml"), "public_mgmt_fqdn: netbird.zagros.lan\n").unwrap();
+        assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a name in another file of the group");
+        // Neither declared by the founder: refused, though the joining site
+        // declares a zone of its own.
+        std::fs::remove_file(gvf.join("mgmt.yml")).unwrap();
+        let joiner = std::fs::read_to_string(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml")).unwrap();
+        assert!(joiner.contains("site_dns_zone: zagros.example.org"), "{joiner}");
+        let e = mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-497"), "{e}");
+        let m = e.to_string();
+        assert!(m.contains("group_vars/zagros_hosts") && m.contains("public_mgmt_fqdn") && m.contains("site_dns_zone") && !m.contains("zagros.example.org"), "{m}");
+        let e = plan(t.path(), &opts("zagros-b", "core", "zagros")).err().expect("the plan is refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-497"), "{e}");
     }
 
 
