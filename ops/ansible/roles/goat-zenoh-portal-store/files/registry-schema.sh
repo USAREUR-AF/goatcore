@@ -375,7 +375,8 @@ case $mode in
             OR m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner')
         UNION ALL SELECT 'the login may create in the database'
          WHERE pg_catalog.has_database_privilege('$login', '$db', 'CREATE')
-            OR pg_catalog.has_database_privilege('$login', '$db', 'TEMPORARY')
+        UNION ALL SELECT 'function public.' || proname || ' runs with its owner''s rights' FROM pg_catalog.pg_proc
+         WHERE pronamespace = 'public'::regnamespace AND prosecdef
         UNION ALL SELECT 'the login may create in the public schema'
          WHERE pg_catalog.has_schema_privilege('$login', 'public', 'CREATE')) f ORDER BY 1")
     [ -z "$bad" ] || refuse "GB-538: after the install, in $db: $(echo "$bad" | tr '\n' ';')"

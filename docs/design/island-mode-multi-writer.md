@@ -511,9 +511,9 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
 - **Owner and login.** The registry database, its `public` schema and every object a
   migration makes belong to `portal_db_owner` (default `portal_registry_owner`), a role
   that cannot log in and has no members. `portal_db_user`, the portal's login, holds
-  `CONNECT`, `USAGE` on `public`, row access to the tables (`SELECT` only on
+  `CONNECT` and `TEMPORARY`, `USAGE` on `public`, row access to the tables (`SELECT` only on
   `schema_migrations`), the sequences and the functions that are not trigger functions,
-  and no `CREATE` anywhere.
+  and no `CREATE` anywhere; no registry function runs with its owner's rights.
 - **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
   <login>` prints the build's install script (no database, no secret). The
   `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema.yml`)

@@ -14,7 +14,9 @@ import (
 // log in and that no login is a member of; the session takes that role with
 // SET ROLE, which the bootstrap role may do without being a member. login, the
 // portal's own database login, is then granted what the running portal uses
-// and nothing more: CONNECT on the database, USAGE on the public schema,
+// and nothing more: CONNECT and TEMPORARY on the database (a temporary table
+// lives in its own session, and no registry function runs with its owner's
+// rights), USAGE on the public schema,
 // SELECT, INSERT, UPDATE and DELETE on every table but schema_migrations
 // (SELECT only), USAGE on every sequence, and EXECUTE on every function that
 // is not a trigger function. The running portal applies no migration
@@ -73,7 +75,7 @@ func installScript(owner, login string, migrations []pgstore.Migration, sequence
 	b.WriteString(`BEGIN;
 DO $goat_install$ BEGIN
   EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO ` + escapeFormat(l) + `', current_database());
+  EXECUTE format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO ` + escapeFormat(l) + `', current_database());
 END $goat_install$;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO ` + l + `;

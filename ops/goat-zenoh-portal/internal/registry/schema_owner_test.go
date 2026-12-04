@@ -55,7 +55,6 @@ func TestThePortalLoginCannotChangeTheSchema(t *testing.T) {
 		`ALTER FUNCTION portal_hub_site() OWNER TO CURRENT_USER`,
 		`CREATE TABLE portal_shadow (x int)`,
 		`CREATE FUNCTION portal_shadow() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$`,
-		`CREATE TEMP TABLE portal_shadow (x int)`,
 		`CREATE SCHEMA portal_shadow`,
 		`ALTER TABLE slots ADD COLUMN portal_shadow int`,
 		`ALTER TABLE slot_ranges OWNER TO CURRENT_USER`,
@@ -102,9 +101,12 @@ func TestThePortalLoginHoldsOnlyItsGrants(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	extra("database privilege beyond CONNECT", `
-		SELECT p FROM unnest(ARRAY['CREATE','TEMPORARY']) p
+	extra("database privilege beyond CONNECT and TEMPORARY", `
+		SELECT p FROM unnest(ARRAY['CREATE']) p
 		 WHERE has_database_privilege($1, current_database(), p)`)
+	extra("a function that runs with its owner's rights", `
+		SELECT proname::text FROM pg_proc
+		 WHERE pronamespace = 'public'::regnamespace AND prosecdef AND $1::text IS NOT NULL`)
 	extra("CREATE on a schema", `
 		SELECT nspname FROM pg_namespace WHERE has_schema_privilege($1, oid, 'CREATE')`)
 	extra("owns an object", `
