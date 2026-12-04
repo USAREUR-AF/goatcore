@@ -23,6 +23,7 @@ EXPECT=""
 
 seed() {
   local sys
+  reg_sites
   reg_pool 4
   reg a "INSERT INTO machine_grants (custodian, quota, affiliation, granted_by, granted_at, updated_at)
          VALUES ('$CUSTODIAN', 4, '$OLD', 'partition-harness', $(now_s), $(now_s));"
