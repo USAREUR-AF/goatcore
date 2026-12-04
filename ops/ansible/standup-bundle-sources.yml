@@ -185,6 +185,13 @@
           run_once: true
           register: standup_bundle_bin_index
 
+        - name: the bundle has a manifest (every bundle goatbuilder writes has one)
+          ansible.builtin.assert:
+            that: standup_bundle_bin_index.stat.exists
+            fail_msg: "{{ standup_bundle }}/manifest.json is missing: without it no download can be put in place, and each role would fetch its own. Build the bundle again with goatbuilder bundle."
+            quiet: true
+          run_once: true
+
         - name: each download the bundle holds, with its dest for this host
           ansible.builtin.set_fact:
             standup_bundle_bins: >-
@@ -199,10 +206,9 @@
               {%-       set ns.lacks = ns.lacks + [name] -%}
               {%-     endif -%}
               {%-   endfor -%}
-              {%-   set _ = out.append({'source': row.source, 'dest': ns.dest, 'task': row.task, 'lacks': ns.lacks}) -%}
+              {%-   set _ = out.append({'source': row.source, 'digest': row.digest, 'dest': ns.dest, 'task': row.task, 'lacks': ns.lacks}) -%}
               {%- endfor -%}
               {{ out }}
-          when: standup_bundle_bin_index.stat.exists
 
         - name: every dest is a plain path on this host
           ansible.builtin.assert:
@@ -212,6 +218,26 @@
           loop: "{{ standup_bundle_bins | default([]) }}"
           loop_control:
             label: "{{ item.dest }}"
+
+        - name: each download's bytes, hashed on this machine
+          ansible.builtin.stat:
+            path: "{{ standup_bundle }}/{{ item.source }}"
+            checksum_algorithm: sha256
+          delegate_to: localhost
+          become: false
+          loop: "{{ standup_bundle_bins | default([]) }}"
+          loop_control:
+            label: "{{ item.source }}"
+          register: standup_bundle_bin_hashes
+
+        - name: each download has the digest its manifest item names, before anything is put in place
+          ansible.builtin.assert:
+            that: item.stat.exists and ('sha256:' ~ item.stat.checksum) == item.item.digest
+            fail_msg: "{{ item.item.task }}: {{ item.item.source }} ({{ item.item.dest }}) {{ ('has sha256:' ~ item.stat.checksum) if item.stat.exists else 'is not in the bundle' }}, and its manifest item names {{ item.item.digest }}. Nothing was put in place."
+            quiet: true
+          loop: "{{ standup_bundle_bin_hashes.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.dest }}"
 
         - name: each download's directory
           ansible.builtin.file:
