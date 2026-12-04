@@ -1611,7 +1611,7 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
     assert!(log.contains("ansible.builtin.fetch -a {\"src\":\"/etc/xaa-zenoh/config.json5\""), "the live configuration is read: {log}");
     assert!(!log.contains("acl-org-fragment") && !log.contains("ansible.builtin.copy"), "nothing else fetched, nothing copied: {log}");
     assert!(
-        log.contains(&format!("ansible-inventory -i inventory/core-router.ini --playbook-dir . --host xaa-core in {}", w.repo.join("ops/ansible").display())),
+        log.contains(&format!("ansible-inventory -i inventory/core-router.ini --playbook-dir . --host xaa-core in {}", std::fs::canonicalize(w.repo.join("ops/ansible")).unwrap().display())),
         "the mode comes from the inventory, from ops/ansible: {log}"
     );
     assert!(log.contains("role dry run with vars"), "{log}");
