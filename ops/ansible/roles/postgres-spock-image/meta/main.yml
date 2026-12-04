@@ -1,0 +1,20 @@
+---
+galaxy_info:
+  role_name: postgres_spock_image
+  author: goat-maintainer
+  description: >-
+    Move one site host's postgres-a to the pinned postgres-spock image: the one
+    env-file line, a pull, a recreate of postgres-a alone, and a verification of
+    replication before the next host. A pair's standby goes first.
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+
+# No meta dependency on rollback-ledger: a meta dependency runs before this
+# role's tasks and would record the new image even when the move fails. The
+# ledger row is written at the end of tasks/main.yml, after verification.
+dependencies: []
