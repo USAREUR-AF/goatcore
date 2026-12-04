@@ -6,13 +6,10 @@
 # the wg-cp0-client interface and writes it atomically to the file the Traefik
 # container mounts at {{ crutch_crl_path_host }}.
 #
-# Two freshness gates (design §6 + ADR 0843 risk row "CRL pipeline staleness"):
-#   - Stale-CRL alarm: when local CRL is older than {{ crutch_crl_stale_alarm_seconds }}s
-#     the script's `goat_crutch_crl_stale_alarm` Prometheus textfile metric flips to 1.
-#   - Stale-CRL fail-closed: NOT enforced in this script — Traefik refuses
-#     mTLS connections once the CRL file exceeds the fail-closed window via
-#     a separate watchdog (TODO Block 80D — the `mobile-revoked` CRL filter
-#     selector landing on the mgmt-plane side enables this).
+# Staleness (design §6, ADR 0843 risk row "CRL pipeline staleness"): designed,
+# not built. The script records the time of its last installed or confirmed
+# CRL in the goat_crutch_crl_last_refresh_seconds textfile metric; an alarm on
+# an old CRL and refusing connections past the fail-closed window are not built.
 #
 # Which CRL is installed: the one CRL the issuer of client certificates signed
 # (the offline intermediate, or the root where the role places no intermediate),
@@ -26,8 +23,7 @@
 # Exit codes:
 #   0 — CRL installed, or the installed CRL fetched again
 #   1 — pull failed, or the CRL is refused (issuer, signature, dates, number)
-#   2 — pull succeeded but CRL is malformed (refuses to overwrite the
-#       existing file; leaves the staleness alarm to fire)
+#   2 — pull succeeded but CRL is malformed (the installed CRL is kept)
 
 set -euo pipefail
 
@@ -49,9 +45,13 @@ if [ -z "${ENDPOINT}" ]; then
     exit 0
 fi
 
+TMP_PATH=""
+NEW_PATH=""
+ISSUER_CERT=""
+trap 'rm -f ${TMP_PATH:+"${TMP_PATH}"} ${NEW_PATH:+"${NEW_PATH}"} ${ISSUER_CERT:+"${ISSUER_CERT}"}' EXIT
 TMP_PATH="$(mktemp "${DATA_DIR}/.crl.fetched.XXXXXX")"
 NEW_PATH="$(mktemp "${DATA_DIR}/.crl.verified.XXXXXX")"
-trap 'rm -f "${TMP_PATH}" "${NEW_PATH}"' EXIT
+ISSUER_CERT="$(mktemp "${DATA_DIR}/.crl.issuer.XXXXXX")"
 
 refuse() {
     echo "crutch-crl-refresh: $1" >&2
@@ -98,7 +98,10 @@ if ! openssl crl -in "${TMP_PATH}" -out "${NEW_PATH}" >/dev/null 2>&1; then
     exit 2
 fi
 
-VERIFY="$(openssl crl -in "${NEW_PATH}" -CAfile "${ISSUER_CA}" -noout 2>&1 || true)"
+# The issuer is the first certificate in its file alone: a file that also holds
+# the root does not let the root's CRL in.
+openssl x509 -in "${ISSUER_CA}" -out "${ISSUER_CERT}" >/dev/null 2>&1 || refuse "cannot read the issuer certificate ${ISSUER_CA}"
+VERIFY="$(openssl crl -in "${NEW_PATH}" -CAfile "${ISSUER_CERT}" -noout 2>&1 || true)"
 [ "${VERIFY}" = "verify OK" ] || refuse "the fetched CRL is not signed by $(basename "${ISSUER_CA}") (${VERIFY})"
 
 NOW="$(date -u +%s)"
@@ -111,10 +114,13 @@ case "${NEXT}" in ""|NONE) refuse "the fetched CRL has no next update" ;; esac
 case "${NUMBER}" in ""|"<NONE>") refuse "the fetched CRL has no CRL number" ;; esac
 
 # Against the installed CRL, when it is one from the same issuer.
-if openssl crl -in "${CRL_PATH}" -CAfile "${ISSUER_CA}" -noout 2>&1 | grep -qx "verify OK"; then
+# An installed CRL with no CRL number is below any number.
+if openssl crl -in "${CRL_PATH}" -CAfile "${ISSUER_CERT}" -noout 2>&1 | grep -qx "verify OK"; then
     OLD_NUMBER="$(field "${CRL_PATH}" -crlnumber crlNumber)"
     if cmp -s "${NEW_PATH}" "${CRL_PATH}"; then
         echo "crutch-crl-refresh: the installed CRL ${NUMBER} is current"
+    elif [ -z "${OLD_NUMBER}" ] || [ "${OLD_NUMBER}" = "<NONE>" ]; then
+        :
     elif number_above "${NUMBER}" "${OLD_NUMBER}"; then
         :
     else

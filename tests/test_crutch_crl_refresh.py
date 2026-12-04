@@ -15,8 +15,13 @@ Installed (exit 0), as the one verified CRL and nothing else:
 Refused (exit 1), the installed CRL kept:
   - a CRL from the root where the role places an intermediate, or from another key;
   - an expired CRL, one dated in the future, one with no CRL number, one with
-    a CRL number below the installed one, and a different CRL with the same
-    number.
+    a CRL number below the installed one (0x0A after 0x0B), and a different CRL
+    with the same number;
+  - a response whose first CRL is forged, whatever follows it;
+  - a CRL from the root where the intermediate file also holds the root;
+  - an endpoint that cannot be read.
+A CRL number one byte longer is above (0x100 after 0xFF), and an installed CRL
+from the issuer with no CRL number is below any number.
 No temporary file is left in the directory after any run.
 
 Run: python3 -m pytest tests/test_crutch_crl_refresh.py
@@ -181,6 +186,38 @@ class CrlRefresh(unittest.TestCase):
     def test_a_lower_crl_number_is_refused(self):
         before = self.install_first(5)
         self.assert_refused(self.run_script(crl(INT, self.int_key, number=3)), before)
+
+    def test_a_number_one_byte_longer_is_above(self):
+        self.install_first(0xFF)
+        body = crl(INT, self.int_key, number=0x100)
+        self.assert_installed(body, self.run_script(body))
+
+    def test_a_lower_number_of_the_same_width_is_below(self):
+        before = self.install_first(0x0B)
+        self.assert_refused(self.run_script(crl(INT, self.int_key, number=0x0A)), before)
+
+    def test_an_installed_crl_with_no_number_is_below_any_number(self):
+        self.installed.write_bytes(crl(INT, self.int_key, number=None))
+        body = crl(INT, self.int_key, number=0x32)
+        self.assert_installed(body, self.run_script(body))
+
+    def test_a_response_whose_first_crl_is_forged_is_refused(self):
+        before = self.install_first()
+        forged = crl(INT, ec.generate_private_key(ec.SECP256R1()), number=50)
+        self.assert_refused(self.run_script(forged + crl(INT, self.int_key, number=51)), before)
+
+    def test_a_root_crl_is_refused_where_the_intermediate_file_also_holds_the_root(self):
+        (self.traefik / "offline-ca-intermediate.pem").write_bytes(pem(self.intermediate) + pem(self.root))
+        before = self.install_first()
+        self.assert_refused(self.run_script(crl(ROOT_CN, self.root_key, number=50)), before)
+
+    def test_an_endpoint_that_cannot_be_read_keeps_the_installed_crl(self):
+        before = self.install_first()
+        self.served.unlink()
+        r = subprocess.run(["bash", str(self.script)], capture_output=True, text=True, timeout=60)
+        self.assert_refused(r, before)
+        self.assertEqual(sorted(p.name for p in self.traefik.iterdir()),
+                         ["crl.pem", "offline-ca-intermediate.pem", "offline-ca-root.pem"])
 
     def test_a_different_crl_with_the_same_number_is_refused(self):
         before = self.install_first(5)
