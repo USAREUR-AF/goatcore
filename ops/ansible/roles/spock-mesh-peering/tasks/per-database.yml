@@ -253,6 +253,12 @@
       - -q
     stdin: "{{ lookup('ansible.builtin.file', spock_mesh_apply_notify_sql[spock_db.name]) }}"
   changed_when: true
+  # Locks each NetBird table briefly while management and Spock apply write; it
+  # may lose a lock wait or a deadlock, as the revocation guard's install may.
+  register: spock_mesh_apply_notify_install
+  retries: 3
+  delay: 5
+  until: spock_mesh_apply_notify_install.rc == 0
   when:
     - spock_mesh_apply_notify | bool
     - spock_db.name in spock_mesh_apply_notify_sql

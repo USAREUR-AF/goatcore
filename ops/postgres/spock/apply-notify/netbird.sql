@@ -6,11 +6,13 @@
 -- Each NetBird table of the netbird_mgmt repset gets a row trigger, enabled
 -- ALWAYS so it fires inside Spock's apply, that sends
 --   NOTIFY goat_netbird_applied, '<account id>'
--- for a change management did not make: one Spock applies (its apply session
--- has a replication origin set up) or one goat writes under
--- session_replication_role = replica. A row with no account id sends an
--- empty payload, which means every account. Postgres sends notifications at
--- commit and sends identical ones from one transaction once.
+-- for a change management did not make: one written under
+-- session_replication_role = replica, which is how Spock applies a change
+-- (and how goat's own repairs write). A row with no account id sends an
+-- empty payload, which means every account; so does a replicated TRUNCATE.
+-- Postgres sends notifications at commit and sends identical ones from one
+-- transaction once. The test reads a setting any role may read, so a NetBird
+-- writer without superuser writes as before.
 --
 -- Installed by spock-mesh-peering after NetBird has created its tables, and
 -- by the partition harness; idempotent. A table of the list that does not
@@ -21,8 +23,11 @@ LANGUAGE plpgsql AS $$
 DECLARE
   r jsonb;
 BEGIN
-  IF NOT pg_replication_origin_session_is_setup()
-     AND current_setting('session_replication_role') <> 'replica' THEN
+  IF current_setting('session_replication_role') <> 'replica' THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'TRUNCATE' THEN
+    PERFORM pg_notify('goat_netbird_applied', '');
     RETURN NULL;
   END IF;
   IF TG_OP = 'DELETE' THEN r := to_jsonb(OLD); ELSE r := to_jsonb(NEW); END IF;
@@ -46,10 +51,13 @@ BEGIN
     IF to_regclass(format('public.%I', t)) IS NULL THEN
       RAISE EXCEPTION 'apply-notify: NetBird table public.% does not exist; install after NetBird has created its tables', t;
     END IF;
-    EXECUTE format('DROP TRIGGER IF EXISTS goat_netbird_apply_notify ON public.%I', t);
-    EXECUTE format('CREATE TRIGGER goat_netbird_apply_notify AFTER INSERT OR UPDATE OR DELETE ON public.%I
+    -- CREATE OR REPLACE takes a lighter lock than a drop and create.
+    EXECUTE format('CREATE OR REPLACE TRIGGER goat_netbird_apply_notify AFTER INSERT OR UPDATE OR DELETE ON public.%I
                     FOR EACH ROW EXECUTE FUNCTION goat_netbird_apply_notify()', t);
+    EXECUTE format('CREATE OR REPLACE TRIGGER goat_netbird_apply_notify_truncate AFTER TRUNCATE ON public.%I
+                    FOR EACH STATEMENT EXECUTE FUNCTION goat_netbird_apply_notify()', t);
     EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER goat_netbird_apply_notify', t);
+    EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER goat_netbird_apply_notify_truncate', t);
   END LOOP;
 END;
 $$;
