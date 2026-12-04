@@ -35,8 +35,7 @@ Usage (from a repository root or an assembled tree):
   goatnet-lock.py check-play -- <ansible-playbook arguments>
 
 The holder is --holder, else GOAT_LOCK_HOLDER, else git's user.email, else
-user@host. The session is --session, else GOAT_LOCK_SESSION, else
-CLAUDE_SESSION_ID, else empty. A lock is yours when the holder matches and,
+user@host. The session is --session, else GOAT_LOCK_SESSION, else empty. A lock is yours when the holder matches and,
 where the lock names a session, the session matches too.
 
 Exit codes: 0 done or free; 1 usage; 3 held by another holder (GB-510);
@@ -442,7 +441,7 @@ def default_holder() -> str:
 
 
 def default_session() -> str:
-    return os.environ.get("GOAT_LOCK_SESSION", "").strip() or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+    return os.environ.get("GOAT_LOCK_SESSION", "").strip()
 
 
 def main(argv: list[str] | None = None) -> int:

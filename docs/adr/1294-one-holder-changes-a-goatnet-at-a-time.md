@@ -36,8 +36,7 @@ goatnet, and the record has to be visible from every machine that deploys.
   and covers that environment's inventory groups. A pins-style hyphenated key
   resolves to its underscored environment. The record holds the holder (a
   person, from `--holder`, `GOAT_LOCK_HOLDER` or git's `user.email`), the
-  session (from `--session`, `GOAT_LOCK_SESSION` or `CLAUDE_SESSION_ID`; may be
-  empty), the purpose, the host, when it was taken and when it expires. A lock
+  session (from `--session` or `GOAT_LOCK_SESSION`; may be empty), the purpose, the host, when it was taken and when it expires. A lock
   is the caller's own when the holder matches and, where the record names a
   session, the session matches too.
 
