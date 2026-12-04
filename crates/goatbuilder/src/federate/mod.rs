@@ -169,7 +169,7 @@ fn shell_safe(s: &str) -> bool {
 
 /// The directory step (ops/federation/standup/directory.py), run inside
 /// phase 5 before it stops. `None` when FED_DIRECTORY_URL is unset, or when it,
-/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds anything but plain URL
+/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or FED_NEXT_CA_CERT holds anything but plain URL
 /// characters: the values are printed into the plan and passed to the helper.
 fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let url = env_or("FED_DIRECTORY_URL", String::new());
@@ -179,8 +179,9 @@ fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let pkg = env_or("FED_PACKAGE_URL", String::new());
     let id = env_or("FED_COUNTERPARTY_ID", String::new());
     let ca = env_or("FED_CA_CERT", String::new());
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
     let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/?=&%~+@-".contains(c));
-    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca)) {
+    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca) && plain(&next)) {
         return None;
     }
     Some((url, Some(pkg).filter(|v| !v.is_empty()), Some(id).filter(|v| !v.is_empty())))
@@ -228,7 +229,7 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
             ),
             None if !env_or("FED_DIRECTORY_URL", String::new()).is_empty() => (
                 directory_label,
-                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds\n     characters outside a plain URL; phase 1 refuses this run.".to_string(),
+                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or\n     FED_NEXT_CA_CERT holds characters outside a plain URL; phase 1 refuses this run.".to_string(),
             ),
             None => (
                 directory_label,
@@ -259,6 +260,11 @@ fn directory_args(repo: &Path, work: &str, confirmed: &[String]) -> Option<Vec<S
     let ca = env_or("FED_CA_CERT", String::new());
     if !ca.is_empty() {
         a.extend(["--ca".into(), ca]);
+    }
+    // Our next CA's certificate, when our package announces one (ADR 1242).
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
+    if !next.is_empty() {
+        a.extend(["--next-ca".into(), next]);
     }
     a.extend(["--theirs".into(), env_or("FED_COUNTERPARTY", format!("{work}/theirs.canonical.json"))]);
     if let Some(i) = id {

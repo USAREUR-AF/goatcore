@@ -29,7 +29,9 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
   set is placed one certificate per fingerprint their package names; a package naming another
   set than the one phase 5 confirmed is a new phase 5 question, and nothing is placed (GB-327).
 - Not built:
-  - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
+  - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage). The
+    directory step already uploads our next CA's certificate beside the current one when our
+    package names it (`FED_NEXT_CA_CERT`, `--next-ca`);
   - the `rotate … ca` stage;
   - v2 in the Go reference implementation;
   - v2 in the partner bundle.
