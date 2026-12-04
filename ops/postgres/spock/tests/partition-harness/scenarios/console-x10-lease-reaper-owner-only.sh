@@ -10,10 +10,12 @@
 # Driven by: the real console at each site (../admin-stores.sh): intake,
 # sponsor approval and approval at A, then POST /api/onboard/proposals/{id}/claim
 # at A, before the cut. The claim is made stale with SQL that moves its
-# claimed_at an hour back. The sweep is the console's own minute timer
+# claimed_at an hour back. The sweep is the console's own timer
 # (RequeueStaleClaims, ops/goat-id-console/internal/onboardstore/proposals.go),
 # which moves a claim older than ONBOARD_CLAIM_REQUEUE_AFTER (10 minutes by
-# default) back to approved.
+# default) back to approved. It runs every ONBOARD_CLAIM_SWEEP_EVERY, a minute
+# by default; the harness sets CONSOLE_CLAIM_SWEEP_SECONDS (../admin-stores.sh)
+# so that both sites' sweeps run inside the delay run's window.
 
 WHO="x10-reaper-$RUN"
 EXPECT=""
@@ -25,17 +27,17 @@ seed() {
   con a POST "/api/onboard/proposals/$(cat "$SCRATCH/id")/claim" '{}' > /dev/null
   cdb a "UPDATE onboard_proposals SET claimed_at = claimed_at - 3600 WHERE id = '$(cat "$SCRATCH/id")';" > /dev/null
 }
-write_a() { # wait for A's sweep (it runs each minute)
+write_a() { # wait for A's sweep
   local i
   now_s > "$SCRATCH/cut"
-  for i in $(seq 1 90); do
+  for i in $(seq 1 $(( 3 * CONSOLE_CLAIM_SWEEP_SECONDS + 2 ))); do
     [[ "$(status_at a)" == approved ]] && break
     sleep 1
   done
   status_at a > "$SCRATCH/a"
 }
-write_b() { # B's sweep has run at least once since the cut
-  local left=$(( $(cat "$SCRATCH/cut") + 65 - $(now_s) ))
+write_b() { # B's sweep has run at least twice since the cut
+  local left=$(( $(cat "$SCRATCH/cut") + 2 * CONSOLE_CLAIM_SWEEP_SECONDS + 1 - $(now_s) ))
   if (( left > 0 )); then sleep "$left"; fi
   status_at b > "$SCRATCH/b"
 }

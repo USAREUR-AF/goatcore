@@ -313,3 +313,4 @@ jobs:
           console-c4-ssh-key-both-sides
           console-x3-two-reissues-both-sides
           console-x10-expiry-is-derived
+          console-x10-lease-reaper-owner-only
