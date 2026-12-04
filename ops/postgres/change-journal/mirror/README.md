@@ -13,24 +13,21 @@ goatcore's ADR 1290.
 
 | Branch | Holds | Updated by |
 |---|---|---|
-| `goatcore-history` | The component's code and its full history, split from goatcore's `ops/postgres/change-journal/` | `.github/workflows/mirror-from-goatcore.yml`, hourly and on demand |
-| `main` | This file and the workflow that keeps `goatcore-history` current | A person, through a pull request |
+| `main` | The component's tree, as in goatcore's `ops/postgres/change-journal/` | A pull request the mirror workflow opens and merges once the organisation's required checks pass |
+| `goatcore-history` | The component's full history, split from goatcore | The mirror workflow, pushed with a lease |
 
-`main` does not carry the code. The organisation's rules admit a change to a
-default branch only through a pull request whose required checks have passed,
-and a workflow cannot open such a pull request with its own token. The code
-therefore lives on `goatcore-history`, which no rule covers.
+`.github/workflows/mirror-from-goatcore.yml` runs hourly and on demand. It
+reads the public goatcore and writes this repository with a short-lived
+installation token of the GitHub App `goat-change-journal-mirror`, installed on
+this repository only. The App's ID is the repository variable `MIRROR_APP_ID`
+and its private key the repository secret `MIRROR_APP_PRIVATE_KEY`.
 
 ## Changing the workflow
 
-The workflow that runs is the copy on this repository's `main`. Its source is
-`ops/postgres/change-journal/.github/workflows/mirror-from-goatcore.yml` in
-goatcore. To change it, change it in goatcore first, then open a pull request
-here that copies the new file onto `main`.
+The workflow is part of the component. Change it in goatcore; the next sync
+brings it to `main` with everything else.
 
 ## Publishing
 
-Publishing replaces `main`'s content with `goatcore-history`'s through a pull
-request, then makes the repository public. Keeping `main` current after that
-needs an identity that can open pull requests here, such as a GitHub App
-installed on this repository only (ADR 1290).
+Publishing is a change of this repository's visibility: `main` already carries
+the code.

@@ -3,14 +3,15 @@
 #
 # bootstrap.sh — create the mirror repository's main, once.
 #
-#   GH_TOKEN=<an org admin's token> ops/postgres/change-journal/mirror/bootstrap.sh [OWNER/REPO]
+#   GH_TOKEN=<an org admin's token> ops/postgres/change-journal/mirror/bootstrap.sh [--dispatch] [OWNER/REPO]
 #
 # Run by a person with org admin, from a goatcore checkout, against an EMPTY
 # repository (default USAREUR-AF/pg-change-journal). It refuses a repository
 # that already has a branch.
 #
 # Why these steps. main must end up holding two files, README.md and
-# .github/workflows/mirror-from-goatcore.yml, in commits GitHub signs. The
+# .github/workflows/mirror-from-goatcore.yml (the first sync then brings the
+# component's tree through a pull request), in commits GitHub signs. The
 # organisation's rules on a default branch admit only its creation without a
 # pull request, and the contents API writes one file per commit. So:
 #   1. the contents API writes README.md to a branch `bootstrap`, which in an
@@ -19,9 +20,14 @@
 #      rule applies to it);
 #   3. createCommitOnBranch adds the workflow to main (a commit GitHub signs);
 #   4. main becomes the default branch and `bootstrap` is deleted.
-# Then Actions is enabled and the workflow is dispatched once.
+# Then Actions is enabled. The workflow runs once the GitHub App
+# goat-change-journal-mirror is installed on the repository and its ID and key
+# are set (the variable MIRROR_APP_ID and the secret MIRROR_APP_PRIVATE_KEY, by
+# a person; this script sets neither). With --dispatch the workflow is run once.
 set -euo pipefail
 
+DISPATCH=0
+if [ "${1:-}" = "--dispatch" ]; then DISPATCH=1; shift; fi
 REPO="${1:-USAREUR-AF/pg-change-journal}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 README="$HERE/README.md"
@@ -69,9 +75,12 @@ echo "4/5 main becomes the default branch; bootstrap is deleted"
 gh api -X PATCH "repos/$REPO" -f default_branch=main --jq .default_branch >/dev/null
 gh api -X DELETE "repos/$REPO/git/refs/heads/bootstrap"
 
-echo "5/5 Actions enabled; the workflow dispatched once"
+echo "5/5 Actions enabled"
 gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=all >/dev/null
-gh api -X POST "repos/$REPO/actions/workflows/mirror-from-goatcore.yml/dispatches" -f ref=main
+if [ "$DISPATCH" = 1 ]; then
+  gh api -X POST "repos/$REPO/actions/workflows/mirror-from-goatcore.yml/dispatches" -f ref=main
+  echo "    the workflow dispatched once"
+fi
 
 for sha in "$seed" "$oid"; do
   v=$(gh api "repos/$REPO/commits/$sha" --jq .commit.verification.verified)

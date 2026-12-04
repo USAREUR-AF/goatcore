@@ -79,23 +79,26 @@ archive timeout lengthens the window; it does not bound it.
   installs unchanged from goatcore or from its own repository. It is developed
   in goatcore and mirrored, history included, to the repository
   `USAREUR-AF/pg-change-journal`, which stays private until a separate operator
-  decision to publish it. The mirror pulls; nothing outside it holds a credential
-  for it. The organisation's rules on every repository's default branch require
-  signed commits and admit a change only through a pull request whose required
-  workflows have passed, which a workflow's own token cannot open. So the code
-  and its history live on the mirror's `goatcore-history` branch, which no rule
-  covers, and the mirror's `main` holds only a README and the workflow
-  `.github/workflows/mirror-from-goatcore.yml`. That workflow runs hourly and on
-  demand: it clones the public goatcore, runs `git subtree split
-  --prefix=ops/postgres/change-journal`, and updates `goatcore-history` with the
-  mirror's own workflow token (`contents: write` on the mirror only), never
-  `main`. Its source is the copy in the component; a change reaches the mirror's
-  `main` by a pull request a person opens there. `main` was created once by an
-  org admin with `ops/postgres/change-journal/mirror/bootstrap.sh`, in commits
-  GitHub signs. Publishing replaces `main`'s content with `goatcore-history`'s
-  through a pull request and changes the visibility; keeping `main` current
-  after that needs an identity that can open pull requests there, a GitHub App
-  installed on the mirror only.
+  decision to publish it. The organisation's rules on every repository's
+  default branch require signed commits and admit a change only through a pull
+  request whose required workflows have passed. The mirror therefore syncs
+  through the GitHub App `goat-change-journal-mirror`, installed on the mirror
+  only, with contents and workflows write and metadata read; its pull requests
+  trigger the required workflows, which a workflow's own token cannot. The
+  component carries `.github/workflows/mirror-from-goatcore.yml`, which goatcore
+  does not run and which becomes the mirror's own workflow. Hourly and on demand
+  it mints a short-lived installation token (`actions/create-github-app-token`;
+  the App ID is the mirror's variable `MIRROR_APP_ID`, its key the mirror's
+  secret `MIRROR_APP_PRIVATE_KEY`), clones the public goatcore, runs `git subtree
+  split --prefix=ops/postgres/change-journal`, pushes the split with its history
+  to the branch `goatcore-history` with a lease, and brings `main` to the
+  split's tree through a pull request it opens and merges once the checks pass
+  (`mirror/sync-main.py`; commits by `createCommitOnBranch` and a squash merge,
+  so GitHub signs every commit on `main`, and each names the goatcore commit and
+  the goatcore commits since the last sync). No person's token is in any
+  workflow. `main` was created once by an org admin with
+  `ops/postgres/change-journal/mirror/bootstrap.sh` (a README and the workflow,
+  in commits GitHub signs). Publishing is a change of the mirror's visibility.
 
 ## Alternatives considered
 
