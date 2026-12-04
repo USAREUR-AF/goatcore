@@ -308,7 +308,7 @@ def stray_core_edits(repo, overlay_paths):
 # build output (ops/scripts/controller-builds.sh, Go and Rust builds), none of
 # which a listed role ships.
 REVIEWED_IGNORED = ["ops"]
-IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.pyc$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/")
+IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/")
 
 
 def ignored_files(repo, supplied):

@@ -11,10 +11,12 @@
 # Only a role listed in one-role-roles.txt runs here. A role is listed when its
 # own play is that role and nothing more, so this play does what the role's own
 # play does, on the hosts named. ansible-preflight.sh refuses (GB-537) a role
-# not on the list, hosts that are missing, `all` or a pattern, extra vars in any
-# form but -e key=value or not listed for the role, options that could skip part
-# of the role or load code from elsewhere, paths outside this tree, the bypass
-# switch, and a source that is not reviewed:
+# not on the list, hosts that are missing, `all`, localhost, a pattern or not in
+# the named inventories, extra vars in any form but -e key=value with a plain
+# value or not listed for the role, options that could skip part of the role,
+# load code from elsewhere or run a program on the controller, paths outside
+# this tree, Ansible and Python settings in the environment, the bypass switch,
+# and a source that is not reviewed:
 # uncommitted, untracked or ignored files, or commits not on the trunk, in what
 # the role deploys from (ops/scripts/lib/one_role.py, fresh-source.sh
 # --reviewed). Every other preflight check runs as for any play, the release

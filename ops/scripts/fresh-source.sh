@@ -89,7 +89,7 @@ PATHS=(ops/ansible ops/pins)
 # Under --reviewed: what a role deploys from (roles copy files from all of ops/),
 # and the local files ignored there that are not part of a deploy's source.
 REVIEWED_PATHS=(ops)
-IGNORED_OK='^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.pyc$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/'
+IGNORED_OK='^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/'
 
 # --- an assembled tree: goatcore at goatcore.ref with an overlay copied over it ---
 # Its source of record is the pair (goatcore commit, overlay commit), not a trunk

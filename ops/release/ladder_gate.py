@@ -241,7 +241,7 @@ def play_decisions(repo, args, skip_reason="", skip_ack=""):
     comps = pins.get("components") or {}
     goatnets = pins.get("goatnets") or {}
     ev = _extra_vars(args)
-    if play == "one-role.yml":
+    if play.lower() == "one-role.yml":
         # The one-role route runs a listed role as its own play does: judged as that play.
         play = _own_play(repo, str(ev.get("goat_one_role", ""))) or play
     member_of = {m: g for g, spec in goatnets.items() for m in (spec.get("members") or [])}

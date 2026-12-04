@@ -437,17 +437,19 @@ goat_ladder_gate "$@"
 # trunk, in what it deploys from.
 ONE_ROLE=""
 if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
-  ONE_ROLE_OUT="$(python3 "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
+  # -I: no PYTHON* setting reaches the checker, which refuses them by name.
+  ONE_ROLE_OUT="$(python3 -I "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
   ONE_ROLE="$(printf '%s\n' "$ONE_ROLE_OUT" | sed -n 1p)"
-  # On the route: Ansible's module and plugin paths, pinned to this tree.
+  # On the route: Ansible's module and plugin paths pinned to this tree, facts
+  # cached in memory only, Python bytecode from a fresh folder only (one_role.py).
   if [ "$ONE_ROLE" = one-role ]; then
     while IFS= read -r line; do
-      case "$line" in ANSIBLE_*=*) export "${line%%=*}=${line#*=}" ;; esac
+      case "$line" in ANSIBLE_*=*|PYTHONPYCACHEPREFIX=*|PYTHONDONTWRITEBYTECODE=*) export "${line%%=*}=${line#*=}" ;; esac
     done <<< "$ONE_ROLE_OUT"
   fi
 else
   for a in "$@"; do
-    case "$a" in -*) ;; *one-role.yml)
+    case "$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')" in -*) ;; *one-role.yml)
       echo "ansible-preflight: GB-537 REFUSE — ops/scripts/lib/one_role.py is missing, so the one-role route cannot be checked; nothing was run." >&2
       exit 1 ;;
     esac

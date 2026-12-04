@@ -21,27 +21,42 @@ The route is taken when any argument names one-role.yml. On it:
     fix runs with every check;
   - only the options in VALUE_OPTS and FLAG_OPTS, written in full, and -v…;
     nothing that sets extra vars another way, skips or starts part way through
-    the role's tasks, or loads code from elsewhere;
-  - extra vars only as -e key=value with plain values, and only the route's two
-    and the keys listed for the role;
+    the role's tasks, loads code from elsewhere, runs a program on the
+    controller (SSH argument and vault file options) or connects elsewhere;
+    a user, become user or key path given plainly;
+  - extra vars only as -e key=value with plain values (no quotes, spaces,
+    braces or backslashes, which Ansible decodes after this check), and only
+    the route's two and the keys listed for the role;
+  - in the environment, only the Ansible and Python settings named here
+    (ANSIBLE_OK, PYTHON_OK, the path variables inside this tree) and none that
+    loads code into the process (CODE_ENV); other variables, such as the
+    secrets listed roles read with lookup('env'), pass;
   - this tree's ops/ansible/one-role.yml as the only playbook, inventories that
     are files of this tree, an ansible.cfg of this tree in force (run from
     ops/ansible), and every path in Ansible's config, inventory, roles,
     collections, module and plugin variables inside this tree;
-  - hosts that are plain group or host names, never `all`, a pattern, a range
-    or an exclusion.
+  - hosts that are plain group or host names the named inventories have
+    (ansible-inventory --list), never `all`, localhost, a pattern, a range or
+    an exclusion.
+
+The play name is matched without regard to case, since macOS file systems
+open One-Role.yml as one-role.yml; any spelling but one-role.yml is then refused.
 
 Exit 0 with nothing on stdout when the play is not one-role.yml; exit 0 printing
-`one-role`, then NAME=VALUE lines that pin Ansible's module and plugin paths to
-this tree (ansible-preflight.sh exports them), when the route's checks pass (ansible-preflight.sh then asks
-fresh-source.sh for a reviewed source); exit 1 with a GB-537 refusal on stderr
+`one-role`, then NAME=VALUE lines for ansible-preflight.sh to export (route_env:
+Ansible's module and plugin paths pinned to this tree, facts cached in memory
+only, Python bytecode read from a fresh empty folder only), when the route's
+checks pass (ansible-preflight.sh then asks fresh-source.sh for a reviewed
+source); exit 1 with a GB-537 refusal on stderr
 otherwise; exit 2 on a usage error. Standard library only.
 """
 import configparser
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 CODE = "GB-537"
 PLAY = "one-role.yml"
@@ -50,11 +65,16 @@ ROUTE_VARS = ("goat_one_role", "goat_one_role_hosts")
 # The ansible-playbook options a route command may carry, exactly as written here
 # (no attached short values, no abbreviations, -v repeated): nothing that sets
 # extra vars another way, skips or starts part way through the role's tasks, or
-# loads modules, plugins or a connection from elsewhere.
+# loads modules, plugins or a connection from elsewhere. Not the SSH argument
+# options (a ProxyCommand runs on the controller; -o HostName connects to a host
+# other than the one named) nor a vault password file or id (an executable one
+# runs): per-host SSH settings belong in the tracked inventory.
 VALUE_OPTS = {"-i", "--inventory", "-e", "--extra-vars", "-l", "--limit", "-u", "--user", "-f", "--forks",
-              "-T", "--timeout", "--private-key", "--key-file", "--ssh-common-args", "--ssh-extra-args",
-              "--scp-extra-args", "--sftp-extra-args", "--vault-id", "--vault-password-file", "--vault-pass-file",
-              "--become-user"}
+              "-T", "--timeout", "--private-key", "--key-file", "--become-user"}
+# Option values passed on to SSH or become: plain, so they stay one argument.
+PLAIN_VALUE = {"-u": r"[A-Za-z0-9_][A-Za-z0-9_.-]*", "--user": r"[A-Za-z0-9_][A-Za-z0-9_.-]*",
+               "--become-user": r"[A-Za-z0-9_][A-Za-z0-9_.-]*", "-f": r"[0-9]+", "--forks": r"[0-9]+",
+               "-T": r"[0-9]+", "--timeout": r"[0-9]+", "--private-key": r"[^\s'\"\\$]+", "--key-file": r"[^\s'\"\\$]+"}
 FLAG_OPTS = {"-b", "--become", "-C", "--check", "-D", "--diff", "-K", "--ask-become-pass", "-k", "--ask-pass",
              "-J", "--ask-vault-pass", "--ask-vault-password", "--list-hosts", "--list-tasks", "--list-tags",
              "--syntax-check", "--verbose", "--flush-cache", "--force-handlers"}
@@ -75,13 +95,25 @@ PINNED.update({f"ANSIBLE_{t.upper()}_PLUGINS": f"{t}_plugins" for t in (
     "inventory", "lookup", "netconf", "strategy", "terminal", "test", "vars")})
 # Environment that selects or skips tasks: the role would run half-done.
 TAG_ENV = ("ANSIBLE_RUN_TAGS", "ANSIBLE_SKIP_TAGS")
+# The only other ANSIBLE_* and PYTHON* variables the route runs with. Every other
+# Ansible setting from the environment can pick the interpreter, connection, SSH
+# arguments, become program, strategy, debugger, callbacks, vars plugins or fact
+# cache, and every other Python one can load code into ansible-playbook.
+ANSIBLE_OK = {"ANSIBLE_NOCOLOR", "ANSIBLE_FORCE_COLOR"}
+PYTHON_OK = {"PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}
+# Environment that loads code into every program the route starts.
+CODE_ENV = {"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"}
+# Hosts the route never runs on: Ansible's implicit controller host.
+LOCAL = {"localhost", "localhost.localdomain", "127.0.0.1"}
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Plain group or host names, joined by ":" or ",": no pattern, range, exclusion or intersection.
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 HOSTS = re.compile(rf"{NAME}(?:[:,]{NAME})*")
-# One -e value on the route: key=value pairs, each value without quotes, spaces or braces.
-VAR_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]]*)*")
+# One -e value on the route: key=value pairs, each value without quotes, spaces,
+# braces or backslashes. Ansible decodes \xNN, \uNNNN and \n in a key=value
+# value after splitting it, so a backslash would bring back what is refused here.
+VAR_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]\\]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]\\]*)*")
 
 
 def listed(repo):
@@ -119,7 +151,7 @@ def ignored(repo, path):
 
 def on_route(args):
     """Whether any argument that is not an option names one-role.yml, wherever it sits."""
-    return any(os.path.basename(a) == PLAY for a in args if not a.startswith("-"))
+    return any(os.path.basename(a).lower() == PLAY for a in args if not a.startswith("-"))
 
 
 def parse(args, usage):
@@ -150,6 +182,8 @@ def parse(args, usage):
                     ev[k] = v
             elif opt in ("-i", "--inventory"):
                 invs.append(val)
+            elif opt in PLAIN_VALUE and not re.fullmatch(PLAIN_VALUE[opt], val):
+                refuse(f"{opt} {val!r} is not a plain value", [f"give {opt} a plain name, number or path", usage])
         elif val is not None or not (opt in FLAG_OPTS or VERBOSE.fullmatch(opt)):
             refuse(f"{a!r} is not an option {PLAY} takes: it could set extra vars another way, skip or start part way "
                    "through the role's tasks, or load code from elsewhere",
@@ -188,6 +222,11 @@ def same_tree(repo, books, invs, usage):
                 if "$" in part or (part and not inside(repo, part)):
                     refuse(f"{name} points Ansible at {part}, outside this tree or through a variable, so what runs would not be this tree's",
                            [f"unset {name}, or point it inside this tree by a plain path, and re-run"])
+        elif name in CODE_ENV or (name.startswith("PYTHON") and name not in PYTHON_OK) or \
+                (name.startswith("ANSIBLE_") and name not in ANSIBLE_OK):
+            refuse(f"{name} is set; on {PLAY} the environment carries no Ansible or Python setting but the display "
+                   "ones and this tree's paths, so nothing outside the tree changes what runs, where or how",
+                   [f"unset {name} and re-run; settings the role needs are in this tree's ansible.cfg, inventory and group_vars"])
     cfg = os.environ.get("ANSIBLE_CONFIG") or "ansible.cfg"
     if not os.path.isfile(cfg) or not inside(repo, cfg):
         refuse(f"no ansible.cfg of this tree is in force (ANSIBLE_CONFIG unset and none in {os.getcwd()}), so Ansible would "
@@ -205,6 +244,44 @@ def pinned_paths(here):
                  for p in re.split(r"[:,]", value) if p.strip()]
         out.append(f"{name}={os.pathsep.join(parts)}")
     return out
+
+
+def route_env(here, pycache):
+    """NAME=VALUE lines ansible-preflight.sh exports on the route: Ansible's module and plugin
+    paths pinned to this tree; facts cached in memory only (ansible.cfg's jsonfile cache sits in
+    the operator's home, and a cached key becomes a host var above role defaults and group_vars);
+    Python bytecode read and written only in a fresh empty folder (a planted __pycache__ file
+    beside an unchanged plugin source would otherwise run in its place)."""
+    return pinned_paths(here) + ["ANSIBLE_CACHE_PLUGIN=memory", f"PYTHONPYCACHEPREFIX={pycache}", "PYTHONDONTWRITEBYTECODE=1"]
+
+
+def known_hosts(invs, here, usage):
+    """Every group and host name the named inventories have, read by ansible-inventory --list
+    with the route's own environment."""
+    cmd = ["ansible-inventory"]
+    for inv in invs:
+        cmd += ["-i", inv]
+    cmd.append("--list")
+    with tempfile.TemporaryDirectory(prefix="goat-one-role-pyc.") as pycache:
+        env = dict(os.environ)
+        env.update(line.split("=", 1) for line in route_env(here, pycache))
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            refuse(f"the hosts could not be checked against the inventory: {' '.join(cmd)} did not run ({e})", [usage])
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        refuse(f"the hosts could not be checked against the inventory: {' '.join(cmd)} exited {r.returncode}",
+               [(r.stderr.strip().splitlines() or [""])[-1], usage])
+    names = {g for g in data if g != "_meta"}
+    names |= set(((data.get("_meta") or {}).get("hostvars") or {}))
+    for spec in data.values():
+        if isinstance(spec, dict):
+            names |= set(spec.get("hosts") or [])
+    return names
 
 
 def check(repo, args):
@@ -243,8 +320,18 @@ def check(repo, args):
     if not HOSTS.fullmatch(hosts) or "all" in re.split(r"[:,]", hosts):
         refuse(f"goat_one_role_hosts={hosts} is not a plain list of group or host names; {PLAY} runs on the groups or hosts it is "
                "given by name, never all, a pattern, a range or an exclusion", [usage])
+    named = re.split(r"[:,]", hosts)
+    local = [h for h in named if h.lower() in LOCAL]
+    if local:
+        refuse(f"goat_one_role_hosts names {', '.join(local)}: {PLAY} does not run on the controller", [usage])
+    here = os.path.realpath(os.path.join(repo, "ops/ansible"))
+    known = known_hosts(invs, here, usage)
+    unknown = [h for h in named if h not in known]
+    if unknown:
+        refuse(f"goat_one_role_hosts names {', '.join(unknown)}, which the named inventories ({', '.join(invs)}) do not have, "
+               "so the run would do nothing or not what was meant", ["check the name against ansible-inventory --graph", usage])
     print("one-role")
-    for line in pinned_paths(os.path.realpath(os.path.join(repo, "ops/ansible"))):
+    for line in route_env(here, tempfile.mkdtemp(prefix="goat-one-role-pyc.")):
         print(line)
 
 

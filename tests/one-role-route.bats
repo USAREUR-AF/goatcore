@@ -147,7 +147,7 @@ route() {
   local inv=(-i inventory/mgmt-hosts.ini) path="$STUB:$PATH"
   [ "${ROUTE_NO_INV:-0}" = 1 ] && inv=()
   [ "${ROUTE_REAL_ANSIBLE:-0}" = 1 ] && path="$PATH"
-  run env -i PATH="$path" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "${inv[@]}" "$@"
+  run env -i PATH="$path" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 -I ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "${inv[@]}" "$@"
 }
 
 @test "a play other than one-role.yml is not the route's concern" {
@@ -276,7 +276,7 @@ route() {
   route "$T2/ans/one-role.yml" -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'r=$1; d=$2; shift 2; cd "$d" && exec python3 "$r/ops/scripts/lib/one_role.py" check --repo "$r" -- "$@"' _ "$R" "$T2/ans" \
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'r=$1; d=$2; shift 2; cd "$d" && exec python3 -I "$r/ops/scripts/lib/one_role.py" check --repo "$r" -- "$@"' _ "$R" "$T2/ans" \
     -i "$R/ops/ansible/inventory/mgmt-hosts.ini" "$R/ops/ansible/one-role.yml" -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
@@ -301,8 +301,9 @@ route() {
   [[ "$output" == *"ANSIBLE_ACTION_PLUGINS=$real/action_plugins"* ]]
   [[ "$output" == *"ANSIBLE_FILTER_PLUGINS=$real/filter_plugins"* ]]
   [[ "$output" == *"ANSIBLE_MODULE_UTILS=$real/module_utils"* ]]
-  # ansible-preflight.sh exports exactly those lines on the route.
-  grep -qF 'ANSIBLE_*=*) export "${line%%=*}=${line#*=}"' "$ROOT/ops/scripts/ansible-preflight.sh"
+  # ansible-preflight.sh exports those lines on the route, and runs the checker with python3 -I.
+  grep -qF 'ANSIBLE_*=*|PYTHONPYCACHEPREFIX=*|PYTHONDONTWRITEBYTECODE=*) export "${line%%=*}=${line#*=}"' "$ROOT/ops/scripts/ansible-preflight.sh"
+  grep -qF 'ONE_ROLE_OUT="$(python3 -I "$SCRIPT_DIR/lib/one_role.py" check' "$ROOT/ops/scripts/ansible-preflight.sh"
 }
 
 @test "on the route, an extra var's value carries no backslash, which Ansible would decode after the check" {
@@ -422,7 +423,7 @@ PY
 
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
   route_repo
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'cd "$1" && shift && exec python3 ops/scripts/lib/one_role.py check --repo "$PWD" -- "$@"' _ "$R" \
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'cd "$1" && shift && exec python3 -I ops/scripts/lib/one_role.py check --repo "$PWD" -- "$@"' _ "$R" \
     ops/ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
