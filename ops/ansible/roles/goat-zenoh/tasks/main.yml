@@ -757,6 +757,19 @@
   notify: Restart zenoh router
   when: not jz_per_vendor
 
+# goatbuilder's admission of a partner runs this role's zenoh-admit tasks only
+# and must leave the router recreated on the configuration it approved, even
+# when the render and the leaf change nothing (a re-run after a restart that
+# failed). Its restart passes goat_zenoh_admit_restart=true, and only it; the
+# variable is never set otherwise, so a normal run skips this task.
+- name: Admission | restart the router on an admission's run
+  tags: [zenoh-admit]
+  ansible.builtin.debug:
+    msg: "goatbuilder's admission asks for the router restart"
+  changed_when: true
+  notify: Restart zenoh router
+  when: goat_zenoh_admit_restart | default(false) | bool
+
 # F-447 — a render that STOPS declaring a storage does not remove what that
 # storage wrote. The directory and its samples stay on disk, and the
 # fabric-crawler keeps opening them, because the crawler enumerates store
@@ -1039,6 +1052,9 @@
   when: jz_per_vendor
 
 - name: Render zenoh docker-compose.yml
+  # zenoh-admit: admission's runs render it too, and refuse any change it
+  # reports (the restart uses this file; admission does not change it).
+  tags: [zenoh-admit]
   ansible.builtin.template:
     src: "docker-compose.yml.j2"
     dest: "{{ goat_zenoh_compose_path }}"

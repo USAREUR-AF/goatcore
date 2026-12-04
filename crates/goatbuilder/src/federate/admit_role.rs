@@ -179,7 +179,20 @@ pub enum TaskClass {
     Render,
     /// Deliver the router leaf certificate or key admission places.
     Leaf,
+    /// Render a file the restart uses that admission does not change (the
+    /// compose file): it runs so the subset fails on what it cannot render,
+    /// and any change it reports is refused.
+    Fixed,
+    /// Notify the restart, on admission's own run only
+    /// ([`ADMIT_RESTART_VAR`]).
+    Restart,
 }
+
+/// The extra variable admission's restart passes (`=true`), and only it:
+/// the role's `Admission | restart the router on an admission's run` task
+/// notifies the restart when it is set, so the router is recreated even when
+/// the render and the leaf change nothing (a re-run after a failed restart).
+pub const ADMIT_RESTART_VAR: &str = "goat_zenoh_admit_restart";
 
 /// The render task's name.
 pub const RENDER_TASK: &str = "Render zenoh config.json5 directly (slot-pool mode)";
@@ -300,6 +313,16 @@ pub const ADMIT_TASKS: &[(&str, &str, TaskClass)] = &[
         TaskClass::Read,
     ),
     ("goat-zenoh", RENDER_TASK, TaskClass::Render),
+    (
+        "goat-zenoh",
+        "Admission | restart the router on an admission's run",
+        TaskClass::Restart,
+    ),
+    (
+        "goat-zenoh",
+        "Render zenoh docker-compose.yml",
+        TaskClass::Fixed,
+    ),
 ];
 
 /// The role's handlers the render and the leaf notify: they run whatever the
@@ -315,9 +338,11 @@ fn change_allowed(role: &str, name: &str, handler: bool) -> bool {
     if handler {
         return role == "goat-zenoh" && RESTART_HANDLERS.contains(&name);
     }
-    ADMIT_TASKS
-        .iter()
-        .any(|(r, n, c)| *r == role && *n == name && *c != TaskClass::Read)
+    ADMIT_TASKS.iter().any(|(r, n, c)| {
+        *r == role
+            && *n == name
+            && matches!(c, TaskClass::Render | TaskClass::Leaf | TaskClass::Restart)
+    })
 }
 
 /// The diff of `path` from a slot-pool role core's dry run ([`file_diff`]),
@@ -446,6 +471,129 @@ pub fn pem_certs(pem: &[u8]) -> Result<Vec<(String, String)>, String> {
         return Err("it holds no certificate".into());
     }
     Ok(out)
+}
+
+/// The CA bundle a rendered configuration makes the router load: its
+/// `transport.link.tls.root_ca_certificate`. Refused: a render that names
+/// none, and one that carries another root anywhere, as a key or inside a
+/// string (an endpoint's `#root_ca_certificate_file=`, `_raw=` or
+/// `_base64=` option, which Zenoh reads per endpoint).
+pub fn rendered_root_ca(text: &str) -> Result<String, String> {
+    use super::acl_entries::{Kind, Node};
+    let root = super::acl_entries::parse(text)?;
+    fn walk(n: &Node, path: &str) -> Result<(), String> {
+        match &n.kind {
+            Kind::Object(m) => {
+                for (k, v) in m {
+                    let p = format!("{path}.{k}");
+                    if k.starts_with("root_ca_certificate")
+                        && p != ".transport.link.tls.root_ca_certificate"
+                    {
+                        return Err(format!("the render sets {} ({}), a trust root besides the CA bundle admission binds", &p[1..], k));
+                    }
+                    walk(v, &p)?;
+                }
+            }
+            Kind::Array(a) => {
+                for v in a {
+                    walk(v, path)?;
+                }
+            }
+            Kind::Scalar(serde_json::Value::String(s)) => {
+                for o in [
+                    "root_ca_certificate_file",
+                    "root_ca_certificate_raw",
+                    "root_ca_certificate_base64",
+                ] {
+                    if s.contains(o) {
+                        return Err(format!(
+                            "the render's {} holds '{s}', whose {o} option gives Zenoh a trust root besides the CA bundle admission binds",
+                            &path[1..]
+                        ));
+                    }
+                }
+            }
+            Kind::Scalar(_) => {}
+        }
+        Ok(())
+    }
+    walk(&root, "")?;
+    root.get("transport")
+        .and_then(|n| n.get("link"))
+        .and_then(|n| n.get("tls"))
+        .and_then(|n| n.get("root_ca_certificate"))
+        .and_then(|n| n.str())
+        .map(String::from)
+        .ok_or_else(|| "the render sets no transport.link.tls.root_ca_certificate, so the CA bundle the router loads is not known".into())
+}
+
+/// The volumes of a compose file's one service, as (host source, container
+/// target). Refused: a file that is not YAML, a service count other than
+/// one, and a volume not written `source:target[:mode]`.
+pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
+    let d: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("it is not YAML ({e})"))?;
+    let services = d
+        .get("services")
+        .and_then(|s| s.as_mapping())
+        .ok_or("it names no services")?;
+    let [(_, svc)] = services.iter().collect::<Vec<_>>()[..] else {
+        return Err(format!("it names {} services, not one", services.len()));
+    };
+    let mut out = Vec::new();
+    for v in svc
+        .get("volumes")
+        .and_then(|v| v.as_sequence())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let s = v.as_str().ok_or_else(|| {
+            format!(
+                "a volume is not written source:target ({})",
+                serde_yaml::to_string(&v).unwrap_or_default().trim()
+            )
+        })?;
+        let mut f = s.split(':');
+        match (f.next(), f.next()) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+                out.push((a.to_string(), b.to_string()))
+            }
+            _ => return Err(format!("the volume '{s}' is not written source:target")),
+        }
+    }
+    Ok(out)
+}
+
+/// A container's (Id, StartedAt, Running) from `docker inspect` as the
+/// ansible command module prints it (`<host> | CHANGED | rc=0 >>`, then
+/// docker's output).
+pub fn docker_state(out: &str) -> Result<(String, String, bool), String> {
+    let body = out
+        .split_once(">>\n")
+        .filter(|(h, _)| h.contains("rc=0"))
+        .map(|(_, b)| b)
+        .ok_or_else(|| format!("docker inspect did not succeed: {}", out.trim()))?;
+    let v: serde_json::Value = serde_json::from_str(body.trim())
+        .map_err(|e| format!("docker inspect printed no JSON ({e})"))?;
+    let c = v.get(0).ok_or("docker inspect printed no container")?;
+    let s = |p: &[&str]| -> Option<serde_json::Value> {
+        let mut n = c;
+        for k in p {
+            n = n.get(k)?;
+        }
+        Some(n.clone())
+    };
+    Ok((
+        s(&["Id"])
+            .and_then(|v| v.as_str().map(String::from))
+            .ok_or("docker inspect printed no Id")?,
+        s(&["State", "StartedAt"])
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default(),
+        s(&["State", "Running"])
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    ))
 }
 
 /// The core router as the goat-zenoh role's declarations give it.
@@ -720,7 +868,21 @@ impl RoleCore {
     /// subset, which renders the configuration, delivers the leaf and
     /// restarts the router, and nothing else.
     pub fn admit_restart_cmd(&self, repo: &Path) -> String {
-        self.play_cmd_with(repo, false, None, true)
+        self.play_cmd_with(repo, false, None, true).replacen(
+            "--tags ",
+            &format!("-e {ADMIT_RESTART_VAR}=true --tags "),
+            1,
+        )
+    }
+
+    /// `docker inspect <container>` on the group's machine, through the
+    /// command module ([`docker_state`] reads it).
+    pub fn inspect_cmd(&self, repo: &Path, container: &str) -> String {
+        self.module_cmd(
+            repo,
+            "ansible.builtin.command",
+            &format!("docker inspect {container}"),
+        )
     }
 
     /// The role's dry run (`--check --diff`) with the variables in `vars`
@@ -2530,53 +2692,180 @@ mod tests {
         }
     }
 
-    /// Admission runs the role's `zenoh-admit` subset only, and every task in
-    /// it is one [`ADMIT_TASKS`] names with its class: the role's and the
-    /// play's tagged tasks are exactly that list, each class's tasks use the
-    /// modules the class allows, no tagged task touches the CA bundle or a
-    /// trust root, and no include is tagged (a tag on an include does not
-    /// reach its tasks).
-    #[test]
-    fn the_admit_tag_holds_exactly_the_listed_tasks_and_no_trust_root() {
+    /// Every task the play runs, as (role, task, the tags it carries with
+    /// those it inherits): the play's tasks and its roles, the roles' meta
+    /// dependencies, block/rescue/always children, imported task files and
+    /// roles (which inherit the tags) and included ones (which do not).
+    fn play_tasks() -> Vec<(String, serde_yaml::Value, BTreeSet<String>)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
-        let read = |p: &str| -> Vec<serde_yaml::Value> {
-            let d: serde_yaml::Value =
-                serde_yaml::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
-            d.as_sequence().unwrap().clone()
+        let load = |p: &Path| -> serde_yaml::Value {
+            serde_yaml::from_str(
+                &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+            )
+            .unwrap()
         };
-        let mut tasks: Vec<(String, serde_yaml::Value)> = read("roles/goat-zenoh/tasks/main.yml")
-            .into_iter()
-            .map(|t| ("goat-zenoh".to_string(), t))
-            .collect();
-        for play in read("zenoh-deploy.yml") {
-            for k in ["pre_tasks", "tasks", "post_tasks"] {
-                for t in play
-                    .get(k)
-                    .and_then(|v| v.as_sequence())
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    tasks.push((String::new(), t));
+        fn tags_of(v: &serde_yaml::Value) -> BTreeSet<String> {
+            match v.get("tags") {
+                Some(serde_yaml::Value::String(s)) => [s.clone()].into(),
+                Some(serde_yaml::Value::Sequence(s)) => s
+                    .iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect(),
+                _ => BTreeSet::new(),
+            }
+        }
+        fn module<'a>(t: &'a serde_yaml::Value, m: &str) -> Option<&'a serde_yaml::Value> {
+            t.get(format!("ansible.builtin.{m}").as_str())
+                .or_else(|| t.get(m))
+        }
+        type Out = Vec<(String, serde_yaml::Value, BTreeSet<String>)>;
+        struct W<'a> {
+            root: &'a Path,
+            load: &'a dyn Fn(&Path) -> serde_yaml::Value,
+        }
+        impl W<'_> {
+            fn role(&self, name: &str, file: &str, inherited: &BTreeSet<String>, out: &mut Out) {
+                let dir = self.root.join("roles").join(name);
+                if file == "main" {
+                    let meta = dir.join("meta/main.yml");
+                    if meta.is_file() {
+                        let m = (self.load)(&meta);
+                        for d in m
+                            .get("dependencies")
+                            .and_then(|d| d.as_sequence())
+                            .cloned()
+                            .unwrap_or_default()
+                        {
+                            let dn = d
+                                .get("role")
+                                .and_then(|r| r.as_str())
+                                .or(d.as_str())
+                                .unwrap()
+                                .to_string();
+                            let mut tags = inherited.clone();
+                            tags.extend(tags_of(&d));
+                            self.role(&dn, "main", &tags, out);
+                        }
+                    }
+                }
+                let f = dir.join("tasks").join(format!("{file}.yml"));
+                let tasks = (self.load)(&f);
+                self.list(name, &dir.join("tasks"), &tasks, inherited, out);
+            }
+            fn list(
+                &self,
+                role: &str,
+                base: &Path,
+                tasks: &serde_yaml::Value,
+                inherited: &BTreeSet<String>,
+                out: &mut Out,
+            ) {
+                let none = BTreeSet::new();
+                for t in tasks.as_sequence().cloned().unwrap_or_default() {
+                    let mut tags = inherited.clone();
+                    tags.extend(tags_of(&t));
+                    let mut nested = false;
+                    for k in ["block", "rescue", "always"] {
+                        if let Some(c) = t.get(k) {
+                            nested = true;
+                            self.list(role, base, c, &tags, out);
+                        }
+                    }
+                    for (m, inherit) in [("import_tasks", true), ("include_tasks", false)] {
+                        if let Some(v) = module(&t, m) {
+                            nested = true;
+                            let f = v
+                                .as_str()
+                                .or_else(|| v.get("file").and_then(|f| f.as_str()))
+                                .unwrap();
+                            let c = (self.load)(&base.join(f));
+                            self.list(role, base, &c, if inherit { &tags } else { &none }, out);
+                        }
+                    }
+                    for (m, inherit) in [("import_role", true), ("include_role", false)] {
+                        if let Some(v) = module(&t, m) {
+                            nested = true;
+                            let n = v.get("name").and_then(|n| n.as_str()).unwrap();
+                            let f = v
+                                .get("tasks_from")
+                                .and_then(|n| n.as_str())
+                                .unwrap_or("main");
+                            self.role(
+                                n,
+                                f.trim_end_matches(".yml"),
+                                if inherit { &tags } else { &none },
+                                out,
+                            );
+                        }
+                    }
+                    out.push((
+                        role.to_string(),
+                        t.clone(),
+                        if nested { tags_of(&t) } else { tags },
+                    ));
                 }
             }
         }
-        let tagged = |t: &serde_yaml::Value, tag: &str| {
-            t.get("tags").is_some_and(|v| match v {
-                serde_yaml::Value::String(s) => s == tag,
-                serde_yaml::Value::Sequence(s) => s.iter().any(|x| x.as_str() == Some(tag)),
-                _ => false,
-            })
+        let w = W {
+            root: &root,
+            load: &load,
         };
-        let mut seen = Vec::new();
-        for (role, t) in &tasks {
-            if !tagged(t, ADMIT_TAG) {
-                continue;
+        let mut out = Vec::new();
+        for play in load(&root.join("zenoh-deploy.yml")).as_sequence().unwrap() {
+            let ptags = tags_of(play);
+            for k in ["pre_tasks", "tasks", "post_tasks"] {
+                if let Some(ts) = play.get(k) {
+                    w.list("", &root, ts, &ptags, &mut out);
+                }
             }
+            for r in play
+                .get("roles")
+                .and_then(|r| r.as_sequence())
+                .cloned()
+                .unwrap_or_default()
+            {
+                let n = r
+                    .get("role")
+                    .and_then(|x| x.as_str())
+                    .or(r.as_str())
+                    .unwrap()
+                    .to_string();
+                let mut tags = ptags.clone();
+                tags.extend(tags_of(&r));
+                w.role(&n, "main", &tags, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Admission runs the role's `zenoh-admit` subset only, and every task in
+    /// it is one [`ADMIT_TASKS`] names with its class: the tasks the play runs
+    /// (its own, its roles', their meta dependencies, blocks and imported or
+    /// included files) that carry the tag, directly or inherited, are exactly
+    /// that list; each class's tasks use the modules the class allows; no task
+    /// is tagged `always` (it would run under any tag); no tagged task touches
+    /// the CA bundle or a trust root; and no include or block is tagged.
+    #[test]
+    fn the_admit_tag_holds_exactly_the_listed_tasks_and_no_trust_root() {
+        let tasks = play_tasks();
+        assert!(
+            tasks.iter().any(|(r, _, _)| r == "rollback-ledger"),
+            "the walk reaches the role's meta dependency"
+        );
+        let mut seen = Vec::new();
+        for (role, t, tags) in &tasks {
             let name = t
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            assert!(
+                !tags.contains("always"),
+                "'{role} : {name}' is tagged always"
+            );
+            if !tags.contains(ADMIT_TAG) {
+                continue;
+            }
             let class = ADMIT_TASKS
                 .iter()
                 .find(|(r, n, _)| r == role && *n == name)
@@ -2599,6 +2888,7 @@ mod tests {
                 "import_tasks",
                 "include_role",
                 "import_role",
+                "block",
             ]
             .iter()
             .find(|m| {
@@ -2614,8 +2904,15 @@ mod tests {
                     }
                     _ => false,
                 },
-                TaskClass::Render => *module == "template",
+                TaskClass::Render | TaskClass::Fixed => *module == "template",
                 TaskClass::Leaf => *module == "copy",
+                TaskClass::Restart => {
+                    *module == "debug"
+                        && t.get("notify").and_then(|v| v.as_str()) == Some(RESTART_HANDLERS[0])
+                        && t.get("when")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|w| w.contains(ADMIT_RESTART_VAR))
+                }
             };
             assert!(ok, "'{name}' ({class:?}) uses {module}");
             let body = serde_yaml::to_string(t).unwrap().to_lowercase();
@@ -2625,7 +2922,7 @@ mod tests {
                     "'{name}' carries {ADMIT_TAG} and mentions {w}"
                 );
             }
-            assert!(!tagged(t, "trust-anchors"), "'{name}'");
+            assert!(!tags.contains("trust-anchors"), "'{name}'");
             seen.push((role.clone(), name));
         }
         for (r, n, _) in ADMIT_TASKS {
@@ -2635,16 +2932,95 @@ mod tests {
             );
         }
         // Every task that touches the CA bundle or a trust root is outside
-        // the subset.
-        for (_, t) in &tasks {
+        // the subset, and so is every rollback-ledger task (it reports a
+        // change on every run).
+        for (role, t, tags) in &tasks {
             let body = serde_yaml::to_string(t).unwrap();
             if body.contains("ca-root-cert")
                 || body.contains("extra_ca")
-                || tagged(t, "trust-anchors")
+                || tags.contains("trust-anchors")
+                || role == "rollback-ledger"
             {
-                assert!(!tagged(t, ADMIT_TAG), "{body}");
+                assert!(!tags.contains(ADMIT_TAG), "{body}");
             }
         }
+    }
+
+    /// Only the restart asks for the restart, by the extra variable the
+    /// role's admission task reads; the dry runs never do.
+    #[test]
+    fn only_the_restart_asks_for_the_restart() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        let ask = format!("-e {ADMIT_RESTART_VAR}=true ");
+        assert!(c.admit_restart_cmd(r.path()).contains(&ask));
+        assert!(!c.check_cmd_full_diff(r.path()).contains(ADMIT_RESTART_VAR));
+        assert!(!c
+            .check_cmd_with_vars(r.path(), Path::new("/w/v.json"))
+            .contains(ADMIT_RESTART_VAR));
+        assert!(!c.play_cmd(r.path(), false).contains(ADMIT_RESTART_VAR));
+    }
+
+    /// The rendered configuration names the CA bundle the router loads, and
+    /// nothing else may: an endpoint string or a key that carries its own
+    /// root (Zenoh's `root_ca_certificate_file`, `_raw` and `_base64`
+    /// options) is refused.
+    #[test]
+    fn the_render_names_one_ca_bundle() {
+        let ok = r#"{ transport: { link: { tls: { root_ca_certificate: "/etc/x/tls/ca-root-cert.pem" } } },
+          listen: { endpoints: ["tls/0.0.0.0:7447"] } }"#;
+        assert_eq!(rendered_root_ca(ok).unwrap(), "/etc/x/tls/ca-root-cert.pem");
+        for opt in [
+            "root_ca_certificate_file=/tmp/a.pem",
+            "root_ca_certificate_raw=x",
+            "root_ca_certificate_base64=eA",
+        ] {
+            let bad = ok.replace("tls/0.0.0.0:7447", &format!("tls/192.0.2.9:7447#{opt}"));
+            let e = rendered_root_ca(&bad).unwrap_err();
+            assert!(e.contains(opt.split('=').next().unwrap()), "{e}");
+        }
+        let key = ok.replace(
+            "root_ca_certificate: ",
+            "root_ca_certificate_base64: \"eA\", root_ca_certificate: ",
+        );
+        assert!(rendered_root_ca(&key)
+            .unwrap_err()
+            .contains("root_ca_certificate_base64"));
+        assert!(rendered_root_ca("{ a: 1 }")
+            .unwrap_err()
+            .contains("root_ca_certificate"));
+    }
+
+    /// The compose file's mounts, read from its one service.
+    #[test]
+    fn the_compose_files_mounts_are_read() {
+        let c = "services:\n  r:\n    image: x\n    volumes:\n      - \"/etc/x/config.json5:/etc/zenoh/config.json5:ro\"\n      - /etc/x/tls:/etc/x/tls:ro\n";
+        assert_eq!(
+            compose_mounts(c).unwrap(),
+            vec![
+                (
+                    "/etc/x/config.json5".to_string(),
+                    "/etc/zenoh/config.json5".to_string()
+                ),
+                ("/etc/x/tls".to_string(), "/etc/x/tls".to_string())
+            ]
+        );
+        assert!(compose_mounts("services:\n  a: {}\n  b: {}\n").is_err());
+        assert!(compose_mounts(
+            "services:\n  r:\n    volumes:\n      - {type: bind, source: /a, target: /b}\n"
+        )
+        .is_err());
+    }
+
+    /// `docker inspect` as the ansible command module prints it.
+    #[test]
+    fn a_containers_state_is_read_from_docker_inspect() {
+        let out = "xaa-core | CHANGED | rc=0 >>\n[{\"Id\": \"c2\", \"State\": {\"Running\": true, \"StartedAt\": \"2026-12-04T00:00:02Z\"}}]\n";
+        assert_eq!(
+            docker_state(out).unwrap(),
+            ("c2".to_string(), "2026-12-04T00:00:02Z".to_string(), true)
+        );
+        assert!(docker_state("xaa-core | FAILED | rc=1 >>\nError: No such object\n").is_err());
     }
 
     /// The two dry runs and the restart run the subset; the role's whole play

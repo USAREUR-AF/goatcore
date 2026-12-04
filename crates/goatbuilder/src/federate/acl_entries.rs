@@ -995,6 +995,19 @@ pub fn changes(
             ));
         }
     }
+    // access_control.enabled and default_permission decide what every
+    // sovereign can reach: a render that adds, removes or changes either is
+    // refused, as an added subject with no CN is.
+    for k in ["setting enabled", "setting default_permission"] {
+        let (was, now) = (bm.get(k).map(|e| &e.canon), am.get(k).map(|e| &e.canon));
+        if was != now {
+            return Err(format!(
+                "the dry run changes {k} ({} to {}), which decides what every sovereign can reach; no admission of one partner carries that",
+                was.map_or("unset", |s| s.as_str()),
+                now.map_or("unset", |s| s.as_str())
+            ));
+        }
+    }
     let mut out = Changes::default();
     let mut others: Vec<String> = Vec::new();
     for k in keys {
@@ -1505,22 +1518,48 @@ mod tests {
             "  access_control: {\n",
             "  access_control: {\n    enabled: true,\n    default_permission: \"deny\",\n",
         );
+        // Unchanged, they are bound and shown with the partner's entries
+        // (a change to either is refused:
+        // a_change_to_the_access_control_settings_is_refused).
+        let after = set.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["ops/a/**"]"#);
+        let c = changes(&set, &diff(&set, &after), "xab", &cns()).unwrap();
+        for k in [
+            "setting default_permission\tsame\t",
+            "setting enabled\tsame\t",
+        ] {
+            assert!(c.bound.contains(k), "{k}: {}", c.bound);
+        }
+    }
+
+    /// `access_control.enabled` and `default_permission` decide every
+    /// sovereign's reach: a render that adds, removes or changes either is
+    /// refused, as an added subject with no CN is.
+    #[test]
+    fn a_change_to_the_access_control_settings_is_refused() {
+        let set = CONFIG.replace(
+            "  access_control: {\n",
+            "  access_control: {\n    enabled: true,\n    default_permission: \"deny\",\n",
+        );
         for (from, to, k) in [
             (
                 "default_permission: \"deny\"",
                 "default_permission: \"allow\"",
-                "setting default_permission\tchanged\t",
+                "setting default_permission",
             ),
             (
-                "enabled: true",
-                "enabled: false",
-                "setting enabled\tchanged\t",
+                "    default_permission: \"deny\",\n",
+                "",
+                "setting default_permission",
             ),
+            ("enabled: true", "enabled: false", "setting enabled"),
+            ("    enabled: true,\n", "", "setting enabled"),
         ] {
             let after = set.replace(from, to);
-            let c = changes(&set, &diff(&set, &after), "xab", &cns()).unwrap();
-            assert!(c.bound.contains(k), "{k}: {}", c.bound);
+            let e = changes(&set, &diff(&set, &after), "xab", &cns()).unwrap_err();
+            assert!(e.contains(k) && e.contains("every sovereign"), "{k}: {e}");
         }
+        let e = changes(CONFIG, &diff(CONFIG, &set), "xab", &cns()).unwrap_err();
+        assert!(e.contains("setting "), "{e}");
     }
 
     /// Zenoh refuses a configuration with a duplicate key or an access-control

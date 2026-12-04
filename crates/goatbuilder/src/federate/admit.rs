@@ -586,6 +586,11 @@ struct Trust {
     path: String,
     /// Its certificates, (fingerprint, subject), in its order.
     certs: Vec<(String, String)>,
+    /// The compose file the restart uses, on the core host, and its digest.
+    compose: String,
+    compose_sha: String,
+    /// The router's container, as the compose file names it.
+    container: String,
 }
 
 impl Trust {
@@ -609,6 +614,25 @@ fn fetch_certs(
         .map_err(|rc| format!("{remote} could not be read from the core host (exit {rc})"))?;
     let pem = std::fs::read(local).map_err(|e| format!("{} cannot be read ({e})", local.display()))?;
     super::admit_role::pem_certs(&pem).map_err(|e| format!("{remote} on the core host: {e}"))
+}
+
+/// The compose file on the core host, fetched to `local`, is the one
+/// approved.
+fn compose_held(
+    repo: &Path,
+    r: &super::admit_role::RoleCore,
+    t: &Trust,
+    local: &Path,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(local);
+    capture(repo, &r.fetch_cmd(repo, &t.compose, local))
+        .map_err(|rc| format!("it could not be read (exit {rc})"))?;
+    let b = std::fs::read(local).map_err(|e| format!("{} cannot be read ({e})", local.display()))?;
+    if sha256(&b) == t.compose_sha {
+        Ok(())
+    } else {
+        Err(format!("it is {} now ({})", sha256(&b), local.display()))
+    }
 }
 
 /// The router leaf goes where the role reads it on the core machine
@@ -648,11 +672,84 @@ fn role_leaf_check(
 /// root that `goat_zenoh_extra_ca_paths` names on the core but the bundle
 /// does not hold yet: admission never delivers trust roots, and the role's
 /// normal deploy appends them.
-fn role_trust(repo: &Path, r: &super::admit_role::RoleCore, dir: &Path) -> Result<Trust, Step> {
+fn role_trust(
+    repo: &Path,
+    r: &super::admit_role::RoleCore,
+    dir: &Path,
+    rendered: &str,
+    cfg: &str,
+) -> Result<Trust, Step> {
     let tls = r.resolved(repo, "goat_zenoh_tls_dir").map_err(|e| {
         fail("GB-236", e, "declare goat_zenoh_tls_dir as a plain value for the core router")
     })?;
-    let path = format!("{}/ca-root-cert.pem", tls.trim_end_matches('/'));
+    let tls = tls.trim_end_matches('/').to_string();
+    let path = format!("{tls}/ca-root-cert.pem");
+    // The bundle is the one the render names, and the render names no other.
+    let named = super::admit_role::rendered_root_ca(rendered).map_err(|e| {
+        fail(
+            "GB-195",
+            format!("the core router's dry run before approval cannot be approved: {e}; nothing on the core changed"),
+            "declare every trust root through the CA bundle the role delivers in a deploy of the core router, not in an endpoint or another key",
+        )
+    })?;
+    if named != path {
+        return Err(fail(
+            "GB-195",
+            format!("the core router's dry run before approval cannot be approved: the render makes the router load the CA bundle {named}, where the bundle the role delivers and admission binds is {path} (goat_zenoh_tls_dir); nothing on the core changed"),
+            "render root_ca_certificate from goat_zenoh_tls_dir, as the role's template does",
+        ));
+    }
+    // The compose file the restart's `docker compose up` uses: it decides
+    // what the router mounts, so its configuration mount must be the file
+    // admission renders and reads back, and its TLS mount the folder the
+    // bundle and the leaf are in.
+    let compose = r.resolved(repo, "goat_zenoh_compose_path").map_err(|e| {
+        fail("GB-236", e, "declare goat_zenoh_compose_path as a plain value for the core router")
+    })?;
+    let local = dir.join("compose-approved.yml");
+    let _ = std::fs::remove_file(&local);
+    let read = capture(repo, &r.fetch_cmd(repo, &compose, &local))
+        .map_err(|rc| format!("it could not be read from the core host (exit {rc})"))
+        .and_then(|_| std::fs::read(&local).map_err(|e| format!("{} cannot be read ({e})", local.display())));
+    let bytes = read.map_err(|e| {
+        fail(
+            "GB-195",
+            format!("the compose file {compose} the restart uses: {e}; nothing on the core changed"),
+            format!("deploy the core router with its play ({}) first, then run this admission again", r.play),
+        )
+    })?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let mounts = super::admit_role::compose_mounts(&text).map_err(|e| {
+        fail(
+            "GB-195",
+            format!("the compose file {compose} on [{}] cannot be read: {e}; nothing on the core changed", r.group),
+            format!("deploy the core router with its play ({}) first, then run this admission again", r.play),
+        )
+    })?;
+    let src = |target: &str| mounts.iter().find(|(_, t)| t == target).map(|(s, _)| s.clone());
+    for (what, target, want) in [
+        ("configuration", "/etc/zenoh/config.json5", cfg.to_string()),
+        ("TLS folder", tls.as_str(), tls.clone()),
+    ] {
+        let got = src(target);
+        if got.as_deref() != Some(want.as_str()) {
+            return Err(fail(
+                "GB-195",
+                format!(
+                    "the compose file {compose} on [{}], which the restart uses, mounts the router's {what} at {target} from {}, but admission renders, reads and binds {want}; the restart would load other files than the ones approved; nothing on the core changed",
+                    r.group,
+                    got.unwrap_or_else(|| format!(
+                        "nowhere (its mounts: {})",
+                        mounts.iter().map(|(s, d)| format!("{s}:{d}")).collect::<Vec<_>>().join(", ")
+                    ))
+                ),
+                format!("deploy the core router with its play ({}) first, so the compose file is rendered from the declarations, then run this admission again", r.play),
+            ));
+        }
+    }
+    let stack = r.resolved(repo, "zenoh_stack").map_err(|e| {
+        fail("GB-236", e, "declare zenoh_stack as a plain value for the core router")
+    })?;
     let certs = fetch_certs(repo, r, &path, &dir.join("ca-bundle-approved.pem")).map_err(|e| {
         fail(
             "GB-195",
@@ -682,7 +779,13 @@ fn role_trust(repo: &Path, r: &super::admit_role::RoleCore, dir: &Path) -> Resul
             ));
         }
     }
-    Ok(Trust { path, certs })
+    Ok(Trust {
+        path,
+        certs,
+        compose,
+        compose_sha: sha256(&bytes),
+        container: format!("{stack}-router"),
+    })
 }
 
 /// Write a file only its owner can read (a key, or a staged copy of one).
@@ -1277,7 +1380,7 @@ pub fn admit(
     };
     // The CA bundle the router loads at the restart, bound by the approval.
     let trust: Option<Trust> = match (&core.role, &rules) {
-        (Some(r), Some(_)) => match role_trust(repo, r, &dir) {
+        (Some(r), Some(rl)) => match role_trust(repo, r, &dir, &rl.changes.after, &rl.cfg) {
             Ok(t) => Some(t),
             Err(f) => return f,
         },
@@ -1293,6 +1396,7 @@ pub fn admit(
     }
     if let Some(t) = &trust {
         parts.push(("ca-bundle".into(), t.bound().into_bytes()));
+        parts.push(("compose".into(), t.compose_sha.clone().into_bytes()));
     }
     let refs: Vec<(&str, &[u8])> = parts
         .iter()
@@ -1354,6 +1458,10 @@ pub fn admit(
         for (f, s) in &t.certs {
             sum.push_str(&format!("    {f}  {s}\n"));
         }
+        sum.push_str(&format!(
+            "\n  The compose file the restart uses, {} on [{}] (bound by the approval; its\n  configuration and TLS mounts are the files above; the same just before and after\n  the restart): {}\n",
+            t.compose, r.group, t.compose_sha
+        ));
     }
     sum.push_str(&format!(
         "\n  Certificates:\n    their CA         {} (the one the agreement names)\n    our core         {}\n\n  Staged in {} (compare each with what is in place before approving):\n",
@@ -1664,7 +1772,23 @@ pub fn admit(
                 );
             }
         }
+        if let Err(why) = compose_held(repo, r, t, &dir.join("compose-restart.yml")) {
+            let back = back_all(&backups);
+            return fail(
+                "GB-195",
+                format!("the compose file {} on the core host, which the restart uses, is not the one approved ({}): {why}; {back}", t.compose, dir.join("compose-approved.yml").display()),
+                format!("find what changed it, then run it again to read and approve the compose file there now: {again}"),
+            );
+        }
     }
+    // The router container before the restart (none is fine: the restart
+    // creates it), so the one after can be told apart.
+    let before = match (&trust, &core.role) {
+        (Some(t), Some(r)) => capture(repo, &r.inspect_cmd(repo, &t.container))
+            .ok()
+            .and_then(|o| super::admit_role::docker_state(&o).ok()),
+        _ => None,
+    };
     // A slot-pool role core restarts through the role's admission subset only.
     let restart = match (&rules, &core.role, &core.play) {
         (Some(_), Some(r), None) => Some(r.admit_restart_cmd(repo)),
@@ -1672,17 +1796,67 @@ pub fn admit(
     }
     .or_else(|| core.restart.clone())
     .unwrap_or_default();
-    if let Err(rc) = bash(repo, &restart) {
-        return fail(
-            "GB-196",
-            format!("the core restart failed (exit {rc}); the new access control is in place but may not be loaded; what was there before is in {}", bdir.display()),
-            format!("read the play or command output, fix the cause, then run: {again} --approve-admission <the digest it shows>"),
-        );
-    }
+    let ran = if trust.is_some() {
+        capture(repo, &restart)
+    } else {
+        bash(repo, &restart).map(|_| String::new())
+    };
+    let ran = match ran {
+        Ok(o) => o,
+        Err(rc) => {
+            return fail(
+                "GB-196",
+                format!("the core restart failed (exit {rc}); the new access control is in place but may not be loaded; what was there before is in {}", bdir.display()),
+                format!("read the play or command output, fix the cause, then run: {again} --approve-admission <the digest it shows>"),
+            );
+        }
+    };
     rows.push(ok(
         "restart",
         format!("our core router restarted through {}", core.route()),
     ));
+    // On a slot-pool role core the router must have come up: the role's wait
+    // for it passed, and its container is a new one, running.
+    if let (Some(t), Some(r)) = (&trust, &core.role) {
+        let wait = format!("RUNNING HANDLER [goat-zenoh : {}]", super::admit_role::RESTART_HANDLERS[1]);
+        let lines: Vec<&str> = ran.lines().collect();
+        let waited = lines.iter().position(|l| l.starts_with(&wait)).is_some_and(|i| {
+            lines[i + 1..]
+                .iter()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l.starts_with("ok: ["))
+        });
+        let after = capture(repo, &r.inspect_cmd(repo, &t.container))
+            .map_err(|rc| format!("docker inspect {} failed (exit {rc})", t.container))
+            .and_then(|o| super::admit_role::docker_state(&o));
+        let why = match (&after, waited) {
+            (Err(e), _) => Some(format!("its container {} cannot be read: {e}", t.container)),
+            (Ok((id, _, _)), _) if before.as_ref().is_some_and(|b| &b.0 == id) => Some(format!(
+                "its container {} was not recreated by the restart (still {id}, started {})",
+                t.container,
+                before.as_ref().map(|b| b.1.as_str()).unwrap_or("")
+            )),
+            (Ok((id, started, false)), _) => Some(format!("its new container {} ({id}, started {started}) is not running", t.container)),
+            (Ok(_), false) => Some(format!(
+                "the role's '{}' did not pass in the restart's run (no 'ok' after it)",
+                super::admit_role::RESTART_HANDLERS[1]
+            )),
+            (Ok(_), true) => None,
+        };
+        if let Some(why) = why {
+            return fail(
+                "GB-196",
+                format!("our core router did not come up on what was approved: {why}; the access control is placed and nothing was put back"),
+                format!("read the router's state on [{}] (docker ps, docker logs {}), fix the cause, then run: {again}", r.group, t.container),
+            );
+        }
+        if let Ok((id, started, _)) = &after {
+            rows.push(ok(
+                "router",
+                format!("the router container {} is a new one ({id}, started {started}), running, and the role's wait for it passed", t.container),
+            ));
+        }
+    }
     // On a slot-pool role core, read what the router now holds.
     if let (Some(rl), Some(r)) = (&rules, &core.role) {
         let live = dir.join("role-live-after.json5");
@@ -1733,6 +1907,16 @@ pub fn admit(
                 );
             }
         }
+    }
+    if let (Some(t), Some(r)) = (&trust, &core.role) {
+        if let Err(why) = compose_held(repo, r, t, &dir.join("compose-after.yml")) {
+            return fail(
+                "GB-196",
+                format!("our core router restarted, but the compose file {} it was started from is not the one approved ({}): {why}; the restart has happened and nothing was put back", t.compose, dir.join("compose-approved.yml").display()),
+                format!("find what changed the compose file on the core, then run: {again}"),
+            );
+        }
+        rows.push(ok("compose", format!("the compose file {} is the one approved ({})", t.compose, t.compose_sha)));
     }
     // Placed and restarted: a later run with the same bytes changes nothing.
     st.confirm(
