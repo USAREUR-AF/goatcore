@@ -1,7 +1,7 @@
 package registry_test
 
 // Carriage rules and the opt-outs from an org rule, as island mode classes
-// them (schema version 14; design island-mode-multi-writer.md §5.3, inventory
+// them (schema version 15; design island-mode-multi-writer.md §5.3, inventory
 // rows P50 to P57): a rule is accepted and extended only at the site that made
 // it, revoked at any site in the ledger, archived alike at every site, and
 // kept to one live org rule per org per site; an opt-out is changed only at
