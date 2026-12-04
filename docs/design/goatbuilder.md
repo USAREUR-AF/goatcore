@@ -512,6 +512,20 @@ Before this design, phases 8 and 10 were manual. A person minted a setup key, an
 
 The peer reads are SELECTs on each site's primary Postgres; they never read a subscription's provider DSN, which holds the replicator password, and they create no slot or origin. Peer sites are the site's `join_founder_site` and `inter_site_spock_peers`; secret names come from the site ids in the site's configuration. Designed, not built: phase 0 in `join-many`, which starts each node's run at phase 1.
 
+### One holder changes a goatnet at a time (ADR 1294)
+
+Before changing a goatnet, take its lock: `goatbuilder lock take <environment>
+--purpose TEXT --for 4h`. The record (holder, session, purpose, taken, expires)
+is `locks/<environment>.json` on the `goatnet-locks` branch of the overlay
+checkout's origin, written by a fast-forward-only push, so of two takers exactly
+one succeeds. `join-node` phase 0, the first gate of `standup`, `deploy`'s
+preflight and `ansible-preflight.sh` each refuse a goatnet another holder has
+locked, unexpired (GB-510), and refuse when the lock cannot be read (GB-511).
+`lock release` frees it; it expires on its own after the stated span (at most
+seven days); `lock break <environment> --reason TEXT` removes another holder's
+lock and records why. `ops/scripts/goatnet-lock.py` is the implementation;
+`goatbuilder lock` runs it from the tree it is pointed at.
+
 ### `federate`: which party we are in phases 7, 8, 9 and 14
 
 Phases 7 (verify), 8 (mint the peering leaves), 9 (apply) and 14 (acceptance) always name our party with `--as`. Given on the command line, `--as` is used as given. Without it, both avenues read our sovereign id by one rule (`our_id` in `crates/goatbuilder/src/federate/mod.rs`, `our_id` in `ops/scripts/peering-standup.sh`):

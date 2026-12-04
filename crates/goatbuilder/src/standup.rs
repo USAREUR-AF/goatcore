@@ -580,8 +580,13 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         leg_o3
     };
 
+    // The goatnet's mutation lock (ADR 1294): another holder's unexpired lock on
+    // a goatnet this site's group belongs to stops the run here, before anything
+    // changes; so does a lock that cannot be read.
+    let lock_gate = format!("python3 '{r}/ops/scripts/goatnet-lock.py' --repo '{r}' check-groups {g}");
     let mut ev = Vec::new();
     if o.obs_only {
+        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate.clone()));
         ev.push(p(2, "A", "[obs] observability host: baseline + LUKS".into(), leg_o1));
         ev.push(p(2, "A", "[obs] observability host: utility (Forgejo)".into(), leg_o2));
         ev.push(p(9, "A", "[obs] observability host: stack (Prometheus/Alertmanager/Grafana)".into(), leg_o3));
@@ -599,6 +604,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // standup-phase-run runs these two lines without loading the store.
         ev.push(p(1, "GATE", "goatlite: create the local secrets store (strong random values; a value already there is kept)".into(), format!("python3 '{r}/ops/secrets/posture.py' init --if-env-file --env {site}")));
     }
+    ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate));
     ev.push(p(1, "GATE", "config preflight (fail-closed)".into(), format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {g} {obs_arg}")));
     // Up to the manual step only: phase 11 issues the service token phase 12
     // reads, so scanning all fourteen phases here refused every first run.
@@ -4626,7 +4632,9 @@ mod tests {
         // LP-007: the env-file store is created by the run itself, after the render (it
         // needs the rendered groups) and before the first gate that loads it.
         assert_eq!(ph[1].cmd, "python3 '/r/ops/secrets/posture.py' init --if-env-file --env pasture");
-        assert_eq!(ph[2].label, "config preflight (fail-closed)", "the render and the store come before every other gate");
+        assert_eq!(ph[2].label, "the goatnet's mutation lock is free or yours (ADR 1294)", "the render and the store come before every other gate");
+        assert_eq!(ph[2].cmd, "python3 '/r/ops/scripts/goatnet-lock.py' --repo '/r' check-groups pasture_hosts");
+        assert_eq!(ph[3].label, "config preflight (fail-closed)");
         let mint = ph.iter().find(|p| p.label == "mint leaf certs").unwrap();
         assert_eq!((mint.n, mint.cmd.as_str()), (4, "'/r/ops/scripts/mint-site-certs.sh' pasture --mint-ca-if-missing"));
         let login = ph.iter().find(|p| p.n == 11).expect("a LAN site without the token pauses at phase 11");
@@ -5029,7 +5037,8 @@ mod tests {
         let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let ev = plan(Path::new("/r"), &lan_site(false, false), &o, "RESUME");
         let ph = phases_of(&ev);
-        assert_eq!(ph[0].label, "config preflight (fail-closed)");
+        assert_eq!(ph[0].label, "the goatnet's mutation lock is free or yours (ADR 1294)", "the lock is checked before anything else");
+        assert_eq!(ph[1].label, "config preflight (fail-closed)");
         assert!(!ph.iter().any(|p| p.label.starts_with("goatlite:")));
         assert_eq!(ph.iter().find(|p| p.label == "mint leaf certs").unwrap().cmd, "'/r/ops/scripts/mint-site-certs.sh' pasture");
         assert!(ph.iter().any(|p| p.n == 11 && p.kind == "MANUAL" && p.label.starts_with("[lan] first login")));
