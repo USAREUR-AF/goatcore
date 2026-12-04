@@ -2664,6 +2664,13 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     } else {
         ev.insert(at, luks_row);
     }
+    // --bundle: the bundle's package mirror is the node's first apt source from
+    // before phase 5's first package (the site cache, LUKS, the baseline) until
+    // the plan's last step removes it (docs/design/site-bundle.md section 5).
+    if let Some(b) = o.bundle {
+        let first = ev.iter().position(|e| e.n == 5).expect("phase 5");
+        ev.insert(first, p(5, "A", "the site bundle's package mirror, the node's first apt source for the run (standup-bundle-sources.yml; an offline run reads only it)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} standup-bundle-sources.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
     if reach_declared {
         ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
         let typed_file = target.inventory(site).unwrap_or_default();
@@ -2803,6 +2810,10 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     if let Some(b) = o.bundle {
         let at = ev.iter().position(|x| x.n == 13).unwrap_or(ev.len());
         ev.insert(at, p(13, "A", "the site bundle's images loaded on the node, then every pinned image it lacks pulled", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-image-pull.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
+    if o.bundle.is_some() {
+        let gate = ev.iter().rposition(|e| e.n == 15).unwrap_or(ev.len());
+        ev.insert(gate, p(14, "A", "the site bundle's package source removed from the node (its own apt sources, as before the run)", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-bundle-sources.yml -e target={group} -e standup_bundle_state=absent -l {node}")));
     }
     Ok(ev)
 }
