@@ -1185,6 +1185,24 @@ fn declared_partner(st: &State) -> String {
         .unwrap_or_else(|| st.peering.clone())
 }
 
+/// A package of the partner's waiting at `theirs.incoming.json`, not the one
+/// held and not the one confirmed: a run that carries on from the confirmed
+/// package without asking about it says so, as a warning, since nothing is
+/// placed and the confirmed set still stands. `None` when nothing waits.
+pub fn incoming_waiting(paths: &Paths, st: &State) -> Option<String> {
+    let body = std::fs::read(paths.work.join(INCOMING)).ok()?;
+    let digest = sha256(&body);
+    if std::fs::read(&paths.counterparty).ok().is_some_and(|b| b == body)
+        || confirmed_package(st).is_some_and(|(d, _)| d == digest)
+    {
+        return None;
+    }
+    Some(format!(
+        "a package from {} is waiting and not confirmed ({digest}); run phase 5 with --accept-partner-package {digest} to confirm it",
+        declared_partner(st)
+    ))
+}
+
 pub fn incoming(paths: &Paths, s: &mut Surface, st: &mut State, run: &str) -> Option<Step> {
     let held = paths.work.join(INCOMING);
     let pointer_marker = paths.work.join(INCOMING_POINTER);
