@@ -66,8 +66,8 @@ Every session starts with `PGOPTIONS=-c search_path=pg_catalog,pg_temp
 -c restrict_nonsystem_relation_kind=view,foreign-table
 -c standard_conforming_strings=on -c role=none`: names resolve from pg_catalog
 whatever the database's owner put in `public` or set as its search_path, a view
-or foreign table in place of a table is refused, and the session runs as the
-user it connected as whatever role setting the database carries. Compare:
+or foreign table in place of a table is refused, and the session sets role
+none. Compare:
 - If row counts differ → drift count = abs(count_a - count_b).
 - If row counts match but hashes differ → drift count = 1 (column-level divergence; F-003 LWW silent loss class).
 - If both match → drift count = 0.
