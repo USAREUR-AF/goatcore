@@ -816,6 +816,12 @@ def self_test() -> int:
          f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE}', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
         ("without standard_conforming_strings", "r/tasks/a.yml",
          f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE}', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("without role=none", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("role set to a login in place of none", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on -c role=portal', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("bash array without role=none", "r/files/a.sh",
+         f"#!/bin/bash\nP=(docker exec -e 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on' -u postgres \"$C\" psql -X -U postgres -tA)\n", 1),
         ("restrict option naming views only", "r/tasks/a.yml",
          f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c restrict_nonsystem_relation_kind=view -c standard_conforming_strings=on', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
         ("env file with the search_path option alone", "r/tasks/a.yml",
@@ -856,12 +862,14 @@ def self_test() -> int:
         problems, _ = check(repo)
         if problems:
             failures.append(f"a restore stream in a file under restores: {problems}")
-    listing = f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on"
+    listing = f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on -c role=none"
     for what, sql, cmd_opt, want in [
         ("an extension view listing in a file under view_listings", "SELECT relid FROM spock.tables", listing, 0),
         ("a file under view_listings, a read that names no extension view", "SELECT count(*) FROM public.t", listing, 1),
         ("a file under view_listings, without standard_conforming_strings", "SELECT relid FROM spock.tables",
          f"PGOPTIONS=-c {OPTION_VALUE}", 1),
+        ("a file under view_listings, without role=none", "SELECT relid FROM spock.tables",
+         f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on", 1),
     ]:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -878,7 +886,7 @@ def self_test() -> int:
     if failures:
         print(f"check-postgres-psql-search-path: self-test FAILED ({len(failures)})")
         return 1
-    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 5} cases)")
+    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 6} cases)")
     return 0
 
 
