@@ -66,6 +66,8 @@ jobs:
       # The jobs below run the published image while its inputs are unchanged.
       - name: ci-image.sh pulls only while the image's inputs are unchanged
         run: ops/postgres/spock/tests/ci-image/test.sh
+      - name: The build job takes ensure for a conf/ or init/ change, the source build otherwise
+        run: python3 ops/postgres/spock/tests/ci-image/test_build_path.py
 
   reproducible:
     # Build the image twice from this commit with the settings
