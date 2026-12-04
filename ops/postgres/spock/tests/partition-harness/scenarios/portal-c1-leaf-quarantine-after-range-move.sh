@@ -10,9 +10,8 @@
 # as `goat-zenoh-portal slot-range-remove` then ApplySlotRanges write it.
 #
 # Pass beyond the common conditions: both sites hold the leaf row, and B's
-# claim takes idx 1, not the quarantined idx 0. Fails today
-# (expected-failing.tsv): slot_leaves is in no replication set, so B holds no
-# leaf for idx 0 and hands it out while A's leaf is still valid.
+# claim takes idx 1, not the quarantined idx 0: slot_leaves replicates from
+# registry version 14, so B holds A's leaf and its free pool skips idx 0.
 
 SA="c1lq-a-$RUN"; SB="c1lq-b-$RUN"
 EXPECT=""

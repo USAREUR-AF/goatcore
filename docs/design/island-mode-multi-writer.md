@@ -462,7 +462,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 13 (`spock_mesh_schema_floor`).
+while any site is below version 14 (`spock_mesh_schema_floor`; version 14 is §5.3's).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -598,17 +598,22 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
-Designed, not built. Versions 2 to 4 added a record of every leaf issued for a slot and the
-five carriage tables (ADR 1251). They were made for one site: `registry.TablesSince1`
-(`leaves.go:75`) holds them outside both Go lists, and the `spock-mesh-peering` list names
-them as written at version 4. The inventory classes each of their 18 write paths
-([island-mode-write-inventory.md](island-mode-write-inventory.md) §3.3, P43 to P60).
-They take one registry version, which moves them into `ReplicatedTables` or `LocalTables`
-and empties `TablesSince1`.
+Versions 2 to 4 added a record of every leaf issued for a slot and the five carriage
+tables (ADR 1251). They were made for one site. The inventory classes each of their 18
+write paths ([island-mode-write-inventory.md](island-mode-write-inventory.md) §3.3, P43 to
+P60).
+
+`slot_leaves` is built at registry version 14 (`migrations/0014_slot_leaves_class1.sql`),
+not measured on a goatnet: it is in `ReplicatedTables`, and the partition harness's
+`portal-c1-leaf-quarantine-after-range-move` covers it. The carriage tables are designed,
+not built: `registry.TablesSince1` (`leaves.go`) holds them outside both Go lists, the
+`spock-mesh-peering` list names them as written at version 4, and they take one later
+version, which moves them into `ReplicatedTables` or `LocalTables` and empties
+`TablesSince1`.
 
 | Table | Class | Schema and code, designed |
 |---|---|---|
-| `slot_leaves` | 1; `superseded_at` 2 | Text id made at the writing site; an existing row keeps its number as text. A trigger enabled `ALWAYS` refuses `DELETE` and every `UPDATE` except `superseded_at` from `NULL` and the hub's start fill of `issued_for_custodian` (version 7). The table replicates, so a site that later holds a slot's range sees every leaf still valid for it, and `slotReusableSQL` keeps that slot out of the free pool there too. |
+| `slot_leaves` | 1; `superseded_at` 2 | Built (version 14). Text id made at the writing site (a random uuid). Each site numbered its own leaves before version 14, so an existing row keeps its number as text behind the site's name (`site_a:17`); a portal with no site name keeps the number as it is. A trigger enabled `ALWAYS` (`slot_leaves_guard`) refuses `DELETE` and every `UPDATE` except, each once and from empty: `superseded_at` from `NULL`, a late linkage's `issued_for_identity` with `late_attributed` (`StampSlotIdentity`), and the hub's start fill of `issued_for_custodian` (versions 7 and 10). The table replicates, so a site that later holds a slot's range sees every leaf still valid for it, and `slotReusableSQL` keeps that slot out of the free pool there too. |
 | `carriage_pods` | 2; three columns L | The owner is the site that owns the pod's slot (`portal_slot_owner`). Registration and the generation number are written only there (`GP001` elsewhere). A pod refuses a generation lower than one it holds ([pod-carriage-and-provenance.md](pod-carriage-and-provenance.md) §7.1), so numbers issued at two sites would let the site with the lower count fail to deliver a removal. At another site, `GET …/generation` serves the stored number when the content it renders has the stored hash, and otherwise answers 409 `not_owner_site`; the pod keeps its last generation and its local authority (§4 of that design). `last_pulled_at`, `last_pulled_generation` and `last_ledger_at` move to a per-site table in `portal_local`, so pod health is what this site saw. |
 | `carriage_rules` | 1, 2, 3, 4, 5 | A new rule keeps its random `cr_` id (class 1). `owner_site` is the site that made the rule; an accept or an extend is written only there (class 2; an empty value is the hub's). A revoke is a `goat_revocations` row of kind `portal.carriage_rule`, and the effective state is read from a view, as `grants_effective` (class 3). One live org rule per org stays a partial unique index, which `value_collisions` covers (class 4). The archive of an expired rule writes `updated_at` = the rule's end date, so two sites archiving one rule write the same row (class 5). |
 | `carriage_opt_outs` | 2 | The owner is the site that owns the source slot. Opting back in sets a column instead of deleting the row, so an opt-out and an opt-in made at two sites resolve on one row. |

@@ -22,4 +22,3 @@ console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local
 console-x12-merge-refused-while-cut-off	inventory rule X12 not built: no refusal of an org merge while an orgs subscription is not replicating
 console-c3-operator-key-revoke-both-sides	inventory class 3 not built for the console: no goat_revocations ledger kind console.operator_key
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
-portal-c1-leaf-quarantine-after-range-move	design §5.3 slot_leaves class not built (inventory P43, P44): slot_leaves is in no replication set, so after the hub moves a range B holds no leaf for a slot A freed and claims it while A's leaf is still valid

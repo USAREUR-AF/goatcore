@@ -260,6 +260,7 @@ var ReplicatedTables = []string{
 	"slot_collections",
 	"portal_hub_views",
 	"portal_slot_restamps",
+	"slot_leaves",
 }
 
 // LocalTables hold one site's own state and are never replicated (design
@@ -277,9 +278,9 @@ var LocalTables = []string{
 }
 
 // Tables are every table at the current version that has a multi-writer
-// class. TablesSince1 (versions 2 to 4: slot leaves and carriage) have no
-// multi-writer class yet; spock-mesh-peering's list replicates them as
-// written at version 4 (ops/ci/check-admin-repset-tables.py).
+// class. TablesSince1 (versions 3 and 4: carriage) have no multi-writer
+// class yet; spock-mesh-peering's list replicates them as written at
+// version 4 (ops/ci/check-admin-repset-tables.py).
 var Tables = append(append([]string{}, ReplicatedTables...), LocalTables...)
 
 // Open connects to the Postgres database named by dsn (a libpq URL or keyword
