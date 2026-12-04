@@ -342,6 +342,18 @@ mod tests {
         );
     }
 
+    /// A distrusted CA is matched as fingerprints are compared everywhere:
+    /// case and the sha256: prefix do not matter.
+    #[test]
+    fn a_distrusted_ca_matches_whatever_its_case_or_prefix() {
+        let hex = "ab".repeat(32);
+        let mut r = Record::new("retired", "sha256:00");
+        r.partner_retired.push(PartnerRetired { fingerprint: format!("SHA256:{}", hex.to_uppercase()), at: "2026-11-15T00:00:00Z".into() });
+        assert!(r.is_partner_retired(&format!("sha256:{hex}")));
+        assert!(r.is_partner_retired(&hex));
+        assert!(!r.is_partner_retired(&format!("sha256:{}", "cd".repeat(32))));
+    }
+
     #[test]
     fn a_missing_record_is_refused_except_by_a_stage_that_creates_one() {
         let d = tempfile::tempdir().unwrap();
