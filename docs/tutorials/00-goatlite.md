@@ -143,7 +143,7 @@ ssh-copy-id ubuntu@192.0.2.50
 ssh ubuntu@192.0.2.50 true
 ```
 
-The last line must return without asking for a password. A box that accepts only key logins, as most cloud images do, refuses `ssh-copy-id` with `Permission denied (publickey)`. On such a box, add the one line of `~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` of the box's user through the provider's console or a session you already have, then run the last line. If you gave the key a passphrase, load it into the SSH agent once, so the standup's many connections do not each ask for it: `ssh-add ~/.ssh/id_ed25519` on Linux, `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` on macOS.
+The last line must return without asking for a password. A box that accepts only key logins, as most cloud images do, refuses the copy with Permission denied (publickey). On such a box, add the one line of your public key, the .pub file beside your key, to the authorized keys file (.ssh/authorized_keys) of the box's user through the provider's console or a session you already have, then run the last line. If you gave the key a passphrase, load it into the SSH agent once, so the standup's many connections do not each ask for it: `ssh-add ~/.ssh/id_ed25519` on Linux, `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` on macOS.
 
 ### Get the checkout and the two programs
 
@@ -362,11 +362,10 @@ Create a profile for this goatnet and switch to it. The profile carries the goat
 
 ```text
 netbird profile add pasture
-sudo netbird down
 netbird profile select pasture
 ```
 
-`netbird profile select` refuses to switch while the NetBird service is connected (`Switching profile is refused while another user has this machine connected`), and a NetBird you have just installed connects on its default profile, so `sudo netbird down` comes first.
+A NetBird you have just installed is connected on its default profile, and the switch is refused while it is connected; if it is, disconnect it first with `sudo netbird down` and run the switch again.
 
 Enrol, naming the profile again so this command cannot touch any other:
 
