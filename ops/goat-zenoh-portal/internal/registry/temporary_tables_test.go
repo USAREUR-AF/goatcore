@@ -18,6 +18,7 @@ func TestATemporaryTableDoesNotChangeWhatTheRegistryReads(t *testing.T) {
 	dsn := registrytest.DSN(t)
 	ldsn := registrytest.AsPortal(t, dsn)
 	registrytest.InstallHub(t, dsn, "site_a", "", registrytest.Login)
+	registrytest.InstallSite(t, dsn, "site_b", registrytest.Login)
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
