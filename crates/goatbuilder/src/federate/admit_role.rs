@@ -3130,10 +3130,8 @@ mod tests {
                 for t in tasks.as_sequence().cloned().unwrap_or_default() {
                     let mut tags = inherited.clone();
                     tags.extend(tags_of(&t));
-                    let mut nested = false;
                     for k in ["block", "rescue", "always"] {
                         if let Some(c) = t.get(k) {
-                            nested = true;
                             self.list(role, base, cur, c, &tags, out);
                         }
                     }
@@ -3151,7 +3149,6 @@ mod tests {
                     // a block), not the include's own.
                     for (m, inherit) in [("import_tasks", true), ("include_tasks", false)] {
                         if let Some(v) = module(&t, m) {
-                            nested = true;
                             let f = v
                                 .as_str()
                                 .or_else(|| v.get("file").and_then(|f| f.as_str()))
@@ -3175,7 +3172,6 @@ mod tests {
                     }
                     for (m, inherit) in [("import_role", true), ("include_role", false)] {
                         if let Some(v) = module(&t, m) {
-                            nested = true;
                             let n = v.get("name").and_then(|n| n.as_str()).unwrap();
                             let f = v
                                 .get("tasks_from")
