@@ -24,8 +24,9 @@ returning site reads what changed since it left, however long it was away.
 Spock replicates by logical decoding from a replication slot per subscriber.
 The slot holds raw WAL until the subscriber returns, capped by
 `max_slot_wal_keep_size`. The cap counts log position, and each
-`archive_timeout` switch spends a whole 16 MB segment, so on a quiet founder
-the 1 GB cap lasted about 64 minutes (measured on 2026-12-04). Past the cap the
+`archive_timeout` switch spends a whole WAL segment, so on a quiet founder
+the cap (`ops/postgres/spock/README.md`, "The slot WAL cap") lasted about 64
+minutes (measured on 2026-12-04). Past the cap the
 slot is invalidated and the subscriber returns only through
 `ops/scripts/spock-reseed.py`, which stops the site's writers while it copies.
 
