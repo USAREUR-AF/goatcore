@@ -96,7 +96,7 @@ class LabDeclaresIt(unittest.TestCase):
 
     def test_the_summary_lists_the_lab_arrangements(self):
         self.assertIn('"lab_arrangements"', LAB_SH)
-        self.assertRegex(LAB_SH, r"lab time server .*lab-sntp\.py", "the time server is one of them, by name")
+        self.assertRegex(LAB_SH, r"lab time server: .*lab-sntp\.py", "the time server is one of them, by name")
 
 
 if __name__ == "__main__":
