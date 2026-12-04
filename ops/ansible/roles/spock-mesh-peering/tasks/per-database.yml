@@ -233,6 +233,28 @@
     - spock_mesh_hub_authority | bool
     - spock_db.name in spock_mesh_hub_authority_sql
 
+- name: "spock-mesh | [{{ spock_db.name }}] the apply notification covers every NetBird table of the repset"
+  # The trigger file names its tables; a repset table it does not name would
+  # replicate without notifying management. goat's own tables (goat_*) are not
+  # NetBird's and are left out on purpose.
+  ansible.builtin.assert:
+    that: spock_mesh_apply_notify_missing | length == 0
+    fail_msg: >-
+      {{ spock_mesh_apply_notify_sql[spock_db.name] }} does not name
+      {{ spock_mesh_apply_notify_missing | join(', ') }}, which the {{ spock_db.repset.name }}
+      repset replicates: add them to its table list, or take them out of the repset.
+    quiet: true
+  vars:
+    spock_mesh_apply_notify_missing: >-
+      {{ spock_db.repset.tables | default([]) | reject('match', '^goat_') | difference(
+           (lookup('ansible.builtin.file', spock_mesh_apply_notify_sql[spock_db.name])
+             .split('ARRAY[')[1].split(']')[0])
+           | regex_findall("'([a-z_]+)'")) | list }}
+  when:
+    - spock_mesh_apply_notify | bool
+    - spock_db.name in spock_mesh_apply_notify_sql
+    - spock_db.repset is defined
+
 - name: "spock-mesh | [{{ spock_db.name }}] install the apply notification"
   # psql-search-path: only netbird — the trigger function resolves names through the database's own path; postgres owns the database (checked above)
   ansible.builtin.command:
