@@ -13,7 +13,7 @@
 #   readiness_out     the JSON file to write on this machine
 #   readiness_dbs     the databases whose Spock subscriptions are read
 - name: "join-readiness: read each peer site's replication state (read-only)"
-  hosts: "{{ readiness_groups }}"
+  hosts: "{{ readiness_groups | default('__no_peer_groups__') }}"
   gather_facts: false
   become: true
   tasks:
