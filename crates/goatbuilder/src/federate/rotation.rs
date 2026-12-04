@@ -1258,6 +1258,47 @@ mod tests {
         assert_eq!(signing_rotation(&work, &seed, Some(&new)).unwrap(), r, "the same new seed again is the resume");
     }
 
+    /// `--dry-run` and `--mock` run nothing on a host, so they change no file:
+    /// the plan checks the new seed as the stage does and writes nothing, not
+    /// the copy aside, not rotation.json, not the seed.
+    #[test]
+    fn a_dry_run_or_mock_checks_the_new_seed_and_changes_no_file() {
+        let (d, work, seed) = signing_work(OLD_HEX);
+        let new = d.path().join("new.seed");
+        std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
+        let before: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let r = signing_plan(&work, &seed, Some(&new)).unwrap();
+        assert!(r.id.starts_with("signing-"), "{}", r.id);
+        assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), OLD_HEX);
+        assert!(!r.previous.exists(), "the copy aside was written");
+        assert!(!work.join(RECORD_FILE).exists(), "rotation.json was written");
+        let after: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(before, after);
+        assert_eq!(code(&signing_plan(&work, &seed, None).unwrap_err()), "GB-496");
+        assert_eq!(code(&signing_plan(&work, &seed, Some(&seed)).unwrap_err()), "GB-496");
+        // A rotation under way is planned under its id, still writing nothing.
+        let started = signing_rotation(&work, &seed, Some(&new)).unwrap();
+        assert_eq!(signing_plan(&work, &seed, None).unwrap(), started);
+    }
+
+    /// Another peering's seed that cannot be read or is not a seed refuses
+    /// the rotation (GB-495, naming the peering and the file): whether it is
+    /// the same seed cannot be told.
+    #[test]
+    fn another_peerings_seed_that_cannot_be_read_refuses_the_rotation() {
+        let (d, _work, _seed) = signing_work(OLD_HEX);
+        let missing = d.path().join("xac.key");
+        let e = other_seed("xab", "xac", &missing).unwrap_err();
+        assert_eq!(code(&e), "GB-495", "{e}");
+        let m = e.to_string();
+        assert!(m.contains("xac") && m.contains(&missing.display().to_string()), "{m}");
+        std::fs::write(&missing, "not a seed\n").unwrap();
+        assert_eq!(code(&other_seed("xab", "xac", &missing).unwrap_err()), "GB-495");
+        std::fs::write(&missing, format!("{NEW_HEX}\n")).unwrap();
+        let (n, k) = other_seed("xab", "xac", &missing).unwrap();
+        assert_eq!((n.as_str(), k), ("xac", seed_bytes(&missing).unwrap()));
+    }
+
     /// A run stopped after the copy aside but before the new seed was written
     /// takes the new seed under the same id.
     #[test]

@@ -56,6 +56,36 @@ fn a_key_this_build_does_not_rotate_is_refused_before_anything_runs() {
     }
 }
 
+/// `rotate <partner> signing --new-seed <file> --dry-run` runs nothing and
+/// changes no file: the seed keeps its bytes, and no copy aside, temporary
+/// file or rotation record is left.
+#[test]
+fn a_dry_run_signing_rotation_changes_no_file() {
+    let w = world();
+    let dir = w.root.path();
+    let seed = dir.join("signing.key");
+    let old = std::fs::read(&seed).unwrap();
+    let new = dir.join("new.seed");
+    std::fs::write(&new, format!("{}\n", federate_world::seed_hex("xab"))).unwrap();
+    let files = || {
+        // The seed's own folder: the seed and anything named after it.
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("signing.key"))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = files();
+    let (out, _) = w.run(&["rotate", "hello-ally", "signing", "--new-seed", new.to_str().unwrap(), "--dry-run"]);
+    let t = text(&out);
+    assert_eq!(std::fs::read(&seed).unwrap(), old, "the seed changed: {t}");
+    assert_eq!(files(), before, "{t}");
+    assert!(!w.work.join("rotation.json").exists(), "{t}");
+    assert!(w.log().is_empty(), "something ran: {}", w.log());
+}
+
 /// `rotate <partner> ca` runs in stages (ADR 1242). With no stage word it
 /// prints where the rotation stands and changes nothing; an unknown word is
 /// GB-282; a stage whose precondition fails is GB-318. Nothing runs, and no
