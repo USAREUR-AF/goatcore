@@ -154,7 +154,7 @@ The run starts at step 3 and goes on:
 
 No name or value the script reads from a database enters its SQL text: each goes
 to psql as a variable and is used as `:'name'` or `:"name"`. Every session the
-script opens starts with `standard_conforming_strings = on` and
+script opens starts with `SET ROLE NONE`, `standard_conforming_strings = on` and
 `restrict_nonsystem_relation_kind = 'view, foreign-table'`, and in a database
 postgres does not own with `search_path = pg_catalog, pg_temp`; a server older than
 Postgres 16.4 stops the first step (GB-490). Each read of a table's rows takes the

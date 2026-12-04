@@ -131,7 +131,7 @@ def fetch_peers():
     )
     out = subprocess.check_output(
         # PG_U defaults to postgres: names resolve only from pg_catalog.
-        ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on", PG_C, "psql", "-X",
+        ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", PG_C, "psql", "-X",
          "-U", PG_U, "-d", PG_DB,
          "-t", "-A", "-F", "\t", "-c", sql],
         text=True, timeout=30,

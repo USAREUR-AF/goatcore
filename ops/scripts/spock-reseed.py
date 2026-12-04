@@ -213,10 +213,12 @@ def redact(text):
 # database starts with this line, so names resolve only from pg_catalog and every
 # other name in the SQL carries its schema.
 CATALOG_PATH = "SET search_path = pg_catalog, pg_temp;\n"
-# Every session starts with these, whoever owns the database: a string literal
-# reads a backslash as itself (lit() doubles only quotes), and the session reads
-# no view or foreign table outside the system catalogs.
-SESSION = ("SET standard_conforming_strings = on;\n"
+# Every session starts with these, whoever owns the database: it runs as the
+# user it connected as (role none, whatever role setting the database carries),
+# a string literal reads a backslash as itself, and the session reads no view or
+# foreign table outside the system catalogs.
+SESSION = ("SET ROLE NONE;\n"
+           "SET standard_conforming_strings = on;\n"
            "SET restrict_nonsystem_relation_kind = 'view, foreign-table';\n")
 # restrict_nonsystem_relation_kind exists from Postgres 16.4.
 SESSION_FLOOR = 160004

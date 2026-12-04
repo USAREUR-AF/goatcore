@@ -336,7 +336,7 @@
 
     - name: "gate | rows already in an existing target database"
       ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
+        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
       loop: "{{ idcc_existing_dbs.stdout_lines | default([]) }}"
       register: idcc_pre_rows
       changed_when: false
@@ -382,7 +382,7 @@
 
     - name: "gate | rows in the target databases after provisioning"
       ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
+        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
       loop:
         - "{{ id_admin_console_onboard_db_name }}"
         - "{{ id_admin_console_org_db_name }}"
@@ -730,7 +730,7 @@
     # name while the count waits is refused too. FROM ONLY counts the table alone.
     - name: "gate | proposals and orgs in Postgres now"
       ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item.db }}", "-tAc", "SELECT CASE WHEN c.relkind = 'r' AND pg_get_userbyid(c.relowner) = '{{ id_admin_console_db_user }}' THEN (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text ELSE 'refused: relkind ' || c.relkind::text || ' owned by ' || pg_get_userbyid(c.relowner) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = '{{ item.table }}'"]
+        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item.db }}", "-tAc", "SELECT CASE WHEN c.relkind = 'r' AND pg_get_userbyid(c.relowner) = '{{ id_admin_console_db_user }}' THEN (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text ELSE 'refused: relkind ' || c.relkind::text || ' owned by ' || pg_get_userbyid(c.relowner) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = '{{ item.table }}'"]
       loop:
         - {store: onboard, db: "{{ id_admin_console_onboard_db_name }}", table: onboard_proposals}
         - {store: org, db: "{{ id_admin_console_org_db_name }}", table: orgs}

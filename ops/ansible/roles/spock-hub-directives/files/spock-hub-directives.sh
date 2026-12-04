@@ -61,7 +61,7 @@ sql() { # sql <db> <statement>  -> unaligned, tuples only
 # pg_catalog, pg_temp and the SQL names spock.* in full, so names resolve only
 # from pg_catalog.
 spock_sql() { # spock_sql <db> <statement>  -> unaligned, tuples only
-  docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' "$HUB_DIRECTIVES_POSTGRES" \
+  docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' "$HUB_DIRECTIVES_POSTGRES" \
     psql -U postgres -X -q -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"
 }
 lit() { # SQL string literal

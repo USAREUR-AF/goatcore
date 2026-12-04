@@ -6,7 +6,7 @@
 #
 #   PGOPTIONS=-c search_path=pg_catalog,pg_temp
 #             -c restrict_nonsystem_relation_kind=view,foreign-table
-#             -c standard_conforming_strings=on
+#             -c standard_conforming_strings=on -c role=none
 #
 # restrict_nonsystem_relation_kind exists from Postgres 16.4 (server_version_num
 # 160004). Include this before the role's first such session, so an older server
