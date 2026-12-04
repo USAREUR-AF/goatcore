@@ -943,6 +943,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // phases after it are planned again from what is there now.
     let mut replanned: Option<Vec<Phase>> = None;
     let mut incoming_named = false;
+    let mut at_end: Option<Check> = None;
     for planned in &phases {
         if migration_stopped {
             break;
@@ -1724,12 +1725,20 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     break;
                 }
             }
-            r.end(ph, state::Outcome::Passed, "");
+            // Phase 14's summary names a package still waiting unconfirmed, in
+            // its journaled detail and as the run's last row (below), so a run
+            // that reaches the end does not leave it in a row before the phase.
+            let waiting = (ph.n == 14).then(|| confirm::incoming_waiting(&r.paths, &r.state)).flatten();
+            r.end(ph, state::Outcome::Passed, &waiting.as_ref().map(|d| format!("WARN: {d}")).unwrap_or_default());
+            if let Some(d) = waiting {
+                at_end = Some(Check { name: "warn".into(), ok: true, detail: format!("WARN at phase 14: {d}"), fix: None });
+            }
             for w in rotation::after_phase(s, ph.n, Path::new(&work)) {
                 checks.push(row("warning", w));
             }
         }
     }
+    checks.extend(at_end);
     if let Some(r) = run.as_mut() {
         checks.extend(r.finish(if exit != EXIT_OK { "failed" } else if stopped { "stopped" } else { "passed" }));
     }
