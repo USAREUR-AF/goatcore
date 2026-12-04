@@ -339,6 +339,18 @@ static RUN: Mutex<Option<Run>> = Mutex::new(None);
 /// Where the frame goes: stderr, or a file a test reads.
 static SINK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Whether a command outside a run is a probe that shows (`probe_without_a_run`).
+static PROBES_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A read-only verb (`doctor`, `status`, `preflight`, `validate`) starts no run,
+/// and its child processes show as probes at verbose and debug
+/// (goatbuilder-output-levels.md, "Where it applies"). Any other verb that starts
+/// no run, a dry run among them, keeps them off stderr as before: the parity
+/// gates read a JSON dry run's stdout and stderr as one document.
+pub fn show_probes_outside_a_run(on: bool) {
+    PROBES_SHOWN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn lock_run() -> std::sync::MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -858,11 +870,11 @@ impl Cmd {
         }
     }
 
-    /// A child process of a verb that starts no run, such as a read-only verb's
-    /// probe (goatbuilder-output-levels.md, "Where it applies"): its command goes
-    /// to the verb's log, and to stderr at debug. False when no log is open.
+    /// A child process of a read-only verb, which starts no run
+    /// (`show_probes_outside_a_run`): its command goes to the verb's log, and to
+    /// stderr at debug. False for any other verb, or when no log is open.
     fn probe_without_a_run(&self) -> bool {
-        if crate::progress::run_dir().is_none() {
+        if !PROBES_SHOWN.load(std::sync::atomic::Ordering::Relaxed) || crate::progress::run_dir().is_none() {
             return false;
         }
         let line = crate::redact::line(&self.line());
@@ -1870,6 +1882,7 @@ mod tests {
         let (_g, _sink) = capture();
         let t = tempfile::tempdir().unwrap();
         let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        show_probes_outside_a_run(true);
         for (level, output, command) in [(Level::Normal, false, false), (Level::Verbose, true, false), (Level::Debug, true, true)] {
             crate::progress::set_level_in_test(Some(level));
             let f = tempfile::NamedTempFile::new().unwrap();
@@ -1880,6 +1893,7 @@ mod tests {
             assert_eq!(shown.contains("probe-said"), output, "{level:?}: {shown}");
             assert_eq!(shown.contains("$ printf"), command, "{level:?}: {shown}");
         }
+        show_probes_outside_a_run(false);
         crate::progress::reset();
         let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
         assert!(log.contains("[probe] $ printf"), "{log}");
@@ -1894,7 +1908,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = crate::progress::start(&t.path().join("runs"), "doctor");
         crate::progress::set_level_in_test(Some(Level::Debug));
+        show_probes_outside_a_run(true);
         let st = Cmd::new("true").status().unwrap();
+        show_probes_outside_a_run(false);
         crate::progress::reset();
         assert!(st.success());
         let shown = frame();

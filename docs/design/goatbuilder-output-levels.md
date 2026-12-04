@@ -338,7 +338,10 @@ accept them too.
   prints the captured output, indented, and debug prints `  $ <command>` before
   it. A command that streams its own output (`status` in the runner) keeps the
   terminal as before. Every line is redacted; the caller gets the output
-  unchanged.
+  unchanged. Only these verbs' probes show: a dry run of a verb that drives
+  hosts also starts no run, and its probes stay off stderr at every level, so
+  `-o json` stdout and stderr together stay one JSON document (the parity
+  gates read them so).
 
 ### Not in scope
 

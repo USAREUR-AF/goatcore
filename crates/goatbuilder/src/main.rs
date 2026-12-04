@@ -1870,6 +1870,8 @@ fn main() {
             None => std::path::Path::new(&settings::state_dir_abs(&repo)).join("runs"),
         };
         progress::start(&root, progress_verb(&cli.cmd));
+        // Only a read-only verb's child processes show as probes outside a run.
+        runner::show_probes_outside_a_run(matches!(cli.cmd, Cmd::Doctor { .. } | Cmd::Status { .. } | Cmd::Preflight { .. } | Cmd::Validate { .. }));
         progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
         progress::run_start(progress_verb(&cli.cmd));
     }
