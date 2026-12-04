@@ -1668,6 +1668,28 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
                         "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh where entry as {user}: rc {r.returncode} "
               f"readable {readable} drift {drift} {r.stderr.strip()[-200:]!r}")
+    # foreign-key orphans where the key columns' types differ (numeric and
+    # numeric(10,2)): a child row equal to its parent row is no orphan, in a
+    # database postgres owns and in the login's, where the parent carries an
+    # index over the login's function
+    psql(c, "CREATE DATABASE fk_db")
+    psql(c, "CREATE TABLE public.par (k numeric PRIMARY KEY); INSERT INTO public.par VALUES (1.5);"
+            "CREATE TABLE public.chi (id int PRIMARY KEY, k numeric(10,2) REFERENCES public.par (k)); INSERT INTO public.chi VALUES (1, 1.50)",
+         db="fk_db")
+    psql(c, "CREATE TABLE public.par (k numeric PRIMARY KEY); INSERT INTO public.par VALUES (1.5);"
+            "CREATE INDEX par_ix ON public.par (k) WHERE public.login_b();"
+            "CREATE TABLE public.chi (id int PRIMARY KEY, k numeric(10,2) REFERENCES public.par (k)); INSERT INTO public.chi VALUES (1, 1.50)",
+         db="owned_db", user=login)
+    r = sh(["bash", "-c", task_cmd(pem + "integrity.yml", "integrity | foreign keys with child rows whose parent is absent",
+                                   {"_pem_c": c})], timeout=120)
+    record("integrity.yml foreign-key orphans, key columns of different types", c, login, [r.returncode])
+    flagged = [j["db"] + " " + j["constraint"] for j in map(json.loads, filter(None, r.stdout.splitlines()))
+               if j.get("constraint") == "chi_k_fkey"]
+    ok = r.returncode == 0 and flagged == []
+    results.append(("integrity.yml foreign-key orphans: numeric and numeric(10,2) keys that are equal",
+                    "PASS" if ok else "FAIL", f"rc {r.returncode} flagged {flagged}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} integrity.yml orphans, different key types: rc {r.returncode} flagged {flagged} "
+          f"{r.stderr.strip()[-200:]!r}")
 
 
 def main():
