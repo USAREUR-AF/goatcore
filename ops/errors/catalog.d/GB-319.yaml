@@ -1,0 +1,17 @@
+code: GB-319
+tool: goatbuilder
+title: the peering's CA rotation record is missing or not usable
+what: A `goatbuilder federate rotate <partner> ca` stage runs from the peering's CA rotation record (ADR 1242), kept beside our CA state at <deploy.state_dir>/<site>-ca/<partner>-ca-rotation.json, outside the working folder the phases clean. The record is missing for a stage that needs one (only announce, gap and distrust create it; it is never rebuilt from the package or the agreement), or it is a link, not a regular file, not a record, inside the working folder (an override, links followed), or disagrees with what the stage was given, or a CA it lists as retired was offered again. Nothing was changed.
+causes:
+- switch or retire was run on a peering that has no rotation under way, or whose record was removed
+- FED_CA_ROTATION_RECORD names a path inside the peering's working folder
+- the record was replaced by a link, or edited by hand
+- a retired or distrusted CA was given again
+fixes:
+- 'start the rotation with its first stage: goatbuilder federate rotate <partner> ca announce --next-ca <pem>'
+- put the record back from a copy, or unset FED_CA_ROTATION_RECORD so it is kept beside the CA state
+- give a CA that this peering never retired
+read: docs/design/federation-key-rotation.md
+exit: 1
+matches:
+- CA rotation record
