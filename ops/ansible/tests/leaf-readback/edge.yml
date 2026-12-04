@@ -6,6 +6,9 @@
 - name: goat-zenoh-edge leaf read-back, against a stand-in docker
   hosts: localhost
   connection: local
+  # Never through become, whatever an ansible.cfg nearby says: the stand-in
+  # docker and every file here belong to the user running the test.
+  become: false
   gather_facts: false
   vars_files:
     - ../../roles/goat-zenoh-edge/defaults/main.yml
