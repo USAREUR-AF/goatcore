@@ -891,12 +891,16 @@ pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, foun
     let mesh_ip = read("mesh_ip_a")?.filter(|v| ipv4(v));
     // What tasks/server-bind.yml accepts, and what reaches past the host: an
     // IPv4 address, not every interface, not loopback, and the switch set
-    // exactly when the address is the server's own mesh address.
+    // exactly when the address is the server's own mesh address. A mesh_ip_a
+    // outside NetBird's 100.64.0.0/10 (a goatlite's is its LAN address) is no
+    // mesh address apart from the LAN one: a bind there without the switch is
+    // the LAN path.
     let mesh_ref = addr.replace(' ', "") == "{{mesh_ip_a}}";
+    let netbird = |v: &str| v.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]));
     let declared = if on_mesh {
         mesh_ref || (ipv4(&addr) && mesh_ip.as_deref() == Some(addr.as_str()))
     } else {
-        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && mesh_ip.as_deref() != Some(addr.as_str())
+        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && (mesh_ip.as_deref() != Some(addr.as_str()) || !netbird(&addr))
     };
     if !declared {
         let now = format!("spire_server_bind_address is {} and spire_server_bind_on_mesh is {on_mesh}", if addr.is_empty() { "unset".to_string() } else { format!("\"{addr}\"") });
