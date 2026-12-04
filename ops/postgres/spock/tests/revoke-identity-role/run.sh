@@ -20,7 +20,7 @@ NAME="revoke-identity-role-$$"
 GUARD="../../revocation-guard/kratos.sql"
 
 # shellcheck disable=SC2329  # run by the EXIT trap
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -fv "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 docker run -d --name "$NAME" -e POSTGRES_PASSWORD=unused "$IMAGE" \
