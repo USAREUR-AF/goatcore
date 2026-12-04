@@ -48,25 +48,35 @@ class NodeAddress(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("n= tp=ubuntu nj=ubuntu", out)
 
-    def test_a_real_tap_takes_its_user_address_and_ports(self):
-        rc, out = self.run_checks("network-tap", "goatnet@192.0.2.10", {"FOUNDER_TAP_PORTS": "enx001122334455 eth1"})
+    def test_a_real_tap_takes_its_address_and_ports(self):
+        rc, out = self.run_checks("network-tap", "ubuntu@192.0.2.10", {"FOUNDER_TAP_PORTS": "enx001122334455 eth1"})
         self.assertEqual(rc, 0, out)
-        self.assertIn("n=9 tp=goatnet nj=ubuntu mode=listen ports=enx001122334455 eth1 port=23510", out)
-        rc, out = self.run_checks("network-jump", "goatnet@192.0.2.10")
+        self.assertIn("n=9 tp=ubuntu nj=ubuntu mode=listen ports=enx001122334455 eth1 port=23510", out)
+        rc, out = self.run_checks("network-jump", "ubuntu@192.0.2.10")
         self.assertEqual(rc, 0, out)
-        self.assertIn("n=6 tp=ubuntu nj=goatnet", out)
+        self.assertIn("n=6 tp=ubuntu nj=ubuntu", out)
+
+    def test_the_user_is_the_lab_projects_first_reach_account(self):
+        # join-node reaches every new machine as the project's deploy.ssh_user, the
+        # lab's ubuntu: a real machine reached as another account fails its phase 2.
+        self.assertIn("deploy: {ssh_user: ubuntu}", self.src)
+        for then in ("network-jump", "network-tap"):
+            rc, out = self.run_checks(then, "goatnet@192.0.2.10", {"FOUNDER_TAP_PORTS": "eth1 eth2"})
+            self.assertEqual(rc, 2, out)
+            self.assertIn("the lab's first-reach account, ubuntu", out)
+            self.assertIn("NOPASSWD sudo", out)
 
     def test_what_the_option_refuses(self):
         tap = {"FOUNDER_TAP_PORTS": "eth1 eth2"}
         for then, real, env, says in (
-                ("obs", "goatnet@192.0.2.10", {}, "takes the machine of --then network-tap or network-jump"),
+                ("obs", "ubuntu@192.0.2.10", {}, "takes the machine of --then network-tap or network-jump"),
                 ("network-tap", "192.0.2.10", tap, "is <user>@<IPv4 address>"),
-                ("network-tap", "goatnet@pi.example.org", tap, "is <user>@<IPv4 address>"),
-                ("network-tap", "goatnet@192.0.2.10", {}, "needs FOUNDER_TAP_PORTS"),
-                ("network-tap", "goatnet@192.0.2.10", {"FOUNDER_TAP_PORTS": "eth1", "FOUNDER_TAP_MODE": "inline"},
+                ("network-tap", "ubuntu@pi.example.org", tap, "is <user>@<IPv4 address>"),
+                ("network-tap", "ubuntu@192.0.2.10", {}, "needs FOUNDER_TAP_PORTS"),
+                ("network-tap", "ubuntu@192.0.2.10", {"FOUNDER_TAP_PORTS": "eth1", "FOUNDER_TAP_MODE": "inline"},
                  "inline needs two ports"),
-                ("network-tap", "goatnet@192.0.2.10", {**tap, "FOUNDER_TAP_MODE": "mirror"}, "is listen or inline"),
-                ("network-tap", "goatnet@192.0.2.10", {**tap, "FOUNDER_NODE_LINK_PORT": "x"}, "is a UDP port")):
+                ("network-tap", "ubuntu@192.0.2.10", {**tap, "FOUNDER_TAP_MODE": "mirror"}, "is listen or inline"),
+                ("network-tap", "ubuntu@192.0.2.10", {**tap, "FOUNDER_NODE_LINK_PORT": "x"}, "is a UDP port")):
             rc, out = self.run_checks(then, real, env)
             self.assertEqual(rc, 2, (then, real, env, out))
             self.assertIn(says, out)
@@ -132,6 +142,31 @@ class NodeAddress(unittest.TestCase):
         self.assertNotIn("UserKnownHostsFile=/dev/null", f)
 
 
+class RealDisk(unittest.TestCase):
+    """A real machine's disk is left as it is: its group declares the exclusion
+    (GB-481), so join-node does not manage it, and the record says so."""
+    src = SCRIPT.read_text()
+
+    def test_both_legs_declare_the_real_machines_disk_unmanaged(self):
+        for group in ("NJG", "TPG"):
+            self.assertIn(f'[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "${group}"; '
+                          f'else lab_disk_unencrypted "${group}"; fi', self.src)
+
+    def test_the_helper_declares_the_exclusion_and_records_it(self):
+        body = function(self.src, "real_disk_unmanaged")
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / "goatcore/ops/ansible/group_vars").mkdir(parents=True)
+            p = sh('on_laptop() { HOME=%s bash -c "$1"; }\nDECLS=()\nREAL=ubuntu@192.0.2.10\n%s'
+                   'real_disk_unmanaged zagros_network_jump_hosts && printf "%%s\\n" "${DECLS[@]}"\n' % (home, body))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            f = home / "goatcore/ops/ansible/group_vars/zagros_network_jump_hosts/zz-real-disk.yml"
+            self.assertEqual(yaml.safe_load(f.read_text()), {"luks_volumes_mgmt_host": []})
+            self.assertIn("not managed by this run", f.read_text())
+            self.assertIn("join-node is told not to manage it", p.stdout)
+            self.assertIn("real-node.txt", p.stdout)
+
+
 class TapDeclaration(unittest.TestCase):
     src = SCRIPT.read_text()
 
@@ -165,7 +200,7 @@ class TapDeclaration(unittest.TestCase):
         self.assertIn("ops/e2e/bench/tap-run.sh", real)
         for vm_only in ("tp_machine", "tp_silent", "TP_FEED", "tp_stop"):
             self.assertNotIn(vm_only, real)
-        self.assertIn('[ -n "$STOPPED" ] || [ -n "$REAL" ] || lab_disk_unencrypted "$TPG"', leg)
+        self.assertIn('[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$TPG"; else lab_disk_unencrypted "$TPG"; fi', leg)
         self.assertIn('cat > host_vars/$TP.yml" < <(tap_decl)', leg)
 
 
