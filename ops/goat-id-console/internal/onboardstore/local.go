@@ -214,7 +214,9 @@ func (s *Store) requeueLocalOffboardClaims(ctx context.Context, cutoff int64, no
 // setOffboardResultHere records the result of an offboard this site claimed,
 // moving the replicated row from offboard-requested to the outcome, and drops
 // the claim. Any site's result is accepted: both sites' runners may cut the
-// same person, and the result is the same.
+// same person, and the result is the same. A row the replicated record already
+// says is offboarding (claimed before schema version 6, or by a site not yet
+// on it) takes its result as before.
 func (s *Store) setOffboardResultHere(ctx context.Context, id, status, note, operatorAudit string) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -225,9 +227,9 @@ func (s *Store) setOffboardResultHere(ctx context.Context, id, status, note, ope
 		`UPDATE onboard_proposals SET status = $1,
 		   note = CASE WHEN $2 <> '' THEN $3 ELSE note END,
 		   offboard_operator_audit = $4
-		 WHERE id = $5 AND status = $6
-		   AND EXISTS (SELECT 1 FROM offboard_claims c WHERE c.proposal_id = onboard_proposals.id AND c.site = $7)`,
-		status, note, note, operatorAudit, id, ProposalOffboardRequested, s.site.Site)
+		 WHERE id = $5 AND (status = $8 OR (status = $6
+		   AND EXISTS (SELECT 1 FROM offboard_claims c WHERE c.proposal_id = onboard_proposals.id AND c.site = $7)))`,
+		status, note, note, operatorAudit, id, ProposalOffboardRequested, s.site.Site, ProposalOffboarding)
 	if err != nil {
 		return fmt.Errorf("set offboard result: %w", err)
 	}
