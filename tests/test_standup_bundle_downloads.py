@@ -116,10 +116,24 @@ class ThePlayPutsEachDownloadInPlace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertFalse(self.root.exists())
 
-    def test_a_bundle_with_no_manifest_places_nothing(self):
+    def test_a_bundle_with_no_manifest_stops_the_run(self):
+        # Every bundle goatbuilder writes has a manifest; without it nothing could be
+        # put in place, and each role would fetch its download.
         r = self.play()
-        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("manifest.json", r.stdout)
         self.assertFalse(self.root.exists())
+
+    def test_a_download_whose_bytes_do_not_have_its_digest_stops_the_run_and_is_not_placed(self):
+        good = self.put(b"exporter\n", "{{ lab_root }}/var/cache/ntp-hygiene/exporter.tar.gz")
+        bad = self.put(b"backend\n", "{{ lab_root }}/opt/zenoh/backend.zip")
+        (self.bundle / bad["source"]).write_bytes(b"other bytes\n")
+        self.manifest([good, bad])
+        r = self.play()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("backend.zip", r.stdout)
+        self.assertFalse((self.root / "opt/zenoh/backend.zip").exists())
+        self.assertFalse((self.root / "var/cache/ntp-hygiene/exporter.tar.gz").exists(), "nothing is placed when one item is wrong")
 
 
 if __name__ == "__main__":
