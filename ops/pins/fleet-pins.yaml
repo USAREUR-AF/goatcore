@@ -44,7 +44,7 @@ components:
     fleet: null
     image_workflow: .github/workflows/mgmt-host-bootstrap.yml
     deploy_playbook: mgmt-host.yml
-    ledger_component: null
+    ledger_component: mgmt-host-bootstrap
   # The outbound republisher of a sovereign peering, on the core host the edge
   # dials (roles/goat-fed-republisher, peering phase 12). The digest is the
   # multi-arch index goat-fed-republisher-image.yml published from main at 4f1493b.
