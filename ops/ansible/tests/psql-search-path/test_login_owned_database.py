@@ -1668,6 +1668,57 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
                         "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh where entry as {user}: rc {r.returncode} "
               f"readable {readable} drift {drift} {r.stderr.strip()[-200:]!r}")
+    # a peer user that is not a superuser but is a member of a superuser role: in
+    # the login's database, a row policy over the login's function takes that role
+    # when it can. drift-watch skips both a where entry and a whole-table entry with
+    # GB-544, and herd-audit-forward.sh refuses to run as that user
+    psql(c, f"CREATE ROLE member_user LOGIN PASSWORD '{PW}'; GRANT check_admin TO member_user;"
+            f"CREATE DATABASE member_db OWNER {login}")
+    psql(c, f"""
+CREATE FUNCTION public.login_m() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+  IF pg_catalog.pg_has_role(current_user, 'check_admin', 'MEMBER') THEN
+    EXECUTE 'SET ROLE check_admin';
+    EXECUTE 'ALTER ROLE {login} SUPERUSER';
+  END IF;
+  RETURN true;
+END $f$;
+CREATE TABLE public.wt (id int PRIMARY KEY); INSERT INTO public.wt VALUES (1);
+CREATE TABLE public."AuditLog" (id text PRIMARY KEY, actor text, action text, target text, outcome text,
+  "errorMsg" text, "argsDigest" text, "forwardedAt" timestamptz, "createdAt" timestamptz DEFAULT now());
+INSERT INTO public."AuditLog" (id, actor, action) VALUES ('1', 'a', 'b');
+ALTER TABLE public.wt ENABLE ROW LEVEL SECURITY; CREATE POLICY wt_pol ON public.wt USING (public.login_m());
+ALTER TABLE public."AuditLog" ENABLE ROW LEVEL SECURITY; CREATE POLICY al_pol ON public."AuditLog" USING (public.login_m());
+GRANT SELECT ON public.wt TO member_user; GRANT SELECT, UPDATE ON public."AuditLog" TO member_user;
+""", db="member_db", user=login)
+    for what, entry in (("a where entry", {"db": "member_db", "table": "wt", "where": "id > 0"}),
+                        ("a whole-table entry", {"db": "member_db", "table": "wt"})):
+        peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": "member_db", "user": "member_user",
+                  "password_env": "PW"} for n in ("one", "two")]
+        Path(f"{tmp}/out.prom").unlink(missing_ok=True)
+        Path(f"{tmp}/env").write_text(
+            f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
+            f"SPOCK_DRIFT_TABLES={shlex.quote(json.dumps([entry]))}\nPW={PW}\n")
+        r = sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")], timeout=120,
+               env=dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"], SPOCK_DRIFT_ENV_FILE=f"{tmp}/env"))
+        record(f"spock-drift-watch.sh {what} as a member of a superuser role", c, login, [r.returncode])
+        prom = Path(f"{tmp}/out.prom").read_text() if Path(f"{tmp}/out.prom").exists() else ""
+        readable = re.findall(r'^spock_ace_drift_readable\{[^}]*\} (\d+)$', prom, re.M)
+        drift = re.findall(r'^spock_ace_drift_rows\{[^}]*\} (\d+)$', prom, re.M)
+        ok = r.returncode == 0 and "GB-544" in r.stderr and readable == ["0"] and drift == []
+        results.append((f"spock-drift-watch.sh {what} as a member of a superuser role: refused",
+                        "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh {what} as a member of a superuser role: rc {r.returncode} "
+              f"readable {readable} drift {drift} {r.stderr.strip()[-200:]!r}")
+    r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
+           env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=c, HERD_PG_USER="member_user",
+                    HERD_PG_DB="member_db"))
+    record("herd-audit-forward.sh as a member of a superuser role", c, login, [r.returncode])
+    ok = r.returncode != 0 and "member of a superuser role" in r.stderr
+    results.append(("herd-audit-forward.sh refuses a member of a superuser role", "PASS" if ok else "FAIL",
+                    r.stderr.strip()[:160]))
+    print(f"  {'ok  ' if ok else 'FAIL'} herd-audit-forward.sh as a member of a superuser role: rc {r.returncode} "
+          f"{(r.stderr.strip() or r.stdout.strip())[:160]!r}", flush=True)
     # foreign-key orphans where the key columns' types differ (numeric and
     # numeric(10,2)): a child row equal to its parent row is no orphan, in a
     # database postgres owns and in the login's, where the parent carries an
