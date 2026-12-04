@@ -90,8 +90,7 @@ tang_cmdline() {
     fi
     out="${out# } rd.neednet=1"
     [ "$has_ip" = 1 ] || out="$out ip=dhcp"
-    printf '%s\n' "$out" > "$f.goat-new"
-    mv "$f.goat-new" "$f"
+    printf '%s\n' "$out" > "$f.goat-new" && mv "$f.goat-new" "$f"
 }
 
 # Whether an initramfs holds clevis, its Tang pin, curl and the agent that
@@ -102,6 +101,18 @@ initramfs_has_tang() {
     for want in ' usr/bin/clevis$' ' usr/bin/clevis-decrypt-tang$' ' usr/bin/curl$' '/clevis-luks-askpass\.path$'; do
         grep -qE "$want" <<< "$list" || { error "$1 has no ${want//[\\$]/}"; return 1; }
     done
+}
+
+# Rebuild every installed kernel's initramfs, copy the newest to the boot
+# partition with flash-kernel (the Pi path: dracut does not copy it there
+# itself), and read back the image the bootloader loads, <firmware>/initrd.img.
+# flash-kernel copies the newest kernel's image, which is not the running
+# kernel's after an upgrade without a reboot, so every kernel is rebuilt.
+tang_rebuild() {
+    local fw="$1"
+    dracut --regenerate-all -f || { error "dracut did not rebuild the initramfs"; return 1; }
+    flash-kernel || { error "flash-kernel did not copy the initramfs to $fw"; return 1; }
+    initramfs_has_tang "$fw/initrd.img"
 }
 
 main() {
@@ -234,23 +245,18 @@ if [ "$DEVICE_ONLY" = 1 ]; then
     exit 0
 fi
 
-step "Step 4/5: The initramfs brings the network up, and waits for it"
+step "Step 4/5: The initramfs carries clevis and its Tang pin"
+tang_dracut_conf > /etc/dracut.conf.d/91-goat-tang.conf
+ok "Wrote /etc/dracut.conf.d/91-goat-tang.conf"
+tang_rebuild /boot/firmware || exit 1
+ok "/boot/firmware/initrd.img holds clevis, its Tang pin, curl and clevis-luks-askpass"
+
+step "Step 5/5: The initramfs brings the network up, and waits for it"
 CMDLINE="/boot/firmware/cmdline.txt"
 [ -f "$CMDLINE" ] || { error "$CMDLINE not found"; exit 1; }
 UUID="$(cryptsetup luksUUID "$ROOT_PART")"
 tang_cmdline "$CMDLINE" "$UUID" || exit 1
 ok "$CMDLINE: rd.neednet=1, and $(tr ' ' '\n' < "$CMDLINE" | grep '^ip=')"
-
-step "Step 5/5: The initramfs carries clevis and its Tang pin"
-tang_dracut_conf > /etc/dracut.conf.d/91-goat-tang.conf
-ok "Wrote /etc/dracut.conf.d/91-goat-tang.conf"
-KVER="$(uname -r)"
-INITRD="/boot/initrd.img-$KVER"
-dracut -f "$INITRD" "$KVER"
-# The Pi path: dracut does not copy the image to /boot/firmware itself.
-flash-kernel
-initramfs_has_tang "$INITRD" || exit 1
-ok "$INITRD holds clevis, its Tang pin, curl and clevis-luks-askpass"
 echo ""
 ok "Done. Reboot on the network that reaches $TANG_URL: the Pi unlocks without a person."
 echo "   Off that network, it waits for the recovery passphrase at the console."
