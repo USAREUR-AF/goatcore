@@ -314,7 +314,14 @@ the variable (gate row B6; [goatbuilder.md](goatbuilder.md), stage 11.5). With i
    disk (after they rotated their WireGuard key) is saved at `$FED_WORK/theirs.incoming.json`
    and never placed: phase 5 of `goatbuilder federate` places it once its digest is compared on
    the call (`--accept-partner-package`, ADR 1229, accepted;
-   [federation-key-rotation.md](federation-key-rotation.md) §5). A partner rotation of their
+   [federation-key-rotation.md](federation-key-rotation.md) §5). A package for us from their
+   slot whose upload and own signature verify under the key the directory now binds for them,
+   not the recorded key (after they rotated their signing key), is saved the same way, with
+   `theirs.incoming.json.rekey` naming that key, and is never placed; the recorded key is
+   unchanged (built). Its slot row stays a FAIL: a directory serving a key of its own looks the
+   same, and only the call tells them apart. Phase 5 binds the new key only when a person gives
+   both the key and the package's digest on the call (ADR 1289; phase 5's half is designed, not
+   built). A partner rotation of their
    CA or bundle still reaches us only when the operator, having confirmed it on a call, removes
    the old files and runs phase 5 again. Without the flag, the single-package flow places both as
    before (the federation end-to-end test reads them in place before it records the keys);
