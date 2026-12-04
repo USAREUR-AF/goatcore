@@ -76,7 +76,10 @@ gh api -X PATCH "repos/$REPO" -f default_branch=main --jq .default_branch >/dev/
 gh api -X DELETE "repos/$REPO/git/refs/heads/bootstrap"
 
 echo "5/5 Actions enabled"
-gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=all >/dev/null
+# Only GitHub-owned actions and the pinned token action may run here.
+gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=selected >/dev/null
+gh api -X PUT "repos/$REPO/actions/permissions/selected-actions" -F github_owned_allowed=true -F verified_allowed=false \
+  -f "patterns_allowed[]=actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc" >/dev/null
 if [ "$DISPATCH" = 1 ]; then
   gh api -X POST "repos/$REPO/actions/workflows/mirror-from-goatcore.yml/dispatches" -f ref=main
   echo "    the workflow dispatched once"

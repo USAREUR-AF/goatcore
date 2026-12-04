@@ -80,14 +80,17 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          remote="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
-          current=$(git ls-remote "$remote" refs/heads/goatcore-history | cut -f1)
+          # The token travels in a header, never in a URL.
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          remote="https://github.com/${REPO}.git"
+          current=$(git -c http.extraheader="AUTHORIZATION: basic $auth" ls-remote "$remote" refs/heads/goatcore-history | cut -f1)
           if [ "$current" = "$(git rev-parse split)" ]; then
             echo "goatcore-history is already the split; nothing to do"
           else
             # The lease refuses if the branch moved since it was read (an empty
             # value means it must not exist yet).
-            git push --force-with-lease="refs/heads/goatcore-history:${current}" "$remote" split:refs/heads/goatcore-history
+            git -c http.extraheader="AUTHORIZATION: basic $auth" push --force-with-lease="refs/heads/goatcore-history:${current}" "$remote" split:refs/heads/goatcore-history
             echo "goatcore-history -> $(git rev-parse --short split)"
           fi
 

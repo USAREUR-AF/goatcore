@@ -22,6 +22,14 @@ installation token of the GitHub App `goat-change-journal-mirror`, installed on
 this repository only. The App's ID is the repository variable `MIRROR_APP_ID`
 and its private key the repository secret `MIRROR_APP_PRIVATE_KEY`.
 
+## The App's key
+
+The private key lives only in the secret `MIRROR_APP_PRIVATE_KEY`; no copy is
+kept on any machine. To rotate it: create a new private key in the App's
+settings, set the secret to it, run the workflow once to see it work, then
+delete the old key in the App's settings. If a key may have leaked, delete it
+first; the workflow fails visibly until the secret holds a new one.
+
 ## Changing the workflow
 
 The workflow is part of the component. Change it in goatcore; the next sync

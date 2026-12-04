@@ -82,8 +82,10 @@ archive timeout lengthens the window; it does not bound it.
   decision to publish it. The organisation's rules on every repository's
   default branch require signed commits and admit a change only through a pull
   request whose required workflows have passed. The mirror therefore syncs
-  through the GitHub App `goat-change-journal-mirror`, installed on the mirror
-  only, with contents and workflows write and metadata read; its pull requests
+  through the GitHub App `goat-change-journal-mirror` (App id 6061475),
+  installed on that one repository only, with contents and workflows write and
+  metadata read; the mirror allows only GitHub-owned actions and the pinned
+  token action; its pull requests
   trigger the required workflows, which a workflow's own token cannot. The
   component carries `.github/workflows/mirror-from-goatcore.yml`, which goatcore
   does not run and which becomes the mirror's own workflow. Hourly and on demand

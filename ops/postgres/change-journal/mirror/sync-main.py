@@ -117,8 +117,11 @@ def main() -> int:
     token = os.environ.get("GH_TOKEN", "")
     if not token:
         raise SystemExit("sync-main: GH_TOKEN (the App's installation token) is not set")
-    remote = f"https://x-access-token:{token}@github.com/{a.repo}.git"
-    git("fetch", "--quiet", "--no-tags", remote, "+refs/heads/main:refs/mirror/main")
+    # The token travels in a header, never in a URL.
+    auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    remote = f"https://github.com/{a.repo}.git"
+    hdr = ["-c", f"http.extraheader=AUTHORIZATION: basic {auth}"]
+    git(*hdr, "fetch", "--quiet", "--no-tags", remote, "+refs/heads/main:refs/mirror/main")
     main_head = git("rev-parse", "refs/mirror/main").strip()
     split_tree = git("rev-parse", f"{a.split}^{{tree}}").strip()
     if git("rev-parse", "refs/mirror/main^{tree}").strip() == split_tree:
@@ -128,12 +131,14 @@ def main() -> int:
     prs = gh_api(f"repos/{a.repo}/pulls?state=open&head={owner}:{BRANCH}")
     pr = prs[0] if prs else None
     if pr:
-        git("fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{BRANCH}:refs/mirror/sync")
+        git(*hdr, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{BRANCH}:refs/mirror/sync")
+        sync_head = git("rev-parse", "refs/mirror/sync").strip()
         if git("rev-parse", "refs/mirror/sync^{tree}").strip() == split_tree:
             st = graphql("query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){mergeStateStatus}}}",
                          {"o": owner, "n": name, "num": pr["number"]})["repository"]["pullRequest"]["mergeStateStatus"]
             if st == "CLEAN":
-                run("gh", "pr", "merge", str(pr["number"]), "--repo", a.repo, "--squash", "--delete-branch")
+                # Only the commit this workflow made, and checked, is merged.
+                run("gh", "pr", "merge", str(pr["number"]), "--repo", a.repo, "--squash", "--delete-branch", "--match-head-commit", sync_head)
                 print(f"merged #{pr['number']} into main")
             else:
                 print(f"#{pr['number']} carries the split's tree; merge state {st}, left for a later run")
