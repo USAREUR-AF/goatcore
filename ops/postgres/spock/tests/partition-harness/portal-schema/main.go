@@ -11,10 +11,24 @@
 //	harness-schema render <dsn> <config> <storage dir> the portal's renderACL: the approved orgs read
 //	                                                   from that registry, rendered into the router
 //	                                                   config by acl.Render, with no router to signal
+//	harness-schema multipub <dsn> <org> <name> <by>    the registry's CreateMultipubTopic, the write behind
+//	                                                   POST /api/access/multipub-topics; prints the pool
+//	                                                   handle and the topic id
+//	harness-schema govern-first-member <dsn> <org> <identity>
+//	                                                   the govern reconcile's write (reconcileFirstMember):
+//	                                                   NominateGovernAdmin as the portal's own nominator;
+//	                                                   prints the nomination id, or "exists"
+//	harness-schema schema-upload <dsn> <org> <key pattern> <version> <bytes> <by>
+//	                                                   the registry's InsertSchema as uploadSchema calls it,
+//	                                                   for the org's topic; prints the row id, or "refused:
+//	                                                   <reason>"
 package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 
@@ -52,8 +66,62 @@ func main() {
 		if err := r.Render(ctx, prefixes); err != nil {
 			fail("render: %v", err)
 		}
+	case len(os.Args) == 6 && os.Args[1] == "multipub":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		st, err := reg.CreateMultipubTopic(context.Background(), os.Args[3], os.Args[4], "", os.Args[5], false)
+		if err != nil {
+			fail("multipub: %v", err)
+		}
+		fmt.Println(st.PoolHandle, st.TopicID)
+	case len(os.Args) == 5 && os.Args[1] == "govern-first-member":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		g := &registry.GovernAdmin{Org: os.Args[3], IdentityID: os.Args[4], NominatedBy: registry.SystemNominator + "govern-first-member"}
+		err := reg.NominateGovernAdmin(context.Background(), g)
+		switch {
+		case errors.Is(err, registry.ErrGovernAdminExists):
+			fmt.Println("exists")
+		case err != nil:
+			fail("govern-first-member: %v", err)
+		default:
+			fmt.Println(g.ID)
+		}
+	case len(os.Args) == 8 && os.Args[1] == "schema-upload":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		ctx := context.Background()
+		t, err := reg.GetTopicByVendorKey(ctx, os.Args[3], os.Args[4])
+		if err != nil {
+			fail("schema-upload: topic %s: %v", os.Args[4], err)
+		}
+		body := []byte(os.Args[6])
+		sum := sha256.Sum256(body)
+		id, err := reg.InsertSchema(ctx, &registry.TopicSchema{
+			TopicID: t.ID, Version: os.Args[5], Compatibility: "none", Format: "xsd",
+			FilePath: fmt.Sprintf("%d/%s.xsd", t.ID, os.Args[5]), SizeBytes: int64(len(body)),
+			SHA256: hex.EncodeToString(sum[:]), UploadedBy: os.Args[7], Content: body,
+		})
+		if err != nil {
+			fmt.Println("refused:", err)
+			return
+		}
+		fmt.Println(id)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>")
+		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>\n"+
+			"       harness-schema multipub <postgres dsn> <org> <display name> <created by>\n"+
+			"       harness-schema govern-first-member <postgres dsn> <org> <identity>\n"+
+			"       harness-schema schema-upload <postgres dsn> <org> <key pattern> <version> <bytes> <uploaded by>")
 		os.Exit(2)
 	}
+}
+
+// open connects to a registry the harness has already migrated and changes
+// nothing on the way in, so a scenario's write is the subcommand's alone.
+func open(dsn string) *registry.Registry {
+	reg, err := registry.OpenExisting(dsn)
+	if err != nil {
+		fail("%v", err)
+	}
+	return reg
 }
