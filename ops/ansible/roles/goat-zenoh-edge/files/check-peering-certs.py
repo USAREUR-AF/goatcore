@@ -26,11 +26,13 @@ Checks, all of them, reporting every failure rather than the first:
     --our-ca whose SHA-256 is our party's ca_fingerprint), for TLS client and
     server use, with default trust locations disabled, and is valid for at least
     --min-valid-seconds;
-  - the partner CA file holds exactly one certificate, a CA (CA:TRUE) valid for
-    at least --min-valid-seconds, whose SHA-256 over DER equals the ca_fingerprint
-    the agreement names for the partner. A second certificate in that file would
-    be trusted on the partner-facing listener without the agreement naming it,
-    so it is refused, not ignored.
+  - the partner CA file holds exactly one certificate per CA the agreement names
+    for the partner, in any order: its ca_fingerprint, and on an agreement v2 its
+    ca_fingerprint_next (ADR 1242; v1's grammar has no next CA, so a v1
+    agreement's member that says so is not read). Each is a CA (CA:TRUE) valid
+    for at least --min-valid-seconds, whose SHA-256 over DER is one the agreement
+    names. Every certificate in that file is trusted on the partner-facing
+    listener, so one the agreement does not name is refused, not ignored.
 
 Usage:
   check-peering-certs.py --src-dir <pki> --partner-ca <pem> --agreement <json>
@@ -130,7 +132,9 @@ def public_key_der(path, certificate):
 
 
 def read_agreement(raw, path, partner):
-    """(us, ours_fp, theirs_fp) from the agreement, or Refused naming what is wrong."""
+    """(us, ours_fp, theirs_set) from the agreement, theirs_set being the partner's
+    ca_fingerprint and, on an agreement v2, its ca_fingerprint_next; or Refused
+    naming what is wrong."""
     try:
         ag = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
@@ -147,7 +151,10 @@ def read_agreement(raw, path, partner):
         raise Refused(f"{path} does not name '{partner}' as a party (it names {ids})")
     them = parties[ids.index(partner)]
     ours = parties[1 - ids.index(partner)]
-    return ours["sovereign_id"], ours.get("ca_fingerprint", ""), them.get("ca_fingerprint", "")
+    theirs = [them.get("ca_fingerprint", "")]
+    if ag.get("spec") == "federation-agreement/v2" and "ca_fingerprint_next" in them:
+        theirs.append(them.get("ca_fingerprint_next"))
+    return ours["sovereign_id"], ours.get("ca_fingerprint", ""), theirs
 
 
 def main():
@@ -184,18 +191,24 @@ def main():
     # --- the agreement -------------------------------------------------------------
     try:
         raw, _ = read_once(a.agreement)
-        us, ours_fp, theirs_fp = read_agreement(raw, a.agreement, a.partner_id)
+        us, ours_fp, theirs_set = read_agreement(raw, a.agreement, a.partner_id)
     except Refused as e:
         refused.append(f"cannot use the agreement: {e}. It is phase 6's output ({a.agreement}).")
         return emit()
+    theirs_fp = theirs_set[0]
     if a.partner_fingerprint:
         if a.partner_fingerprint != theirs_fp:
             refused.append(f"goat_zenoh_edge_partner_ca_fingerprint is {a.partner_fingerprint}, but the agreement "
                            f"names {theirs_fp} for '{a.partner_id}'. Remove the setting or correct it; the "
                            "agreement is the record both parties signed.")
-    for who, fp in (("our", ours_fp), (f"'{a.partner_id}'s", theirs_fp)):
+    named = [("our ca_fingerprint", ours_fp), (f"'{a.partner_id}'s ca_fingerprint", theirs_fp)]
+    named += [(f"'{a.partner_id}'s ca_fingerprint_next", fp) for fp in theirs_set[1:]]
+    for what, fp in named:
         if not isinstance(fp, str) or not FINGERPRINT.match(fp):
-            refused.append(f"the agreement's {who} ca_fingerprint is not sha256:<64 lowercase hex>: {fp!r}")
+            refused.append(f"the agreement's {what} is not sha256:<64 lowercase hex>: {fp!r}")
+    if len(set(theirs_set)) != len(theirs_set):
+        refused.append(f"the agreement names '{a.partner_id}'s next CA equal to its current CA ({theirs_fp}); "
+                       "a next CA is a different CA")
     if refused:
         return emit()
     expected_cn = {"peering-outward": f"fed.{us}.{a.partner_id}.01",
@@ -212,29 +225,37 @@ def main():
             sums[src] = hashlib.sha1(data).hexdigest()
             return dst, data, mode
 
-        # --- the partner CA: one CA certificate, the one the agreement names -------
-        partner_der = None
+        # --- the partner CA: one CA certificate per fingerprint the agreement names -
+        partner_ders = []
+        names = ", ".join(theirs_set)
         try:
-            pca, partner_pem, _ = stage(a.partner_ca, "partner-ca.pem")
+            _, partner_pem, _ = stage(a.partner_ca, "partner-ca.pem")
             certs = PEM_CERT.findall(partner_pem)
-            if len(certs) != 1:
-                raise Refused(f"holds {len(certs)} certificates; it must hold exactly one, the CA whose "
-                              f"fingerprint the agreement names ({theirs_fp}). Every certificate in it would be "
-                              "trusted on the partner-facing listener.")
-            partner_der = der_of(certs[0])
-            got = sha256(partner_der)
-            if got != theirs_fp:
-                raise Refused(f"has fingerprint {got}, but the agreement names {theirs_fp} for "
-                              f"'{a.partner_id}'. Do not install it: ask the partner which CA is current, and "
-                              "fetch it again (phase 5).")
-            bc = extension(text_of(pca), "Basic Constraints") or ""
-            if not bc.startswith("CA:TRUE"):
-                raise Refused(f"is not a CA certificate (basicConstraints {bc or 'absent'}).")
-            rc, _, _ = openssl("x509", "-in", pca, "-noout", "-checkend", a.min_valid_seconds)
-            if rc:
-                raise Refused(f"expires within {a.min_valid_seconds} seconds (or has expired). Ask the partner "
-                              "for their current CA; the agreement names its fingerprint.")
-            ok.append(f"partner CA {a.partner_ca} is a CA matching the agreement's fingerprint {theirs_fp}")
+            if len(certs) != len(theirs_set):
+                raise Refused(f"holds {len(certs)} certificates; it must hold exactly {len(theirs_set)}, one per CA "
+                              f"whose fingerprint the agreement names for '{a.partner_id}' ({names}). Every "
+                              "certificate in it would be trusted on the partner-facing listener.")
+            for n, cert in enumerate(certs):
+                der = der_of(cert)
+                got = sha256(der)
+                if got not in theirs_set:
+                    raise Refused(f"has fingerprint {got}, but the agreement names {names} for "
+                                  f"'{a.partner_id}'. Do not install it: ask the partner which CA is current, and "
+                                  "fetch it again (phase 5).")
+                if der in partner_ders:
+                    raise Refused(f"holds {got} more than once; it must hold each CA the agreement names once.")
+                partner_ders.append(der)
+                one = os.path.join(tmp, f"partner-ca-{n}.pem")
+                with open(one, "wb") as f:
+                    f.write(cert + b"\n")
+                bc = extension(text_of(one), "Basic Constraints") or ""
+                if not bc.startswith("CA:TRUE"):
+                    raise Refused(f"is not a CA certificate (basicConstraints {bc or 'absent'}).")
+                rc, _, _ = openssl("x509", "-in", one, "-noout", "-checkend", a.min_valid_seconds)
+                if rc:
+                    raise Refused(f"expires within {a.min_valid_seconds} seconds (or has expired). Ask the partner "
+                                  "for their current CA; the agreement names its fingerprint.")
+            ok.append(f"partner CA {a.partner_ca} holds one CA per fingerprint the agreement names ({names})")
         except Refused as e:
             refused.append(f"partner CA {a.partner_ca} {e}" if str(e).startswith(("holds", "has", "is", "expires"))
                            else f"partner CA: {e}. It is phase 5's output (theirs-ca.pem).")
@@ -289,7 +310,7 @@ def main():
             except Refused as e:
                 refused.append(f"{name}: {src_cert}: {e}")
                 continue
-            if leaf_der in (our_der, partner_der):
+            if leaf_der == our_der or leaf_der in partner_ders:
                 refused.append(f"{name}: {src_cert} is a CA certificate itself, not a leaf minted under it.")
                 continue
             cpub, cerr = public_key_der(cert, True)

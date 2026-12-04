@@ -62,9 +62,10 @@ private temporary directory and checks those copies:
   controller when the role installs it, else from the edge) whose SHA-256 the agreement
   names for us, for TLS client and server use, and is valid for at least
   `goat_zenoh_edge_cert_min_valid_seconds`;
-- the partner CA file holds exactly one certificate, a CA (`CA:TRUE`) valid as
-  long, whose SHA-256 over DER is the `ca_fingerprint` the agreement names for
-  the partner;
+- the partner CA file holds exactly one certificate per CA the agreement names
+  for the partner, in any order: its `ca_fingerprint` and, on an agreement v2,
+  its `ca_fingerprint_next` (ADR 1242). Each is a CA (`CA:TRUE`) valid as long;
+  a certificate the agreement does not name, or one held twice, is refused;
 - `goat_zenoh_edge_cert_dir` is not held by another peering: its `.peering` file,
   when present, names this partner, and a directory without one is adopted only
   when it is empty or holds nothing but these five files with the checked bytes.
