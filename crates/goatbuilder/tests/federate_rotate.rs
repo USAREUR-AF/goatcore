@@ -1312,3 +1312,50 @@ fn a_dry_run_or_mock_of_each_stage_plans_it_and_changes_nothing() {
     let next = a.next.display().to_string();
     plan(&a, &[], &["rotate", "hello-ally", "ca", "gap", "--next-ca", &next, "--dry-run"]);
 }
+
+/// Phase `n` recorded in `<work>/state.json` with `outcome` at `at`.
+fn set_phase(a: &Announce, n: u32, outcome: &str, at: &str) {
+    let path = a.w.work.join("state.json");
+    let mut st: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["phases"][n.to_string()] = serde_json::json!({"outcome": outcome, "inputs": "", "outputs": "", "at": at, "run": "r0", "attempts": 1, "detail": ""});
+    std::fs::write(&path, serde_json::to_vec_pretty(&st).unwrap()).unwrap();
+}
+
+/// A switch whose phase 8 fails names the same switch as the command that
+/// carries on, and that switch resumes while phase 8 has not passed since it
+/// was recorded: the record keeps its id and time, and phase 8 re-issues our
+/// leaves under our next CA. Once phase 8 has passed since the switch, switch
+/// is refused (GB-318) and nothing changes.
+#[test]
+fn a_switch_resumes_under_the_same_id_until_its_phase_8_passes() {
+    let a = announced_world();
+    let log = a.w.root.path().join("mint.log");
+    let mint = a.w.repo.join("ops/federation/standup/mint-peering-leaves.sh");
+    exe(&mint, &format!("#!/bin/sh\necho \"mint signing=$FED_CA_SIGNING $*\" >> '{}'\nexit 1\n", log.display()));
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!out.status.success(), "phase 8 fails: {t}");
+    assert!(t.contains("run the stage again (its checks and plays all run again): goatbuilder federate rotate hello-ally ca switch"), "{t}");
+    assert!(!t.contains("goatbuilder federate hello-ally --from 9"), "{t}");
+    let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(first["stage"], "switched", "{first}");
+
+    exe(&mint, &format!("#!/bin/sh\necho \"mint signing=$FED_CA_SIGNING $*\" >> '{}'\n", log.display()));
+    let _ = std::fs::remove_file(&log);
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318"), "the switch resumes: {t}");
+    let again: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!((&again["id"], &again["since"]), (&first["id"], &first["since"]), "the resumed switch keeps its id and time");
+    let minted = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(minted.contains("--rotate") && minted.contains("signing=next"), "{minted}\n{t}");
+
+    set_phase(&a, 8, "passed", "2999-01-01T00:00:00Z");
+    let before = std::fs::read(&a.record).unwrap();
+    a.w.clear_log();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+}
