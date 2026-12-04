@@ -6,6 +6,7 @@ package registry_test
 // custodian whose machines exceed the grant's quota.
 
 import (
+	"context"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -90,5 +91,31 @@ func TestQueueListsACustodianOverTheMachineQuota(t *testing.T) {
 	enrol(machines[1])
 	if got := queue(t, r, "machine_grants", "hq-cust"); len(got) != 1 || got[0] != "invariant 2 machines on a quota of 1" {
 		t.Fatalf("queue for a custodian over the quota = %v, want one 'invariant 2 machines on a quota of 1'", got)
+	}
+}
+
+// A unique violation Spock logged on apply is in the queue with the value of
+// the index that refused it, whatever search_path the function runs with.
+func TestQueueListsAUniqueViolationSpockLogged(t *testing.T) {
+	r := openQueue(t)
+	ctx := t.Context()
+	for _, q := range []string{
+		`CREATE SCHEMA IF NOT EXISTS spock`,
+		`CREATE TABLE IF NOT EXISTS spock.exception_log (table_schema text, table_name text, remote_new_tup jsonb,
+			remote_origin integer, retry_errored_at timestamptz, error_message text)`,
+	} {
+		if _, err := r.DB().ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = r.DB().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS spock CASCADE`) })
+	if _, err := r.DB().ExecContext(ctx, `INSERT INTO spock.exception_log
+		(table_schema, table_name, remote_new_tup, remote_origin, retry_errored_at, error_message)
+		VALUES (current_schema(), 'vendors', '[{"attname":"prefix","value":"hx-both"},{"attname":"display_name","value":"at b"}]',
+		        1, now(), '[SQLSTATE 23505] duplicate key value violates unique constraint "vendors_prefix_key"')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := queue(t, r, "vendors", "hx-both"); len(got) != 1 || got[0] != "collision vendors_prefix_key" {
+		t.Fatalf("queue for a prefix Spock refused on apply = %v, want one 'collision vendors_prefix_key'", got)
 	}
 }
