@@ -487,13 +487,19 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   with `X-PORTAL-001`, naming both versions and the store role.
 - **A database the login owns** (every registry made before this) is copied into a new
   one, not handed over (`files/registry-schema.sh`): `<db>_next`, owned by the owner
-  role, gets the build's schema; every table of the old database must match it by name,
-  column position and type, and an extra table, a changed column type or an older
-  schema version fails the deploy before anything stops. The portal is then stopped,
-  the rows are copied with `pg_dump --data-only`, row counts are compared per table, and
-  the databases are renamed: the old one is kept as `<db>_before_installer_<UTC time>`
-  with connections off until `portal_registry_remove_kept` names it. A failure after the
-  stop leaves the old database serving and no `<db>_next`. The role's test
+  role, gets the build's schema. The old database's catalog is compared with it, and a
+  database or role setting on the old database, a relation, index or constraint the
+  schema does not have, or a column whose name, position, type or collation differs
+  fails the deploy before anything stops. The portal is then stopped, the old database
+  is closed to the login (its owner and connection limit recorded on it once), its
+  schema version is read with `COPY` and must equal the build's, the rows are copied
+  with `pg_dump --data-only`, row counts from the dump are compared with the new
+  database's per table, and the databases are renamed in one transaction: the old one is
+  kept as `<db>_before_installer_<UTC time>` with connections off until
+  `portal_registry_remove_kept` names it. A failure after the stop gives the old
+  database back to the owner and connection limit it had before the move and leaves no
+  `<db>_next`, even when an earlier attempt stopped part way; a failure after the rename
+  committed says the registry moved. The role's test
   (`tests/schema/run.sh`) runs each case against a throwaway `postgres:16`.
 
 ---

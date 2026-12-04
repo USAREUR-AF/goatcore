@@ -17,14 +17,16 @@
 # the Postgres container.
 #
 # A registry database the login still owns moves once, to a new database the
-# owner role owns: the schema is installed there, the old database is compared
-# with it (any relation the schema does not have, any column whose name,
-# position or type differs, or a schema version other than the build's fails
-# here, naming it, before anything stops), the portal is stopped, the rows are
-# copied, both sides are counted, and the old database is renamed and kept with
-# connections off until the operator removes it by name
+# owner role owns: the schema is installed there, the old database's catalog
+# is compared with it (a database or role setting on it, any relation, index or
+# constraint the schema does not have, or any column whose name, position, type
+# or collation differs fails here, naming it, before anything stops), the
+# portal is stopped, the old database's schema version is matched with the
+# build's, the rows are copied, both sides are counted, and the old database is
+# renamed and kept with connections off until the operator removes it by name
 # (portal_registry_remove_kept). A failure after the portal stopped gives the
-# old database back as it was and starts the portal again.
+# old database back to the owner and connection limit it had before the move,
+# and starts the portal again; the failure message says where the registry is.
 
 - name: goat-zenoh-portal-store | schema — names
   ansible.builtin.assert:
@@ -159,6 +161,7 @@
             argv: ['docker', 'exec', '-i', "{{ portal_db_container }}", 'sh', "{{ gzps_schema_sh }}", 'abandon',
                    "{{ portal_db_name }}", "{{ portal_db_owner }}", "{{ portal_db_user }}",
                    "{{ gzps_schema.owner }}:{{ gzps_schema.connlimit }}"]
+          register: gzps_schema_abandon
           changed_when: true
 
         - name: goat-zenoh-portal-store | schema — start the portal again
@@ -170,8 +173,8 @@
         - name: goat-zenoh-portal-store | schema — the move failed
           ansible.builtin.fail:
             msg: >-
-              The registry did not move from {{ portal_db_name }}: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}.
-              {{ portal_db_name }} is as it was and the portal runs on it.
+              {{ gzps_schema_abandon.stdout_lines | last }}.
+              The step that failed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}
 
 - name: goat-zenoh-portal-store | schema — install the build's schema
   ansible.builtin.command:
@@ -190,7 +193,15 @@
     argv: ['docker', 'exec', '-i', "{{ portal_db_container }}", 'sh', "{{ gzps_schema_sh }}", 'remove-kept',
            "{{ portal_db_name }}", "{{ portal_db_owner }}", "{{ portal_db_user }}", "{{ portal_registry_remove_kept }}"]
   when: portal_registry_remove_kept | default('') | length > 0
-  changed_when: true
+  register: gzps_schema_remove_kept
+  changed_when: gzps_schema_remove_kept.stdout is match('removed ')
+
+- name: goat-zenoh-portal-store | schema — the kept database named is gone already
+  ansible.builtin.debug:
+    msg: "{{ gzps_schema_remove_kept.stdout }}"
+  when:
+    - portal_registry_remove_kept | default('') | length > 0
+    - gzps_schema_remove_kept.stdout is not match('removed ')
 
 - name: goat-zenoh-portal-store | schema — kept databases
   ansible.builtin.command:

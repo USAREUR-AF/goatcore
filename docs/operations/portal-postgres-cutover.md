@@ -143,10 +143,10 @@ A goatnet cut over before [ADR 1288](../adr/1288-the-installer-not-the-portal-mo
 
 | Step | Does | Stops the deploy when |
 |---|---|---|
-| Check | Creates `portal_registry_next` owned by `portal_db_owner`, installs the build's schema there, and compares every table of `portal_registry` with it. The portal keeps running | `portal_registry` holds a table or view the build's schema does not have, a column whose position or type differs, or a schema version older than the build's (run the previous portal image once against it, then deploy again) |
-| Copy | Stops the portal, copies the rows with `pg_dump --data-only`, compares row counts table by table, renames `portal_registry` to `portal_registry_before_installer_<UTC yyyymmddhhmm>` (connections off) and `portal_registry_next` to `portal_registry` | Any step fails: `portal_registry` is left serving as before, `portal_registry_next` is removed and the portal is started again |
+| Check | Creates `portal_registry_next` owned by `portal_db_owner`, installs the build's schema there, and compares the catalog of `portal_registry` with it. The portal keeps running | `portal_registry` carries a database or role setting (`ALTER DATABASE portal_registry RESET ALL` removes it), or holds a table, view, index or constraint the build's schema does not have, or a column whose position, type or collation differs |
+| Copy | Stops the portal, closes `portal_registry` to the login, checks its schema version, copies the rows with `pg_dump --data-only`, compares row counts table by table, and in one transaction renames `portal_registry` to `portal_registry_before_installer_<UTC yyyymmddhhmm>` (connections off) and `portal_registry_next` to `portal_registry` | The schema version is older than the build's (run the previous portal image once against it, then deploy again), or any step fails: `portal_registry` is given back to the owner and connection limit it had, `portal_registry_next` is removed and the portal is started again. The message says where the registry is |
 
-The task prints the kept database's name, and every later deploy says it is there. Remove it, once the portal has run on the new database, by setting `portal_registry_remove_kept: portal_registry_before_installer_<UTC yyyymmddhhmm>` (the exact name) in the goatnet's group_vars for one deploy. The role refuses any other name.
+The task prints the kept database's name, and every later deploy says it is there. Remove it, once the portal has run on the new database, by setting `portal_registry_remove_kept: portal_registry_before_installer_<UTC yyyymmddhhmm>` (the exact name) in the goatnet's group_vars for one deploy. The role refuses any other name; a name already removed is reported and changes nothing.
 
 ## Rollback
 

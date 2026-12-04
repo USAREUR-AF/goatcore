@@ -6,7 +6,10 @@
 #     built (SCHEMA_TEST_PORTAL_BIN) with the arguments after the image;
 #   docker inspect / stop / start <portal container>  keep the portal
 #     container's state in SCHEMA_TEST_STATE and append each stop and start to
-#     SCHEMA_TEST_CALLS; a stop runs SCHEMA_TEST_ON_STOP when it is set.
+#     SCHEMA_TEST_CALLS; a stop runs SCHEMA_TEST_ON_STOP when it is set;
+#   with SCHEMA_TEST_FAIL_AFTER=<mode>, an exec of the schema script in that
+#     mode runs to its end and then reports a failure, as a connection lost
+#     after the script finished would.
 # Anything else fails.
 set -u
 case "${1:-}" in
@@ -22,6 +25,11 @@ case "${1:-}" in
       esac
     done
     shift # the container the role names
+    if [[ -n "${SCHEMA_TEST_FAIL_AFTER:-}" && "${3:-}" == "$SCHEMA_TEST_FAIL_AFTER" ]]; then
+      "$SCHEMA_TEST_DOCKER" exec "${args[@]}" "$SCHEMA_TEST_PG" "$@"
+      echo "stand-in docker: the connection was lost" >&2
+      exit 1
+    fi
     exec "$SCHEMA_TEST_DOCKER" exec "${args[@]}" "$SCHEMA_TEST_PG" "$@"
     ;;
   run)

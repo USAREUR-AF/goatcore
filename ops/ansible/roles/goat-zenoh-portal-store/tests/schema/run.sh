@@ -9,12 +9,18 @@
 #     the portal is stopped first, every row and sequence comes across, the
 #     catalog equals a fresh install's, the old database is kept with
 #     connections off, and the login writes to the new one;
-#   - a table the schema does not have, a column whose type differs from the
-#     install's, or a schema older than the build's fails before the portal is
-#     stopped, naming it, and leaves the old database as it was;
-#   - a copy that fails after the portal was stopped leaves the old database
-#     serving, no new database behind, and the portal started again;
-#   - the kept database is removed only by its exact name.
+#   - a table, index or constraint the schema does not have, a column whose
+#     type or collation differs from the install's, or a setting the old
+#     database's sessions start with fails before the portal is stopped,
+#     naming it, and leaves the old database as it was;
+#   - a schema older than the build's, or a copy that fails after the portal
+#     was stopped, leaves the old database serving, no new database behind,
+#     and the portal started again;
+#   - a move stopped after its first step, twice, still gives the old
+#     database back to its first owner with its connection limit;
+#   - a failure after the move committed says the registry moved;
+#   - the kept database is removed only by its exact name, and naming it once
+#     it is gone is a note, not a failure.
 # Each case's own result is checked.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -171,15 +177,34 @@ refused "a table the schema does not have" "public.notes" -e portal_db_name=lega
 legacy legacy_d || exit 1
 sql legacy_d "ALTER TABLE public.govern_meta ALTER COLUMN value TYPE varchar(64)" portal >/dev/null
 refused "a column whose type differs from the install's" "govern_meta.value" -e portal_db_name=legacy_d
-legacy legacy_e || exit 1
-sql legacy_e "DELETE FROM public.schema_migrations WHERE version = $WANT" >/dev/null
-refused "a schema older than the build's" "version $((WANT - 1))" -e portal_db_name=legacy_e
-check "it names the step that brings it forward" "yes" "$(grep -qF "previous portal" "$LOG" && echo yes)"
-for d in legacy_c legacy_d legacy_e; do
+legacy legacy_g || exit 1
+sql legacy_g "CREATE INDEX govern_meta_updated_at_idx ON public.govern_meta (updated_at)" portal >/dev/null
+refused "an index the schema does not have" "govern_meta_updated_at_idx" -e portal_db_name=legacy_g
+legacy legacy_h || exit 1
+sql legacy_h "ALTER TABLE public.govern_meta ADD CONSTRAINT govern_meta_key_length CHECK (length(key) < 200)" portal >/dev/null
+refused "a constraint the schema does not have" "govern_meta_key_length" -e portal_db_name=legacy_h
+legacy legacy_i || exit 1
+check "the login moves a column to another collation" "" "$(sql legacy_i 'ALTER TABLE public.govern_meta ALTER COLUMN value TYPE text COLLATE "POSIX"' portal)"
+refused "a column whose collation differs from the install's" "govern_meta.value" -e portal_db_name=legacy_i
+legacy legacy_j || exit 1
+sql legacy_j "ALTER DATABASE legacy_j SET work_mem = '8MB'" portal >/dev/null
+refused "a setting the database's sessions start with" "work_mem=8MB" -e portal_db_name=legacy_j
+for d in legacy_c legacy_d legacy_g legacy_h legacy_i legacy_j; do
   check "$d is still the login's" "portal" "$(owner_of "$d")"
   check "$d has no new database behind it" "0" "$(exists "${d}_next")"
 done
 check "none of them stopped the portal" "" "$(calls)"
+
+echo "a schema older than the build's"
+legacy legacy_e || exit 1
+sql legacy_e "DELETE FROM public.schema_migrations WHERE version = $WANT" >/dev/null
+running
+refused "the play fails, naming both versions" "version $((WANT - 1)) and this build installs version $WANT" -e portal_db_name=legacy_e
+check "it names the step that brings it forward" "yes" "$(grep -qF "previous portal" "$LOG" && echo yes)"
+check "the portal is started again" "stop goat-zenoh-portal start goat-zenoh-portal" "$(calls)"
+check "the old database is the login's again, with its connection limit" "portal|-1" \
+  "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_e'")"
+check "no new database is left behind" "0" "$(exists legacy_e_next)"
 
 echo "a copy that fails after the portal stopped"
 legacy legacy_f || exit 1
@@ -193,9 +218,54 @@ check "the login reaches it and writes" "" "$(sql legacy_f "INSERT INTO govern_m
 check "no new database is left behind" "0" "$(exists legacy_f_next)"
 check "nothing was kept" "0" "$(sql postgres "SELECT count(*) FROM pg_database WHERE datname LIKE 'legacy\_f\_before\_installer\_%'")"
 
+echo "a move stopped after its first step, twice"
+# The script run by hand, as the play runs it; a setting added after the
+# check stops the copy right after its first step, with nothing given back.
+"$DOCKER" exec -i "$PG" sh -c 'cat > /tmp/registry-schema.sh' < ../../files/registry-schema.sh || exit 1
+rs() { "$DOCKER" exec -i "$PG" sh /tmp/registry-schema.sh "$1" legacy_s portal_registry_owner portal "${@:2}"; }
+legacy legacy_s || exit 1
+sql postgres "ALTER DATABASE legacy_s CONNECTION LIMIT 7" >/dev/null
+for attempt in 1 2; do
+  "$SCHEMA_TEST_PORTAL_BIN" install-sql --owner portal_registry_owner --login portal | rs check >/dev/null 2>&1
+  sql postgres "ALTER DATABASE legacy_s SET work_mem = '8MB'" >/dev/null
+  rs copy >/dev/null 2>&1 && { echo "  FAIL attempt $attempt: the copy passed"; fail=1; }
+  sql postgres "ALTER DATABASE legacy_s RESET ALL" >/dev/null
+done
+check "the database is closed after the stopped steps" "postgres|0" \
+  "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_s'")"
+check "its state names the first owner and limit" "state=cutover owner=portal connlimit=7" "$(rs state)"
+running
+export SCHEMA_TEST_ON_STOP="$DOCKER exec $PG psql -U postgres -d legacy_s_next -qc \"INSERT INTO public.govern_meta (key, value, updated_at) VALUES ('k', 'x', 2)\""
+refused "a third attempt that fails" "legacy_s is as it was" -e portal_db_name=legacy_s
+unset SCHEMA_TEST_ON_STOP
+check "the old database is the login's again, with its connection limit" "portal|7" \
+  "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_s'")"
+check "the login reaches it and writes" "" "$(sql legacy_s "INSERT INTO govern_meta (key, value, updated_at) VALUES ('k2', 'v', 1)" portal)"
+
+echo "a failure after the move committed"
+legacy legacy_m || exit 1
+running
+export SCHEMA_TEST_FAIL_AFTER=copy
+refused "the play fails, saying the registry moved" "the registry moved" -e portal_db_name=legacy_m
+unset SCHEMA_TEST_FAIL_AFTER
+check "it does not say the old database is as it was" "" "$(grep -F "is as it was" "$LOG")"
+check "the portal is started again" "stop goat-zenoh-portal start goat-zenoh-portal" "$(calls)"
+check "the owner role owns the database" "portal_registry_owner" "$(owner_of legacy_m)"
+check "the old database is kept, connections off, owned by the owner role" "false|portal_registry_owner" \
+  "$(sql postgres "SELECT datallowconn || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname LIKE 'legacy\_m\_before\_installer\_%'")"
+running
+ok_play -e portal_db_name=legacy_m
+check "the next run records the hub the failed one did not" "site_a" "$(sql legacy_m 'SELECT goat_installer.hub_site()' portal)"
+check "and stops nothing" "" "$(calls)"
+ok_play -e portal_db_name=legacy_m
+check "the run after that changes nothing" "changed=0" "$(changed)"
+
 echo "removing the kept database"
 refused "the live database is not removed" "is not a kept registry database" -e portal_db_name=legacy -e portal_registry_remove_kept=legacy
 check "the live database is still there" "1" "$(exists legacy)"
 ok_play -e portal_db_name=legacy -e "portal_registry_remove_kept=$KEPT"
 check "the kept database is removed by its exact name" "0" "$(exists "$KEPT")"
+ok_play -e portal_db_name=legacy -e "portal_registry_remove_kept=$KEPT"
+check "naming it again once it is gone is a note" "yes" "$(grep -qF "$KEPT is not there" "$LOG" && echo yes)"
+check "and changes nothing" "changed=0" "$(changed)"
 exit "$fail"

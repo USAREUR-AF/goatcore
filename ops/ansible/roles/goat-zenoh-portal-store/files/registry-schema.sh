@@ -10,32 +10,38 @@
 #
 # Modes:
 #   state        prints state=absent|installed|empty|cutover, with the
-#                database's owner and connection limit
+#                database's owner and connection limit (for a move that began
+#                and did not finish, the ones it had before the move)
 #   install      (install SQL on stdin) creates the database for <owner> when
 #                it is absent and installs the schema; then checks that <owner>
 #                owns everything in the public schema and <login> can change
 #                none of it
 #   check        (install SQL on stdin) installs the schema into a new database
-#                <database>_next and compares the old database with it; fails,
-#                naming what differs, when the old one holds a relation the
-#                schema does not, a column whose name, position or type
-#                differs, or a schema version other than the build's
+#                <database>_next and compares the old database's catalog with
+#                it; fails, naming what differs, when the old one carries a
+#                database or role setting, or holds a relation, index or
+#                constraint the schema does not, or a column whose name,
+#                position, type or collation differs
 #   copy         makes <database>_next the registry: the old database is taken
-#                from the login and closed to it, compared again, its rows are
-#                copied table by table (data only) with the sequences, counted
-#                on both sides, and the old database is renamed and kept with
-#                connections off
+#                from the login and closed to it (its owner and connection
+#                limit recorded once, on the database), checked and compared
+#                again, its schema version read and matched with the build's,
+#                its rows copied table by table (data only) with the sequences
+#                and counted on both sides, and it is renamed and kept with
+#                connections off, all in one transaction
 #   abandon      (<arg> = owner:connection-limit from state) removes
-#                <database>_next and gives the old database back as it was
+#                <database>_next and gives the old database back to the owner
+#                and connection limit it had before the move; when the move had
+#                already committed, finishes it and says so
 #   kept         lists the kept databases
-#   remove-kept  (<arg> = a kept database's exact name) removes it
+#   remove-kept  (<arg> = a kept database's exact name) removes it; a name
+#                already removed is a note
 #
 # Every session starts with search_path pg_catalog, pg_temp, no non-system view
 # or foreign table, and standard_conforming_strings on, and names every object
-# outside pg_catalog with its schema. In a database the login owns, this script
-# only reads the catalog, counts rows and dumps table data (pg_dump, which sets
-# its own search_path); it runs no migration there and calls nothing the login
-# made.
+# outside pg_catalog with its schema. In the database the registry moves from,
+# this script reads the catalog, and reads table data only with COPY and
+# pg_dump, after that database is closed to the login.
 set -eu
 [ $# -ge 4 ] || { echo "usage: registry-schema <mode> <database> <owner> <login> [<arg>]" >&2; exit 2; }
 mode=$1 db=$2 owner=$3 login=$4 arg=${5:-}
@@ -66,6 +72,33 @@ public_objects() {
   q "$1" "SELECT (SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace)
                + (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::regnamespace)
                + (SELECT count(*) FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace AND typrelid = 0)"
+}
+
+# A database or role setting on the old database, which its sessions would
+# start with. The registry does not move while there is one.
+no_db_settings() {
+  set_rows=$(q postgres "SELECT coalesce(r.rolname, 'every role') || ': ' || pg_catalog.array_to_string(s.setconfig, ', ')
+                           FROM pg_catalog.pg_db_role_setting s
+                           JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+                           LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
+                          WHERE d.datname = '$db' ORDER BY 1")
+  [ -z "$set_rows" ] || refuse "$db carries settings its sessions start with ($(echo "$set_rows" | tr '\n' ';' | sed 's/;$//')); remove them (ALTER DATABASE $db RESET ALL removes the database's own) before the registry moves"
+}
+
+# The owner and connection limit the old database had before a move began, as
+# the move recorded them on it ("<owner> <limit>"); nothing when no move began.
+move_record() {
+  r=$(q postgres "SELECT pg_catalog.shobj_description(oid, 'pg_database') FROM pg_catalog.pg_database WHERE datname = '$db'")
+  case $r in "registry move from owner="*" connlimit="*) ;; *) return 0 ;; esac
+  ro=${r#registry move from owner=} rl=${r##* connlimit=}
+  ro=${ro%% *}
+  case $ro in '' | *[!a-z0-9_]* | [0-9]*) refuse "$db's move record names no owner: $r" ;; esac
+  case $rl in '' | *[!0-9-]*) refuse "$db's move record names no connection limit: $r" ;; esac
+  echo "$ro $rl"
+}
+
+kept_newest() {
+  q postgres "SELECT datname FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, '$kept_prefix') ORDER BY 1 DESC LIMIT 1"
 }
 
 not_replicated() {
@@ -100,9 +133,12 @@ reference_tables() {
   vlist="{$(printf '%s' "$views" | tr '\n' ',')}"
 }
 
-columns() { # every listed table's columns: name, position, type with its schema
+columns() { # every listed table's columns: name, position, type and collation with their schemas
   q "$1" "SELECT c.relname || '.' || a.attname || ' position ' || a.pos || ' type ' || tn.nspname || '.' || pg_catalog.format_type(a.atttypid, a.atttypmod)
                  || ' generated ' || a.attgenerated::text || ' identity ' || a.attidentity::text
+                 || ' collation ' || coalesce((SELECT cn.nspname || '.' || co.collname FROM pg_catalog.pg_collation co
+                                                 JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+                                                WHERE co.oid = a.attcollation), 'none')
             FROM (SELECT *, pg_catalog.row_number() OVER (PARTITION BY attrelid ORDER BY attnum) AS pos
                     FROM pg_catalog.pg_attribute WHERE attnum > 0 AND NOT attisdropped) a
             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
@@ -128,6 +164,20 @@ sequences() { # every sequence a listed table's column owns: column, name, type 
            ORDER BY 1"
 }
 
+indexes() { # every index on a listed table, as its definition
+  q "$1" "SELECT pg_catalog.pg_get_indexdef(i.indexrelid)
+            FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+           WHERE t.relnamespace = 'public'::regnamespace AND t.relname = ANY ('$list'::text[])
+           ORDER BY 1"
+}
+
+constraints() { # every constraint on a listed table: table, name, definition
+  q "$1" "SELECT t.relname || ' ' || c.conname || ' ' || pg_catalog.pg_get_constraintdef(c.oid)
+            FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+           WHERE t.relnamespace = 'public'::regnamespace AND t.relname = ANY ('$list'::text[])
+           ORDER BY 1"
+}
+
 differ() { # differ <what> <old lines file> <new lines file>: lines on either side only
   extra=$(grep -vxF -f "$3" "$2" || true)
   missing=$(grep -vxF -f "$2" "$3" || true)
@@ -138,8 +188,8 @@ differ() { # differ <what> <old lines file> <new lines file>: lines on either si
   return 1
 }
 
-# Compares the old database with the new one. Sets old_empty=1 when the old
-# one's public schema holds no relation (nothing to copy).
+# Compares the old database's catalog with the new one's. Sets old_empty=1
+# when the old one's public schema holds no relation (nothing to copy).
 compare() {
   reference_tables
   old_empty=0
@@ -169,9 +219,19 @@ compare() {
   sequences "$db" > "$work/old.sequences"
   sequences "$next" > "$work/new.sequences"
   differ "column sequences" "$work/old.sequences" "$work/new.sequences" || exit 1
-  # schema_migrations' columns matched the build's (int4 and int8, pg_catalog)
-  # above, so reading it calls nothing the login made.
-  old_v=$(q "$db" "SELECT coalesce(pg_catalog.string_agg(version::text, ',' ORDER BY version), '') FROM public.schema_migrations")
+  indexes "$db" > "$work/old.indexes"
+  indexes "$next" > "$work/new.indexes"
+  differ "indexes" "$work/old.indexes" "$work/new.indexes" || exit 1
+  constraints "$db" > "$work/old.constraints"
+  constraints "$next" > "$work/new.constraints"
+  differ "constraints" "$work/old.constraints" "$work/new.constraints" || exit 1
+}
+
+# The old database's schema versions, read with COPY, against the build's.
+same_version() {
+  pg -qtA -d "$db" -c "COPY public.schema_migrations (version) TO STDOUT" > "$work/old.versions" ||
+    refuse "reading $db's schema versions failed"
+  old_v=$(sort -n "$work/old.versions" | tr '\n' ',' | sed 's/,$//')
   new_v=$(q "$next" "SELECT pg_catalog.string_agg(version::text, ',' ORDER BY version) FROM public.schema_migrations")
   old_max=${old_v##*,} new_max=${new_v##*,}
   if [ "$old_v" != "$new_v" ]; then
@@ -188,7 +248,10 @@ case $mode in
     if [ -z "$o" ]; then echo state=absent; exit 0; fi
     not_replicated
     limit=$(q postgres "SELECT datconnlimit FROM pg_catalog.pg_database WHERE datname = '$db'")
-    if [ "$o" = "$owner" ]; then s=installed
+    rec=""
+    [ "$o" != "$boot" ] || rec=$(move_record)
+    if [ -n "$rec" ]; then o=${rec% *} limit=${rec#* } s=cutover
+    elif [ "$o" = "$owner" ]; then s=installed
     elif [ "$o" = "$boot" ] && [ "$(public_objects "$db")" = 0 ]; then s=empty
     else s=cutover
     fi
@@ -237,6 +300,7 @@ case $mode in
 
   check)
     cat > "$work/install.sql"
+    no_db_settings
     not_replicated
     drop_next
     q postgres "CREATE DATABASE $next OWNER $owner"
@@ -248,13 +312,26 @@ case $mode in
   copy)
     o=$(db_owner "$db")
     [ -n "$(db_owner "$next")" ] || refuse "$next is missing; run the check first"
+    limit=$(q postgres "SELECT datconnlimit FROM pg_catalog.pg_database WHERE datname = '$db'")
+    rec=""
+    [ "$o" != "$boot" ] || rec=$(move_record)
     # Take the old database from the login and close it to every role but the
-    # bootstrap role, which connection limits do not bind.
-    q postgres "ALTER DATABASE $db OWNER TO $boot; ALTER DATABASE $db CONNECTION LIMIT 0"
+    # bootstrap role, which connection limits do not bind. The owner and limit
+    # it had are recorded on it in the same transaction, once: a move that
+    # began and did not finish keeps the first record.
+    if [ -n "$rec" ]; then
+      o=${rec% *}
+      q postgres "ALTER DATABASE $db CONNECTION LIMIT 0"
+    else
+      q postgres "ALTER DATABASE $db OWNER TO $boot; ALTER DATABASE $db CONNECTION LIMIT 0;
+                  COMMENT ON DATABASE $db IS 'registry move from owner=$o connlimit=$limit'"
+    fi
     q postgres "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity
                  WHERE datname IN ('$db', '$next') AND pid <> pg_catalog.pg_backend_pid()" >/dev/null
+    no_db_settings
     compare
     if [ "$old_empty" = 0 ]; then
+      same_version
       q "$next" "SELECT pg_catalog.format('ALTER TABLE %s %s TRIGGER %I;', t.tgrelid::regclass,
                      CASE t.tgenabled WHEN 'A' THEN 'ENABLE ALWAYS' WHEN 'R' THEN 'ENABLE REPLICA'
                                       WHEN 'D' THEN 'DISABLE' ELSE 'ENABLE' END, t.tgname)
@@ -273,8 +350,15 @@ case $mode in
       # (ALWAYS, REPLICA or off), read from that database's own catalog.
       pg -q -d "$next" -f "$work/triggers.sql" >/dev/null ||
         refuse "restoring the trigger states in $next failed"
+      # The old side's rows are counted in the dump, the new side's in the
+      # new database.
+      awk '/^COPY public\.[a-z0-9_]+ \(.*\) FROM stdin;$/ { t = substr($2, 8); n[t] = 0; on = 1; next }
+           on && /^\\\.$/ { on = 0; next }
+           on { n[t]++ }
+           END { for (t in n) print t, n[t] }' "$work/rows.sql" > "$work/rows.counts"
       for t in $tables; do
-        a=$(q "$db" "SELECT count(*) FROM public.$t")
+        a=$(awk -v t="$t" '$1 == t { print $2 }' "$work/rows.counts")
+        [ -n "$a" ] || refuse "the dump of $db holds no rows section for public.$t"
         b=$(q "$next" "SELECT count(*) FROM public.$t")
         [ "$a" = "$b" ] || refuse "public.$t holds $a rows in $db and $b in $next"
       done
@@ -283,8 +367,9 @@ case $mode in
     [ -z "$(db_owner "$kept")" ] || refuse "$kept exists already"
     q postgres "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity
                  WHERE datname IN ('$db', '$next') AND pid <> pg_catalog.pg_backend_pid()" >/dev/null
-    q postgres "BEGIN; ALTER DATABASE $db RENAME TO $kept; ALTER DATABASE $next RENAME TO $db; COMMIT"
-    q postgres "ALTER DATABASE $kept ALLOW_CONNECTIONS false; ALTER DATABASE $kept OWNER TO $owner; REVOKE ALL ON DATABASE $kept FROM PUBLIC"
+    q postgres "BEGIN; ALTER DATABASE $db RENAME TO $kept; ALTER DATABASE $next RENAME TO $db;
+                ALTER DATABASE $kept ALLOW_CONNECTIONS false; ALTER DATABASE $kept OWNER TO $owner;
+                REVOKE ALL ON DATABASE $kept FROM PUBLIC; COMMIT"
     echo "the portal registry now lives in a database $owner owns; the one $o owned is kept as $kept with connections off"
     ;;
 
@@ -293,10 +378,25 @@ case $mode in
     case $prev_owner in '' | *[!a-z0-9_]* | [0-9]*) refuse "abandon takes owner:connection-limit from state" ;; esac
     case $prev_limit in '' | *[!0-9-]*) refuse "abandon takes owner:connection-limit from state" ;; esac
     drop_next
-    if [ "$(db_owner "$db")" = "$boot" ] && [ "$prev_owner" != "$boot" ]; then
-      q postgres "ALTER DATABASE $db OWNER TO $prev_owner; ALTER DATABASE $db CONNECTION LIMIT $prev_limit"
-      echo "$db is $prev_owner's again"
+    cur=$(db_owner "$db")
+    if [ "$cur" = "$owner" ]; then
+      # The move committed before the failure: the kept database is closed
+      # as the move closes it, and the registry is where the move put it.
+      kept=$(kept_newest)
+      [ -z "$kept" ] || q postgres "ALTER DATABASE $kept ALLOW_CONNECTIONS false; ALTER DATABASE $kept OWNER TO $owner;
+                                    REVOKE ALL ON DATABASE $kept FROM PUBLIC"
+      echo "the registry moved: $db is the database $owner owns${kept:+, and the previous one is kept as $kept with connections off}"
+      exit 0
     fi
+    if [ "$cur" = "$boot" ]; then
+      rec=$(move_record)
+      [ -z "$rec" ] || { prev_owner=${rec% *} prev_limit=${rec#* }; }
+      if [ "$prev_owner" != "$boot" ]; then
+        q postgres "COMMENT ON DATABASE $db IS NULL; ALTER DATABASE $db OWNER TO $prev_owner;
+                    ALTER DATABASE $db CONNECTION LIMIT $prev_limit"
+      fi
+    fi
+    echo "the registry did not move: $db is as it was, $(db_owner "$db")'s, with connection limit $(q postgres "SELECT datconnlimit FROM pg_catalog.pg_database WHERE datname = '$db'")"
     ;;
 
   kept)
@@ -308,7 +408,10 @@ case $mode in
       "$kept_prefix"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
       *) refuse "'$arg' is not a kept registry database (${kept_prefix}YYYYMMDDHHMM)" ;;
     esac
-    [ -n "$(db_owner "$arg")" ] || refuse "'$arg' is not a kept registry database: there is none by that name"
+    if [ -z "$(db_owner "$arg")" ]; then
+      echo "$arg is not there: it was removed already. Take portal_registry_remove_kept out of the deployment's variables"
+      exit 0
+    fi
     q postgres "DROP DATABASE $arg"
     echo "removed $arg"
     ;;
