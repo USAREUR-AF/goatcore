@@ -332,11 +332,13 @@ fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], set: &[u8], h
             return Err(moved("clearing the staging file", e));
         }
     }
-    let write = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.write_all(set)?;
-        f.sync_all()
+    // Each step's io error reaches `moved`, which codes it GB-319.
+    let write = || {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&staged).and_then(|mut f| {
+            f.set_permissions(std::fs::Permissions::from_mode(mode))
+                .and_then(|()| f.write_all(set))
+                .and_then(|()| f.sync_all())
+        })
     };
     if let Err(e) = write() {
         let _ = std::fs::remove_file(&staged);
