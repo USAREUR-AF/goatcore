@@ -57,12 +57,18 @@ approval digest binds the fingerprints. A trust root that
 refused until the core is deployed with its play (GB-195), and the bundle
 must be the same just before the restart (GB-195, placed files put back)
 and after it (GB-196). The render must name that bundle only (an
-endpoint carrying its own root is refused), the compose file the restart
-uses must mount the configuration and TLS folder admission reads, and its
-digest is bound and checked like the bundle. A change to
+endpoint carrying its own root is refused) and keep mTLS on. The compose
+file the restart uses is shown in the summary; it must have the role
+template's shape and no more (no entrypoint, configs, secrets, `$`, YAML
+anchors or merge keys, or two volumes with one target), mount the
+configuration and TLS folder admission reads, and its digest is bound and
+checked like the bundle. An inventory that sets `goat_zenoh_admit_restart`,
+or fleet pins that deploy the router with another play than
+`zenoh-deploy.yml`, are refused (GB-236). A change to
 `access_control.enabled` or `default_permission` is refused. The restart
 always recreates the router, and the run checks the container is new and
-running and the role's wait passed (GB-196). An admission writes no
+running and the role's wait ended ok after its retries, and that nothing
+outside the render, the leaf and the restart changed in that run (GB-196). An admission writes no
 rollback-ledger row. After the restart the live configuration is read
 again; when any entry is not the one the dry run after placing rendered
 (the portal's slot and carry subjects that reach no sovereign aside), the
