@@ -229,8 +229,11 @@ widen in practice.
 
 Revocation: designed, not built. Traefik accepts any client certificate the
 offline CA signed; it reads no CRL, here or in the crutch tier. Built: the
-crutch tier's refresh script installs on the host only a CRL the offline CA
-issued.
+crutch tier's refresh script installs, in the file the Traefik container
+mounts, only a current CRL signed by the issuer of client certificates (the
+offline intermediate, or the root where none is placed) with a CRL number above
+the installed one. That file is mounted on its own, so a container keeps the
+file it started with after each replacement; enforcement mounts its directory.
 
 ### As-built: the ZAGROS zenoh-door lane (2026-08-09, track `aggregator-golive`)
 
