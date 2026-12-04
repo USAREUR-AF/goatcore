@@ -1742,6 +1742,42 @@ GRANT SELECT ON public.wt TO member_user; GRANT SELECT, UPDATE ON public."AuditL
     print(f"  {'ok  ' if ok else 'FAIL'} integrity.yml orphans, different key types: rc {r.returncode} flagged {flagged} "
           f"{r.stderr.strip()[-200:]!r}")
 
+    # foreign-key orphans where both key columns have one type whose equality is not
+    # equality of the text COPY writes (numeric scale, interval units, float -0, a
+    # nondeterministic collation, a composite type): a child row equal to its parent
+    # row is no orphan. A real orphan counts 1, for numeric keys and for int keys
+    psql(c, "CREATE DATABASE fk2_db")
+    psql(c, """
+CREATE COLLATION public.ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+CREATE TYPE public.pr AS (a int, b numeric);
+CREATE TABLE public.par_n (k numeric PRIMARY KEY); INSERT INTO public.par_n VALUES (1.5);
+CREATE TABLE public.chi_n (id int PRIMARY KEY, k numeric CONSTRAINT fk_numeric REFERENCES public.par_n); INSERT INTO public.chi_n VALUES (1, 1.50);
+CREATE TABLE public.par_i (k interval PRIMARY KEY); INSERT INTO public.par_i VALUES ('1 day');
+CREATE TABLE public.chi_i (id int PRIMARY KEY, k interval CONSTRAINT fk_interval REFERENCES public.par_i); INSERT INTO public.chi_i VALUES (1, '24 hours');
+CREATE TABLE public.par_f (k float8 PRIMARY KEY); INSERT INTO public.par_f VALUES (0);
+CREATE TABLE public.chi_f (id int PRIMARY KEY, k float8 CONSTRAINT fk_float REFERENCES public.par_f); INSERT INTO public.chi_f VALUES (1, '-0');
+CREATE TABLE public.par_c (k text COLLATE public.ci PRIMARY KEY); INSERT INTO public.par_c VALUES ('ABC');
+CREATE TABLE public.chi_c (id int PRIMARY KEY, k text COLLATE public.ci CONSTRAINT fk_collation REFERENCES public.par_c); INSERT INTO public.chi_c VALUES (1, 'abc');
+CREATE TABLE public.par_r (k public.pr PRIMARY KEY); INSERT INTO public.par_r VALUES (ROW(1, 2.0));
+CREATE TABLE public.chi_r (id int PRIMARY KEY, k public.pr CONSTRAINT fk_composite REFERENCES public.par_r); INSERT INTO public.chi_r VALUES (1, ROW(1, 2.00));
+CREATE TABLE public.par_o (k numeric PRIMARY KEY); INSERT INTO public.par_o VALUES (1.5);
+CREATE TABLE public.chi_o (id int PRIMARY KEY, k numeric); INSERT INTO public.chi_o VALUES (1, 1.50), (2, 2);
+ALTER TABLE public.chi_o ADD CONSTRAINT fk_numeric_orphan FOREIGN KEY (k) REFERENCES public.par_o NOT VALID;
+CREATE TABLE public.par_t (k int PRIMARY KEY); INSERT INTO public.par_t VALUES (1);
+CREATE TABLE public.chi_t (id int PRIMARY KEY, k int); INSERT INTO public.chi_t VALUES (1, 1), (2, 2);
+ALTER TABLE public.chi_t ADD CONSTRAINT fk_int_orphan FOREIGN KEY (k) REFERENCES public.par_t NOT VALID;
+""", db="fk2_db")
+    r = sh(["bash", "-c", task_cmd(pem + "integrity.yml", "integrity | foreign keys with child rows whose parent is absent",
+                                   {"_pem_c": c})], timeout=120)
+    record("integrity.yml foreign-key orphans, keys of one type compared by the key's equality", c, login, [r.returncode])
+    flagged = {j["constraint"]: j["rows"] for j in map(json.loads, filter(None, r.stdout.splitlines()))
+               if j.get("db") == "fk2_db"}
+    ok = r.returncode == 0 and flagged == {"fk_numeric_orphan": 1, "fk_int_orphan": 1}
+    results.append(("integrity.yml foreign-key orphans: equal keys of one type are present, a real orphan counts 1",
+                    "PASS" if ok else "FAIL", f"rc {r.returncode} flagged {flagged}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} integrity.yml orphans, keys of one type: rc {r.returncode} flagged {flagged} "
+          f"{r.stderr.strip()[-200:]!r}")
+
 
 def main():
     start(PG, "postgres:16")
