@@ -693,7 +693,8 @@ def samples_checks():
               f"rotation: the partner's step from phase 11 does not start through rec.py: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
     # The samples check is given each rotated side's window: from the side's rotation to
     # the end of its partner's step, recorded around rot_one.
-    check(re.search(r"side-start\\t%s\\n' \"\$\(date [^)]*\)\" \"\$s\"", unit) and re.search(r"side-end\\t%s\\n' \"\$\(date [^)]*\)\" \"\$s\"", unit) and "--rotation" in unit,
+    kr = unit.split("rot_key_round() {", 1)[1].split("\n}\n", 1)[0] if "rot_key_round() {" in unit else ""
+    check("side-start" in kr and "side-end" in kr and "rot_one" in kr and "--rotation" in unit,
           "rotation: each side's rotation window is not recorded and passed to samples.py (--rotation)")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}

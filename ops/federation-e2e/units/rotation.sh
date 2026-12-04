@@ -34,6 +34,21 @@
 # shellcheck source=/dev/null
 . "$HERE/units/forwarder-gb.sh"
 eval "$(declare -f unit_main | sed '1s/^unit_main /rot_peering_up /')"
+# The peering is goatbuilder's own route (units/nohand.sh): every goatbuilder call after it
+# carries that route's environment (oc_env, then oc_env_more: no FED_CORE_CN unless a run
+# showed it is needed, the slot check and acceptance surfaces as the route gives them),
+# never lib/engine.sh's drive() values. drive_x and drive_rotate below are made from this
+# drive, so the rotate, the partner's steps and the rerun all carry it.
+drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
+  local s="$1" them="$2" from="$4" to="$5" h; h="$(drv_host "$1")"
+  oc_env "$s" "$them"; oc_env_more "$s" "$them"
+  docker exec "${OC_ENV[@]}" -w /opt/goat "$h" goatbuilder -C /opt/goat --yes federate "$them" --as "$s" --from "$from" --to "$to"
+}
+# Strict acceptance from one side: the route's own run, with the drill's probe launcher.
+accept_as() { # $1 sovereign, $2 them, $3 avenue
+  oc_accept "$1" "$2"
+}
+export -f drive accept_as
 # shellcheck source=/dev/null
 . "$HERE/lib/flow.sh"
 
@@ -137,6 +152,18 @@ rot_snap() { # $1 key, $2 whose material, $3 the rotating side, $4 before|after
   else echo "$RECORD/rot-$1-$3-partner-$2-$4.txt"; fi
 }
 
+# One key's round: {A} then {B}. Each side whose rotation ran writes its window, from its
+# rotation to the end of its partner's step and the acceptance after it: the samples check
+# takes a lossy gap only inside one. A side whose rotation did not run (ROT_NA) writes none.
+rot_key_round() { # $1 key
+  local k="$1" s t0
+  for s in "$A" "$B"; do
+    t0="$(date +%s.%N)"
+    rot_one "$k" "$s"
+    [ -n "${ROT_NA:-}" ] || printf '%s\tside-start\t%s\n%s\tside-end\t%s\n' "$t0" "$s" "$(date +%s.%N)" "$s" >> "$RECORD/rot-$k.window"
+  done
+}
+
 # First or second: the catalog's {A} and {B}, whichever side is behind the NAT.
 rot_ord() { # $1 side
   if [ "$1" = "$A" ]; then echo first; else echo second; fi
@@ -144,7 +171,7 @@ rot_ord() { # $1 side
 
 rot_one() { # $1 key, $2 side
   local k="$1" s="$2" them h out rc ord c o why; them="$(other "$s")"; h="$(drv_host "$s")"
-  ord="$(rot_ord "$s")"
+  ord="$(rot_ord "$s")"; ROT_NA=""
   # A side runs its own rotate even after the other side's refusal: a refusal changes
   # nothing, and each side's own answer is the evidence (GB-312 on one side, GB-317 on the other).
   local sb sa pb pa
@@ -172,9 +199,10 @@ rot_one() { # $1 key, $2 side
     # are NOT APPLICABLE, and the key's checks read the forwarder side's rotation.
     if [ "$k" = carrier ] && [ "$s" != "$NATED" ] && case "$why" in GB-317*) true ;; *) false ;; esac; then
       for c in $(rot_checks "$k" "$ord"); do
-        case "$c" in *-"$ord"|*-"$ord"-ran) mark "key-rotation.$c" "NOT APPLICABLE" "$s has no peering forwarder, so no carrier: \`rotate $them carrier\` answered $why" ;; esac
+        case "$c" in acceptance-*) ;; *-"$ord"|*-"$ord"-ran) mark "key-rotation.$c" "NOT APPLICABLE" "$s has no peering forwarder, so no carrier: \`rotate $them carrier\` answered $why" ;; esac
       done
       say "rotation: $s has no carrier ($why); its carrier checks are NOT APPLICABLE"
+      ROT_NA=1
       return 0
     fi
     # Refused, by this build's own word: the refused side's checks and the key's wait for a
@@ -283,8 +311,9 @@ PY
 
 # The far edge's address on side $1's link to $2: the partner's host in the agreement's link
 # subnet, as pair.sh's wrong-CA handshake reaches it.
-rot_far_edge() { # $1 side, $2 partner
-  python3 -c 'import json,sys,ipaddress as i; ag=json.load(open(sys.argv[1])); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[2])])' "$WORK/$1/agreement-$2.json" "$2"
+rot_far_edge() { # $1 side, $2 partner: from the agreement on the side's driver host
+  docker exec "$(drv_host "$1")" cat "/var/lib/goat-federation/$2/agreement.json" \
+    | python3 -c 'import json,sys,ipaddress as i; ag=json.load(sys.stdin); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[1])])' "$2"
 }
 
 # §6 old-retired-leaves needs the old leaf after the rotation, and goatbuilder removes the old
@@ -395,13 +424,7 @@ unit_main() {
   local k s
   for k in $ROT_KEYS; do
     printf '%s\tstart\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
-    # Each side's window, from its rotation to the end of its partner's step and the
-    # acceptance after it: the samples check takes a lossy gap only inside one.
-    for s in "$A" "$B"; do
-      printf '%s\tside-start\t%s\n' "$(date +%s.%N)" "$s" >> "$RECORD/rot-$k.window"
-      rot_one "$k" "$s"
-      printf '%s\tside-end\t%s\n' "$(date +%s.%N)" "$s" >> "$RECORD/rot-$k.window"
-    done
+    rot_key_round "$k"
     printf '%s\tend\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
     rot_retired "$k"
   done
