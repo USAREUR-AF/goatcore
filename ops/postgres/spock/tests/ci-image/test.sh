@@ -26,14 +26,14 @@ case "$1" in
   pull) [ -z "$PULL_FAILS" ] ;;
   image) case "$*" in *.Id*) echo "sha256:$(printf 'f%.0s' $(seq 64))" ;; *) echo "$LABEL" ;; esac ;;
   tag) : ;;
-  build) cat > "$BUILD_STDIN" ;;
+  build) case "$*" in *" -f - "*) cat > "$BUILD_STDIN" ;; *) [ -z "$BUILD_FAILS" ] ;; esac ;;
 esac
 STAND_IN
 chmod +x "$T/bin/docker"
 g() { git -C "$R" -c user.name=t -c user.email=t@example.org "$@"; }
 g init -q; g add -A; g commit -qm one
 REV="$(g rev-parse HEAD)"
-export PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" BUILD_STDIN="$T/build.stdin" LABEL="$REV" PULL_FAILS="" CI_IMAGE_PULL_WAIT=0
+export PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" BUILD_STDIN="$T/build.stdin" LABEL="$REV" PULL_FAILS="" BUILD_FAILS="" CI_IMAGE_PULL_WAIT=0
 IMG="ghcr.io/example/postgres-spock@sha256:$(printf 'a%.0s' $(seq 64))"
 
 "$S/ci-image.sh" pin "$IMG" > /dev/null
@@ -46,6 +46,9 @@ g add -A; g commit -qm pinned
 echo t > "$S/tests/t"; g add -A; g commit -qm tests
 
 check "unchanged inputs: changed=false" "[ \"\$('$S/ci-image.sh' changed)\" = changed=false ]"
+: > "$DOCKER_LOG"
+check "ensure, unchanged inputs: the published image, and no build" \
+  "[ \"\$('$S/ci-image.sh' ensure local:tag 2>/dev/null < /dev/null)\" = source=published ] && grep -q '^tag ' '$DOCKER_LOG' && ! grep -q '^build' '$DOCKER_LOG'"
 : > "$DOCKER_LOG"; export GITHUB_OUTPUT="$T/out"; : > "$GITHUB_OUTPUT"
 check "unchanged inputs: load pulls by digest and tags it" \
   "[ \"\$('$S/ci-image.sh' load local:tag 2>/dev/null)\" = pulled=true ] && grep -qx 'pull $IMG' '$DOCKER_LOG' && grep -qx 'tag $IMG local:tag' '$DOCKER_LOG'"
@@ -61,6 +64,15 @@ check "a pull that keeps failing leaves the build to the job after three tries" 
 
 # overlay: the job's build failed (an outside package source down).
 echo 'new init' > "$S/init/c.sql"; echo a2 > "$S/conf/a"; g add -A; g commit -qm init-and-conf
+: > "$DOCKER_LOG"
+check "ensure, conf/ and init/ changed: builds from the sources and pulls nothing" \
+  "[ \"\$('$S/ci-image.sh' ensure local:tag 2>/dev/null < /dev/null)\" = source=built ] && grep -q '^build -t local:tag ' '$DOCKER_LOG' && ! grep -q '^pull' '$DOCKER_LOG'"
+: > "$DOCKER_LOG"
+export GITHUB_OUTPUT="$T/ensure.out"; : > "$GITHUB_OUTPUT"
+o="$(BUILD_FAILS=1 "$S/ci-image.sh" ensure local:tag 2>"$T/err" < /dev/null)" || true
+check "ensure, conf/ and init/ changed, the build fails: the overlay, with its image id" \
+  "printf '%s\\n' \"\$o\" | grep -qx source=overlay && grep -qx source=overlay '$GITHUB_OUTPUT' && grep -q '^overlay_id=sha256:f' '$GITHUB_OUTPUT' && ! grep -q '^pulled=' '$GITHUB_OUTPUT' && grep -q 'sha256:ffff' '$T/err' && grep -q '^build .* -f - ' '$DOCKER_LOG'"
+unset GITHUB_OUTPUT
 : > "$DOCKER_LOG"; : > "$BUILD_STDIN"; export GITHUB_OUTPUT="$T/out"; : > "$GITHUB_OUTPUT"
 rc=0
 # shellcheck disable=SC2034 # o is read in the check below, inside its eval
@@ -79,6 +91,11 @@ check "overlay with a published image that will not pull fails" \
 check "overlay with a revision label not the recorded commit fails" \
   "! LABEL=0000000 '$S/ci-image.sh' overlay local:tag > /dev/null 2>&1 && ! grep -q '^build' '$DOCKER_LOG'"
 echo c2 > "$S/build/c"; g add -A; g commit -qm build-changed
+: > "$DOCKER_LOG"
+check "ensure, build/ changed, the build fails: fails naming build/, with no overlay" \
+  "! BUILD_FAILS=1 '$S/ci-image.sh' ensure local:tag > /dev/null 2>'$T/err' < /dev/null && grep -q 'build/' '$T/err' && ! grep -q -- ' -f - ' '$DOCKER_LOG'"
+check "ensure, build/ changed: builds from the sources" \
+  "[ \"\$('$S/ci-image.sh' ensure local:tag 2>/dev/null < /dev/null)\" = source=built ]"
 : > "$DOCKER_LOG"
 check "build/ changed: overlay fails naming build/, and pulls nothing" \
   "! '$S/ci-image.sh' overlay local:tag > /dev/null 2>'$T/err' && grep -q 'build/' '$T/err' && [ ! -s '$DOCKER_LOG' ]"
