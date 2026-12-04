@@ -34,16 +34,22 @@ Usage (from a repository root or an assembled tree):
   goatnet-lock.py check-groups <group>...        # the environments those inventory groups belong to
   goatnet-lock.py check-play -- <ansible-playbook arguments>
 
-The holder is --holder, else GOAT_LOCK_HOLDER, else git's user.email, else
-user@host. The session is --session, else GOAT_LOCK_SESSION, else empty. A lock is yours when the holder matches and,
-where the lock names a session, the session matches too.
+The holder is --holder, else GOAT_LOCK_HOLDER, else the overlay checkout's git
+user.email, else user@host. The session is --session, else GOAT_LOCK_SESSION,
+else <host>:<the tree's resolved path>, so two sessions in two worktrees of the
+same person are two holders: take the lock from the tree you will run from. A
+lock is yours when the holder matches and, where the lock names a session, the
+session matches too.
 
 Exit codes: 0 done or free; 1 usage; 3 held by another holder (GB-510);
 4 the lock store could not be read or written (GB-517).
 
-An islanded site's run (GOAT_DEPLOY_OFFLINE=1, the drivers' --offline) cannot
-reach the overlay's origin: the checks then pass with a line saying the lock
-was not checked. Taking and releasing a lock always need the origin.
+An islanded site's run (GOAT_DEPLOY_OFFLINE=1, the drivers' --offline) still
+tries the origin, with a short timeout, and a lock held there refuses; only when
+the origin cannot be reached do the checks pass, with a line saying the lock was
+not checked. A tree that is not the overlay (an assembled tree whose overlay is
+missing, or an origin whose push URL is no-push://) is refused in every mode.
+Taking and releasing a lock always need the origin.
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ import getpass
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -64,10 +71,19 @@ from pathlib import Path
 
 BRANCH = "goatnet-locks"
 REF = f"refs/heads/{BRANCH}"
-CACHE_REF = "refs/goatnet-locks/origin"
+TMP_REFS = "refs/goatnet-locks/tmp"
 OK, USAGE, HELD, UNREADABLE = 0, 1, 3, 4
 MAX_FOR = timedelta(days=7)
 GIT_TIMEOUT = 60
+OFFLINE_TIMEOUT = 10
+
+
+class StoreError(Exception):
+    pass
+
+
+class NotTheOverlay(StoreError):
+    """The tree does not lead to the checkout that carries the locks: refused even offline."""
 
 
 @dataclass
@@ -93,22 +109,34 @@ def bus_post(text: str) -> None:
 
 
 def overlay_repo(tree: Path) -> Path:
-    """The git checkout whose origin carries the locks: an assembled tree's overlay, else the tree."""
+    """The git checkout whose origin carries the locks: an assembled tree's
+    overlay, else the tree. An assembled tree whose overlay cannot be found is
+    refused: its own origin is goatcore, where no lock lives, so falling back to
+    it would read every goatnet as free."""
     marker = tree / ".goat-assembled"
-    if marker.is_file():
-        for line in marker.read_text().splitlines():
-            if line.startswith("overlay_path="):
-                p = Path(line.split("=", 1)[1].strip())
-                if p.is_dir():
-                    return p
-    return tree
+    if not marker.is_file():
+        return tree
+    for line in marker.read_text().splitlines():
+        if line.startswith("overlay_path="):
+            p = Path(line.split("=", 1)[1].strip())
+            if not p.is_dir():
+                raise NotTheOverlay(f"the assembled tree's overlay {p} (.goat-assembled overlay_path) is not there")
+            if not (p / ".git").exists():
+                raise NotTheOverlay(f"the assembled tree's overlay {p} (.goat-assembled overlay_path) is not a git checkout")
+            return p
+    raise NotTheOverlay(f"{marker} names no overlay_path")
 
 
 def environments(tree: Path) -> dict[str, set[str]]:
     """environment name -> its inventory groups, from goatbuilder.yaml."""
     import yaml  # PyYAML, as the other ops/scripts use
 
-    for p in (tree / "ops/goatbuilder/goatbuilder.yaml", overlay_repo(tree) / "ops/goatbuilder/goatbuilder.yaml"):
+    candidates = [tree / "ops/goatbuilder/goatbuilder.yaml"]
+    try:
+        candidates.append(overlay_repo(tree) / "ops/goatbuilder/goatbuilder.yaml")
+    except NotTheOverlay:
+        pass
+    for p in candidates:
         if p.is_file():
             data = yaml.safe_load(p.read_text()) or {}
             return {e["name"]: set(e.get("groups") or []) for e in data.get("environments") or [] if isinstance(e, dict) and e.get("name")}
@@ -132,10 +160,6 @@ def envs_for_groups(envs: dict[str, set[str]], groups: set[str]) -> set[str]:
 # ---------------------------------------------------------------- the store
 
 
-class StoreError(Exception):
-    pass
-
-
 class Store:
     """The locks branch on the overlay's origin, read and written through git."""
 
@@ -143,6 +167,9 @@ class Store:
         self.repo = repo
         self.env = dict(os.environ, **(env or {}))
         self.env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        # An islanded run tries the origin briefly rather than waiting a minute.
+        self.timeout = OFFLINE_TIMEOUT if offline() else GIT_TIMEOUT
+        self._origin_ok = False
 
     @classmethod
     def open(cls, tree: Path, env: dict | None = None) -> "Store":
@@ -151,20 +178,50 @@ class Store:
     def git(self, *args: str, input: str | None = None, env: dict | None = None) -> str:
         try:
             p = subprocess.run(["git", "-C", str(self.repo), *args], input=input, capture_output=True, text=True,
-                               env=dict(self.env, **(env or {})), timeout=GIT_TIMEOUT)
+                               env=dict(self.env, **(env or {})), timeout=self.timeout)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise StoreError(f"git {args[0]}: {e}") from e
         if p.returncode != 0:
             raise StoreError(f"git {args[0]} exited {p.returncode}: {p.stderr.strip()[:300]}")
         return p.stdout
 
+    def check_origin(self) -> None:
+        """Refuse an origin that is not the overlay's: an assembled tree's goatcore
+        remote is push-disabled as no-push://, and no lock lives there."""
+        if self._origin_ok:
+            return
+        try:
+            url = self.git("remote", "get-url", "--push", "origin").strip()
+        except StoreError as e:
+            raise NotTheOverlay(f"{self.repo} has no origin remote ({e})") from e
+        if url.startswith("no-push://"):
+            raise NotTheOverlay(f"{self.repo}'s origin is push-disabled ({url}): this is not the overlay checkout that carries the locks")
+        self._origin_ok = True
+
     def fetch(self) -> str | None:
-        """The remote branch head (None when the branch does not exist yet)."""
+        """The remote branch head (None when the branch does not exist yet).
+        The head's commit is fetched only when it is not here already, into a
+        ref of this process's own that is deleted again, so concurrent checks
+        in worktrees that share refs never contend for one."""
+        self.check_origin()
         out = self.git("ls-remote", "origin", REF)
         if not out.strip():
             return None
-        self.git("fetch", "--quiet", "--no-tags", "origin", f"+{REF}:{CACHE_REF}")
-        return self.git("rev-parse", CACHE_REF).strip()
+        sha = out.split()[0]
+        try:
+            self.git("cat-file", "-e", f"{sha}^{{commit}}")
+            return sha
+        except StoreError:
+            pass
+        tmp = f"{TMP_REFS}/{os.getpid()}-{secrets.token_hex(4)}"
+        try:
+            self.git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", f"+{REF}:{tmp}")
+            return self.git("rev-parse", tmp).strip()
+        finally:
+            try:
+                self.git("update-ref", "-d", tmp)
+            except StoreError:
+                pass
 
     def read_at(self, head: str | None, env_name: str) -> dict | None:
         if head is None:
@@ -178,27 +235,43 @@ class Store:
             rec = json.loads(raw)
         except json.JSONDecodeError as e:
             raise StoreError(f"{path} on {BRANCH} is not valid JSON: {e}") from e
+        if not isinstance(rec, dict):
+            raise StoreError(f"{path} on {BRANCH} is not a JSON object")
         for k in ("holder", "purpose", "taken_at", "expires_at"):
             if k not in rec:
                 raise StoreError(f"{path} on {BRANCH} lacks {k}")
+        try:
+            parse_iso(str(rec["expires_at"]))
+        except ValueError as e:
+            raise StoreError(f"{path} on {BRANCH} has an unreadable expires_at: {e}") from e
         return rec
+
+    def names_at(self, head: str | None) -> list[str]:
+        """The environments that have a record at head, read or not."""
+        if head is None:
+            return []
+        return [Path(n).stem for n in self.git("ls-tree", "--name-only", head, "locks/").split() if n.endswith(".json")]
+
+    def raw_at(self, head: str, env_name: str) -> str:
+        return self.git("cat-file", "-p", f"{head}:locks/{env_name}.json")
 
     def read(self, env_name: str) -> dict | None:
         return self.read_at(self.fetch(), env_name)
 
-    def all(self, head: str | None) -> dict[str, dict]:
-        if head is None:
-            return {}
-        out = {}
-        for name in self.git("ls-tree", "--name-only", head, "locks/").split():
-            if name.endswith(".json"):
-                env_name = Path(name).stem
+    def all(self, head: str | None) -> tuple[dict[str, dict], dict[str, str]]:
+        """Every record at head, and the environments whose record cannot be read (with why)."""
+        out, bad = {}, {}
+        for env_name in self.names_at(head):
+            try:
                 out[env_name] = self.read_at(head, env_name)
-        return out
+            except StoreError as e:
+                bad[env_name] = str(e)
+        return out, bad
 
     def write_raw(self, env_name: str, body: str | None, base: str | None, message: str) -> bool:
         """Commit body (None removes the file) on top of base and push without force.
         True when the push landed; False when the branch moved since base was read."""
+        self.check_origin()
         with tempfile.TemporaryDirectory() as t:
             idx = {"GIT_INDEX_FILE": str(Path(t) / "index")}
             if base:
@@ -218,7 +291,7 @@ class Store:
         # --no-verify: the branch holds lock records only, and the local pre-push
         # hooks guard source pushes to public repositories.
         p = subprocess.run(["git", "-C", str(self.repo), "push", "--quiet", "--no-verify", "origin", f"{commit}:{REF}"],
-                           capture_output=True, text=True, env=self.env, timeout=GIT_TIMEOUT)
+                           capture_output=True, text=True, env=self.env, timeout=self.timeout)
         if p.returncode == 0:
             return True
         if re.search(r"non-fast-forward|fetch first|rejected|stale info", p.stderr):
@@ -298,8 +371,22 @@ def offline() -> bool:
     return os.environ.get("GOAT_DEPLOY_OFFLINE", "") == "1"
 
 
-OFFLINE_TEXT = ("goatnet lock NOT checked: GOAT_DEPLOY_OFFLINE=1 (an islanded site's run cannot reach the "
-                "overlay's origin, where the lock lives)")
+OFFLINE_TEXT = ("goatnet lock NOT checked: GOAT_DEPLOY_OFFLINE=1 and the overlay's origin, where the lock "
+                "lives, could not be reached")
+
+
+def head_or_offline(store: Store) -> tuple[str | None, Outcome | None]:
+    """The branch head; or, for an islanded run that cannot reach the origin, the
+    outcome that passes it. Any other failure is raised: a tree that is not the
+    overlay is refused offline too, and a lock the origin holds is honoured."""
+    try:
+        return store.fetch(), None
+    except NotTheOverlay:
+        raise
+    except StoreError as e:
+        if offline():
+            return None, Outcome(OK, f"{OFFLINE_TEXT} ({e})")
+        raise
 
 
 LITE_TEXT = "goatnet lock not checked: a goatlite (goatlite.yaml) is one box and one operator, with no second holder to keep out"
@@ -310,11 +397,15 @@ def lite(tree: Path) -> bool:
     return (tree / "goatlite.yaml").is_file()
 
 
-def check(store: Store, env_name: str, who: Holder, now: datetime | None = None) -> Outcome:
-    if offline():
-        return Outcome(OK, OFFLINE_TEXT)
+def check(store: Store, env_name: str, who: Holder, now: datetime | None = None, tree: Path | None = None) -> Outcome:
+    envs = environments(tree or store.repo)
+    if envs and env_name not in envs:
+        return Outcome(USAGE, f"goatnet-lock: {env_name} is not an environment in goatbuilder.yaml ({', '.join(sorted(envs))})")
     try:
-        rec = store.read(env_name)
+        head, passed = head_or_offline(store)
+        if passed:
+            return passed
+        rec = store.read_at(head, env_name)
     except StoreError as e:
         return Outcome(UNREADABLE, unreadable_text(env_name, e))
     t = now or now_utc()
@@ -370,13 +461,19 @@ def force_break(store: Store, env_name: str, who: Holder, reason: str) -> Outcom
     for _ in range(4):
         try:
             head = store.fetch()
-            rec = store.read_at(head, env_name)
-            if rec is None:
+            if env_name not in store.names_at(head):
                 return Outcome(OK, f"goatnet {env_name}: not locked")
-            msg = f"break {env_name}: {who.holder} broke {rec['holder']}'s lock\n\nreason: {reason}\nwas: {rec['purpose']}"
+            # Not parsed: a record that cannot be read can still be broken. The
+            # commit keeps what it said, verbatim.
+            raw = store.raw_at(head, env_name)
+            try:
+                was = str(json.loads(raw).get("holder", "?"))
+            except (ValueError, AttributeError):
+                was = "an unreadable record"
+            msg = f"break {env_name}: {who.holder} broke {was}'s lock\n\nreason: {reason}\nwas:\n{raw[:2000]}"
             if store.write(env_name, None, head, msg):
-                _post(f"LOCK BROKEN goatnet {env_name} by {who.holder} (held by {rec['holder']}): {reason}")
-                return Outcome(OK, f"goatnet {env_name}: {rec['holder']}'s lock broken; reason recorded")
+                _post(f"LOCK BROKEN goatnet {env_name} by {who.holder} (held by {was}): {reason}")
+                return Outcome(OK, f"goatnet {env_name}: {was}'s lock broken; reason recorded")
         except StoreError as e:
             return Outcome(UNREADABLE, unreadable_text(env_name, e))
     return Outcome(UNREADABLE, unreadable_text(env_name, StoreError("the branch kept moving; four attempts lost the race")))
@@ -389,21 +486,27 @@ def check_play(store: Store, who: Holder, play_args: list[str], inventory=None, 
     envs = environments(tree or store.repo)
     if not envs:
         return Outcome(OK, "goatbuilder.yaml declares no environments; no goatnet lock applies")
-    if offline():
-        return Outcome(OK, OFFLINE_TEXT)
     try:
-        locks = store.all(store.fetch())
+        head, passed = head_or_offline(store)
+        if passed:
+            return passed
+        locks, bad = store.all(head)
     except StoreError as e:
         return Outcome(UNREADABLE, unreadable_text("(any)", e))
     t = now or now_utc()
     foreign = {n: r for n, r in locks.items() if live(r, t) and not mine(r, who)}
-    if not foreign:
+    # A record that cannot be read holds its own environment only: it refuses a
+    # play that touches that goatnet and no other.
+    if not foreign and not bad:
         return Outcome(OK, "no goatnet is locked by another holder")
     try:
         groups = (inventory or play_groups)(play_args)
     except Exception as e:  # noqa: BLE001 — any failure to read the inventory refuses
-        return Outcome(UNREADABLE, unreadable_text(", ".join(sorted(foreign)), StoreError(f"the play's inventory could not be read: {e}")))
-    hit = envs_for_groups(envs, groups) & set(foreign)
+        return Outcome(UNREADABLE, unreadable_text(", ".join(sorted(set(foreign) | set(bad))), StoreError(f"the play's inventory could not be read: {e}")))
+    touched = envs_for_groups(envs, groups)
+    if touched & set(bad):
+        return Outcome(UNREADABLE, "\n".join(unreadable_text(n, StoreError(bad[n])) for n in sorted(touched & set(bad))))
+    hit = touched & set(foreign)
     if hit:
         return Outcome(HELD, "\n".join(held_text(n, foreign[n]) for n in sorted(hit)))
     return Outcome(OK, "the play touches no goatnet locked by another holder")
@@ -432,15 +535,27 @@ def play_groups(play_args: list[str]) -> set[str]:
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
         raise RuntimeError(f"{shlex.join(cmd)} exited {p.returncode}: {p.stderr.strip()[:200]}")
-    data = json.loads(p.stdout)
-    hosts = set((data.get("_meta") or {}).get("hostvars", {}).keys())
-    out = set()
-    for g, v in data.items():
-        if g == "_meta" or not isinstance(v, dict):
-            continue
-        if hosts & set(v.get("hosts") or []):
-            out.add(g)
-    return out
+    return groups_of_inventory(json.loads(p.stdout))
+
+
+def groups_of_inventory(data: dict) -> set[str]:
+    """Every group, parents included, holding a host of an `ansible-inventory
+    --list` document. The hosts are every group's hosts (a host with no variables
+    is absent from _meta.hostvars) together with _meta.hostvars."""
+    direct = {g: set(v.get("hosts") or []) for g, v in data.items() if g != "_meta" and isinstance(v, dict)}
+    children = {g: set(v.get("children") or []) for g, v in data.items() if g != "_meta" and isinstance(v, dict)}
+    hosts = set().union(*direct.values()) if direct else set()
+    hosts |= set((data.get("_meta") or {}).get("hostvars", {}).keys())
+
+    def under(g: str, seen: frozenset = frozenset()) -> set[str]:
+        if g in seen:
+            return set()
+        out = set(direct.get(g, set()))
+        for c in children.get(g, set()):
+            out |= under(c, seen | {g})
+        return out
+
+    return {g for g in direct if under(g) & hosts}
 
 
 def _post(text: str) -> None:
@@ -453,12 +568,12 @@ def _post(text: str) -> None:
 # ---------------------------------------------------------------- cli
 
 
-def default_holder() -> str:
+def default_holder(repo: Path) -> str:
     h = os.environ.get("GOAT_LOCK_HOLDER", "").strip()
     if h:
         return h
     try:
-        e = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, timeout=10).stdout.strip()
+        e = subprocess.run(["git", "-C", str(repo), "config", "user.email"], capture_output=True, text=True, timeout=10).stdout.strip()
         if e:
             return e
     except (OSError, subprocess.TimeoutExpired):
@@ -466,8 +581,10 @@ def default_holder() -> str:
     return f"{getpass.getuser()}@{socket.gethostname()}"
 
 
-def default_session() -> str:
-    return os.environ.get("GOAT_LOCK_SESSION", "").strip()
+def default_session(tree: Path) -> str:
+    """GOAT_LOCK_SESSION, else this host and the tree's resolved path: two
+    worktrees of one person are two sessions."""
+    return os.environ.get("GOAT_LOCK_SESSION", "").strip() or f"{socket.gethostname()}:{tree.resolve()}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -499,10 +616,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.verb in ("check", "check-groups", "check-play") and lite(tree):
         print(LITE_TEXT)
         return OK
-    store = Store.open(tree)
+    try:
+        store = Store.open(tree)
+    except StoreError as e:
+        print(unreadable_text(getattr(a, "environment", None) or "(any)", e), file=sys.stderr)
+        return UNREADABLE
     if getattr(a, "environment", None):
         a.environment = resolve_env(tree, a.environment)
-    who = Holder(a.holder or default_holder(), a.session if a.session is not None else default_session())
+    who = Holder(a.holder or default_holder(store.repo), a.session if a.session is not None else default_session(tree))
     if a.verb == "take":
         try:
             span = duration(a.span)
@@ -513,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.verb == "release":
         out = release(store, a.environment, who)
     elif a.verb == "check":
-        out = check(store, a.environment, who)
+        out = check(store, a.environment, who, tree=tree)
     elif a.verb == "break":
         try:
             out = force_break(store, a.environment, who, a.reason)
@@ -522,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             return USAGE
     elif a.verb == "check-groups":
         envs = envs_for_groups(environments(tree), set(a.groups))
-        results = [check(store, e, who) for e in sorted(envs)] or [Outcome(OK, "the groups belong to no goatnet in goatbuilder.yaml")]
+        results = [check(store, e, who, tree=tree) for e in sorted(envs)] or [Outcome(OK, "the groups belong to no goatnet in goatbuilder.yaml")]
         out = Outcome(max(r.code for r in results), "\n".join(r.text for r in results))
     elif a.verb == "check-play":
         args = a.play_args[1:] if a.play_args[:1] == ["--"] else a.play_args
@@ -530,7 +651,16 @@ def main(argv: list[str] | None = None) -> int:
     else:  # status
         try:
             head = store.fetch()
-            recs = store.all(head) if a.environment is None else {a.environment: store.read_at(head, a.environment)}
+            if a.environment is None:
+                recs, bad = store.all(head)
+            else:
+                recs, bad = {}, {}
+                try:
+                    recs[a.environment] = store.read_at(head, a.environment)
+                except StoreError as e:
+                    if isinstance(e, NotTheOverlay):
+                        raise
+                    bad[a.environment] = str(e)
         except StoreError as e:
             print(unreadable_text(a.environment or "(any)", e))
             return UNREADABLE
@@ -542,7 +672,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sess = f" session {r['session']}" if r.get("session") else ""
                 print(f"{n}: locked by {r['holder']}{sess} until {r['expires_at']}: {r['purpose']}")
-        if not recs:
+        for n in sorted(bad):
+            print(f"{n}: the record cannot be read ({bad[n]}); a play on it is refused until it is broken: goatbuilder lock break {n} --reason '...'")
+        if not recs and not bad:
             print("no goatnet is locked")
         return OK
     print(out.text, file=sys.stderr if out.code else sys.stdout)

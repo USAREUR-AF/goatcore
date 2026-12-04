@@ -34,22 +34,36 @@ goatnet, and the record has to be visible from every machine that deploys.
 - **D1. One lock per goatbuilder environment.** The lock names an environment
   as `ops/goatbuilder/goatbuilder.yaml` declares it (`environments[].name`),
   and covers that environment's inventory groups. A pins-style hyphenated key
-  resolves to its underscored environment. The record holds the holder (a
-  person, from `--holder`, `GOAT_LOCK_HOLDER` or git's `user.email`), the
-  session (from `--session` or `GOAT_LOCK_SESSION`; may be empty), the purpose, the host, when it was taken and when it expires. A lock
-  is the caller's own when the holder matches and, where the record names a
-  session, the session matches too.
+  resolves to its underscored environment. `check` refuses a name that is not
+  an environment. The record holds the holder (a person, from `--holder`,
+  `GOAT_LOCK_HOLDER` or the overlay checkout's git `user.email`), the session
+  (from `--session`, else `GOAT_LOCK_SESSION`, else the host and the resolved
+  path of the tree the command runs from), the purpose, the host, when it was
+  taken and when it expires. A lock is the caller's own when the holder matches
+  and, where the record names a session, the session matches too. Two worktrees
+  of one person are two sessions, so take the lock from the tree the change
+  will run from.
 
 - **D2. The record lives on the overlay's `goatnet-locks` branch.** One file per
   environment, `locks/<environment>.json`, on the branch `goatnet-locks` of the
   overlay checkout's `origin`. An assembled tree's overlay is the checkout its
-  `.goat-assembled` marker names; any other tree is its own overlay. Every
+  `.goat-assembled` marker names; any other tree is its own overlay. An
+  assembled tree whose marker names no overlay, or one that is missing or not a
+  git checkout, is refused (GB-517), and so is an origin whose push URL is
+  `no-push://` (an assembled tree's goatcore remote): no lock lives there, and
+  reading it would find every goatnet free. Every
   machine that deploys a goatnet already has that remote and its credentials, so
   the lock adds no service and no secret. The branch holds lock records only;
   its history is the record of who held each goatnet, for what, and who broke a
-  lock and why.
+  lock and why. A missing branch reads as no lock held, so the overlay
+  repository protects the branch with a ruleset on `refs/heads/goatnet-locks`
+  that refuses deletion and non-fast-forward pushes; creating it and fast
+  forwards stay open, and lock commits need no signature.
 
-- **D3. Taking and releasing is a compare-and-swap on the branch.** A take,
+- **D3. Taking and releasing is a compare-and-swap on the branch.** A read
+  fetches the branch head's commit only when it is not already local, into a
+  ref of its own process that it deletes again, so concurrent checks in
+  worktrees that share refs do not contend. A take,
   release or break reads the branch head, builds a commit whose parent is that
   head, and pushes it without force. The remote accepts it only as a fast
   forward, so when two writers read the same head exactly one push lands. The
@@ -66,11 +80,20 @@ goatnet, and the record has to be visible from every machine that deploys.
   another holder's lock exists, and passes at once where `goatbuilder.yaml`
   declares no environments. Listing and check-only runs are not gated.
   `GOAT_SKIP_ANSIBLE_PREFLIGHT` does not skip the lock; the one way past it is
-  `GOAT_LOCK_SKIP_REASON`, printed with the run.
+  `GOAT_LOCK_SKIP_REASON`, printed with the run. The play's hosts are every
+  group's hosts (a host with no variables included), and a goatnet's group
+  counts through its parent groups too.
+  A standup that starts past phase 1 (`--from N`) checks the lock before its
+  first step, in both avenues. Phase 12's NetBird ACL play runs on the
+  controller rather than through `ansible-preflight.sh`, so its command checks
+  the lock first.
+  A record that cannot be read holds its own goatnet only: `check` on that
+  goatnet refuses (GB-517), and a play is refused only when it touches it.
   An islanded site's run (`GOAT_DEPLOY_OFFLINE=1`, the drivers' `--offline`)
-  cannot reach the overlay's origin; the checks then pass with a line saying the
-  lock was not checked, as the fresh-source check does for that run. Taking and
-  releasing a lock always need the origin.
+  still tries the origin, with a ten-second timeout, and honours a lock it
+  finds held. Only when the origin cannot be reached do the checks pass, with a
+  line saying the lock was not checked; a tree that is not the overlay is
+  refused offline too. Taking and releasing a lock always need the origin.
   A goatlite (`goatlite.yaml` at the tree's root, ADR 1213) is one box and one
   operator, with no second holder to keep out: its standup has no lock gate, so
   its first run does not grow, and the checks pass with a line saying so.
@@ -78,8 +101,9 @@ goatnet, and the record has to be visible from every machine that deploys.
 - **D5. Expiry and breaking.** Every lock is taken for a stated span of at most
   seven days and stops holding when it expires, so a crashed holder blocks no
   one past it. `goatbuilder lock break <environment> --reason TEXT` removes
-  another holder's lock early; the reason, the breaker and the broken lock's
-  holder and purpose are written into the branch's commit.
+  another holder's lock early; the reason, the breaker and the broken record,
+  verbatim, are written into the branch's commit. `break` does not parse the
+  record, so a corrupt one can be broken.
 
 - **D6. Taking, releasing and breaking post on the session bus**, best effort:
   when `abus` is on the path the event is posted, and a bus that is down or

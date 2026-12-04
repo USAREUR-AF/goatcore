@@ -232,6 +232,130 @@ class LockTest(unittest.TestCase):
             for verb in (["check", "pasture"], ["check-groups", "pasture_hosts"], ["check-play", "--", "p.yml"]):
                 self.assertEqual(gl.main(["--repo", d, *verb]), gl.OK, verb)
 
+    # -- review 2073: B1, S1, S2, S4, S5, S7 and the unknown-environment NIT
+
+    def assembled(self, overlay_line):
+        t = Path(self.o.tmp.name) / f"assembled-{len(list(Path(self.o.tmp.name).glob('assembled-*')))}"
+        (t / "ops/goatbuilder").mkdir(parents=True)
+        (t / "ops/goatbuilder/goatbuilder.yaml").write_text(GOATBUILDER_YAML)
+        (t / ".goat-assembled").write_text(f"goatcore_ref=abc\n{overlay_line}\n")
+        return t
+
+    def test_b1_an_assembled_tree_whose_overlay_is_missing_is_refused_not_free(self):
+        gl.take(store(self.a), "alpha_net", who("ann", "s1"), "p", timedelta(hours=1))
+        not_git = Path(self.o.tmp.name) / "plain-dir"
+        not_git.mkdir()
+        for line in (f"overlay_path={Path(self.o.tmp.name) / 'gone'}", f"overlay_path={not_git}", "no_overlay_here=1"):
+            t = self.assembled(line)
+            with self.assertRaises(gl.NotTheOverlay):
+                gl.Store.open(t)
+            self.assertEqual(gl.main(["--repo", str(t), "--holder", "bob", "check", "alpha_net"]), gl.UNREADABLE, line)
+            self.assertEqual(gl.main(["--repo", str(t), "--holder", "bob", "check-play", "--", "p.yml"]), gl.UNREADABLE, line)
+        # And an assembled tree whose overlay is there reads the overlay's lock.
+        t = self.assembled(f"overlay_path={self.b}")
+        self.assertEqual(gl.main(["--repo", str(t), "--holder", "bob", "check", "alpha_net"]), gl.HELD)
+
+    def test_b1_an_origin_that_is_push_disabled_is_refused_even_offline(self):
+        git(self.b, "remote", "set-url", "--push", "origin", "no-push://goatcore")
+        r = gl.check(store(self.b), "alpha_net", who("bob"))
+        self.assertEqual(r.code, gl.UNREADABLE, r.text)
+        self.assertIn("no-push://", r.text)
+        os.environ["GOAT_DEPLOY_OFFLINE"] = "1"
+        try:
+            self.assertEqual(gl.check(store(self.b), "alpha_net", who("bob")).code, gl.UNREADABLE)
+            self.assertEqual(gl.check_play(store(self.b), who("bob"), ["p.yml"], inventory=lambda _a: {"alpha_hosts"}).code, gl.UNREADABLE)
+        finally:
+            del os.environ["GOAT_DEPLOY_OFFLINE"]
+
+    def test_s1_two_trees_of_one_person_are_two_sessions(self):
+        os.environ.pop("GOAT_LOCK_SESSION", None)
+        sa, sb = gl.default_session(self.a), gl.default_session(self.b)
+        self.assertNotEqual(sa, sb)
+        self.assertTrue(sa.endswith(str(Path(self.a).resolve())))
+        gl.take(store(self.a), "alpha_net", who("ann", sa), "p", timedelta(hours=1))
+        self.assertEqual(gl.check(store(self.b), "alpha_net", who("ann", sb)).code, gl.HELD)
+        self.assertEqual(gl.check(store(self.a), "alpha_net", who("ann", sa)).code, gl.OK)
+
+    def test_s1_the_holder_is_the_overlay_checkouts_git_identity(self):
+        git(self.b, "config", "user.email", "bob@overlay.invalid")
+        os.environ.pop("GOAT_LOCK_HOLDER", None)
+        self.assertEqual(gl.default_holder(Path(self.b)), "bob@overlay.invalid")
+
+    def test_s2_concurrent_checks_in_worktrees_sharing_refs_all_read_the_lock(self):
+        import threading
+        gl.take(store(self.a), "alpha_net", who("ann", "s1"), "p", timedelta(hours=1))
+        trees = [self.b]
+        for i in range(3):
+            w = Path(self.o.tmp.name) / f"wt{i}"
+            git(self.b, "worktree", "add", "-q", "--detach", str(w))
+            trees.append(w)
+        codes = []
+
+        def one(t):
+            codes.append(gl.check(store(t), "alpha_net", who("bob")).code)
+
+        threads = [threading.Thread(target=one, args=(t,)) for t in trees * 3]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(codes, [gl.HELD] * len(threads))
+        self.assertEqual(git(self.b, "for-each-ref", gl.TMP_REFS).strip(), "", "no fetch ref is left behind")
+
+    def put_raw(self, env_name, body):
+        st = store(self.a)
+        self.assertTrue(st.write_raw(env_name, body, st.fetch(), f"test {env_name}"))
+
+    def test_s4_a_corrupt_record_can_be_broken(self):
+        self.put_raw("alpha_net", "{not json")
+        self.assertEqual(gl.check(store(self.b), "alpha_net", who("bob")).code, gl.UNREADABLE)
+        r = gl.force_break(store(self.b), "alpha_net", who("bob"), "corrupt record")
+        self.assertEqual(r.code, gl.OK, r.text)
+        self.assertEqual(gl.check(store(self.b), "alpha_net", who("bob")).code, gl.OK)
+        self.assertIn("{not json", store(self.b).history())
+
+    def test_s4_an_unreadable_record_holds_its_own_goatnet_only(self):
+        rec = gl.record(who("ann", "s1"), "p", timedelta(hours=1))
+        rec["expires_at"] = "not-a-time"
+        self.put_raw("beta_net", json.dumps(rec))
+        self.assertEqual(gl.check(store(self.b), "beta_net", who("bob")).code, gl.UNREADABLE)
+        alpha = gl.check_play(store(self.b), who("bob"), ["p.yml"], inventory=lambda _a: {"alpha_hosts"})
+        self.assertEqual(alpha.code, gl.OK, alpha.text)
+        beta = gl.check_play(store(self.b), who("bob"), ["p.yml"], inventory=lambda _a: {"beta_hosts"})
+        self.assertEqual(beta.code, gl.UNREADABLE, beta.text)
+        self.assertIn("beta_net", beta.text)
+
+    def test_s5_an_offline_run_that_reaches_the_origin_honours_a_held_lock(self):
+        gl.take(store(self.a), "alpha_net", who("ann", "s1"), "p", timedelta(hours=1))
+        os.environ["GOAT_DEPLOY_OFFLINE"] = "1"
+        try:
+            self.assertEqual(gl.check(store(self.b), "alpha_net", who("bob")).code, gl.HELD)
+            self.assertEqual(gl.check_play(store(self.b), who("bob"), ["p.yml"], inventory=lambda _a: {"alpha_hosts"}).code, gl.HELD)
+            self.assertEqual(gl.check(store(self.b), "beta_net", who("bob")).code, gl.OK)
+        finally:
+            del os.environ["GOAT_DEPLOY_OFFLINE"]
+
+    def test_s7_a_host_without_variables_and_a_parent_group_are_found(self):
+        inv = {
+            "_meta": {"hostvars": {"h-with-vars": {"x": 1}}},
+            "all": {"children": ["ungrouped", "alpha_parent"]},
+            "alpha_parent": {"children": ["alpha_hosts"]},
+            "alpha_hosts": {"hosts": ["h-no-vars"]},
+            "beta_hosts": {"hosts": ["h-with-vars"]},
+            "empty_hosts": {"hosts": []},
+            "ungrouped": {},
+        }
+        got = gl.groups_of_inventory(inv)
+        self.assertIn("alpha_hosts", got, "a host with no variables still counts")
+        self.assertIn("alpha_parent", got)
+        self.assertIn("beta_hosts", got)
+        self.assertIn("all", got)
+        self.assertNotIn("empty_hosts", got)
+
+    def test_nit_check_refuses_an_environment_that_does_not_exist(self):
+        r = gl.check(store(self.b), "no_such_net", who("bob"))
+        self.assertEqual(r.code, gl.USAGE, r.text)
+
     def test_durations_parse(self):
         self.assertEqual(gl.duration("90m"), timedelta(minutes=90))
         self.assertEqual(gl.duration("4h"), timedelta(hours=4))

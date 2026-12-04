@@ -1020,6 +1020,7 @@ phases:
     and an add-on whose group_var is absent skips with its reason
   runs: >-
     ops/ansible/netbird-acl-bootstrap.yml,
+    ops/scripts/goatnet-lock.py,
     ops/scripts/inventory-hosts.py,
     ops/ansible/netbird-acl-cutover.yml,
     ops/ansible/mesh-enroll-host.yml,

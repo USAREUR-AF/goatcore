@@ -607,7 +607,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // goatlite is one box, one operator and no outside account: there is no
     // second holder to keep out, and its first run may not grow (goatlite-growth.md §1).
     if !s.lite {
-        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate));
+        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate.clone()));
     }
     ev.push(p(1, "GATE", "config preflight (fail-closed)".into(), format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {g} {obs_arg}")));
     // Up to the manual step only: phase 11 issues the service token phase 12
@@ -829,7 +829,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // One ansible-playbook run of the two plays, in order: groups, then the
         // cutover in enforce mode, which creates every declared policy before it
         // applies the Default-policy action (goatlite.md §11 measure 3).
-        ev.push(p(12, "A", "declared NetBird ACL: groups, then policies, then enforce (one play run)".into(), format!("cd '{r}/ops/ansible' && ansible-playbook -i localhost, --connection local netbird-acl-bootstrap.yml netbird-acl-cutover.yml -e target_site={site} -e mode=enforce -e confirm_cutover=YES -e netbird_mgmt_url={}", sh_word(&format!("https://{fqdn}")))));
+        // This play runs on this machine, not through ansible-preflight, so the
+        // goatnet lock is checked in front of it (ADR 1294); a goatlite has none.
+        let lock_first = if s.lite { String::new() } else { format!("{lock_gate} && ") };
+        ev.push(p(12, "A", "declared NetBird ACL: groups, then policies, then enforce (one play run)".into(), format!("{lock_first}cd '{r}/ops/ansible' && ansible-playbook -i localhost, --connection local netbird-acl-bootstrap.yml netbird-acl-cutover.yml -e target_site={site} -e mode=enforce -e confirm_cutover=YES -e netbird_mgmt_url={}", sh_word(&format!("https://{fqdn}")))));
     }
     // join-node phase 10 mints a new node's key with the groups the founder's own
     // peer holds, and the ACL step makes the groups with no peers: the site's
@@ -1776,6 +1779,17 @@ pub fn phase_arg(v: &str) -> std::result::Result<u32, String> {
     }
 }
 
+/// The goatnet lock, checked for a run that starts past phase 1: None when the
+/// goatnet is free or the lock is this session's, else the script's refusal.
+fn lock_before_resume(repo: &Path, group: &str) -> Option<String> {
+    let mut c = crate::lock::command(repo, &["check-groups".into(), group.into()]);
+    match c.output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string()),
+        Err(e) => Some(format!("GB-517: could not run {}: {e}", crate::lock::SCRIPT)),
+    }
+}
+
 fn in_range(n: u32, o: &Options) -> bool {
     n >= o.from && n <= o.to
 }
@@ -2136,6 +2150,14 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     // later steps the service tokens earlier phases minted, and the acceptance
     // reads them. Load them once, before any step; a required token the store
     // does not hold stops the run here, named (GB-394).
+    // A run that starts past phase 1 (--from N) skips phase 1's lock gate: the
+    // lock is checked here instead, before any step (ADR 1294). A goatlite has none.
+    if !o.dry_run && !s.lite && o.from > 1 && exit == EXIT_OK {
+        if let Some(refusal) = lock_before_resume(repo, &s.group) {
+            checks.push(Check { name: "failed".into(), ok: false, detail: refusal, fix: Some(format!("goatbuilder lock status; the lock is checked before any step of a run that starts past phase 1 ({resume} --from {})", o.from)) });
+            exit = EXIT_REFUSED;
+        }
+    }
     if !o.dry_run && !o.obs_only && o.from > 12 && o.to >= 13 {
         match resumed_tokens(repo, &s, &rs) {
             Ok(got) => {
