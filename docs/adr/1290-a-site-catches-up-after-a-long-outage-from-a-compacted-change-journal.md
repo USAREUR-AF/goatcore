@@ -80,15 +80,22 @@ archive timeout lengthens the window; it does not bound it.
   in goatcore and mirrored, history included, to the repository
   `USAREUR-AF/pg-change-journal`, which stays private until a separate operator
   decision to publish it. The mirror pulls; nothing outside it holds a credential
-  for it. The component carries `.github/workflows/mirror-from-goatcore.yml`,
-  which goatcore does not run (GitHub runs only a repository's top-level
-  `.github`) and which becomes the mirror's own workflow once the directory is
-  split out. In the mirror it runs hourly and on demand: it clones the public
-  goatcore, runs `git subtree split --prefix=ops/postgres/change-journal`, and
-  updates the mirror's `main` with the mirror's own workflow token
-  (`contents: write` on the mirror only). The first copy is placed once by hand;
-  every later run carries the workflow forward. Publishing is then a change of
-  the mirror's visibility, not a move of the code.
+  for it. The organisation's rules on every repository's default branch require
+  signed commits and admit a change only through a pull request whose required
+  workflows have passed, which a workflow's own token cannot open. So the code
+  and its history live on the mirror's `goatcore-history` branch, which no rule
+  covers, and the mirror's `main` holds only a README and the workflow
+  `.github/workflows/mirror-from-goatcore.yml`. That workflow runs hourly and on
+  demand: it clones the public goatcore, runs `git subtree split
+  --prefix=ops/postgres/change-journal`, and updates `goatcore-history` with the
+  mirror's own workflow token (`contents: write` on the mirror only), never
+  `main`. Its source is the copy in the component; a change reaches the mirror's
+  `main` by a pull request a person opens there. `main` was created once by an
+  org admin with `ops/postgres/change-journal/mirror/bootstrap.sh`, in commits
+  GitHub signs. Publishing replaces `main`'s content with `goatcore-history`'s
+  through a pull request and changes the visibility; keeping `main` current
+  after that needs an identity that can open pull requests there, a GitHub App
+  installed on the mirror only.
 
 ## Alternatives considered
 
