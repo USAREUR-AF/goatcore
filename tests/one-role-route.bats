@@ -119,7 +119,7 @@ route_repo() {
   cp "$ROOT/ops/scripts/lib/one_role.py" "$R/ops/scripts/lib/"
   printf '# role  its own play  the extra vars it takes\napp app-deploy.yml app_enabled\n' > "$R/ops/ansible/one-role-roles.txt"
   : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"
-  printf '[zagros_hosts]\nzagros-core-a.example.org\n[g1]\nzagros-core-a.example.org\n[g2]\nzagros-core-a.example.org\n' > "$R/ops/ansible/inventory/mgmt-hosts.ini"
+  printf '[zagros_hosts]\nzagros-core-a.example.org\n[g1]\nzagros-core-a.example.org\n[g2]\nzagros-core-a.example.org\n[parent_hosts:children]\nzagros_hosts\n[empty_hosts]\n' > "$R/ops/ansible/inventory/mgmt-hosts.ini"
   # A stand-in for ansible-inventory --list over that inventory; it records its arguments.
   STUB="$BATS_TEST_TMPDIR/stubbin"; mkdir -p "$STUB"
   cat > "$STUB/ansible-inventory" <<'SH'
@@ -127,7 +127,8 @@ route_repo() {
 printf '%s\n' "$*" >> "$(dirname "$0")/args"
 cat <<'JSON'
 {"_meta": {"hostvars": {"zagros-core-a.example.org": {}}},
- "all": {"children": ["ungrouped", "zagros_hosts", "g1", "g2"]},
+ "all": {"children": ["ungrouped", "zagros_hosts", "g1", "g2", "parent_hosts", "empty_hosts"]},
+ "parent_hosts": {"children": ["zagros_hosts"]},
  "zagros_hosts": {"hosts": ["zagros-core-a.example.org"]},
  "g1": {"hosts": ["zagros-core-a.example.org"]}, "g2": {"hosts": ["zagros-core-a.example.org"]}}
 JSON
@@ -409,12 +410,25 @@ PY
   grep -qx -- '-i inventory/mgmt-hosts.ini --list' "$STUB/args"
 }
 
+@test "on the route, a group counts through its child groups, and a name with no host in it is refused" {
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=parent_hosts
+  [ "$status" -eq 0 ]
+  for h in empty_hosts 'empty_hosts:ungrouped'; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts="$h"
+    [ "$status" -eq 1 ] || { echo "accepted: $h"; false; }
+    [[ "$output" == *"GB-537"* ]]
+    [[ "$output" == *"no host"* ]]
+  done
+}
+
 @test "on the route, the hosts check reads the inventory with the real ansible-inventory" {
   command -v ansible-inventory >/dev/null || skip "ansible not installed"
-  ROUTE_REAL_ANSIBLE=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
-  echo "$output"
-  [ "$status" -eq 0 ]
-  for h in localhost nosuch_hosts; do
+  for h in zagros_hosts parent_hosts; do
+    ROUTE_REAL_ANSIBLE=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts="$h"
+    echo "$output"
+    [ "$status" -eq 0 ]
+  done
+  for h in localhost nosuch_hosts empty_hosts; do
     ROUTE_REAL_ANSIBLE=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts="$h"
     [ "$status" -eq 1 ]
     [[ "$output" == *"GB-537"* ]]
