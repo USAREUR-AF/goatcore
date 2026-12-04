@@ -301,4 +301,5 @@ jobs:
           console-c4-ssh-key-both-sides
           console-x3-two-reissues-both-sides
           console-x3-parent-cycle-both-sides
+          console-c5-operator-key-dir-converges
           console-x10-expiry-is-derived
