@@ -963,7 +963,7 @@ def g_row_text():
              "INSERT INTO public.items_nopk VALUES ('x', 1), ('y', NULL);", db=db, user=login)
     login_up_in(PG, db, login)
     # Spock's replicated-table list, as a postgres-owned stand-in (no spock extension here).
-    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT n.nspname, c.relname, 'default'::name AS set_name "
+    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT c.oid AS relid, n.nspname, c.relname, 'default'::name AS set_name "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
              "WHERE n.nspname = 'public' AND c.relkind = 'r'", db=db)
     pem = "ops/ansible/roles/postgres-encoding-migrate/tasks/"
@@ -1085,7 +1085,8 @@ def g_view_swap():
     login_up_in(PG, db, login)
     psql(PG, "CREATE TABLE public.items_real (id int PRIMARY KEY, label text); INSERT INTO public.items_real VALUES (1, 'a');"
              "CREATE VIEW public.items AS SELECT id, label FROM public.items_real;", db=db, user=login)
-    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT 'public'::name AS nspname, 'items'::name AS relname, "
+    psql(PG, "CREATE SCHEMA spock; CREATE VIEW spock.tables AS SELECT 'public.items'::regclass::oid AS relid, "
+             "'public'::name AS nspname, 'items'::name AS relname, "
              "'default'::name AS set_name;"
              "CREATE MATERIALIZED VIEW public.kept_mv AS SELECT id FROM public.items;", db=db)
     psql(PG, "CREATE OR REPLACE VIEW public.items AS SELECT id, label FROM public.items_real WHERE public.login_up();",
