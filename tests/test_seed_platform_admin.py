@@ -36,8 +36,9 @@ def totp(secret, at=None):
 class Kratos:
     """Identities, password logins and TOTP enrolment, as Kratos answers them."""
 
-    def __init__(self, accept_totp=True):
+    def __init__(self, accept_totp=True, delete_fails=False):
         self.identities, self.sessions, self.accept_totp = {}, {}, accept_totp
+        self.delete_fails, self.requests = delete_fails, 0
 
     def by_email(self, email):
         return [i for i in self.identities.values() if i["traits"]["email"] == email]
@@ -48,6 +49,10 @@ class Kratos:
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
+
+            def parse_request(self):
+                k.requests += 1
+                return super().parse_request()
 
             def reply(self, code, body=None):
                 data = json.dumps(body).encode() if body is not None else b""
@@ -101,6 +106,8 @@ class Kratos:
 
             def do_DELETE(self):
                 ident = urlparse(self.path).path.rsplit("/", 1)[-1]
+                if k.delete_fails:
+                    return self.reply(500, {"error": "the database is gone"})
                 if k.identities.pop(ident, None) is None:
                     return self.reply(404, {})
                 return self.reply(204)
@@ -132,14 +139,23 @@ class Seed(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         return f"http://127.0.0.1:{srv.server_port}"
 
-    def run_seed(self, url, *args):
-        return subprocess.run([sys.executable, str(SEED), *args, "--kratos-admin", url, "--kratos-public", url],
+    def run_seed(self, url, *args, checkout=None, admin=None):
+        return subprocess.run([sys.executable, str(SEED), *args, "--checkout", str(checkout or self.lab),
+                               "--goatnet", "zagros", "--kratos-admin", admin or url, "--kratos-public", url],
                               capture_output=True, text=True, timeout=30)
+
+    def checkout(self, name, marker):
+        gv = self.dir / name / "ops/ansible/group_vars/zagros_hosts"
+        gv.mkdir(parents=True)
+        if marker is not None:
+            (gv / "zz-vm-founder.yml").write_text('mesh_enrollment_url: "https://netbird.zagros.lan:443"\n' + marker)
+        return self.dir / name
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
+        self.lab = self.checkout("lab", "goat_lab_harness: vm-founder\n")
 
     def test_seed_makes_a_platform_admin_with_totp_and_a_0600_file(self):
         k = Kratos()
@@ -199,6 +215,64 @@ class Seed(unittest.TestCase):
         p = self.run_seed(url, "remove", "--email", "d@example.org")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("none", p.stderr)
+
+    def test_a_goatnet_without_the_lab_marker_is_refused_before_any_request(self):
+        for name, marker in (("no-file", None), ("no-key", "netbird_version: x\n"), ("other-value", "goat_lab_harness: yes\n")):
+            with self.subTest(name):
+                k = Kratos()
+                url = self.serve(k)
+                p = self.run_seed(url, "seed", "--email", "f@example.org", "--out", str(self.dir / name), checkout=self.checkout(name, marker))
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("GB-556", p.stderr)
+                self.assertEqual(k.requests, 0)
+                p = self.run_seed(url, "remove", "--email", "f@example.org", checkout=self.dir / name)
+                self.assertIn("GB-556", p.stderr)
+                self.assertEqual(k.requests, 0)
+
+    def test_a_kratos_url_off_loopback_is_refused_before_any_request(self):
+        k = Kratos()
+        url = self.serve(k)
+        for admin in ("http://10.88.0.2:4434", "http://kratos:4434", "https://127.0.0.1.example.org:4434"):
+            with self.subTest(admin):
+                p = self.run_seed(url, "seed", "--email", "g@example.org", "--out", str(self.dir / "g"), admin=admin)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("GB-556", p.stderr)
+        self.assertEqual(k.requests, 0)
+
+    def test_remove_leaves_an_identity_it_did_not_seed(self):
+        k = Kratos()
+        url = self.serve(k)
+        k.identities["person"] = {"id": "person", "traits": {"email": "h@example.org"}, "metadata_admin": None}
+        p = self.run_seed(url, "remove", "--email", "h@example.org")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("did not seed", p.stderr)
+        self.assertIn("person", k.identities)
+
+    def test_remove_deletes_the_file_too(self):
+        k = Kratos()
+        url = self.serve(k)
+        out = self.dir / "i.secret"
+        self.assertEqual(self.run_seed(url, "seed", "--email", "i@example.org", "--out", str(out)).returncode, 0)
+        p = self.run_seed(url, "remove", "--email", "i@example.org", "--out", str(out))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(out.exists())
+        self.assertEqual(k.by_email("i@example.org"), [])
+
+    def test_a_failed_cleanup_delete_is_named(self):
+        k = Kratos(accept_totp=False, delete_fails=True)
+        url = self.serve(k)
+        p = self.run_seed(url, "seed", "--email", "j@example.org", "--out", str(self.dir / "j"))
+        self.assertNotEqual(p.returncode, 0)
+        [ident] = k.by_email("j@example.org")
+        self.assertIn("could not remove", p.stderr)
+        self.assertIn(ident["id"], p.stderr)
+
+    def test_only_the_lab_harness_writes_the_marker(self):
+        out = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", "goat_lab_harness"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(sorted(out), sorted(["ops/e2e/vm/founder.sh", "ops/e2e/vm/seed-platform-admin.py",
+                                              "ops/errors/catalog.d/GB-556.yaml", "docs/reference/errors/GB-556.md",
+                                              "tests/test_seed_platform_admin.py"]))
+        self.assertIn("goat_lab_harness: vm-founder", (ROOT / "ops/e2e/vm/founder.sh").read_text())
 
     def test_only_example_org_addresses(self):
         k = Kratos()

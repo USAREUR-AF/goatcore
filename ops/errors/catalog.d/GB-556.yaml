@@ -1,0 +1,15 @@
+code: GB-556
+tool: seed-platform-admin.py
+title: the seed tool runs only on a lab goatnet, against Kratos on loopback
+what: "`ops/e2e/vm/seed-platform-admin.py` makes or removes a synthetic platform administrator for the lab drills. It refused before any request: the goatnet's checkout does not hold `goat_lab_harness: vm-founder` in group_vars/<goatnet>_hosts/zz-vm-founder.yml, which only the VM harness writes, or a Kratos URL it was given is not on loopback."
+causes:
+  - "the goatnet was not built by the VM harness (ops/e2e/vm/founder.sh): the tool is not for it"
+  - "--checkout or --goatnet names another checkout or goatnet than the one the lab founder was built from"
+  - "--kratos-admin or --kratos-public names a host other than 127.0.0.1, ::1 or localhost"
+fixes:
+  - "on a lab goatnet, pass the checkout its founder was built from and its name"
+  - "run the tool on the founder box, or forward the box's loopback Kratos ports (4434, 4433) over SSH and pass 127.0.0.1 URLs"
+read: docs/design/goatbuilder-v1-gate.md
+exit: 1
+matches:
+  - "GB-556: "

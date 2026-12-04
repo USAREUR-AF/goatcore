@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
 """LAB ONLY. One synthetic platform administrator on a lab goatnet's founder,
 with a password and an enrolled TOTP second factor, so a drill can sign in on
-the web path at aal2 (gate rows I4 and I5). Run on the founder box, which
-publishes Kratos's admin (4434) and public (4433) APIs on loopback.
+the web path at aal2 (gate rows I4 and I5).
 
-    seed-platform-admin.py seed   --email NAME@example.org --out FILE
-    seed-platform-admin.py remove --email NAME@example.org
+    seed-platform-admin.py seed   --checkout DIR --goatnet NET --email NAME@example.org --out FILE
+    seed-platform-admin.py remove --checkout DIR --goatnet NET --email NAME@example.org [--out FILE]
+
+What confines it to a lab goatnet, checked before any request (GB-556):
+- the goatnet's checkout (DIR, the one its founder was built from) holds
+  ops/ansible/group_vars/NET_hosts/zz-vm-founder.yml with the line
+  `goat_lab_harness: vm-founder`, which only the VM harness writes
+  (ops/e2e/vm/founder.sh); nothing that renders a real goatnet writes that key;
+- --kratos-admin and --kratos-public are loopback URLs (127.0.0.1, ::1 or
+  localhost): run it on the founder box, which publishes Kratos's admin (4434)
+  and public (4433) APIs on loopback, or through an SSH forward to them.
 
 seed creates the identity with a random password and its login group,
 PLATFORM-ADMIN, in metadata_public (as the founder's first administrators are
 made, ops/ansible/roles/ory/tasks/bootstrap-admin.yml), then enrols TOTP through
 the API settings flow: Kratos's admin import takes no TOTP credential. It writes
 the email, identity id, password and TOTP secret to FILE as JSON, created new
-with mode 0600, and prints neither secret. It refuses an identity that already
-exists and a FILE that exists, and removes a half-made identity when enrolment
-fails. remove deletes the identity, and is quiet when there is none.
-
-Only example.org addresses: the identity is synthetic, on a lab goatnet."""
+with mode 0600, and prints neither secret. The identity carries
+metadata_admin.seeded_by = seed-platform-admin. seed refuses an identity that
+already exists and a FILE that exists, and removes a half-made identity when
+enrolment fails, naming it when that removal fails. remove deletes only an
+identity this tool seeded, and FILE when given; it is quiet when there is
+none. The address must be @example.org, so the identity is plainly synthetic."""
 import argparse
 import base64
 import hashlib
@@ -30,8 +39,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 GROUP = "PLATFORM-ADMIN"
+TAG = {"seeded_by": "seed-platform-admin"}
+MARKER = "goat_lab_harness: vm-founder"
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 class Refused(Exception):
@@ -55,6 +68,23 @@ def call(method, url, body=None, token=None):
             return e.code, json.loads(raw) if raw else None
         except ValueError:
             return e.code, None
+
+
+def lab_only(a):
+    """GB-556 unless the goatnet carries the lab harness's marker and both Kratos URLs are loopback."""
+    vars_file = Path(a.checkout) / "ops/ansible/group_vars" / f"{a.goatnet}_hosts" / "zz-vm-founder.yml"
+    try:
+        lines = [l.strip() for l in vars_file.read_text().splitlines()]
+    except OSError:
+        lines = []
+    if MARKER not in lines:
+        raise Refused(f"GB-556: {vars_file} does not hold `{MARKER}`: only a goatnet the VM harness built "
+                      "(ops/e2e/vm/founder.sh) carries it, and this tool runs on no other. Nothing was requested")
+    for flag, url in (("--kratos-admin", a.kratos_admin), ("--kratos-public", a.kratos_public)):
+        host = urllib.parse.urlparse(url).hostname
+        if host not in LOOPBACK:
+            raise Refused(f"GB-556: {flag} {url} is not a loopback URL: run on the founder box, or through an "
+                          "SSH forward to its loopback Kratos ports. Nothing was requested")
 
 
 def find(admin, email):
@@ -105,6 +135,7 @@ def seed(a):
         "schema_id": "default", "state": "active",
         "traits": {"email": a.email, "name": a.email},
         "metadata_public": {"groups": [GROUP]},
+        "metadata_admin": TAG,
         "credentials": {"password": {"config": {"password": password}}},
         "verifiable_addresses": [{"value": a.email, "via": "email", "verified": True, "status": "completed"}],
     })
@@ -118,7 +149,10 @@ def seed(a):
                        "password": password, "totp_secret": secret}, f, indent=2)
             f.write("\n")
     except BaseException:
-        call("DELETE", f"{a.kratos_admin}/admin/identities/{ident['id']}")
+        code, _ = call("DELETE", f"{a.kratos_admin}/admin/identities/{ident['id']}")
+        if code not in (204, 404):
+            print(f"seed-platform-admin: could not remove the half-made identity {ident['id']} ({a.email}): Kratos "
+                  f"answered {code}; remove it with `seed-platform-admin.py remove`", file=sys.stderr)
         raise
     print(f"seed-platform-admin: {a.email} ({ident['id']}) is a {GROUP} with password and TOTP; "
           f"its secrets are in {a.out} (0600)", file=sys.stderr)
@@ -126,9 +160,15 @@ def seed(a):
 
 def remove(a):
     found = find(a.kratos_admin, a.email)
+    if a.out and os.path.lexists(a.out):
+        os.remove(a.out)
+        print(f"seed-platform-admin: removed {a.out}", file=sys.stderr)
     if not found:
         print(f"seed-platform-admin: none to remove for {a.email}", file=sys.stderr)
         return
+    foreign = [i["id"] for i in found if (i.get("metadata_admin") or {}).get("seeded_by") != TAG["seeded_by"]]
+    if foreign:
+        raise Refused(f"{a.email} is held by identity {', '.join(foreign)}, which this tool did not seed; it is left alone")
     for ident in found:
         code, _ = call("DELETE", f"{a.kratos_admin}/admin/identities/{ident['id']}")
         if code not in (204, 404):
@@ -142,15 +182,17 @@ def main(argv):
     for name in ("seed", "remove"):
         p = sub.add_parser(name)
         p.add_argument("--email", required=True)
+        p.add_argument("--checkout", required=True, help="the goatnet's checkout, the one its founder was built from")
+        p.add_argument("--goatnet", required=True)
         p.add_argument("--kratos-admin", default="http://127.0.0.1:4434")
         p.add_argument("--kratos-public", default="http://127.0.0.1:4433")
-        if name == "seed":
-            p.add_argument("--out", required=True)
+        p.add_argument("--out", required=(name == "seed"))
     a = ap.parse_args(argv)
     if not a.email.endswith("@example.org"):
         print("seed-platform-admin: only an @example.org address: the identity is synthetic", file=sys.stderr)
         return 2
     try:
+        lab_only(a)
         (seed if a.cmd == "seed" else remove)(a)
     except Refused as e:
         print(f"seed-platform-admin: {e}", file=sys.stderr)
