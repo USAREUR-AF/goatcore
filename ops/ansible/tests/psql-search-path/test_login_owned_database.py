@@ -1199,7 +1199,8 @@ def g_login_objects():
         r = sh(argv)
         record(f"spock-mesh-peering schema-floor.yml read ({kind})", PG, login, [r.returncode])
         ok = (r.returncode == 0 and r.stdout.strip() == "11") if kind == "indexed" else \
-            (r.returncode != 0 and "GB-511" in r.stderr and db in r.stderr and f"role={login}" in r.stderr)
+            (r.returncode != 0 and "GB-511" in r.stderr and db in r.stderr and f"role={login}" in r.stderr
+             and f"ALTER DATABASE {db} RESET role," in r.stderr)
         results.append((f"schema-floor read ({kind}): version", "PASS" if ok else "FAIL", r.stdout.strip()))
         print(f"  {'ok  ' if ok else 'FAIL'} schema-floor read ({kind}): rc {r.returncode} "
               f"{(r.stdout.strip() or r.stderr.strip())[:140]!r}", flush=True)
@@ -1213,7 +1214,8 @@ def g_login_objects():
             except Exception as e:  # noqa: BLE001 - a failure is a result
                 got, err = "", str(e)
             record(f"spock-reseed.py {what} ({kind})", PG, login, [err[:60] or 0])
-            ok = got == (want if kind == "indexed" else "GB-511")
+            ok = got == want if kind == "indexed" else \
+                (got == "GB-511" and f'ALTER DATABASE "{db}" RESET role,' in err)
             results.append((f"spock-reseed.py {what} ({kind}): value", "PASS" if ok else "FAIL", got or err[:160]))
             print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what} ({kind}): {got or err[:160]!r}", flush=True)
     # herd-audit-forward reads and marks its rows only as the database's own login
@@ -1317,8 +1319,16 @@ def g_role_setting():
     include it for their databases before their row gates."""
     tmp = tempfile.mkdtemp()
     inc = str(CO / "ops/ansible/tasks/postgres-database-role-setting.yml")
-    for what, dbs, want_ok in [("a database with no setting", ["store_db", "indexed_db"], True),
-                               ("a database whose role setting names its login", ["store_db", "policy_db"], False)]:
+    psql(PG, "CREATE DATABASE both_db OWNER store_login")
+    psql(PG, "ALTER DATABASE both_db SET role = 'store_login'")
+    psql(PG, "ALTER DATABASE both_db SET session_authorization = 'store_login'")
+    for what, dbs, want in [
+            ("a database with no setting", ["store_db", "indexed_db"], None),
+            ("a database whose role setting names its login", ["store_db", "policy_db"],
+             ["policy_db carries role=store_login", "ALTER DATABASE policy_db RESET role"]),
+            ("a database with a role and a session_authorization setting", ["both_db"],
+             ["both_db carries role=store_login", "both_db carries session_authorization=store_login",
+              "ALTER DATABASE both_db RESET role", "ALTER DATABASE both_db RESET session_authorization"])]:
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
                  "tasks": [{"ansible.builtin.include_tasks": inc,
                             "vars": {"pgrs_server": PG, "pgrs_databases": dbs,
@@ -1328,8 +1338,9 @@ def g_role_setting():
         r = sh(["ansible-playbook", "-i", "localhost,", pb],
                env=dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False"))
         out = r.stdout + r.stderr
-        ok = r.returncode == 0 if want_ok else \
-            (r.returncode != 0 and "GB-511" in out and "policy_db" in out and "role=store_login" in out)
+        flat = " ".join(out.split())
+        ok = r.returncode == 0 if want is None else \
+            (r.returncode != 0 and "GB-511" in flat and all(w in flat for w in want))
         results.append((f"database role setting check, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
         print(f"  {'ok  ' if ok else 'FAIL'} database role setting check, {what}: rc {r.returncode}"
               + ("" if ok else f" {out[-400:]!r}"), flush=True)
