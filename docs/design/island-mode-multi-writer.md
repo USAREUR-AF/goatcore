@@ -165,6 +165,31 @@ id. A row written before ids were derived keeps its random id; a later request f
 hold updates that row, as before. Not yet run in the partition harness
 (`console-c1-reactivation-request-both-sides`).
 
+Built, for class 4 in the console (inventory C1, C3, C23, C26, C31, C34): each store
+opened with a site has a `value_collisions` view, the resolution queue's input, in schema
+version 4 of the onboarding store and version 3 of the org registry
+(`onboardstore/valuecollisions.go`, `orgstore/valuecollisions.go`). It lists, one row each:
+
+- more than one live proposal for one `lower(email)` (C1, C3), and more than one live
+  operator key for one `(handle, env)` (C26), read from the replicated rows;
+- an ssh key both sites took for one person, whose id is derived from the pair
+  (`SSHKeyID`: `sshk-` and the first 16 hex digits of the SHA-256 of the handle, a newline
+  and the key body, C23), and an org slug or alias both sites registered (C31, C34): Spock
+  keeps one row by last write and records the other in `spock.resolutions` as
+  `insert_exists`, and the view reads the handle, slug or alias from that record;
+- a unique violation Spock logged in `spock.exception_log` for a table of the store, with
+  the value of the index that refused it, as the portal registry's view does.
+
+Version 4 drops the unique index on live operator keys (`operator_keys_live`): it is not
+the primary key, so it would refuse the second site's request on arrival and leave the two
+sites with different rows. `RequestOperatorKey` checks for a live key under an advisory
+lock on `(handle, env)`, so one site still takes one live request per person and goatnet,
+and `ApproveOperatorKey` refuses a request while another key for the pair is active. A
+single-site store stays at version 1 and keeps the index. The four scenarios
+(`console-c4-same-email-both-sides`, `console-c4-org-slug-both-sides`,
+`console-c4-ssh-key-both-sides`, `console-c4-operator-key-both-sides`) pass in the
+partition harness across a cut and inside the replication delay.
+
 Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
 database's Spock node (with the replication sets, P3); slot ranges; and
 `ownership_takeovers`.
@@ -194,7 +219,7 @@ the handover for these records is not built.
 
 | Mechanism | Where | Scope | Status |
 |---|---|---|---|
-| Directives accepted only from the hub's replication origin; `sever_site`, `restore_site`, owner-site precedence, identity ownership (D1 to D7) | `goat_hub_directives` (`ops/postgres/spock/hub-authority/netbird.sql`), role `spock-hub-directives` | In 1.0 | built; proven by the harness; applied by no play until PR #596 |
+| Directives accepted only from the hub's replication origin; `sever_site`, `restore_site`, owner-site precedence, identity ownership (D1 to D7) | `goat_hub_directives` (`ops/postgres/spock/hub-authority/netbird.sql`), role `spock-hub-directives` | In 1.0 | built; proven by the harness; applied by no play until PR #596. A sever or restore matches the subject's node as `<node>` in netbird and `<node>_<db>` in kratos and hydra, exactly (`ops/postgres/spock/tests/hub-authority/sever-node-names.sh`) |
 | The first site declares itself the hub at standup, and a joining site inherits the value; the hub's name is read only from each site's configuration (D8) | `goatbuilder standup` writes `goatnet_hub_site` beside `goatnet_founder`; the config preflight refuses a joiner that declares no hub or another; the D10 guard and the owner rule read the Kratos table `goat_hub_site` (ADR 1285) and the portal registry the Postgres setting `goat.hub_site`, both written by role `ory-narrow-repset` from `goatnet_hub_site` | In 1.0 | `goat_hub_site`, `goat.hub_site` and their writer: built, run in the partition harness; the standup and preflight parts: designed, not built |
 | A platform-admin grant is made only at the hub (D10, and the amendment proposed in [ADR 1240](../adr/1240-a-platform-admin-grant-not-made-at-the-hub-arrives-without-the-group-and-is-recorded.md)) | grant paths refuse at a non-hub site; a trigger on Kratos `identities` (`ops/postgres/spock/hub-authority/kratos.sql`, installed by `ory-narrow-repset`) refuses a local grant of `PLATFORM-ADMIN` at a non-hub site, applies a replicated one whose sending node is not the hub without the group, and logs it in `goat_ceiling_refused`, which alerts; an alert on `netbird_admin_reconcile_stray_admins`; the sponsor ceiling at a non-hub site stops at `iam-admin` | In 1.0 (gate row I4) | the trigger and `goat_ceiling_refused`: built, run in the partition harness (`kratos-c2-platform-admin-grant-hub-only`); the grant-path refusals and the sponsor ceiling: built in the console (`ops/goat-id-console/internal/handlers/platform_admin_hub.go`): a console that knows its site and is not the hub refuses, naming the hub, a group change or new identity that adds `PLATFORM-ADMIN` or `ADMINS`, an invite bound to that tier, and an approval, vouch, restore or retry that queues a platform-tier mint, for every actor; `goat admin platform-admin grant`, `goat admin role set` and the onboarding plays write through those paths. Tested in the console suite, not measured on a two-site goatnet; the stray-admin alert (`NetBirdStrayAdmin`, `ops/compose/mgmt-host/monitoring/rules/netbird-admin.yml`, on the reconciler's `netbird_admin_reconcile_stray_admins`): built, with a promtool test |
 | A join or rejoin needs an applied `admit_site` (or a later `restore_site`) for the joining node (D9) | a new directive kind; `spock-mesh-peering` checks the local applied-directives table before `spock.sub_create` from a node; `standup` and `join-node` for a joining site stop before their Spock step and print the hub's command; the role refuses a non-empty `spock_mesh_forward_origins` | After 1.0 | designed, not built |
