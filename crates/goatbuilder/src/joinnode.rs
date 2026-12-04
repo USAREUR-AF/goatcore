@@ -1275,11 +1275,15 @@ pub(crate) fn mesh_dns_values(repo: &Path, gv: &Path, site: &str, founder: &str)
     let Some((dir, first_name)) = zone_file(repo, &zone) else {
         return Err(goat_errors::coded("GB-280", format!("{site} has no mesh DNS zone to serve: no ops/dns/*/mesh-hosts carries {zone}. Generate it from the goatnet's registry (python3 ops/dns/generate-mesh-hosts.py, or --init <site_id> for a zone that has none yet) and commit it; without it the site, cut off from {founder}, resolves none of the goatnet's names")).into());
     };
-    // The founder's management: the name it declares for it (public_mgmt_fqdn),
-    // which on a LAN goatlite is netbird.<zone>, not the zone; the zone where it
-    // declares none (a site whose management is fronted at the zone's apex).
-    let api_host = Some(gv_first(&founder_gv, "public_mgmt_fqdn")).filter(|v| !v.is_empty() && !v.contains("{{"));
-    let api_zone = api_host.unwrap_or_else(|| if founder_zone.is_empty() { zone.clone() } else { founder_zone });
+    // The founder's management, as the founder's own group_vars name it: the
+    // name it declares for it (public_mgmt_fqdn), which on a LAN goatlite is
+    // netbird.<zone>, not the zone; else its zone (a site whose management is
+    // fronted at the zone's apex). The joining site's zone is never taken.
+    let founder_group = format!("{founder_us}_hosts");
+    let plain = |k: &str| group_value(repo, &founder_group, k).and_then(|v| v.as_str().map(|t| t.trim().to_string())).filter(|v| !v.is_empty() && !v.contains("{{"));
+    let Some(api_zone) = plain("public_mgmt_fqdn").or_else(|| plain("site_dns_zone")) else {
+        return Err(goat_errors::coded("GB-497", format!("{site}'s mesh DNS step registers its nameserver group through {founder}'s management API, and group_vars/{founder_group} names that management neither by public_mgmt_fqdn nor by site_dns_zone. Declare one there (public_mgmt_fqdn: the name {founder}'s management answers at), then run again")).into());
+    };
     Ok(MeshDns {
         zone,
         dir,
@@ -1685,7 +1689,57 @@ impl Converge<'_> {
             }
         }
         self.site_storage(ev, &l)?;
+        self.site_services(ev)?;
         self.admin_surfaces(ev)
+    }
+
+    /// The site services a joining site declares that write no identity
+    /// client (gate row I3): its LAN DNS, the docs surface and the log
+    /// shipper (`SITE_SERVICES`), each
+    /// only when the end-state model marks it present on this node, after the
+    /// site's storage. Each credential their plays read is required in phase 3,
+    /// before the node changes (GB-512). A model that was not read deploys
+    /// none; the publishers' SKIP line already says why.
+    fn site_services(&self, ev: &mut Vec<Phase>) -> Result<()> {
+        let Converge { repo, r, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let present: Vec<(&str, &str)> = SITE_SERVICES
+            .iter()
+            .copied()
+            .filter(|(name, _)| services.get(*name).is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && here(s)))
+            .collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let missing: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })).into());
+        }
+        // What the roles read only in one mode, by the site's declaration:
+        // the release token only for a private release (goat-docs reads it
+        // for nothing else), the log shipper's S3 ingest pair only when its
+        // durable sink is s3 (the role reads them with a default, so the
+        // scan of its words does not find them).
+        let says = |key: &str| crate::federate::preflight::group_var(repo, site_group, key).or_else(|| crate::federate::preflight::group_var(repo, "all", key));
+        let private = says("goat_docs_release_private").is_some_and(|v| v == "true");
+        let s3 = present.iter().any(|(name, _)| *name == "goat-logship") && says("logship_durable_sink_mode").is_some_and(|v| v == "s3");
+        let adjust = |needed: &mut std::collections::BTreeSet<String>| {
+            if !private {
+                needed.retain(|env| !env.split('|').any(|a| a == "GOAT_CLI_RELEASE_TOKEN"));
+            }
+            if s3 {
+                needed.extend(["LOGSHIP_S3_ACCESS_KEY_ID".to_string(), "LOGSHIP_S3_SECRET_ACCESS_KEY".to_string()]);
+            }
+        };
+        self.require_credentials(ev, &present, &site_service_ledger, &adjust, ("GB-512", "the site's services", "[site services]"))?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[site services] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+        }
+        Ok(())
     }
 
     /// The site's own object store and audit writer (gate row I3, #725), after
@@ -1721,7 +1775,7 @@ impl Converge<'_> {
                 return Err(goat_errors::coded("GB-463", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
             }
         }
-        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, "GB-462", "the site's storage", "[site storage]")?;
+        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, &|_| {}, ("GB-462", "the site's storage", "[site storage]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[site storage] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
         }
@@ -1777,7 +1831,7 @@ impl Converge<'_> {
         if !absent.is_empty() {
             return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
         }
-        self.require_credentials(ev, &present, &admin_ledger, "GB-480", "the site's admin surfaces", "[admin surfaces]")?;
+        self.require_credentials(ev, &present, &admin_ledger, &|_| {}, ("GB-480", "the site's admin surfaces", "[admin surfaces]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
         }
@@ -1786,9 +1840,11 @@ impl Converge<'_> {
 
     /// Each credential the plays of `present` read, required by name (never by
     /// value) through the declared secrets posture in phase 3, before phase 4
-    /// changes the node: one gate per variable, refusing with `code`. A name
-    /// that is not a variable name is refused before any command is built.
-    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, code: &str, reader: &str, tag: &str) -> Result<()> {
+    /// changes the node: one gate per variable, refusing with `code`, the
+    /// label tagged `tag` and the message naming `reader`; `adjust` edits the
+    /// set first. A name that is not a variable name is refused before any
+    /// command is built.
+    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, adjust: &dyn Fn(&mut std::collections::BTreeSet<String>), (code, reader, tag): (&str, &str, &str)) -> Result<()> {
         let Converge { repo, r, site_group, .. } = *self;
         let site = self.o.site;
         // Each credential the plays read, by name, never by value: required
@@ -1799,6 +1855,7 @@ impl Converge<'_> {
             let ledger = ledger_of(name);
             needed.extend(crate::doctor::secrets_needed(repo, &groups, name, ledger, &repo.join("ops/ansible").join(play)).into_values());
         }
+        adjust(&mut needed);
         // Every name, each alternative too, is a plain environment variable
         // name before any command is built: the names come from parsing the
         // site's group_vars and the roles, and one with a quote, a space or a
@@ -2738,6 +2795,23 @@ fn draw(phases: &[Phase], o: &Options) -> Vec<String> {
     out
 }
 
+/// The `--progress json` `graph` event's fields: one node per phase in range,
+/// with the id `ops/goatbuilder/join-node-dag.yaml` gives it (`phase-<n>`) and its
+/// first step's label, and the chain of phases as edges, in both modes.
+fn graph_event(phases: &[Phase], o: &Options) -> serde_json::Value {
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for p in phases.iter().filter(|p| p.n >= o.from && p.n <= o.to) {
+        let id = format!("phase-{}", p.n);
+        if ids.last() != Some(&id) {
+            nodes.push(serde_json::json!({"id": id, "phase": p.n, "label": p.label, "leg": null, "serial": null}));
+            ids.push(id);
+        }
+    }
+    let edges: Vec<[String; 2]> = ids.windows(2).map(|w| [w[0].clone(), w[1].clone()]).collect();
+    serde_json::json!({"mode": if o.parallel { "max-speed" } else { "sequential" }, "nodes": nodes, "edges": edges})
+}
+
 /// `join-node ... --reseed`: the node, already joined, seeded again from its
 /// founder (crate::reseed). Only a node that replicates has a slot to lose.
 pub fn reseed(repo: &Path, o: &Options) -> Result<Report> {
@@ -2794,6 +2868,21 @@ const PUBLISHERS: [(&str, &str); 9] = [
 /// joining site's core node (gate row I3, #725), in the order it runs them:
 /// the audit subscriber writes into MinIO. End-state catalog names.
 const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("audit-subscriber", "audit-subscriber-deploy.yml")];
+
+/// The site services join-node deploys at a joining site's core node that
+/// write no identity client and need nothing only the founder or the hub
+/// has (gate row I3), in the order it runs them: the LAN DNS first of the
+/// three. End-state catalog names.
+const SITE_SERVICES: [(&str, &str); 3] = [("lan-coredns", "lan-coredns-deploy.yml"), ("goat-docs", "goat-docs-deploy.yml"), ("goat-logship", "goat-logship-deploy.yml")];
+
+/// The secrets ledger entry of a `SITE_SERVICES` service: its name.
+fn site_service_ledger(name: &str) -> &'static str {
+    match name {
+        "lan-coredns" => "lan-coredns",
+        "goat-docs" => "goat-docs",
+        _ => "goat-logship",
+    }
+}
 
 /// The admin surfaces join-node deploys at a joining site's core node once the
 /// goatnet opens a write class (gate rows I3, I4), in the order it runs them:
@@ -2879,7 +2968,7 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 16] = [
+const BUILDERS: [(&str, &[&str]); 19] = [
     ("minio-bootstrap.yml", &["minio"]),
     ("portal-deploy.yml", &["portal"]),
     ("id-admin-console-deploy.yml", &["id-admin-console"]),
@@ -2894,6 +2983,9 @@ const BUILDERS: [(&str, &[&str]); 16] = [
     ("grant-keyd-deploy.yml", &["grant-keyd"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
     ("dashboard-deploy.yml", &["netbird-dashboard"]),
+    ("lan-coredns-deploy.yml", &["lan-coredns"]),
+    ("goat-docs-deploy.yml", &["goat-docs"]),
+    ("goat-logship-deploy.yml", &["goat-logship"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node; Grafana too, unless the step turns it
     // off (built_by).
@@ -3176,6 +3268,7 @@ fn execute(repo: &Path, o: &Options) -> Result<Report> {
         checks.extend(listing_probes.iter().map(|l| row("probe-ran", l.clone())));
     }
     checks.extend(draw(&phases, o).into_iter().map(|l| row("graph", l)));
+    crate::progress::graph(graph_event(&phases, o));
     // This machine's NetBird client, where it would make every ssh to the node
     // open a bare connection first: a warning, the run goes on.
     checks.extend(operator_ssh_warning(o.node, &o.address.into_iter().collect::<Vec<_>>()));
@@ -4153,12 +4246,13 @@ mod tests {
     /// founder's management API, at the name the founder declares for its
     /// management (public_mgmt_fqdn): on a LAN goatlite that is netbird.<zone>,
     /// and the zone itself answers nothing. A founder that declares none is
-    /// reached at its zone's apex, as before.
+    /// reached at its zone's apex, as before. A founder that declares neither
+    /// is refused (GB-497): the joining site's zone is never taken for it.
     #[test]
     fn mesh_dns_writes_at_the_founders_declared_management_name() {
         let t = joiner_checkout();
         let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
-        std::fs::create_dir_all(&gvf).unwrap();
+        std::fs::remove_file(gvf.join("mgmt.yml")).unwrap();
         let api = |t: &tempfile::TempDir| mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").unwrap().api;
         std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.example.org\nsite_enrollment_dns: \"netbird.zagros.example.org\"\n").unwrap();
         assert_eq!(api(&t), "https://zagros.example.org/api", "no management name declared: the zone's apex");
@@ -4166,6 +4260,21 @@ mod tests {
         assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a LAN goatlite's management");
         std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.lan\npublic_mgmt_fqdn: \"{{ site_enrollment_dns }}\"\n").unwrap();
         assert_eq!(api(&t), "https://zagros.lan/api", "a templated name is not read as one");
+        // Read from any file of the founder's group_vars, as Ansible reads it.
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\n").unwrap();
+        std::fs::write(gvf.join("mgmt.yml"), "public_mgmt_fqdn: netbird.zagros.lan\n").unwrap();
+        assert_eq!(api(&t), "https://netbird.zagros.lan/api", "a name in another file of the group");
+        // Neither declared by the founder: refused, though the joining site
+        // declares a zone of its own.
+        std::fs::remove_file(gvf.join("mgmt.yml")).unwrap();
+        let joiner = std::fs::read_to_string(t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml")).unwrap();
+        assert!(joiner.contains("site_dns_zone: zagros.example.org"), "{joiner}");
+        let e = mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").expect_err("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-497"), "{e}");
+        let m = e.to_string();
+        assert!(m.contains("group_vars/zagros_hosts") && m.contains("public_mgmt_fqdn") && m.contains("site_dns_zone") && !m.contains("zagros.example.org"), "{m}");
+        let Err(e) = plan(t.path(), &opts("zagros-b", "core", "zagros")) else { panic!("the plan is refused") };
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-497"), "{e}");
     }
 
 
@@ -4299,6 +4408,10 @@ mod tests {
             format!("goatnet_founder: false\njoin_founder_site: {founder}\nsite_enrollment_dns: e$(touch${{IFS}}{m})x\nsite_dns_zone: zagros.example.org\ngrant_keyd_standby: true\n"),
         )
         .unwrap();
+        // The founder's management name, hostile too (GB-497).
+        let fgv = repo.join("ops/ansible/group_vars").join(format!("{}_hosts", founder.replace('-', "_")));
+        std::fs::create_dir_all(&fgv).unwrap();
+        std::fs::write(fgv.join("mgmt.yml"), format!("public_mgmt_fqdn: \"n$(touch${{IFS}}{m})x\"\n")).unwrap();
         std::fs::create_dir_all(repo.join("ops/goatbuilder")).unwrap();
         std::fs::write(
             repo.join("ops/goatbuilder/goatbuilder.yaml"),
@@ -4614,7 +4727,7 @@ mod tests {
         std::fs::create_dir_all(t.path().join("ops/ansible/inventory")).unwrap();
         std::fs::write(t.path().join("ops/ansible/inventory/mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b\n[zagros_hosts]\ncore-a\n").unwrap();
         // The founder names its management, whose API a network-jump
-        // machine's SPIRE gate reads (GB-491).
+        // machine's SPIRE gate (GB-491) and the mesh DNS step (GB-497) read.
         std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
         std::fs::write(gv.join("zagros_hosts/mgmt.yml"), "public_mgmt_fqdn: netbird.zagros.example.org\n").unwrap();
         // The site's leaf-cert manifest: the router and one service leaf.
@@ -4921,7 +5034,7 @@ mod tests {
         assert_eq!((ph[gate].n, ph[gate].kind, ph[dns].n, ph[dns].kind), (13, "GATE", 13, "A"));
         assert!(ph[gate].cmd.contains("with-secrets") && ph[gate].cmd.contains("ZAGROS_NB_API_TOKEN"), "{}", ph[gate].cmd);
         let c = &ph[dns].cmd;
-        for want in [" -l node-x ", "-e mesh_dns_zone_dir_name=zagros ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_api=https://zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e mesh_dns_peer_replica_group=zagros_hosts"] {
+        for want in [" -l node-x ", "-e mesh_dns_zone_dir_name=zagros ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_api=https://netbird.zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e mesh_dns_peer_replica_group=zagros_hosts"] {
             assert!(c.contains(want), "{want:?} in {c}");
         }
         // After mesh DNS, phase 13 holds only the single-host obs step.
@@ -6607,6 +6720,24 @@ mod tests {
 
     /// `--via door` gives every play the base inventory and the door override,
     /// never the mesh override too, and the plan opens with the door step.
+    /// Under `--progress json` join-node's graph is one event: a node per phase
+    /// with join-node-dag.yaml's id, the first step's label, and the chain of
+    /// phases as edges in both modes.
+    #[test]
+    fn join_node_graph_event_is_its_chain_of_phases() {
+        use crate::standup::GraphView;
+        let ph = |n: u32, label: &str| Phase { n, kind: "A", label: label.into(), cmd: "true".into(), writes: Vec::new() };
+        let phases = vec![ph(1, "the node answers"), ph(2, "seed the SSH key"), ph(2, "the key works"), ph(13, "the type's plays")];
+        for parallel in [false, true] {
+            let g = graph_event(&phases, &Options { parallel, graph: GraphView::Main, ..opts("zagros", "core", "zagros") });
+            assert_eq!(g["mode"], if parallel { "max-speed" } else { "sequential" });
+            let ids: Vec<&str> = g["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, ["phase-1", "phase-2", "phase-13"]);
+            assert_eq!(g["nodes"][1]["label"], "seed the SSH key");
+            assert_eq!(g["edges"], serde_json::json!([["phase-1", "phase-2"], ["phase-2", "phase-13"]]));
+        }
+    }
+
     #[test]
     fn join_node_draws_its_chain_in_each_mode() {
         use crate::standup::GraphView;
