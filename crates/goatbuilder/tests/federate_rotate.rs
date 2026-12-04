@@ -880,3 +880,80 @@ fn switching_before_the_agreement_names_our_next_ca_changes_nothing() {
     assert_eq!(std::fs::read(&a.record).unwrap(), before);
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
+
+// --- `rotate <partner> ca switch --back` --------------------------------------------
+
+/// The announced world switched, with phase 8's kept old pairs in place (the
+/// helper keeps them at <work>/pki/.switch-previous until phase 14 passes;
+/// the world's mint is a stand-in, so they are laid down here).
+fn switched_world() -> Announce {
+    let a = announced_world();
+    exe(
+        &a.w.repo.join("ops/federation/standup/mint-peering-leaves.sh"),
+        &format!("#!/bin/sh\necho \"mint signing=$FED_CA_SIGNING $*\" >> '{}'\n", a.w.root.path().join("mint.log").display()),
+    );
+    a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(r["stage"], "switched", "{r}");
+    a.w.clear_log();
+    a
+}
+
+fn lay_pairs(a: &Announce) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let pki = a.w.work.join("pki");
+    let kept = pki.join(".switch-previous");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (f, old, new) in [("peering-outward.pem", "OLD CERT", "NEW CERT"), ("peering-outward-key.pem", "OLD KEY", "NEW KEY")] {
+        std::fs::write(kept.join(f), old).unwrap();
+        std::fs::set_permissions(kept.join(f), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(pki.join(f), new).unwrap();
+    }
+    kept
+}
+
+/// --back restores the kept old pairs by rename, records switched-back, and
+/// runs phases 8 to 14 with our leaves validated under the CURRENT CA again
+/// (no FED_CA_SIGNING). No CA key is left anywhere.
+#[test]
+fn switching_back_restores_the_old_pairs_by_rename_and_validates_under_the_current_ca() {
+    use std::os::unix::fs::MetadataExt;
+    let a = switched_world();
+    let kept = lay_pairs(&a);
+    let inode = std::fs::metadata(kept.join("peering-outward-key.pem")).unwrap().ino();
+    let log = a.w.root.path().join("mint.log");
+    let _ = std::fs::remove_file(&log);
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch", "--back"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189") && !t.contains("GB-319"), "{t}");
+    let pki = a.w.work.join("pki");
+    assert_eq!(std::fs::read_to_string(pki.join("peering-outward.pem")).unwrap(), "OLD CERT");
+    assert_eq!(std::fs::read_to_string(pki.join("peering-outward-key.pem")).unwrap(), "OLD KEY");
+    assert_eq!(std::fs::metadata(pki.join("peering-outward-key.pem")).unwrap().ino(), inode, "restored by rename");
+    assert!(!kept.exists(), "the kept pairs are gone once restored");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(r["stage"], "switched-back", "{r}");
+    let mint = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(mint.contains("mint signing= ") && !mint.contains("--rotate"), "phase 8 validates under the current CA: {mint}\n{t}");
+    for (p, b) in key_files(&a.w.work).iter().chain(key_files(&a.state).iter()) {
+        assert_ne!(b, a.next_key.as_bytes(), "the next CA's key is at {}", p.display());
+    }
+    assert!(key_files(&a.state).is_empty());
+}
+
+/// --back without kept pairs, or before a switch, is refused and changes
+/// nothing.
+#[test]
+fn switching_back_without_kept_pairs_or_before_a_switch_is_refused() {
+    let a = switched_world();
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch", "--back"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains(".switch-previous"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+    let a = announced_world();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch", "--back"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318"), "{t}");
+}

@@ -617,6 +617,35 @@ mod tests {
         assert_eq!(check(Stage::Switch, &f).unwrap(), Some(next.to_string()));
     }
 
+    /// After --back the rotation is announced again in effect: switch may run again.
+    #[test]
+    fn switch_may_run_again_after_switching_back() {
+        let next = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let mut f = facts(true, Some(record("switched-back", Some(next))));
+        f.agreement_our_next = Some(next.into());
+        f.phase_14_since_stage = true;
+        assert_eq!(check(Stage::Switch, &f).unwrap(), Some(next.to_string()));
+    }
+
+    /// Phase 14 passing ends a switch's way back: the old pairs kept aside
+    /// are removed, only while the record says switched.
+    #[test]
+    fn phase_14_passing_after_a_switch_removes_the_kept_pairs() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        let mut paths = crate::federate::run::Paths::new(&work.display().to_string());
+        let place = d.path().join("state/xab-ca-rotation.json");
+        paths.ca_rotation = Some(place.clone());
+        let kept = paths.pki.join(KEPT_PAIRS);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("peering-outward-key.pem"), "OLD").unwrap();
+        for (stage, gone) in [("announced", false), ("switched", true)] {
+            crate::federate::ca_rotation::write(&place, &record(stage, Some("sha256:22"))).unwrap();
+            after_phase_14(&paths);
+            assert_eq!(!kept.exists(), gone, "{stage}");
+        }
+    }
+
     // --- retire -------------------------------------------------------------------
 
     #[test]

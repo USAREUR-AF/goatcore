@@ -439,5 +439,33 @@ class CertificateReuse(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
 
+    # --- switch keeps the old pairs until phase 14 passes (ADR 1242, switch --back) ---
+
+    def test_switch_keeps_the_old_pairs_aside_owner_only_and_a_later_run_leaves_them(self):
+        self.invoke()
+        old = {p.name: p.read_bytes() for p in self.out.glob('*.pem') if p.name != 'our-ca.pem'}
+        nxt, nxt_key = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt), FED_CA_SIGNING='next', FED_CA_KEY=str(nxt_key))
+        subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True, check=True)
+        kept = self.out / '.switch-previous'
+        self.assertTrue(kept.is_dir(), 'the old pairs are kept aside')
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({p.name: p.read_bytes() for p in kept.iterdir()}, old)
+        for p in kept.iterdir():
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
+        for name in old:
+            self.assertNotEqual((self.out / name).read_bytes(), old[name], name + ' was not re-issued')
+        # A later run (no key) validates the new pairs and leaves the old ones be.
+        env.pop('FED_CA_KEY')
+        subprocess.run(self.args, env=env, capture_output=True, text=True, check=True)
+        self.assertEqual({p.name: p.read_bytes() for p in kept.iterdir()}, old)
+
+    def test_a_rotation_that_is_not_a_switch_keeps_no_old_pairs(self):
+        self.invoke()
+        self.invoke('--rotate')
+        self.assertFalse((self.out / '.switch-previous').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
