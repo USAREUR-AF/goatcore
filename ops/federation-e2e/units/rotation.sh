@@ -440,8 +440,8 @@ print(open(os.path.join(d, "rot-samples.json")).read().strip()); print("problems
 sys.exit(1 if bad else 0)
 PY
   # Per key, at both readers: no number missing across the step. Leaves, carrier and
-  # transport restart what carries the flow, so each rotating side may have one gap of
-  # 5 to 60 s inside its window, and nothing is lost outside it.
+  # transport restart what carries the flow, so each rotating side may have at most one
+  # gap of at most 60 s inside its window, and nothing is lost outside it.
   for k in $ROT_KEYS; do
     case " $ROT_REFUSED " in *" $k "*) continue ;; esac
     local rots

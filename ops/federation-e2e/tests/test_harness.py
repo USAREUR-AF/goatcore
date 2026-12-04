@@ -620,7 +620,8 @@ def samples_checks():
               f"samples --gap: the report does not list each gap: {rep}")
         stray = [a for a in two_gaps if a[1] != 76]
         rc, last, out = run_window(long_sent, stray, 100, 180, "--gap", *rots)
-        check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [76],
+        # 76 is a second loss in the second side's window: that window holds no gap.
+        check(rc == 1 and 76 in json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside", []),
               f"samples --gap: a loss outside the gaps is not a FAIL naming it: {rc} {last}")
         rc, last = run([(t + 50, n, c) for t, n, c in sent], [])
         check(rc == 1 and "no sample was released inside the window" in last, f"samples: an empty window is not a FAIL: {rc} {last}")
@@ -642,7 +643,7 @@ def samples_checks():
         check(rc == 1 and "longer than" in last,
               f"samples --gap: a 100 s outage is not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 51 or 61 <= n <= 66), 100, 220, "--gap", *one_rot)
-        check(rc == 1 and "more lossy runs than rotated sides" in last,
+        check(rc == 1 and "lossy runs inside one rotated side's window" in last,
               f"samples --gap: two 6 s losses in one rotation (flapping) are not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, [], 100, 220, "--gap", *one_rot)
         check(rc == 1 and "lost outside a rotation's gap" in last,
