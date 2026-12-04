@@ -1102,16 +1102,27 @@ def main():
         assert held_flow("q-1") and hy_events("q") == "0", "another subject's consent or record was touched"
         consent("q-old", "q", state=2, requested="2 days", error="'{\"error\":\"request_denied\"}'")
         consent("q-granted-old", "q", state=5, requested="2 days")
-        sql(H, "DELETE FROM hydra_oauth2_flow WHERE requested_at < (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 day' "
-               "AND state <> 6;")
+        # As the pinned Hydra's janitor flushes requests: one statement
+        # selects them by requested_at, a second deletes them by login_challenge.
+        old = sql(H, "SELECT string_agg(quote_literal(login_challenge), ',') FROM hydra_oauth2_flow "
+                     "WHERE requested_at < (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 day' AND state <> 6;")
+        sql(H, f"DELETE FROM hydra_oauth2_flow WHERE login_challenge in ({old});")
+        assert held_flow("q-1"), "the janitor's flush ended a live consent"
         assert hy_events("q") == "0", "the janitor's flush of unfinished or denied requests was recorded as a revoke"
         consent("q-denied", "q", state=5, error="'{\"error\":\"access_denied\"}'"); consent("q-unfinished", "q", state=4)
-        sql(H, "DELETE FROM hydra_oauth2_flow WHERE login_challenge IN ('l-q-denied', 'l-q-unfinished');")
+        sql(H, "DELETE FROM hydra_oauth2_flow WHERE consent_challenge_id IN ('q-denied', 'q-unfinished');")
         assert hy_events("q") == "0", "a delete of a denied or unfinished consent was recorded as a revoke"
         consent("g-1", "g", client="gone")
         sql(H, "DELETE FROM hydra_client WHERE id='gone';")
         assert hy_events("g") == "0", "a client delete's cascade was recorded as a consent revoke"
-        print("PASS a consent revoke is recorded once per subject; the janitor's flush and a client delete's cascade are not",
+        consent("c-1", "c"); consent("c-2", "c", client="c2")
+        sql(H, "DELETE FROM hydra_oauth2_flow WHERE consent_challenge_id IN (SELECT consent_challenge_id FROM hydra_oauth2_flow "
+               "WHERE consent_challenge_id IS NOT NULL AND subject='c' AND client_id='c2');")
+        assert hy_events("c") == "1", "a revoke for one client was not recorded for the subject"
+        assert held_flow("c-1") and held_tokens("c-1") == "5", \
+            "a revoke for one client ended the subject's consent for another client at the site that revoked"
+        print("PASS a consent revoke is recorded once per subject; the janitor's flush and a client delete's cascade are not; "
+              "at the revoking site only what Hydra deleted ends",
               flush=True)
 
         # Arrival from another site: every consent of the subject held here
