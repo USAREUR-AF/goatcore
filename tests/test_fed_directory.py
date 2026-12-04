@@ -1880,3 +1880,57 @@ def test_a_v1_package_uploads_its_one_ca_even_with_next_ca_given(server, tmp_pat
                   "--ca", tmp_path / "cur.pem", "--next-ca", tmp_path / "next.pem")
     assert rc == 0, out
     assert d.pem_certificates(Server.hosted["xaa/ca"]) == d.pem_certificates(cur), out
+
+
+# --- a partner's CA set that changed: held for phase 5 to place (ADR 1242 P6) ---------------------
+# The file on disk is never replaced by the directory step. When it holds another set than the
+# package names and phase 5's values of this run confirm the package's set, the fetched set is held
+# beside it as theirs-ca.pem.replacement (0600) for phase 5 to place; without those values nothing
+# is held.
+
+def replacement(work):
+    p = work / "theirs-ca.pem.replacement"
+    return [d.sha256_of(c) for c in d.pem_certificates(p.read_bytes())] if p.exists() else None
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_grown_ca_set_confirmed_this_run_is_held_for_phase_5_never_placed(server, tmp_path):
+    work, fps, pems = serve_v2_partner(server, tmp_path, ["cur", "next"])
+    (work / "theirs-ca.pem").write_bytes(pems["cur"])
+    before = (work / "theirs-ca.pem").read_bytes()
+    rc, out = lookup_xab(server, work, "--confirmed-ca", fps["cur"], "--confirmed-ca", fps["next"])
+    assert rc == 0, out
+    assert (work / "theirs-ca.pem").read_bytes() == before, "the file on disk is never replaced here"
+    assert replacement(work) == [fps["cur"], fps["next"]], out
+    assert os.stat(work / "theirs-ca.pem.replacement").st_mode & 0o777 == 0o600
+    assert "held at" in out and "phase 5" in out, out
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_changed_ca_set_without_this_runs_values_is_not_held(server, tmp_path):
+    work, fps, pems = serve_v2_partner(server, tmp_path, ["cur", "next"])
+    (work / "theirs-ca.pem").write_bytes(pems["cur"])
+    rc, out = lookup_xab(server, work)
+    assert rc == 0 and "left as it is" in out, out
+    assert replacement(work) is None
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_shrunk_ca_set_confirmed_this_run_is_held_for_phase_5(server, tmp_path):
+    pems, fps = {}, {}
+    for n in ("cur", "next"):
+        pems[n], fps[n] = mint_ca(tmp_path, f"xab-{n}")
+    # The partner retired its old CA: its package now names the next CA alone.
+    (tmp_path / "xab-next.pem").write_bytes(pems["next"])
+    run("--url", server, "--ours", package_with_ca(tmp_path, "xab", fps["next"]), "--key", KEY["xab"],
+        "--ca", tmp_path / "xab-next.pem")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "theirs-ca.pem").write_bytes(pems["cur"] + pems["next"])
+    rc, out = lookup_xab(server, work, "--confirmed-ca", fps["next"])
+    assert rc == 0, out
+    assert placed(work) == [fps["cur"], fps["next"]], "left as it is"
+    assert replacement(work) == [fps["next"]], out

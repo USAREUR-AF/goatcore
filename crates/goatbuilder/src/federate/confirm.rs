@@ -2815,6 +2815,145 @@ mod tests {
         assert!(text.contains(&next) && text.contains("no certificate"), "{text}");
     }
 
+    // --- a partner's changed CA set, placed by phase 5 (ADR 1242 P6, design §1 item 3) ---
+
+    /// The world with their CA file holding `on_disk` and the directory's
+    /// held set `held` beside it; the package names `pkg_next` as their next
+    /// CA (None: their package is v1 naming `pkg_current` alone). The CA
+    /// rotation record goes in a folder outside the working folder.
+    fn world_replacing(on_disk: &[&[u8]], held: &[&[u8]], pkg_current: &[u8], pkg_next: Option<&[u8]>) -> (World, tempfile::TempDir) {
+        let mut w = world();
+        let cur = sha256(pkg_current);
+        let pkg = match pkg_next {
+            Some(n) => package_v2_next("xab", &cur, &sha256(n)),
+            None => resigned("xab", &cur),
+        };
+        std::fs::write(&w.paths.counterparty, pkg).unwrap();
+        w.their_fp = cur;
+        std::fs::write(&w.paths.their_ca, pems_of(on_disk)).unwrap();
+        std::fs::write(w.paths.their_ca.with_file_name("theirs-ca.pem.replacement"), pems_of(held)).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        w.paths.ca_rotation = Some(state.path().join("xaa-ca/xab-ca-rotation.json"));
+        (w, state)
+    }
+
+    fn kept_aside(w: &World) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&w.paths.work)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with("theirs-ca.pem.replaced-")))
+            .collect()
+    }
+
+    #[test]
+    fn a_grown_partner_set_confirmed_this_run_replaces_their_ca_file_kept_aside_and_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let next = sha256(b"fake-next-ca-der");
+        let old = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_eq!(code(&step), "continue", "{:?}", step.rows);
+        assert_eq!(std::fs::read_to_string(&w.paths.their_ca).unwrap(), pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]));
+        assert!(!w.paths.their_ca.with_file_name("theirs-ca.pem.replacement").exists(), "the held set is placed, not copied");
+        let aside = kept_aside(&w);
+        assert_eq!(aside.len(), 1, "the old file is kept aside once");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), old);
+        assert_eq!(std::fs::metadata(&aside[0]).unwrap().permissions().mode() & 0o777, 0o600);
+        let r = super::super::ca_rotation::read(w.paths.ca_rotation.as_ref().unwrap()).unwrap().expect("a record");
+        let e = r.partner_replaced.last().expect("the replacement is recorded");
+        assert_eq!(e.from, vec![w.their_fp.clone()]);
+        assert_eq!(e.to, vec![w.their_fp.clone(), next.clone()]);
+        assert_eq!(e.kept_at, aside[0].display().to_string());
+        assert!(st.confirmations.iter().any(|c| c.kind == "keys"), "phase 5 confirms as usual");
+    }
+
+    #[test]
+    fn a_shrunk_partner_set_confirmed_this_run_replaces_their_ca_file() {
+        // They retired their old CA: the package names the next CA alone.
+        let (w, _state) = world_replacing(&[b"fake-ca-der", b"fake-next-ca-der"], &[b"fake-next-ca-der"], b"fake-next-ca-der", None);
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true);
+        assert_eq!(code(&step), "continue", "{:?}", step.rows);
+        assert_eq!(std::fs::read_to_string(&w.paths.their_ca).unwrap(), pems_of(&[b"fake-next-ca-der"]));
+        assert_eq!(kept_aside(&w).len(), 1);
+    }
+
+    /// Any other combination is GB-319 and nothing moves.
+    fn assert_nothing_moved(w: &World, before: &[u8], step: &Step) {
+        assert_eq!(code(step), "GB-319", "{:?}", step.rows);
+        assert_eq!(std::fs::read(&w.paths.their_ca).unwrap(), before, "their CA file is unchanged");
+        assert!(w.paths.their_ca.with_file_name("theirs-ca.pem.replacement").exists(), "the held set stays held");
+        assert!(kept_aside(w).is_empty(), "nothing is kept aside");
+    }
+
+    #[test]
+    fn a_changed_partner_set_without_this_runs_values_moves_nothing() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+        assert!(st.confirmations.is_empty());
+    }
+
+    #[test]
+    fn a_changed_partner_set_with_values_that_differ_moves_nothing() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+    }
+
+    #[test]
+    fn a_changed_partner_set_naming_a_distrusted_ca_moves_nothing() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let next = sha256(b"fake-next-ca-der");
+        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        r.distrust_partner(&next, "2026-11-15T00:00:00Z");
+        super::super::ca_rotation::write(w.paths.ca_rotation.as_ref().unwrap(), &r).unwrap();
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+        let text: String = step.rows.iter().map(|r| r.detail.clone()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains(&next), "names the distrusted CA: {text}");
+    }
+
+    #[test]
+    fn a_changed_partner_set_with_no_place_for_the_record_moves_nothing() {
+        let (mut w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        w.paths.ca_rotation = None;
+        let next = sha256(b"fake-next-ca-der");
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+    }
+
+    #[test]
+    fn a_held_set_other_than_the_packages_moves_nothing() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"another-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let next = sha256(b"fake-next-ca-der");
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+    }
+
+    #[test]
+    fn a_record_inside_the_working_folder_moves_nothing() {
+        let (mut w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        w.paths.ca_rotation = Some(w.paths.work.join("pki/xab-ca-rotation.json"));
+        let next = sha256(b"fake-next-ca-der");
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_nothing_moved(&w, &before, &step);
+    }
+
     /// A v1 partner has one CA: a second fingerprint given is refused, and a v1
     /// package carrying the v2 member is read by v1's grammar (one CA).
     #[test]
