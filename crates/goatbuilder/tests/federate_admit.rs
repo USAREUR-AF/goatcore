@@ -1213,6 +1213,64 @@ fn a_confirmed_next_ca_set_is_admitted_with_one_certificate_per_fingerprint() {
     );
 }
 
+/// A CA this peering distrusted is not admitted, even in a set phase 5
+/// confirmed before the record named it.
+#[test]
+fn admission_refuses_a_set_naming_a_ca_this_peering_distrusted() {
+    let w = world();
+    let fp = sha256_hex(b"fake-ca-der");
+    let next = sha256_hex(b"fake-next-ca-der");
+    let pem = |d: &[u8]| {
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            federate_world::b64(d)
+        )
+    };
+    std::fs::write(w.work.join("theirs.canonical.json"), package_v2_next("xab", &fp, &next)).unwrap();
+    std::fs::write(w.work.join("theirs-ca.pem"), pem(b"fake-ca-der") + &pem(b"fake-next-ca-der")).unwrap();
+    let ag = w.root.path().join("fake/agreement.json");
+    let text = std::fs::read_to_string(&ag)
+        .unwrap()
+        .replace("federation-agreement/v1", "federation-agreement/v2")
+        .replace(
+            &format!(r#""ca_fingerprint":"{fp}""#),
+            &format!(r#""ca_fingerprint":"{fp}","ca_fingerprint_next":"{next}""#),
+        );
+    std::fs::write(&ag, text).unwrap();
+    let digest = sha256_file(&ag);
+    let key = public_b64("xab");
+    // The record's place is an input of the plan, so every run is given it.
+    let rec = w.root.path().join("ca-state/xab-ca-rotation.json");
+    let run = |args: &[&str]| w.command(args).env("FED_CA_ROTATION_RECORD", &rec).output().unwrap();
+    let out = run(&[
+        "hello-ally", "--to", "9", "--partner-key", &key, "--partner-ca-fingerprint", &fp,
+        "--partner-ca-fingerprint", &next, "--agreement-digest", &digest,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    let out = run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan = plan_hash(&w);
+    let out = run(&["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
+    let reviewed = review.split("--approve-admission ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+    // The record, outside the working folder, now names their next CA as distrusted.
+    std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+    std::fs::write(
+        &rec,
+        format!(
+            r#"{{"schema":"goatbuilder.ca-rotation/v1","stage":"retired","current":"{}","partner_retired":[{{"fingerprint":"{next}","at":"2026-11-15T00:00:00Z"}}]}}"#,
+            sha256_hex(b"our-ca-der")
+        ),
+    )
+    .unwrap();
+    let out = run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &reviewed]);
+    let t = says(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains("GB-319") && t.contains(&next), "{t}");
+    assert!(!w.root.path().join("edge/partner-ca.pem").exists(), "nothing is placed for the edge");
+}
+
 /// A partner package still waiting unconfirmed when the run reaches phase 14
 /// is named again in phase 14's summary: the last row of the run after the
 /// phase, and phase 14's journaled detail, so a run that reaches the end does
