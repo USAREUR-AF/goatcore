@@ -941,17 +941,138 @@ mod tests {
         assert!(refused("xab", "transport").is_ok());
     }
 
-    /// `signing` stays refused until its stage and the partner's re-binding
-    /// are both in place.
+    const OLD_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const NEW_HEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// A peering's working folder and its seed file (0600), holding `seed`.
+    fn signing_work(seed: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let f = d.path().join("signing.key");
+        std::fs::write(&f, format!("{seed}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (d, work, f)
+    }
+
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// `signing` rotates now: its stage keeps the previous seed for the
+    /// directory hand-over, and the partner's phase 5 re-binds our new key
+    /// (ADR 1289).
     #[test]
-    fn signing_is_refused_and_says_what_is_missing() {
-        let e = refused("xab", "signing").unwrap_err();
-        assert_eq!(code(&e), "GB-189");
-        let m = e.to_string();
-        assert!(
-            m.contains("previous seed") && m.contains("confirmation 1"),
-            "{m}"
+    fn signing_is_rotated_now_that_the_partner_can_re_bind_our_new_key() {
+        assert!(refused("xab", "signing").is_ok());
+    }
+
+    /// The new seed is the operator's: missing, not a seed, or the current
+    /// one is refused with GB-496 before anything changes.
+    #[test]
+    fn a_missing_or_wrong_new_seed_is_refused_gb_496_and_nothing_changes() {
+        let (d, work, seed) = signing_work(OLD_HEX);
+        let e = signing_rotation(&work, &seed, None).unwrap_err();
+        assert_eq!(code(&e), "GB-496", "{e}");
+        assert!(e.to_string().contains("--new-seed"), "{e}");
+        let bad = d.path().join("bad");
+        std::fs::write(&bad, "not a seed\n").unwrap();
+        for f in [bad.clone(), d.path().join("absent"), seed.clone()] {
+            let e = signing_rotation(&work, &seed, Some(&f)).unwrap_err();
+            assert_eq!(code(&e), "GB-496", "{}: {e}", f.display());
+        }
+        let same = d.path().join("same");
+        std::fs::write(&same, format!("{OLD_HEX}\n")).unwrap();
+        let e = signing_rotation(&work, &seed, Some(&same)).unwrap_err();
+        assert_eq!(code(&e), "GB-496", "{e}");
+        assert!(e.to_string().contains("the current"), "{e}");
+        assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), OLD_HEX);
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing written in the working folder");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 4, "no copy beside the seed");
+    }
+
+    /// The stage keeps the current seed beside itself (0600), writes the new
+    /// one over the file (0600), and records the rotation once.
+    #[test]
+    fn the_stage_keeps_the_previous_seed_writes_the_new_one_and_records_the_rotation() {
+        let (d, work, seed) = signing_work(OLD_HEX);
+        let new = d.path().join("new.seed");
+        std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
+        let r = signing_rotation(&work, &seed, Some(&new)).unwrap();
+        assert!(r.id.starts_with("signing-"), "{}", r.id);
+        assert_eq!(r.previous, d.path().join(format!("signing.key.previous-{}", r.id)));
+        assert_eq!(std::fs::read_to_string(&r.previous).unwrap().trim(), OLD_HEX);
+        assert_eq!(mode(&r.previous), 0o600);
+        assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), NEW_HEX);
+        assert_eq!(mode(&seed), 0o600);
+        assert_eq!(
+            std::fs::read_to_string(work.join(RECORD_FILE)).unwrap(),
+            format!("{{\"key\":\"signing\",\"nonce\":\"{}\"}}\n", r.id)
         );
+        // A resumed run goes on with the same id and takes no second seed.
+        let again = signing_rotation(&work, &seed, None).unwrap();
+        assert_eq!(again, r);
+        assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), NEW_HEX);
+        let other = d.path().join("other.seed");
+        std::fs::write(&other, format!("{}\n", "3".repeat(64))).unwrap();
+        let e = signing_rotation(&work, &seed, Some(&other)).unwrap_err();
+        assert_eq!(code(&e), "GB-496", "{e}");
+        assert!(e.to_string().contains(&r.id), "{e}");
+        assert_eq!(signing_rotation(&work, &seed, Some(&new)).unwrap(), r, "the same new seed again is the resume");
+    }
+
+    /// A run stopped after the copy aside but before the new seed was written
+    /// takes the new seed under the same id.
+    #[test]
+    fn a_rotation_stopped_before_the_new_seed_was_written_takes_it_under_the_same_id() {
+        let (d, work, seed) = signing_work(OLD_HEX);
+        let id = "signing-20261204T170000Z";
+        std::fs::write(work.join(RECORD_FILE), format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n")).unwrap();
+        std::fs::write(d.path().join(format!("signing.key.previous-{id}")), format!("{OLD_HEX}\n")).unwrap();
+        assert_eq!(code(&signing_rotation(&work, &seed, None).unwrap_err()), "GB-496");
+        let new = d.path().join("new.seed");
+        std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
+        let r = signing_rotation(&work, &seed, Some(&new)).unwrap();
+        assert_eq!(r.id, id);
+        assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), NEW_HEX);
+    }
+
+    /// One rotation, one peering's seed (ADR 1289 decision 4): another
+    /// peering on the same seed refuses it with GB-495, naming them.
+    #[test]
+    fn a_seed_another_peering_signs_with_is_refused_gb_495_naming_it() {
+        let ours = [1u8; 32];
+        assert!(shared_seed("xab", ours, &[("xac".into(), [2u8; 32])]).is_ok());
+        let e = shared_seed("xab", ours, &[("xac".into(), [2u8; 32]), ("xad".into(), ours), ("xae".into(), ours)]).unwrap_err();
+        assert_eq!(code(&e), "GB-495", "{e}");
+        let m = e.to_string();
+        assert!(m.contains("xad") && m.contains("xae") && !m.contains("xac"), "{m}");
+        assert!(m.contains("directory"), "{m}");
+    }
+
+    /// The run is phases 3 to 5: phase 3 signs our package with the new seed,
+    /// and phase 5 hands the key over to the directory with the previous seed
+    /// and stops for confirmation 1.
+    #[test]
+    fn the_signing_run_is_phases_3_to_5_with_the_previous_seed_for_the_hand_over() {
+        let r = Signing { id: "signing-x".into(), seed: "/s/k".into(), previous: "/s/k.previous-signing-x".into() };
+        let (o, s) = signing_run(&opts(1), &r);
+        assert_eq!((o.from, o.to), (3, 5));
+        assert_eq!(s.stage, "rotate");
+        assert_eq!(s.previous_signing_key.as_deref(), Some(Path::new("/s/k.previous-signing-x")));
+        assert_eq!(s.again.as_deref(), Some("goatbuilder federate rotate xab signing"));
+        let (o, _) = signing_run(&opts(6), &r);
+        assert!(o.from >= 6, "a later start is kept");
+    }
+
+    /// --new-seed belongs to `signing` alone.
+    #[test]
+    fn a_new_seed_given_to_another_key_is_refused() {
+        let e = rotate(Path::new("/nonexistent"), &opts(1), "leaves", None, None, Some(Path::new("/s")), &CaArgs::default()).unwrap_err();
+        assert_eq!(code(&e), "GB-189");
+        assert!(e.to_string().contains("--new-seed"), "{e}");
     }
 
     /// `ca` runs in stages (ADR 1242): the key is taken, and its stage word
@@ -967,13 +1088,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_leaves_carrier_transport_and_ipsec_keys_are_built_and_nothing_runs_for_a_refused_key() {
+    fn every_key_but_ca_is_built_and_ca_runs_in_stages() {
         assert_eq!(
             KEYS.iter()
                 .filter(|(_, g)| *g == Gate::Built)
                 .map(|(k, _)| *k)
                 .collect::<Vec<_>>(),
-            ["leaves", "carrier", "ipsec-leaf", "ipsec-ca", "transport"]
+            ["leaves", "carrier", "ipsec-leaf", "ipsec-ca", "transport", "signing"]
         );
         assert!(refused("xab", "leaves").is_ok());
         assert!(refused("xab", "carrier").is_ok());
@@ -1455,22 +1576,14 @@ mod tests {
     }
 
     #[test]
-    fn only_signing_and_ca_are_not_built_and_every_other_key_rotates() {
+    fn every_key_rotates_and_an_unknown_one_is_refused() {
         let o = opts(1);
-        let e = rotate(Path::new("/nonexistent"), &o, "signing", None, None, &CaArgs::default()).unwrap_err();
-        assert_eq!(code(&e), "GB-189");
-        assert!(e.to_string().contains("designed, not built"), "{e}");
-        assert!(
-            e.to_string()
-                .contains("This goatbuilder rotates leaves, carrier, ipsec-leaf, ipsec-ca, transport"),
-            "{e}"
-        );
         let ca = CaArgs { stage: Some("annouce".into()), ..Default::default() };
         assert_eq!(
-            code(&rotate(Path::new("/nonexistent"), &o, "ca", None, None, &ca).unwrap_err()),
+            code(&rotate(Path::new("/nonexistent"), &o, "ca", None, None, None, &ca).unwrap_err()),
             "GB-282"
         );
-        let e = rotate(Path::new("/nonexistent"), &o, "everything", None, None, &CaArgs::default()).unwrap_err();
+        let e = rotate(Path::new("/nonexistent"), &o, "everything", None, None, None, &CaArgs::default()).unwrap_err();
         assert_eq!(code(&e), "GB-189");
         assert!(
             e.to_string()
