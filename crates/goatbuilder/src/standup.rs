@@ -569,6 +569,13 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let rh = format!("{}_relay_health", site.replace('-', "_"));
     let obs_values = Values { site: site.clone(), group: og.clone(), founder: String::new(), kept: None };
     let [leg_o1, leg_o2, leg_o3] = s.obs_legs.each_ref().map(|plays| obs_values.command(plays, r, pre, inv, ""));
+    // --bundle: the bundle's package mirror is each host's first apt source from
+    // before the first package is installed (phase 2) until the run's last phase
+    // removes it (docs/design/site-bundle.md section 5).
+    let sources = |grp: &str| o.bundle.map(|b| format!("{pre} {inv} standup-bundle-sources.yml -e target={grp} -e standup_bundle={} && ", sh_word(&b.display().to_string()))).unwrap_or_default();
+    let unsources = |grp: &str| format!("{pre} {inv} standup-bundle-sources.yml -e target={grp} -e standup_bundle_state=absent");
+    let leg_o1 = if o.bundle.is_some() { format!("cd '{r}/ops/ansible' && {}{leg_o1}", sources(og)) } else { leg_o1 };
+    let bundle_removed = |n: u32, grps: &[&String]| p(n, "A", "the site bundle's package source removed from the hosts (each host's own apt sources, as before the run)".into(), format!("cd '{r}/ops/ansible' && {}", grps.iter().map(|grp| unsources(grp)).collect::<Vec<_>>().join(" && ")));
     // The stack publishes on the host's mesh address (roles/obs-host), and
     // phase 8 enrols the site's core group only: on an internet site the stack
     // leg enrols the obs hosts first, where their group declares
@@ -585,6 +592,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         ev.push(p(2, "A", "[obs] observability host: baseline + LUKS".into(), leg_o1));
         ev.push(p(2, "A", "[obs] observability host: utility (Forgejo)".into(), leg_o2));
         ev.push(p(9, "A", "[obs] observability host: stack (Prometheus/Alertmanager/Grafana)".into(), leg_o3));
+        if o.bundle.is_some() {
+            ev.push(bundle_removed(9, &[og]));
+        }
         return ev;
     }
 
@@ -631,7 +641,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // A goatlite has no obs host, so no site cache, and its first run may not
     // grow (gate row G2): it skips the cache step.
     let cache = if s.lite { String::new() } else { format!("{pre} {inv} site-cache-client.yml -e target={g} && ") };
-    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
+    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {}{cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}", sources(g))));
     // A run that stops before a leg's phase starts no leg: `--to 1` runs the
     // gates and changes no host. A leg is joined only by a run that reaches
     // the phase that needs it.
@@ -984,6 +994,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             "SKIPPED — declared: deploy.cross_goatnet: false; this goatnet joins no cross-goatnet surface".into()] });
     } else {
         ev.push(p(14, "A", "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), format!("'{r}/ops/goatnets/cross-env-apply.sh' --require {site} --only {site}")));
+    }
+    if o.bundle.is_some() {
+        ev.push(bundle_removed(14, &if s.obs { vec![g, og] } else { vec![g] }));
     }
     ev
 }
