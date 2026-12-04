@@ -49,6 +49,9 @@ check "unchanged inputs: changed=false" "[ \"\$('$S/ci-image.sh' changed)\" = ch
 : > "$DOCKER_LOG"
 check "ensure, unchanged inputs: the published image, and no build" \
   "[ \"\$('$S/ci-image.sh' ensure local:tag 2>/dev/null < /dev/null)\" = source=published ] && grep -q '^tag ' '$DOCKER_LOG' && ! grep -q '^build' '$DOCKER_LOG'"
+: > "$DOCKER_LOG"
+check "ensure with a revision label not the recorded commit fails, and builds nothing" \
+  "! LABEL=0000000 '$S/ci-image.sh' ensure local:tag > /dev/null 2>&1 < /dev/null && ! grep -q '^build' '$DOCKER_LOG'"
 : > "$DOCKER_LOG"; export GITHUB_OUTPUT="$T/out"; : > "$GITHUB_OUTPUT"
 check "unchanged inputs: load pulls by digest and tags it" \
   "[ \"\$('$S/ci-image.sh' load local:tag 2>/dev/null)\" = pulled=true ] && grep -qx 'pull $IMG' '$DOCKER_LOG' && grep -qx 'tag $IMG local:tag' '$DOCKER_LOG'"
