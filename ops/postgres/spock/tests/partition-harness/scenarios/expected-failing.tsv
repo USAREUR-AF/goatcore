@@ -23,8 +23,3 @@ console-x9-installer-report-vs-revoke	inventory rule X9 not built for the consol
 console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local.offboard_claims table for the offboard claim, and the native revoke sets the Kratos identity inactive through PATCH /state, not the kratos.identity ledger
 console-x12-merge-refused-while-cut-off	inventory rule X12 not built: no refusal of an org merge while an orgs subscription is not replicating
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
-portal-c1-carriage-rule-both-sides	design §5.3 not built (gate row I1): carriage_rules is in no replication set, so each site keeps only its own rule
-portal-c4-org-rule-both-sides	design §5.3 not built (gate row I1): carriage_rules is in no replication set, and value_collisions does not cover carriage_rules_one_org_rule
-portal-c2-carriage-rule-edit-owner-only	design §5.3 not built (gate row I1): carriage_rules has no owner_site and opt-outs no owner, so B's extend and opt-in are accepted
-portal-c3-carriage-revoke-at-a-extend-at-b	design §5.3 not built (gate row I1): no ledger kind portal.carriage_rule; a revoke is a row write that a later extend replaces
-portal-c5-carriage-expiry-both-sides	design §5.3 not built (gate row I1): the expiry archive writes updated_at = now, so two sites write different rows
