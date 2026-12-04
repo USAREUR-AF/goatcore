@@ -286,6 +286,7 @@ jobs:
           ops/postgres/spock/tests/partition-harness/run.sh
           console-c1-invite-mint-both-sides
           console-c1-negative-pair-both-sides
+          console-c1-reactivation-request-both-sides
           console-c2-claim-both-runners
           console-c2-decide-off-owner-refused
           console-c2-invite-edit-owner-only
