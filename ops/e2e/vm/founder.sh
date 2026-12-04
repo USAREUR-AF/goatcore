@@ -834,6 +834,9 @@ if [ "$PRESET" = full ]; then
   DECLS+=("the full preset: goatlite.yaml with the checkout's repo and components, rendered (ops/scripts/goatlite-render.py), handed over by goatbuilder grow --yes to ops/goatbuilder/goatbuilder.yaml (preset: full), the goatnet's secrets by goatbuilder secrets init --env $NET, GOAT_SECRET_STORE=env-file; every standup names --site $NET")
 fi
 on_laptop "echo '10.88.0.2 dashboard.$NET.$zone auth.$NET.$zone oauth2.$NET.$zone portal.$NET.$zone mgmt.$NET.$zone netbird.$zone' | sudo tee -a /etc/hosts >/dev/null"
+# The joining site's own issuer (oidc-dashboard-login-flow asks oauth2.<site_id>.<zone>),
+# served at the node's address, so its phase 15 grades the row instead of UNKNOWN.
+[ -z "$JSITE" ] || on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
 # What a person declares for a LAN site whose machines join a mesh: where they enrol,
 # and the client they enrol with.
 on_laptop "mkdir -p ~/goatcore/ops/ansible/group_vars/${NET}_hosts && cat > ~/goatcore/ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml" <<EOF
