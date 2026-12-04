@@ -7,6 +7,7 @@
 | Repo scope | goat core (`ops/bootstrap/machine-names.yaml`, `ops/ci/check-machine-names.py`, `docs/design/site-node-naming.md`, `docs/operations/bare-metal-install.md`); each deployment's overlay (its inventory) |
 | Supersedes | [ADR 0311](0311-peer-naming-convention.md), on acceptance |
 | Superseded by | — |
+| Amended by | [ADR 1293](1293-one-site-identity-every-name-derived.md): the `site` field is the site's place (`site_place`), which replaces `site_name_code` |
 | Related | [ADR 0205](0205-intra-site-vrrp-failover.md) (`router_role` A and B), [ADR 1141](1141-four-node-host-site-baseline.md) (the core pair and the obs pair), [ADR 1183](1183-rescue-nodes-are-part-of-the-site-baseline.md) (break-glass and network-jump in every site), [ADR 1257](1257-every-machine-kind-is-a-goatbuilder-build-target-type-declared-as-data.md) (target types), [ADR 1261](1261-systems-are-named-and-placed-when-they-join-and-archived-with-what-brings-them-back.md) (names of field systems enrolled with `goat machine enroll`), [`site-node-naming.md`](../design/site-node-naming.md) |
 
 ## TL;DR (for a layperson)
