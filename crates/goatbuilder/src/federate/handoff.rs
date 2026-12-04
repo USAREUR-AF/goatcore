@@ -192,6 +192,11 @@ pub struct EdgeRunArgs {
     /// The run refuses a file that is not there or has another digest (GB-278).
     #[arg(long, value_name = "FILE=SHA256")]
     pub expect: Vec<String>,
+    /// With --side edge at phase 11 or 13: the stop's own value, as the
+    /// hand-off's command names it. The edge's result carries it, and the
+    /// controller imports only a result for the stop that waits.
+    #[arg(long, value_name = "STOP")]
+    pub stop: Option<String>,
 }
 
 /// The edge driver's checkout or carried files are not the controller's.
@@ -211,6 +216,8 @@ pub struct EdgeRun {
     /// The sha256 of the sorted `<file>=<sha256>` lines of what it was
     /// carried (`--expect`), stamped into phase 11's result.
     pub carried: String,
+    /// The stop's own value (`--stop`), stamped into phase 11's and 13's result.
+    pub stop: Option<String>,
     /// `--edge-group <group>` (and `--env <env>`) for the commands the way
     /// back prints, so the controller imports and goes on on the same group.
     pub scope: Vec<String>,
@@ -288,6 +295,13 @@ pub fn edge_run(
     if from_work && a.expect.is_empty() {
         return Err(not_the_controllers(format!("--side edge --from {from} needs every carried file named with --expect <file>=<sha256>, as the hand-off's command names them")));
     }
+    let stop = match (matches!(from, 11 | 13), a.stop.as_deref()) {
+        (true, Some(s)) if is_stop_value(s) => Some(s.to_string()),
+        (true, Some(s)) => return Err(not_the_controllers(format!("--stop {s}: a stop's value is 32 lowercase hex digits, as the hand-off's command names it"))),
+        (true, None) => return Err(not_the_controllers(format!("--side edge --from {from} needs --stop <value>, the stop's own value the hand-off's command names: the controller imports only a result for the stop that waits"))),
+        (false, Some(_)) => return Err(not_the_controllers(format!("--stop belongs to the edge driver's run of phase 11 or 13, and this is phase {from}: run the hand-off's command as printed"))),
+        (false, None) => None,
+    };
     if from == 14 && !a.expect.iter().any(|e| e.split_once('=').is_some_and(|(f, _)| f == PHASE_14_IDS)) {
         return Err(not_the_controllers(format!("--side edge --from 14 needs --expect {PHASE_14_IDS}=<sha256>, the ids file the hand-off's command names: the edge's lines are kept for those ids alone")));
     }
@@ -370,8 +384,39 @@ pub fn edge_run(
         commit,
         result: work.join(result_of(from)),
         carried: carried_digest(&pairs),
+        stop,
         scope,
     })
+}
+
+/// Whether the edge's result carries the stop's own value the journal holds
+/// for phase `n`: a result made for an earlier stop names another.
+fn stop_holds(doc: &serde_json::Value, journaled: &str, n: u32) -> Result<(), String> {
+    if journaled.is_empty() {
+        return Err(format!("phase {n}'s stop journaled no value of its own to hold the result to: run goatbuilder federate <peering> --from {n} again for a new hand-off"));
+    }
+    if doc["stop"].as_str() != Some(journaled) {
+        return Err(format!("it was made for stop {}, and phase {n}'s stop that waits is {journaled}: it is another stop's result; run the edge driver's command of the stop that waits", doc["stop"]));
+    }
+    Ok(())
+}
+
+/// Whether `s` is a stop's own value: 32 lowercase hex digits.
+fn is_stop_value(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A new stop's own value: 16 random bytes as 32 lowercase hex digits.
+pub fn new_stop_value() -> Result<String, Check> {
+    use ring::rand::SecureRandom as _;
+    let mut b = [0u8; 16];
+    ring::rand::SystemRandom::new().fill(&mut b).map_err(|_| Check {
+        name: "handoff".into(),
+        ok: false,
+        detail: "the stop's own value could not be drawn from the system's random source, so no hand-off is given".into(),
+        fix: Some("run the same command again".into()),
+    })?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// The edge driver's way back from phase `n`: the object (`run_on`
@@ -443,6 +488,7 @@ pub fn way_back(with: &str, n: u32, e: &EdgeRun) -> anyhow::Result<Stop> {
             detail: text,
             fix: None,
         }],
+        stop: None,
     })
 }
 
@@ -643,6 +689,9 @@ fn stamp_bound(e: &EdgeRun) -> anyhow::Result<()> {
     };
     obj.insert("commit".into(), serde_json::Value::String(e.commit.clone()));
     obj.insert("carried".into(), serde_json::Value::String(e.carried.clone()));
+    if let Some(s) = &e.stop {
+        obj.insert("stop".into(), serde_json::Value::String(s.clone()));
+    }
     let tmp = e.result.with_extension("json.tmp");
     let out = serde_json::to_vec_pretty(&doc).map_err(|err| unwritten(format!("cannot be written as JSON ({err})")))?;
     std::fs::write(&tmp, out).map_err(|err| unwritten(format!("cannot be rewritten ({err})")))?;
@@ -662,6 +711,7 @@ fn unwritten_json(path: &Path, err: serde_json::Error) -> anyhow::Error {
 pub struct Phase11Expect {
     pub commit: String,
     pub carried: String,
+    pub stop: String,
     pub local: String,
     pub remote: String,
     pub interface: String,
@@ -790,7 +840,7 @@ fn phase_11_expect(state: &super::state::State, work: &Path, repo: &Path, edge_g
     if agreement_transport(&agreement).as_deref() == Some(IPSEC) {
         let (local_id, remote_id, local, remote) = ipsec_identities(&agreement, &counterparty(work))?;
         let interface = declared_ipsec_interface(repo, edge_group)?;
-        return Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), local, remote, interface, ipsec: Some((local_id, remote_id)) });
+        return Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), stop: rec.handoff_stop.clone(), local, remote, interface, ipsec: Some((local_id, remote_id)) });
     }
     let folder = phase_11_folder(edge_group);
     let files: Vec<(String, String)> = carry
@@ -800,7 +850,7 @@ fn phase_11_expect(state: &super::state::State, work: &Path, repo: &Path, edge_g
         .collect();
     let (local, remote) = rendered_link(&files)?;
     let interface = declared_interface(repo, edge_group)?;
-    Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), local, remote, interface, ipsec: None })
+    Ok(Phase11Expect { commit: rec.handoff_commit.clone(), carried: rec.handoff_carried.clone(), stop: rec.handoff_stop.clone(), local, remote, interface, ipsec: None })
 }
 
 /// The two link addresses phase 9 rendered (`goat_peering_local_link_ip`,
@@ -999,6 +1049,7 @@ fn phase_13_bound(doc: &serde_json::Value, state: &super::state::State, work: &P
     if doc["carried"].as_str() != Some(rec.handoff_carried.as_str()) {
         return Err(format!("it was made from a carried set with digest {}, and phase 13's stop carried {}: it is another hand-off's result", doc["carried"], rec.handoff_carried));
     }
+    stop_holds(doc, &rec.handoff_stop, 13)?;
     Ok(())
 }
 
@@ -1436,6 +1487,7 @@ fn phase_11_edge_result(doc: &serde_json::Value, with: &str, partner_key: &str, 
     if doc["carried"].as_str() != Some(want.carried.as_str()) {
         return Err(format!("it was made from a carried set with digest {}, and what this hand-off carries now has {}: what phase 9 rendered or the partner's package changed since the stop, or it is another hand-off's result", doc["carried"], want.carried));
     }
+    stop_holds(doc, &want.stop, 11)?;
     Ok(())
 }
 
@@ -1552,6 +1604,7 @@ fn phase_11_ipsec_result(doc: &serde_json::Value, with: &str, want: &Phase11Expe
     if doc["carried"].as_str() != Some(want.carried.as_str()) {
         return Err(format!("it was made from a carried set with digest {}, and what this hand-off carries now has {}: the agreement changed since the stop, or it is another hand-off's result", doc["carried"], want.carried));
     }
+    stop_holds(doc, &want.stop, 11)?;
     Ok(IpsecResult { partner_ca, leaf_sha256, leaf })
 }
 
@@ -2453,6 +2506,8 @@ pub fn import_not_built(a: &ImportArgs) -> anyhow::Error {
 pub struct Stop {
     pub object: serde_json::Value,
     pub rows: Vec<Check>,
+    /// Phase 11's and 13's stop: its own value, journaled with the stop.
+    pub stop: Option<String>,
 }
 
 /// The checkout's commit, when it is a git checkout with nothing uncommitted;
@@ -2517,7 +2572,9 @@ fn checkout(repo: &Path) -> Result<String, Checkout> {
 /// `carry` holds the files the edge step reads that the controller produced:
 /// each is in the object's `carry`, and named on `command` with `--expect
 /// <file>=<sha256>`.
-pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry], scope: &[String]) -> Stop {
+/// `own` is the stop's own value (phases 11 and 13, [`new_stop_value`]):
+/// its command names it with `--stop`, and the object carries it as `stop`.
+pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, own: Option<&str>, carry: &[Carry], scope: &[String]) -> Stop {
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let phase = n.to_string();
     // Phase 2's edge half names the edge's key requests with our sovereign id.
@@ -2538,6 +2595,9 @@ pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry],
         commit][..],
     ].concat());
     let mut command = command;
+    if let Some(v) = own {
+        command.extend(["--stop".to_string(), v.to_string()]);
+    }
     // The edge runs on the same edge group and environment as the controller.
     command.extend(scope.iter().cloned());
     for c in carry {
@@ -2569,7 +2629,7 @@ pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry],
     // The controller imports and goes on on the same edge group (import takes no --env).
     import.extend(group_only(scope));
     then.extend(scope.iter().cloned());
-    let object = serde_json::json!({
+    let mut object = serde_json::json!({
         "phase": n,
         "code": WAITING,
         "run_on": "edge",
@@ -2580,6 +2640,9 @@ pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry],
         "import": import,
         "then": then,
     });
+    if let Some(v) = own {
+        object["stop"] = serde_json::Value::String(v.to_string());
+    }
     let copy = if carry.is_empty() {
         String::new()
     } else {
@@ -2603,7 +2666,7 @@ pub fn stop(with: &str, n: u32, commit: &str, us: Option<&str>, carry: &[Carry],
             fix: None,
         },
     ];
-    Stop { object, rows }
+    Stop { object, rows, stop: own.map(String::from) }
 }
 
 /// An argv as one line for a POSIX shell: a word of only safe characters as
@@ -2694,12 +2757,12 @@ mod tests {
 
     #[test]
     fn an_edge_phase_hands_on_to_the_next_phase() {
-        let s = stop("xab", 11, "c0ffee", None, &[], &[]);
+        let s = stop("xab", 11, "c0ffee", None, None, &[], &[]);
         assert_eq!(
             s.object["then"],
             serde_json::json!(["goatbuilder", "federate", "xab", "--from", "12"])
         );
-        let s = stop("xab", 3, "c0ffee", None, &[], &[]);
+        let s = stop("xab", 3, "c0ffee", None, None, &[], &[]);
         assert_eq!(
             s.object["then"],
             serde_json::json!(["goatbuilder", "federate", "xab", "--from", "3"])

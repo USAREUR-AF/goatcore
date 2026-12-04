@@ -1355,13 +1355,33 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    // Phases 11 and 13: the stop's own value, which the edge's result must carry.
+                    let own = if matches!(ph.n, 11 | 13) {
+                        match handoff::new_stop_value() {
+                            Ok(v) => Some(v),
+                            Err(refusal) => {
+                                let d = refusal.detail.clone();
+                                checks.push(refusal);
+                                if let Some(r) = run.as_mut() {
+                                    r.end(ph, state::Outcome::Failed, &d);
+                                }
+                                exit = EXIT_REFUSED;
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), own.as_deref(), &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
                         if matches!(ph.n, 11 | 13) {
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
+                        if let Some(v) = &stop.stop {
+                            r.bind_stop(ph.n, v);
                         }
                         if let Some(d) = &values {
                             r.bind_values(ph.n, d);
@@ -1589,7 +1609,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), None, &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));

@@ -258,6 +258,7 @@ Both reports are additions to existing documents (`goatbuilder.output/v1` and
 | `command` | what to run on `run_on` now, as an argv. `null` in the edge's way-back object, where nothing more runs on the edge |
 | `commit` | the commit of the deployment's checkout on the controller. The edge's plays read the checkout: the inventory, the group_vars that `allocate` renders and that phase 10 places, and the roles. `command` carries `--expect-commit <commit>`, and the edge driver refuses to run unless its checkout's `HEAD` is that commit and its tree is clean. The controller emits a hand-off object only when its own tree is clean, so that `commit` holds every `in: checkout` file: phase 10 places rendered group_vars in the checkout and admission writes `peerings.yml`, and until they are committed the controller stops instead, naming each file to commit. A file the checkout ignores is never read from the checkout by an edge step; a file the edge reads is either committed or carried as `in: work` |
 | `carry` | every file the edge step reads that the controller produced, each `{"file": "<path>", "in": "checkout" \| "work", "sha256": "<digest>"}`. A `checkout` file is pinned by `commit` as well; a `work` file exists only under the controller's `<work>` and is copied to the same path under the edge driver's. `command` names each with `--expect <file>=<sha256>`, and the edge driver refuses a file whose digest differs. `[]` when the step reads nothing but the pinned checkout |
+| `stop` | at phases 11 and 13 only: the stop's own value, 32 lowercase hex digits from the system's random source, drawn anew at each stop and journaled with it (`handoff_stop`). `command` names it with `--stop`; the edge driver refuses its run of 11 or 13 without it (GB-278), and stamps it into its result beside `commit` and `carried`; `import` refuses a result that names another stop's value (GB-277), so a result made for an earlier stop is never imported for a new one, even at the same commit and with the same carried files (built: tests `each_stop_at_11_and_13_carries_a_value_of_its_own`, `an_earlier_stops_edge_result_is_not_imported_for_a_new_stop`) |
 | `result` | the file `command` writes, as a path under the writer's `<work>`. Each driver has its own `<work>` (`--work`, else `$FED_WORK`, else `/var/lib/goat-federation/<partner>`), so the controller cannot name the edge's absolute path; the edge's way-back object adds `result_path`, the absolute path it wrote, and `result_sha256` |
 | `import` | what the controller runs to take the result in, as an argv |
 | `then` | what the controller runs after the import, as an argv: `--from N` for a *both* phase, which runs phase N's core half against the imported result (contract step 3) |
@@ -557,9 +558,9 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
   the stop's commit, and the result still held to the stop as at the import (`phase_13_current`).
   Each new stop at phase 13 drops the earlier import, so even at the same commit and carried set
-  it needs a new edge run and import (the edge's address and forwards are live state). A per-stop
-  value in the hand-off object, which the edge stamps into its result and the import compares, is
-  designed, not built. When the import is gone, changed or no longer held, `--from 13` runs no
+  it needs a new edge run and import (the edge's address and forwards are live state). The stop's own
+  value (`stop` in the hand-off object), which the edge stamps into its result, is compared at
+  the import, so a result made for an earlier stop is refused (built). When the import is gone, changed or no longer held, `--from 13` runs no
   play, says why the import is not used, and makes a new hand-off bound to what is here now.
   Otherwise it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
