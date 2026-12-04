@@ -12,7 +12,7 @@
 
 ## TL;DR (for a layperson)
 
-The portal keeps its records in a Postgres database. Until now the portal changed the shape of that database itself each time it started, so the account it logs in with could also change tables and functions. From now on the deployment tool sets up and changes the database's shape, under a role that cannot log in, and the portal's own account can only read and write rows. A portal that finds the database older than it expects stops and says which deployment step to run.
+The portal keeps its records in a Postgres database. Until now the portal changed the shape of that database itself each time it started. From now on the deployment tool sets up and changes the database's shape, under a role that cannot log in, and the portal's own account can only read and write rows. A portal that finds the database older than it expects stops and says which deployment step to run.
 
 ## Context
 
@@ -30,7 +30,7 @@ The portal role already runs `goat-zenoh-portal-store` before it renders or star
 
 ## Alternatives considered
 
-**Keep migrating at portal start.** Simplest, and every existing deploy works unchanged. Not chosen: the login would own the objects it migrates.
+**Keep migrating at portal start.** Simplest, and every existing deploy works unchanged. Not chosen.
 
 **Hand the old database's objects to the owner role in place** (`REASSIGN OWNED`, then `ALTER DATABASE ... OWNER`). One statement and no copy. Not chosen: the registry after the move is a fresh install of the build's schema carrying rows only.
 
