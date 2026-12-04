@@ -1492,7 +1492,7 @@ def old_retired_leaves_checks():
                       'rec() { local n="$1"; shift; [ "$1" = -- ] && shift; local o rc=0; o="$("$@" 2>&1)" || rc=$?; '
                       'printf "REC %s rc=%s\\n%s\\n" "$n" "$rc" "$o" >> "$RECORD/rec.txt"; }; '
                       'docker() { case "$*" in '
-                      '*s_client*) echo "CONNECTED(00000003)"; echo "-cmd: $*"; echo "Resumption PSK: 5EC2E7"; '
+                      '*s_client*) echo "CONNECTED(00000003)"; echo "$*" >> "$RECORD/sclient.txt"; echo "Resumption PSK: 5EC2E7"; '
                       '[ -z "$REFUSE" ] || { echo "SSL alert number 48: tlsv1 alert unknown ca"; return 1; } ;; '
                       '*" rm -f "*) echo "$*" >> "$RECORD/rm.txt" ;; '
                       '*rot-old-leaf*-serial*) [ -z "$MISSING" ] || return 1; echo "serial=01" ;; *-serial*) echo "$SERIAL_NEW" ;; '
@@ -1513,8 +1513,10 @@ def old_retired_leaves_checks():
               f"old-retired-leaves: the old peering-outward pair is not kept on the edge: {kept!r}")
         lg = os.path.join(d, "rot-leaves-old-leaf-xaa.log")
         lg = read_text(lg) if os.path.exists(lg) else ""
-        check("far-of-xab:7448" in lg and "/root/rot-old-leaf-xaa.pem" in lg and "/root/rot-old-leaf-xaa-key.pem" in lg,
-              f"old-retired-leaves: the session does not present the kept old leaf to the far edge: {lg[-600:]}")
+        sc = os.path.join(d, "sclient.txt")
+        sc = read_text(sc) if os.path.exists(sc) else ""
+        check("far-of-xab:7448" in sc and "/root/rot-old-leaf-xaa.pem" in sc and "/root/rot-old-leaf-xaa-key.pem" in sc,
+              f"old-retired-leaves: the session does not present the kept old leaf to the far edge: {sc[-600:]}")
         exp = os.path.join(d, "rot-leaves-exposure.txt")
         e = read_text(exp) if os.path.exists(exp) else ""
         check(re.search(r"^xaa .*serial=01.*serial=02.*exposure [0-9]+ s", e, re.M) is not None

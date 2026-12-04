@@ -160,6 +160,7 @@ rot_one() { # $1 key, $2 side
     # Refused, by this build's own word: the refused side's checks and the key's wait for a
     # build that rotates it; the other side runs its own rotate and records its own result.
     ROT_REFUSED="$ROT_REFUSED $k"
+    if [ "$k" = leaves ]; then rot_drop_old_leaf "$s"; fi
     local ord c kind
     ord="$([ "$s" = "$NATED" ] && echo first || echo second)"
     while IFS="$(printf '\t')" read -r c kind; do
@@ -278,6 +279,19 @@ rot_keep_old_leaf() { # $1 side
     || rot_die "rotation.sh: could not keep $s's old peering leaf before its rotation"
 }
 
+# The kept old leaf is still valid at the far edge until its notAfter, so it leaves the edge
+# as soon as its session is read, on a refused rotation, and at the unit's exit by any path.
+rot_drop_old_leaf() { # $1 side
+  docker exec "$HP-$1-edge" rm -f "/root/rot-old-leaf-$1.pem" "/root/rot-old-leaf-$1-key.pem" >/dev/null 2>&1 || true
+}
+# The EXIT trap runs final (after rot_die and a signal too); it tears the lab down unless
+# --keep, so a kept environment would hold the old key without this.
+if declare -F final >/dev/null; then eval "$(declare -f final | sed '1s/^final /rot_final_before /')"; else rot_final_before() { :; }; fi
+final() {
+  local s; for s in ${NATED:-} ${PARTNER:-}; do rot_drop_old_leaf "$s"; done
+  rot_final_before
+}
+
 # The verdict on one side's session presenting its old leaf ($1 the s_client log, $2 the old
 # leaf's serial, $3 the installed leaf's serial, $4 the old leaf's notAfter and $5 now, both
 # in seconds since the epoch). The design states the old leaf still authenticates until its
@@ -298,7 +312,9 @@ rot_old_leaf_verdict() {
 # What a key's rotation retires, once both sides have rotated it (§6 old-retired-<key>).
 rot_retired() { # $1 key
   local k="$1" s them old
-  case " $ROT_REFUSED " in *" $k "*) return 0 ;; esac
+  case " $ROT_REFUSED " in
+    *" $k "*) if [ "$k" = leaves ]; then rot_drop_old_leaf "$NATED"; rot_drop_old_leaf "$PARTNER"; fi; return 0 ;;
+  esac
   case "$k" in
     transport)
       for s in "$NATED" "$PARTNER"; do them="$(other "$s")"
@@ -323,10 +339,13 @@ rot_retired() { # $1 key
       : > "$RECORD/rot-leaves-exposure.txt"
       for s in "$NATED" "$PARTNER"; do them="$(other "$s")"; w="/var/lib/goat-federation/$them/pki"
         far="$(rot_far_edge "$s" "$them")"; log="$RECORD/rot-leaves-old-leaf-$s.log"
-        docker exec "$HP-$s-edge" bash -c "(sleep 4) | timeout 15 openssl s_client -connect $far:7448 -CAfile $w/partner-ca.pem -cert /root/rot-old-leaf-$s.pem -key /root/rot-old-leaf-$s-key.pem" > "$log" 2>&1
-        ser_old="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -serial 2>/dev/null)"
-        ser_new="$(docker exec "$HP-$s-edge" openssl x509 -in "$w/peering-outward.pem" -noout -serial 2>/dev/null)"
-        end="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+        docker exec "$HP-$s-edge" bash -c "(sleep 4) | timeout 15 openssl s_client -connect $far:7448 -CAfile $w/partner-ca.pem -cert /root/rot-old-leaf-$s.pem -key /root/rot-old-leaf-$s-key.pem" > "$log.full" 2>&1 || true
+        # Only the lines the verdict reads are kept: the transcript holds the session's tickets.
+        grep -E 'CONNECTED|alert' "$log.full" > "$log" || true; rm -f "$log.full"
+        ser_old="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -serial 2>/dev/null || true)"
+        ser_new="$(docker exec "$HP-$s-edge" openssl x509 -in "$w/peering-outward.pem" -noout -serial 2>/dev/null || true)"
+        end="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)"
+        rot_drop_old_leaf "$s"
         end="$(python3 -c 'import sys, calendar, time; print(calendar.timegm(time.strptime(" ".join(sys.argv[1].split()), "%b %d %H:%M:%S %Y GMT")))' "$end" 2>/dev/null || true)"
         now="$(date -u +%s)"
         v="$(rot_old_leaf_verdict "$log" "$ser_old" "$ser_new" "$end" "$now")" || rc=1
