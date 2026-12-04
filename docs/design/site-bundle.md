@@ -153,8 +153,10 @@ stand-up or a join runs:
 - **Binaries** are copied from `bin/` to the path the role expects (built:
   `ops/ansible/standup-bundle-sources.yml` reads the manifest's items of kind
   `binary` and puts each `bin/<hex>` at its `dest`, under it by name when `dest`
-  ends in `/`, with the host's own values put into the path). The role checks the
-  checksum as it does after a download. Each declared download names its checksum
+  ends in `/`, with the host's own values put into the path). Before anything is
+  put in place, each file's sha256 is checked against its manifest item; a
+  mismatch, a missing file or a missing manifest stops the run. The role checks
+  the checksum again as it does after a download. Each declared download names its checksum
   and does not force the download, so a file in place is not fetched again
   (`tests/test_standup_bundle_downloads.py`).
   That path is never under `/tmp` (built: `tests/test_declared_downloads_outside_tmp.py`
@@ -173,7 +175,9 @@ host it adds.
   package and every declared binary. If anything is missing, it refuses before
   touching a host and lists each missing item (GB-548). **Built**: images by
   digest in the bundle's layout; each download `ops/scripts/bundle-binaries.py`
-  lists with a declared digest as `bin/<sha256>` with those bytes (a download
+  lists with a declared digest as `bin/<sha256>` with those bytes, and as a
+  manifest item of kind `binary` with that digest and the role's `dest`, which
+  the run puts it at; a bundle with no manifest is missing them all (a download
   with no declared digest is missing, since no bundle can carry it; on a
   goatlite the list is `--preset lite`, so a playbook no goatlite runs is not
   asked for); each
