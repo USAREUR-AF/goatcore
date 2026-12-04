@@ -647,6 +647,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | C9 | 2 | one site only: the record's owner | `console-c2-decide-off-owner-refused`: built | `console-c2-decide-off-owner-refused` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-decide-off-owner-refused` (409 `not_owner`) |
 | C12 | 1 | every site | `console-c1-invite-mint-both-sides`: built | `console-c1-invite-mint-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C13 | 2 | one site only: the record's owner | `console-c2-invite-edit-owner-only`: built | `console-c2-invite-edit-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-invite-edit-owner-only` (409 `not_owner`) |
+| C14 | 3 | every site | `console-c3-invite-revoke-vs-consume`: built | not measured in the partition harness job: the scenario is not on its delay step | n/a |
 | C15 | X10 | one site only: the record's owner, by the X10 rule | `console-x10-expiry-is-derived`: built | `console-x10-expiry-is-derived` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-x10-expiry-is-derived` (the second site's read answers expired and leaves its copy of the row unwritten) |
 | C16 | X3 | one site only: the record's owner, by the X3 rule | `console-x3-two-reissues-both-sides`: built | `console-x3-two-reissues-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-x3-two-reissues-both-sides` (the reissue asked at the site that does not own the record is refused) |
 | C18 | 2 | one site only: the record's owner | `console-c2-claim-both-runners`: built | `console-c2-claim-both-runners` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-claim-both-runners` (a claim asked at the site that does not own the proposal: 409 `not_owner`) |
@@ -656,12 +657,14 @@ and, for a one-site-only path, when its refusal scenario passes.
 | C23 | 4 | every site, a collision to the resolution queue | `console-c4-ssh-key-both-sides`: built | `console-c4-ssh-key-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C26 | 4 | every site, a collision to the resolution queue | `console-c4-operator-key-both-sides`: built | `console-c4-operator-key-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C27 | 2 | one site only: the record's owner | `console-c2-operator-key-approve-owner-only`: built | `console-c2-operator-key-approve-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-operator-key-approve-owner-only` (409 `not_owner`) |
+| C28 | 3 | every site | `console-c3-operator-key-revoke-both-sides`: built | not measured in the partition harness job: the scenario is not on its delay step | n/a |
 | C31 | 4 | every site, a collision to the resolution queue | `console-c4-org-slug-both-sides`: built | `console-c4-org-slug-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C32 | 2 | one site only: the record's owner | `console-c2-org-edit-owner-only`: built | `console-c2-org-edit-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-org-edit-owner-only` (409 `not_owner`) |
 | C34 | 4 | every site, a collision to the resolution queue | `console-c4-org-slug-both-sides`: built | `console-c4-org-slug-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C36 | 1 | every site | `console-c1-negative-pair-both-sides`: built | `console-c1-negative-pair-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C38 | 1 | every site | `console-c1-invite-mint-both-sides`: built | `console-c1-invite-mint-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C39 | 4 | every site, a collision to the resolution queue | `console-c4-invite-token-both-sides`: built | `console-c4-invite-token-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
+| C40 | 3 | every site | `console-c3-invite-revoke-vs-consume`: designed (the in-memory invite store has no Postgres table until C38's is built) | not measured in the partition harness job: designed | n/a |
 
 The portal and console paths (§3, §4) get the same three columns once their stores are at the
 multi-writer schema (gate rows I1, I2).
