@@ -101,4 +101,4 @@ VMs.
   masked; the goatnet is a throwaway in any case.
 - `timings.tsv` and both consoles
 
-CI runs it in `.github/workflows/goatlite-vm-image.yml`, after the image build, when the workflow is started by hand. It does not run on a push or a pull request until it can pass.
+CI runs it in `.github/workflows/goatlite-vm-image.yml`, job `zero-saas-standup`, after the image build: on every push to `main` and every pull request that changes what the image or the lab is made from, and on demand. The job uploads the record as the artifact `zero-saas-standup-record`, kept 90 days; `tests/test_zero_saas_workflow.py` keeps that shape.
