@@ -71,7 +71,7 @@ run() { # $1 edge|republisher, rest: extra arguments
   local which=$1
   shift
   PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" DOCKER_FS="$T/fs" \
-  ANSIBLE_NOCOLOR=1 ANSIBLE_RETRY_FILES_ENABLED=0 ANSIBLE_LOCALHOST_WARNING=0 ANSIBLE_INVENTORY_UNPARSED_WARNING=0 \
+  ANSIBLE_BECOME=False ANSIBLE_NOCOLOR=1 ANSIBLE_RETRY_FILES_ENABLED=0 ANSIBLE_LOCALHOST_WARNING=0 ANSIBLE_INVENTORY_UNPARSED_WARNING=0 \
     ansible-playbook -i localhost, "$HERE/$which.yml" -e "stand_in_bin=$T/bin" \
       -e goat_zenoh_edge_partner_id=xab -e goat_zenoh_edge_install_certs=true \
       -e "goat_zenoh_edge_cert_dir=$T/host/edge" -e "goat_zenoh_edge_leaf_readback_out=$T/out/edge.json" \
