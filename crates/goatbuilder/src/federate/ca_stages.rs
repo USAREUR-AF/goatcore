@@ -546,6 +546,12 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         return switch_back(repo, o, &f, &place, &work);
     }
     let to = check(stage, &f)?;
+    if stage == Stage::Announce {
+        let edge_group = o.edge_group.map(String::from).unwrap_or_else(|| format!("{}_edge", o.with));
+        let inputs = super::preflight::derive_inputs(repo, &cfg, peering, &work.display().to_string(), &edge_group, None);
+        let next_path = ca.next_ca.clone().unwrap_or_default();
+        signing_key_reaches(repo, &f, &inputs, &next_path)?;
+    }
     match stage {
         Stage::Announce => announce(repo, o, &f, &place, to.unwrap_or_default()),
         Stage::Switch => switch(repo, o, &f, &place),
@@ -561,7 +567,8 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
 /// naming the rotation so phase 3 measures a new package, then phases 3 to
 /// 14. Every phase takes our next CA from the record (preflight: phase 3's
 /// FED_NEXT_CA_FINGERPRINT, the directory step's and phase 8's
-/// FED_NEXT_CA_CERT). No CA key is read: announcing changes no leaf.
+/// FED_NEXT_CA_CERT). No CA key is written, and announcing changes no leaf; the
+/// key is read only by the check before it (`signing_key_reaches`).
 fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: String) -> Result<crate::Report> {
     let bytes = f.next_ca.clone().unwrap_or_default();
     let digest = sha256_of(&bytes);
@@ -593,6 +600,30 @@ fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: Stri
         ..Default::default()
     };
     super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
+}
+
+/// The CA key phase 8 reaches (FED_CA_KEY, or the opt-in age key, each as set
+/// for this run or derived from the deployment) is the key of our next CA and
+/// signs: the leaf helper's `--check-signing-key` over the `--next-ca` file, which
+/// keeps nothing. Announce runs it before anything is written, so the switch
+/// that follows can issue under our next CA. GB-318 with what it said otherwise.
+fn signing_key_reaches(repo: &Path, f: &Facts, inputs: &[super::preflight::Input], next_ca: &Path) -> Result<()> {
+    let mut cmd = crate::runner::Cmd::new(repo.join("ops/federation/standup/mint-peering-leaves.sh"));
+    cmd.arg("--check-signing-key").arg(next_ca).stdin(std::process::Stdio::null());
+    for name in ["FED_CA_KEY", "FED_CA_KEY_FROM_AGE", "FED_CA_KEY_AGE", "FED_AGE_IDENTITY", "FED_CA_KEY_TMP"] {
+        let set = super::runenv::var(name).ok().filter(|v| !v.is_empty());
+        let derived = inputs.iter().find(|i| i.name == name).and_then(|i| i.value.clone());
+        match set.or(derived) {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+    let out = cmd.output().map_err(|e| not_yet(&f.partner, "announce", format!("the CA key check could not start ({e}). Nothing ran")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    Err(not_yet(&f.partner, "announce", format!("the CA key phase 8 reaches must sign under our next CA before it is announced (the switch issues our leaves with it), and the check says: {}. Nothing ran", said.trim())))
 }
 
 /// `<work>/rotation.json` naming the rotation `id`, so phase 3 measures a new

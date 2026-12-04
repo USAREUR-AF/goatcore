@@ -725,7 +725,7 @@ impl Announce {
 /// of the exact file given), keeps a copy of the next CA's certificate beside
 /// it (0600), records the rotation in `<work>/rotation.json` so phase 3
 /// measures a new package, and runs from phase 3, whose `init` announces our
-/// next CA. No CA key is read or written: no file under the working folder or
+/// next CA. No CA key is written: no file under the working folder or
 /// the record's folder holds the next CA's key, and no new file there holds
 /// any private key.
 #[test]
