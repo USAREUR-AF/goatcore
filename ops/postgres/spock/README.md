@@ -113,7 +113,7 @@ it, and both values are meant:
 
 | Where | Value | Which Postgres |
 |---|---|---|
-| This image's `conf/postgresql.conf`, which every site's `postgres-a` starts with (`-c config_file=`) | 1 GB | every site |
+| This image's `conf/postgresql.conf`, which every site's `postgres-a` starts with (`-c config_file=`) | 4 GB | every site |
 | The `postgres-streaming-replication` role, variable `postgres_max_slot_wal_keep_size`, written with `ALTER SYSTEM` | 6 GB | the primary of a site with a streaming pair (`intra_site_pair: true`), and its standby, whose data directory is a copy of the primary's |
 
 Postgres reads `postgresql.auto.conf`, where `ALTER SYSTEM` writes, after the
@@ -124,11 +124,22 @@ with the image's value.
 The two differ because the hosts do. A site with a streaming pair runs its
 database on the storage tier sized for it, and holds a slot's WAL for longer
 outages: 6 GB is about 18 hours at the write rate measured during F-093
-(about 330 megabytes an hour), and days at a normal rate. A site with no pair may be
-one small machine, such as a goatlite or a phone node, and the image keeps its
-worst case to 1 GB for each slot it holds (at most `max_replication_slots`, 32).
-The slots it holds are the ones its subscribers use (see "Slot and sender
-capacity"), not the maximum.
+(about 330 megabytes an hour), and days at a normal rate. Every other site gets
+4 GB. All of a site's slots share one WAL stream, so the cap bounds the WAL the
+site keeps in total, from its furthest-behind slot, not per slot: a site needs
+at least 8 GB free on the volume that holds its Docker data for the cap to be
+safe.
+
+Most of what counts against the cap is not data. `archive_timeout` closes a
+part-filled 16 MB segment so it can be archived, and each close moves the WAL
+position to the next segment boundary; the cap counts WAL position. At one
+minute that is 16 MB a minute of position whatever the write rate (measured on
+an idle founder: under 0.05 MB a minute of real WAL), which spends 4 GB in about
+4 hours. The `pgbackrest` role's `wal-retention-governor` therefore holds
+`archive_timeout` at one minute while every logical slot keeps up and moves it
+to 15 minutes once one falls 15 segments behind, so an absent subscriber's slot
+lasts about 2.7 days at an idle site. Replication to connected subscribers
+streams per commit and does not depend on `archive_timeout`.
 
 How long a subscriber may be away depends on the site that holds its slot:
 the cap there divided by that site's WAL rate. Read the live value on that
