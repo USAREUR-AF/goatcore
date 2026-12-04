@@ -118,7 +118,12 @@
       # The foreign keys come from the catalog. Each one's columns are read with
       # COPY <table> (<columns>) TO STDOUT from the child and from the parent,
       # and compared here: a child row whose key columns are all set and whose
-      # key is not among the parent's rows is an orphan.
+      # key is not among the parent's rows is an orphan. Text compares only keys
+      # of one type: where a child column and its parent column differ in type,
+      # type modifier or collation, the foreign key's own query counts the
+      # orphans instead, over the connection of the role that owns both tables,
+      # or of the child's owner when postgres owns the parent; with other owners
+      # the check stops and says so.
       P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       F='import json, sys
       x = json.loads(sys.argv[1])
@@ -127,16 +132,56 @@
                       if b"\\N" not in r.split(b"\t") and r not in parent)
       if x["rows"] > 0:
           print(json.dumps(x))'
+      G='import json, sys
+      x = json.loads(sys.argv[1])
+      x["rows"] = int(sys.argv[2])
+      if x["rows"] > 0:
+          print(json.dumps(x))'
+      role() { printf '%s\n' "SELECT rolname FROM pg_roles WHERE oid = :'r'::oid;" | "${P[@]}" -d "$1" -v r="$2"; }
       W=$(mktemp -d)
       trap 'rm -rf "$W"' EXIT
       for db in $("${P[@]}" -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template1' ORDER BY 1"); do
-        "${P[@]}" -d "$db" -c "SELECT con.oid, json_build_object('db', current_database(), 'constraint', con.conname,
+        "${P[@]}" -d "$db" -c "SELECT con.oid,
+                 NOT EXISTS (SELECT 1 FROM unnest(con.conkey, con.confkey) AS u(ck, fk)
+                             JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.ck
+                             JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.fk
+                             WHERE (ca.atttypid, ca.atttypmod, ca.attcollation) IS DISTINCT FROM (pa.atttypid, pa.atttypmod, pa.attcollation)),
+                 (SELECT relowner FROM pg_class WHERE oid = con.conrelid), (SELECT relowner FROM pg_class WHERE oid = con.confrelid),
+                 json_build_object('db', current_database(), 'constraint', con.conname,
                                  'child', con.conrelid::regclass::text, 'parent', con.confrelid::regclass::text)
           FROM pg_constraint con
           WHERE con.contype = 'f' AND con.conparentid = 0
             AND con.connamespace NOT IN (SELECT oid FROM pg_namespace WHERE nspname IN ('spock', 'pg_catalog', 'information_schema'))
           ORDER BY 1" </dev/null > "$W/keys"
-        while IFS='|' read -r con meta; do
+        while IFS='|' read -r con same cown pown meta; do
+          if [ "$same" != t ]; then
+            co=$(role "$db" "$cown"); po=$(role "$db" "$pown")
+            if [ "$co" = "$po" ] || [ "$po" = postgres ]; then
+              if [ "$co" = postgres ]; then
+                R=("${P[@]}")
+              else
+                R=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U "$co" -tA)
+              fi
+              n=$("${R[@]}" -d "$db" -v con="$con" <<'SQL'
+      SELECT format('SELECT count(*) FROM %s c WHERE %s AND NOT EXISTS (SELECT 1 FROM %s p WHERE %s)',
+                    con.conrelid::regclass, cols.nn, con.confrelid::regclass, cols.j)
+      FROM pg_constraint con
+      CROSS JOIN LATERAL (
+        SELECT string_agg(format('c.%I IS NOT NULL', ca.attname), ' AND ') AS nn,
+               string_agg(format('p.%I = c.%I', pa.attname, ca.attname), ' AND ') AS j
+        FROM unnest(con.conkey, con.confkey) AS u(ck, fk)
+        JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.ck
+        JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.fk) cols
+      WHERE con.oid = :'con'::oid \gexec
+      SQL
+              )
+              python3 -c "$G" "$meta" "$n" </dev/null
+            else
+              echo "integrity: $db: foreign key $meta: its key columns differ in type, type modifier or collation between the child (owner $co) and the parent (owner $po), so they are not compared as text, and the two tables have different owners; check that foreign key's rows by hand" >&2
+              exit 1
+            fi
+            continue
+          fi
           for side in child parent; do
             "${P[@]}" -d "$db" -v con="$con" -v side="$side" > "$W/$side" <<'SQL'
       SELECT format('COPY %I.%I (%s) TO STDOUT', n.nspname, c.relname, k.cols)

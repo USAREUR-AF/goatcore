@@ -253,7 +253,12 @@ Phase 1 therefore refuses:
 
 - **foreign-key orphans**, always — per node, database, child table,
   constraint, parent table and row count. `accept_divergence` does not
-  change this.
+  change this. Keys are compared as the text of a `COPY` of each table's key
+  columns; a foreign key whose child and parent columns differ in type, type
+  modifier or collation is counted by its own query instead, over the
+  connection of the role that owns both tables (or the child's owner when
+  postgres owns the parent). With other owners the phase stops and names
+  that foreign key, to be checked by hand.
 - **replicated tables whose key sets differ** between members, unless
   `accept_divergence=true` — per table, which member lacks how many keys
   (the first five keys listed).
