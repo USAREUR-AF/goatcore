@@ -57,11 +57,14 @@ private temporary directory and checks those copies:
 - each leaf carries the identity the agreement derives, as phase 8 mints it:
   outward subject `CN=fed.<us>.<them>.01`, inward `CN=fed.<them>.<us>.01`, the
   same DNS SAN, `CA:FALSE`, and is neither CA certificate itself;
-- each leaf chains to our CA, meaning the certificate in
-  `goat_zenoh_edge_our_ca_path` (read from `goat_zenoh_edge_our_ca_src` on the
-  controller when the role installs it, else from the edge) whose SHA-256 the agreement
-  names for us, for TLS client and server use, and is valid for at least
-  `goat_zenoh_edge_cert_min_valid_seconds`;
+- our CA file, `goat_zenoh_edge_our_ca_path` (read from
+  `goat_zenoh_edge_our_ca_src` on the controller when the role installs it, else
+  from the edge), holds a certificate for each CA the agreement names for us: our
+  `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242).
+  When the role installs it, it holds exactly those; placed by hand it may also
+  hold others. It never holds a CA of the partner's set;
+- each leaf chains to one CA of our set, for TLS client and server use, and is
+  valid for at least `goat_zenoh_edge_cert_min_valid_seconds`;
 - the partner CA file holds exactly one certificate per CA the agreement names
   for the partner, in any order: its `ca_fingerprint` and, on an agreement v2,
   its `ca_fingerprint_next` (ADR 1242). Each is a CA (`CA:TRUE`) valid as long;
