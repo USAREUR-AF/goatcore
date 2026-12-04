@@ -1052,4 +1052,29 @@ mod tests {
         f.leaf_faults.clear();
         assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next_fp));
     }
+
+    // --- the gap run completes when phase 14 passes ---------------------------------
+
+    /// Phase 14 passing while the record says gap completes the rotation: the
+    /// record says retired, its current CA is the gap's new CA, no next, and
+    /// the old CA stays retired. Any other stage is left as it is.
+    #[test]
+    fn phase_14_passing_after_a_gap_completes_it() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        let mut paths = crate::federate::run::Paths::new(&work.display().to_string());
+        let place = d.path().join("state/xab-ca-rotation.json");
+        paths.ca_rotation = Some(place.clone());
+        let new = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let mut r = record("gap", Some(new));
+        r.retired = vec![OURS.into()];
+        crate::federate::ca_rotation::write(&place, &r).unwrap();
+        after_phase_14(&paths);
+        let got = crate::federate::ca_rotation::read(&place).unwrap().unwrap();
+        assert_eq!((got.stage.as_str(), got.current.as_str(), got.next.as_deref()), ("retired", new, None));
+        assert_eq!(got.retired, vec![OURS.to_string()]);
+        crate::federate::ca_rotation::write(&place, &record("announced", Some(new))).unwrap();
+        after_phase_14(&paths);
+        assert_eq!(crate::federate::ca_rotation::read(&place).unwrap().unwrap().stage, "announced");
+    }
 }

@@ -1083,3 +1083,92 @@ fn retiring_reads_our_leaves_back_from_the_running_containers() {
         assert_eq!(a.w.log().trim(), "play peering-leaf-readback.yml", "only the read-back ran: {}", a.w.log());
     }
 }
+
+/// The retire run: once the read-back shows every leaf under our next CA, the
+/// record is written first (stage retired, our next CA now current, no next,
+/// the old CA retired for good, a new id), the rotation is recorded for phase 3,
+/// and phases 3 to 14 run: phase 3's package names one CA (no
+/// --next-ca-fingerprint), so the new agreement drops the old one.
+#[test]
+fn retiring_records_first_and_runs_from_phase_3_with_one_ca() {
+    let a = retire_world((false, false));
+    let old: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189") && !t.contains("GB-319"), "{t}");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(r["stage"], "retired", "{r}");
+    assert_eq!(r["current"], a.next_fp.as_str(), "{r}");
+    assert!(r.get("next").is_none(), "{r}");
+    assert!(r["retired"].as_array().unwrap().contains(&old["current"]), "{r}");
+    assert_ne!(r["id"], old["id"], "{r}");
+    let rot = std::fs::read_to_string(a.w.work.join("rotation.json")).unwrap();
+    assert!(rot.contains(r["id"].as_str().unwrap()), "{rot}");
+    let log = a.w.log();
+    let readback = log.find("play peering-leaf-readback.yml").expect("the read-back ran");
+    let init = log.find("federate init").unwrap_or_else(|| panic!("phase 3 ran: {log}\n{t}"));
+    assert!(readback < init, "the read-back runs before anything moves: {log}");
+    assert!(!log.contains("--next-ca-fingerprint"), "our package names one CA: {log}");
+    assert!(!log.contains("preflight "), "a phase before 3 ran: {log}");
+}
+
+// --- `rotate <partner> ca gap` (ADR 1242 P6, design §2.2) -----------------------------
+
+/// The world on package v1 with the goat profile already deriving our new CA
+/// (the gap follows our CA's rotation), and that CA's certificate where the
+/// operator keeps it.
+fn gap_world() -> Announce {
+    let a = announce_world();
+    let cfg = a.w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap().replacen("    package: v2\n", "", 1);
+    std::fs::write(&cfg, text).unwrap();
+    let ours = federate_world::resigned("xaa", &federate_world::sha256_hex(b"our-ca-der"));
+    std::fs::write(a.w.work.join("ours.canonical.json"), ours).unwrap();
+    let next_cert = std::fs::read_to_string(&a.next).unwrap();
+    profile_deriving(&a, "our next CA", &next_cert, &a.next_key);
+    let log = a.w.root.path().join("mint.log");
+    exe(
+        &a.w.repo.join("ops/federation/standup/mint-peering-leaves.sh"),
+        &format!("#!/bin/sh\necho \"mint signing=$FED_CA_SIGNING $*\" >> '{}'\n", log.display()),
+    );
+    a.w.clear_log();
+    a
+}
+
+/// gap names the gap before anything moves, writes the record first (stage
+/// gap, our new CA as next, the old CA retired at once, not compromised), records
+/// the rotation for phase 3, and runs phases 3 to 14 with phase 8 re-issuing
+/// our leaves (--rotate). --compromised, on a package v2 peering, also marks the
+/// record compromised.
+#[test]
+fn a_gap_rotation_names_the_gap_records_first_and_reissues_our_leaves() {
+    let a = gap_world();
+    let next = a.next.display().to_string();
+    let out = a.run(&["rotate", "hello-ally", "ca", "gap", "--next-ca", &next]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189") && !t.contains("GB-319"), "{t}");
+    assert!(t.contains("data stops from whichever side moves first"), "the gap is named: {t}");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(r["stage"], "gap", "{r}");
+    assert_eq!(r["next"], a.next_fp.as_str(), "{r}");
+    let old = federate_world::sha256_hex(b"our-ca-der");
+    assert!(r["retired"].as_array().unwrap().iter().any(|x| x == old.as_str()), "the old CA is retired at once: {r}");
+    assert_eq!(r["compromised"], false, "{r}");
+    assert!(std::fs::read_to_string(a.w.work.join("rotation.json")).unwrap().contains(r["id"].as_str().unwrap()));
+    let log = a.w.log();
+    assert!(log.contains("federate init") && !log.contains("preflight "), "phases from 3: {log}\n{t}");
+    let mint = std::fs::read_to_string(a.w.root.path().join("mint.log")).unwrap_or_default();
+    assert!(mint.contains("--rotate"), "phase 8 re-issues our leaves: {mint}\n{t}");
+
+    let a = announce_world();
+    let ours = federate_world::resigned("xaa", &federate_world::sha256_hex(b"our-ca-der"));
+    std::fs::write(a.w.work.join("ours.canonical.json"), ours).unwrap();
+    let next_cert = std::fs::read_to_string(&a.next).unwrap();
+    profile_deriving(&a, "our next CA", &next_cert, &a.next_key);
+    let next = a.next.display().to_string();
+    let out = a.run(&["rotate", "hello-ally", "ca", "gap", "--next-ca", &next, "--compromised"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189"), "{t}");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!((r["stage"].as_str(), r["compromised"].as_bool()), (Some("gap"), Some(true)), "{r}");
+}
