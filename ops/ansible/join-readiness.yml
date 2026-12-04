@@ -32,7 +32,7 @@
         q postgres "SELECT 'origins', count(*) FROM pg_replication_origin_status"
         q postgres "SELECT 'orphan', local_id FROM pg_replication_origin_status WHERE external_id IS NULL"
         {% for db in readiness_dbs %}
-        q {{ db | quote }} "SELECT 'sub', current_database(), subscription_name, status, provider_node FROM spock.sub_show_status()" 2>/dev/null || true
+        q {{ db | quote }} "SELECT 'sub', current_database(), subscription_name, status, provider_node FROM spock.sub_show_status()" 2>/dev/null || echo "suberr|{{ db }}"
         {% endfor %}
       register: readiness_read
       changed_when: false

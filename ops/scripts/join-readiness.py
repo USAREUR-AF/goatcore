@@ -303,6 +303,7 @@ class PeerState:
     origins: int = 0
     orphans: list[str] = field(default_factory=list)
     subs: list[tuple[str, str, str, str]] = field(default_factory=list)  # db, name, status, provider
+    suberr: list[str] = field(default_factory=list)  # databases whose subscriptions could not be read
 
 
 def parse_peer(stdout: str) -> PeerState:
@@ -324,6 +325,8 @@ def parse_peer(stdout: str) -> PeerState:
                 st.origins = int(f[1])
             elif k == "orphan" and len(f) > 1:
                 st.orphans.append(f[1])
+            elif k == "suberr" and len(f) > 1:
+                st.suberr.append(f[1])
             elif k == "sub" and len(f) > 4:
                 st.subs.append((f[1], f[2], f[3], f[4]))
         except ValueError:
@@ -340,6 +343,11 @@ def provider_site(node: str, declared: set[str]) -> str | None:
     return pair if pair in declared else None
 
 
+def sql_literal(text: str) -> str:
+    """Text for inside a single-quoted SQL literal: each quote doubled."""
+    return str(text).replace("'", "''")
+
+
 def safe_tail(text: str) -> str:
     """The last lines of a read's error output, with any line that could carry a credential dropped."""
     keep = [l.strip() for l in str(text).splitlines() if l.strip() and not re.search(r"password|passwd|dsn|postgres(ql)?://|host=\S+ .*user=", l, re.I)]
@@ -350,6 +358,10 @@ def check_peer(res: Result, peer: str, st: PeerState | None, unreachable: str | 
     if st is None or st.max_slots is None:
         why = unreachable or "the play returned no Postgres state"
         res.fail("GB-506", f"peer {peer} ({host}): its Postgres could not be read ({why}). Phase 13 wires this site to it; open the goatnet's door (ops/scripts/door-open.sh <env>) or fix its reach, then re-run")
+        return
+    unread = [d for d in st.suberr if d in dbs]
+    if unread:
+        res.fail("GB-506", f"peer {peer} ({host}): its Spock subscriptions in {', '.join(unread)} could not be read, so whether it holds dead replication state is unknown. Phase 13 wires {target} to it in that database; read spock.sub_show_status() there by hand, then re-run")
         return
     tgt = site_us(target)
     already = sum(1 for _, _, _, prov in st.subs if provider_site(prov, declared) == tgt)
@@ -368,7 +380,7 @@ def check_peer(res: Result, peer: str, st: PeerState | None, unreachable: str | 
         dead.append(f"{len(st.lost)} lost inactive slot(s) ({', '.join(st.lost)}): SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE wal_status = 'lost' AND NOT active;")
     retired = [(db, name, status, prov) for db, name, status, prov in st.subs if provider_site(prov, declared) is None and status != "replicating"]
     if retired:
-        lines = "; ".join(f"[{db}] SELECT spock.sub_drop('{name}');" for db, name, _, _ in retired)
+        lines = "; ".join(f"[{db}] SELECT spock.sub_drop('{sql_literal(name)}');" for db, name, _, _ in retired)
         provs = sorted({prov for _, _, _, prov in retired})
         dead.append(f"{len(retired)} subscription(s) not replicating from provider(s) no inventory declares ({', '.join(provs)}: a retired site), retrying and holding workers: {lines}")
     if dead:

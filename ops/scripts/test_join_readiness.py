@@ -232,6 +232,21 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("unrecognized configuration parameter", res.findings[0].text)
         self.assertNotIn("hunter2", res.findings[0].text)
 
+    def test_a_failed_subscription_read_is_not_no_subscriptions(self):
+        res = self.repo.run(facts={"alpha-core": {"stdout": HEALTHY + "suberr|kratos\n"}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-506"])
+        self.assertIn("kratos", res.findings[0].text)
+
+    def test_a_failed_read_of_a_database_the_site_does_not_replicate_is_ignored(self):
+        res = self.repo.run(facts={"alpha-core": {"stdout": HEALTHY + "suberr|other\n"}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), [])
+
+    def test_a_printed_sub_drop_doubles_its_quotes(self):
+        st = HEALTHY + "sub|netbird|it's_old|down|delta\n"
+        res = self.repo.run(facts={"alpha-core": {"stdout": st}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-505"])
+        self.assertIn("spock.sub_drop('it''s_old')", res.findings[0].text)
+
 
 if __name__ == "__main__":
     unittest.main()
