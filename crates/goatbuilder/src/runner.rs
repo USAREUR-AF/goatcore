@@ -134,6 +134,9 @@ pub struct Finished {
 struct Run {
     dir: PathBuf,
     seq: u32,
+    /// Test builds: the thread that began the run (`owner`).
+    #[cfg(test)]
+    owner: u64,
     /// Whether the run's log path has printed: with the first phase heading.
     log_shown: bool,
     /// The open phase's failure, for its `step-finish` event: why, the matched
@@ -338,6 +341,41 @@ fn event(name: &str, fields: serde_json::Value) {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 /// Where the frame goes: stderr, or a file a test reads.
 static SINK: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Test builds: the thread whose test set the sink.
+#[cfg(test)]
+static SINK_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A process runs one verb, so one run. Tests run side by side in one process,
+/// and many of them reach the runner (standup's teardown, push, federate): in
+/// test builds the run and the frame sink belong to the thread that opened them,
+/// and to the ticker thread the runner starts for that run. A call from any
+/// other thread sees no run and writes its lines to stderr.
+#[cfg(test)]
+mod owner {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    thread_local! {
+        static TOKEN: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// This thread's token, given on first use.
+    pub(super) fn token() -> u64 {
+        TOKEN.with(|t| {
+            if t.get() == 0 {
+                t.set(NEXT.fetch_add(1, Ordering::Relaxed));
+            }
+            t.get()
+        })
+    }
+
+    /// A helper thread the runner starts for a run acts as that run's thread.
+    pub(super) fn adopt(token: u64) {
+        TOKEN.with(|t| t.set(token));
+    }
+}
 
 /// Whether a command outside a run is a probe (`probe_without_a_run`): logged,
 /// and printed on stderr at verbose and debug.
@@ -361,7 +399,15 @@ fn probes_printed() -> bool {
 }
 
 fn lock_run() -> std::sync::MutexGuard<'static, Option<Run>> {
-    RUN.lock().unwrap_or_else(|e| e.into_inner())
+    let guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    if guard.as_ref().is_some_and(|r| r.owner != owner::token()) {
+        // Another test's run: this thread has none (`owner`).
+        drop(guard);
+        static NO_RUN: Mutex<Option<Run>> = Mutex::new(None);
+        return NO_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    guard
 }
 
 /// A line of the frame at level `at` (goatbuilder-output-levels.md): always in
@@ -375,6 +421,9 @@ fn say_at(at: Level, line: &str) {
 
 fn say(line: &str) {
     let sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
+    // Test builds: another test's sink is not this thread's (`owner`).
+    #[cfg(test)]
+    let sink = if SINK_OWNER.load(std::sync::atomic::Ordering::Relaxed) == owner::token() { (*sink).clone() } else { None };
     match sink.as_ref() {
         Some(path) => {
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -409,9 +458,11 @@ pub fn begin(
     // verb shows progress; the record goes beside it.
     let dir = crate::progress::run_dir().unwrap_or_else(|| state_dir.join("runs").join(id));
     *FAILED_STEP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *lock_run() = Some(Run {
+    *RUN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Run {
         dir: dir.clone(),
         seq: 0,
+        #[cfg(test)]
+        owner: owner::token(),
         log_shown: false,
         failure: None,
         pending: Vec::new(),
@@ -1228,10 +1279,11 @@ impl Ticker {
         let redraw = redraws();
         let json = crate::progress::json();
         #[cfg(test)]
-        let test_level = level;
+        let (test_level, test_owner) = (level, owner::token());
         let thread = std::thread::spawn(move || {
             #[cfg(test)]
             {
+                owner::adopt(test_owner);
                 crate::progress::set_level_in_test(Some(test_level));
                 crate::progress::set_json_in_test(Some(json));
             }
@@ -1354,6 +1406,7 @@ mod tests {
         let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = tempfile::NamedTempFile::new().unwrap();
         *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+        SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
         // The frame tests read every line the runner can print: debug.
         crate::progress::set_level_in_test(Some(Level::Debug));
         // A test that panicked mid-run leaves its run open; it is not this one's.
@@ -1933,6 +1986,7 @@ mod tests {
             crate::progress::set_level_in_test(Some(level));
             let f = tempfile::NamedTempFile::new().unwrap();
             *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
             let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
             assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
             let shown = frame();
@@ -1978,6 +2032,7 @@ mod tests {
             crate::progress::set_level_in_test(Some(level));
             let f = tempfile::NamedTempFile::new().unwrap();
             *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            SINK_OWNER.store(owner::token(), std::sync::atomic::Ordering::Relaxed);
             let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
             assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
             Cmd::new("true").status().unwrap();
