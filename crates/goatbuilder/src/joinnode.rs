@@ -5087,6 +5087,35 @@ mod tests {
     /// (GB-490). Before the agent attests, the live NetBird policy is checked:
     /// on the mesh path, the one site-scoped rule; on the LAN path, no such
     /// rule left (GB-491).
+    /// A server whose mesh_ip_a is not a NetBird address (a goatlite's is its
+    /// LAN address) has no mesh address apart from its LAN one: a bind there
+    /// without the switch is the LAN path. In 100.64.0.0/10 the switch is still
+    /// required (GB-490).
+    #[test]
+    fn a_server_with_no_distinct_mesh_address_binds_its_lan_address_without_the_switch() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b router_role=A\n").unwrap();
+        let hv = t.path().join("ops/ansible/host_vars/core-b.yml");
+        std::fs::create_dir_all(hv.parent().unwrap()).unwrap();
+        let nj = || plan(t.path(), &opts("zagros-b", "network-jump", "zagros"));
+        for (addr, ok) in [("192.0.2.2", true), ("100.128.0.1", true), ("100.63.255.255", true),
+                           ("100.64.0.1", false), ("100.127.255.254", false), ("100.100.0.9", false)] {
+            std::fs::write(&hv, format!("spire_server_bind_address: {addr}\nmesh_ip_a: {addr}\n")).unwrap();
+            match nj() {
+                Ok(ph) => {
+                    assert!(ok, "{addr} needs the switch");
+                    let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("spire-mesh-rule-check.py")).expect("the rule gate");
+                    assert!(g.cmd.contains(" --absent"), "{addr} is the LAN path: {}", g.cmd);
+                }
+                Err(e) => {
+                    let c = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+                    assert!(!ok && c.as_deref() == Some("GB-490"), "{addr}: {c:?} {e}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_network_jump_machine_attests_to_its_sites_server_on_a_declared_path() {
         let t = joiner_checkout();
