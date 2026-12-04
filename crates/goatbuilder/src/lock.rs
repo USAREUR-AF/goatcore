@@ -11,7 +11,7 @@
 //! (GB-517).
 
 use std::path::Path;
-use std::process::Command;
+use crate::runner::Cmd;
 
 /// The script, relative to a repository root or an assembled tree.
 pub const SCRIPT: &str = "ops/scripts/goatnet-lock.py";
@@ -22,8 +22,8 @@ pub const HELD: i32 = 3;
 pub const UNREADABLE: i32 = 4;
 
 /// The command that runs the script against `repo` with `args`.
-pub fn command(repo: &Path, args: &[String]) -> Command {
-    let mut c = Command::new("python3");
+pub fn command(repo: &Path, args: &[String]) -> Cmd {
+    let mut c = Cmd::new("python3");
     c.arg(repo.join(SCRIPT)).arg("--repo").arg(repo).args(args);
     c
 }

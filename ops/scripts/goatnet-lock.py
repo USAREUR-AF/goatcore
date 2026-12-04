@@ -302,6 +302,14 @@ OFFLINE_TEXT = ("goatnet lock NOT checked: GOAT_DEPLOY_OFFLINE=1 (an islanded si
                 "overlay's origin, where the lock lives)")
 
 
+LITE_TEXT = "goatnet lock not checked: a goatlite (goatlite.yaml) is one box and one operator, with no second holder to keep out"
+
+
+def lite(tree: Path) -> bool:
+    """A goatlite tree (ADR 1213): goatlite.yaml at its root, as goat-standup.sh reads it."""
+    return (tree / "goatlite.yaml").is_file()
+
+
 def check(store: Store, env_name: str, who: Holder, now: datetime | None = None) -> Outcome:
     if offline():
         return Outcome(OK, OFFLINE_TEXT)
@@ -488,6 +496,9 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:
         return USAGE if e.code else OK
     tree = Path(a.repo).resolve()
+    if a.verb in ("check", "check-groups", "check-play") and lite(tree):
+        print(LITE_TEXT)
+        return OK
     store = Store.open(tree)
     if getattr(a, "environment", None):
         a.environment = resolve_env(tree, a.environment)

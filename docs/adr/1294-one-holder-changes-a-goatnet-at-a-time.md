@@ -71,6 +71,9 @@ goatnet, and the record has to be visible from every machine that deploys.
   cannot reach the overlay's origin; the checks then pass with a line saying the
   lock was not checked, as the fresh-source check does for that run. Taking and
   releasing a lock always need the origin.
+  A goatlite (`goatlite.yaml` at the tree's root, ADR 1213) is one box and one
+  operator, with no second holder to keep out: its standup has no lock gate, so
+  its first run does not grow, and the checks pass with a line saying so.
 
 - **D5. Expiry and breaking.** Every lock is taken for a stated span of at most
   seven days and stops holding when it expires, so a crashed holder blocks no

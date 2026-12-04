@@ -525,7 +525,8 @@ locked, unexpired (GB-510), and refuse when the lock cannot be read (GB-517).
 `lock release` frees it; it expires on its own after the stated span (at most
 seven days); `lock break <environment> --reason TEXT` removes another holder's
 lock and records why. `ops/scripts/goatnet-lock.py` is the implementation;
-`goatbuilder lock` runs it from the tree it is pointed at.
+`goatbuilder lock` runs it from the tree it is pointed at. A goatlite, one box and one
+operator, has no lock gate in its standup, and the checks pass on its tree.
 
 ### `federate`: which party we are in phases 7, 8, 9 and 14
 

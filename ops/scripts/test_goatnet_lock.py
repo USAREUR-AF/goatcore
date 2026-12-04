@@ -226,6 +226,12 @@ class LockTest(unittest.TestCase):
         finally:
             del os.environ["GOAT_DEPLOY_OFFLINE"]
 
+    def test_a_goatlite_tree_passes_the_checks_without_a_git_origin(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "goatlite.yaml").write_text("name: pasture\n")
+            for verb in (["check", "pasture"], ["check-groups", "pasture_hosts"], ["check-play", "--", "p.yml"]):
+                self.assertEqual(gl.main(["--repo", d, *verb]), gl.OK, verb)
+
     def test_durations_parse(self):
         self.assertEqual(gl.duration("90m"), timedelta(minutes=90))
         self.assertEqual(gl.duration("4h"), timedelta(hours=4))

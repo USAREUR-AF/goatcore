@@ -604,7 +604,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // standup-phase-run runs these two lines without loading the store.
         ev.push(p(1, "GATE", "goatlite: create the local secrets store (strong random values; a value already there is kept)".into(), format!("python3 '{r}/ops/secrets/posture.py' init --if-env-file --env {site}")));
     }
-    ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate));
+    // goatlite is one box, one operator and no outside account: there is no
+    // second holder to keep out, and its first run may not grow (goatlite-growth.md §1).
+    if !s.lite {
+        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate));
+    }
     ev.push(p(1, "GATE", "config preflight (fail-closed)".into(), format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {g} {obs_arg}")));
     // Up to the manual step only: phase 11 issues the service token phase 12
     // reads, so scanning all fourteen phases here refused every first run.
@@ -4637,9 +4641,8 @@ mod tests {
         // LP-007: the env-file store is created by the run itself, after the render (it
         // needs the rendered groups) and before the first gate that loads it.
         assert_eq!(ph[1].cmd, "python3 '/r/ops/secrets/posture.py' init --if-env-file --env pasture");
-        assert_eq!(ph[2].label, "the goatnet's mutation lock is free or yours (ADR 1294)", "the render and the store come before every other gate");
-        assert_eq!(ph[2].cmd, "python3 '/r/ops/scripts/goatnet-lock.py' --repo '/r' check-groups pasture_hosts");
-        assert_eq!(ph[3].label, "config preflight (fail-closed)");
+        assert_eq!(ph[2].label, "config preflight (fail-closed)", "the render and the store come before every other gate");
+        assert!(!ph.iter().any(|p| p.cmd.contains("goatnet-lock.py")), "a goatlite is one box and one operator: no lock gate");
         let mint = ph.iter().find(|p| p.label == "mint leaf certs").unwrap();
         assert_eq!((mint.n, mint.cmd.as_str()), (4, "'/r/ops/scripts/mint-site-certs.sh' pasture --mint-ca-if-missing"));
         let login = ph.iter().find(|p| p.n == 11).expect("a LAN site without the token pauses at phase 11");
