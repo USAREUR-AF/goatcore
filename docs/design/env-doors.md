@@ -227,6 +227,11 @@ ingress (including one with no Tier 1 door); fail-closed to
 non-holders of a CA-signed client cert, so the public surface does not
 widen in practice.
 
+Revocation: designed, not built. Traefik accepts any client certificate the
+offline CA signed; it reads no CRL, here or in the crutch tier. Built: the
+crutch tier's refresh script installs on the host only a CRL the offline CA
+issued.
+
 ### As-built: the ZAGROS zenoh-door lane (2026-08-09, track `aggregator-golive`)
 
 The first built Tier 2 lane carries **zenoh, not SSH** — the CF-7 hosted
