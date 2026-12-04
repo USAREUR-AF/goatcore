@@ -240,3 +240,38 @@ fn the_directory_step_is_told_the_ca_set_phase_5_confirmed() {
         runs.last().unwrap()
     );
 }
+
+/// ADR 1242: our next CA's certificate reaches the directory step as
+/// `--next-ca` when FED_NEXT_CA_CERT names it, so the step uploads it beside
+/// the current one; unset, nothing is passed.
+#[test]
+fn the_directory_step_is_given_our_next_ca_when_it_is_named() {
+    let w = world();
+    stand_in_directory(&w);
+    let next = w.root.path().join("next-ca.pem");
+    let run = |with_next: bool| {
+        let mut c = w.command(&["hello-ally", "--to", "5"]);
+        c.env_remove("FED_NO_DIRECTORY")
+            .env("FED_DIRECTORY_URL", URL)
+            .env("FED_COUNTERPARTY_ID", "xab")
+            .env("FED_WORK", &w.work);
+        if with_next {
+            c.env("FED_NEXT_CA_CERT", &next);
+        } else {
+            c.env_remove("FED_NEXT_CA_CERT");
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", says(&out));
+    };
+    run(false);
+    run(true);
+    let runs = directory_runs(&w);
+    assert_eq!(runs.len(), 2, "{}", w.log());
+    assert_eq!(arg(&runs[0], "--next-ca"), None, "{}", runs[0]);
+    assert_eq!(
+        arg(&runs[1], "--next-ca"),
+        Some(next.to_str().unwrap()),
+        "{}",
+        runs[1]
+    );
+}
