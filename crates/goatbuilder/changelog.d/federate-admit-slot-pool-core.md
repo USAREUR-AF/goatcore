@@ -10,38 +10,47 @@ federate <partner>` stopped with GB-194: it fetched the org fragment at
 On such a core, with `FED_CORE_ACL_ORG` unset, admission now fetches, merges
 and places no org fragment: the role renders the whole access control from
 its declarations, and the partner's `zenoh_sovereign_peerings` entry carries
-the admission. The mode and the configuration path are read as the core
-machine resolves them (`ansible-inventory --host`); when the inventory
+the admission. Every ansible call it makes runs through `with-aws` with
+colour off. The mode and the configuration path are read as the core
+machine resolves them (`ansible-inventory --host`); when its variables
 cannot be read, the run says so. The core group must hold one machine as
-`ansible-inventory --list` counts them (GB-236). Sovereign ids must be 2 to
-16 of a-z, 0-9 and '-', CNs only A-Z, a-z, 0-9, '.' and '-', and key
-expressions printable ASCII without space, quote or backslash (GB-194).
+`ansible-inventory --list` counts them, and when that command fails,
+admission stops (GB-236). Sovereign ids must be 2 to 16 of a-z, 0-9 and
+'-', CNs only A-Z, a-z, 0-9, '.' and '-', and key expressions printable
+ASCII without space, quote or backslash (GB-194).
 Before approval it runs the role's play in check mode with that entry, with
 Ansible's diff size limit raised, applies the diff of the configuration to
-the live file, and compares the two sides as parsed entries. A
+the live file, and compares the two sides as parsed entries. Refused
+(GB-195): output with an escape sequence, a diff line with any other
+control character but tab, a task reported changed other than the render,
+the router leaf and the restart (a trust root, the compose file); a
 configuration holding a character the router could read otherwise (a
-carriage return, U+2028, U+2029, other control or whitespace characters),
-a duplicate key or a rule or subject without an id is refused (GB-195).
+carriage return, U+2028, U+2029, other control or whitespace characters,
+anything but printable ASCII in a string, also by an escape), a duplicate
+key or rule or subject id, a rule or subject without an id, an unquoted
+word that is not a JSON5 value, or nesting deeper than 64 levels.
 The summary shows the whole diff, every entry the partner can reach (its
 own rules, subjects, policies and stores, the rules its policies name,
-subjects with no CN and what they link, and the access-control settings)
-as the core will hold them, and every other changed entry, counted, as
-applied by this restart, not part of this admission; the agreement's
-fragment follows, labelled as the agreed rules. The approval digest binds
-the entries the partner can reach; the digest of the other changes is
-recorded beside it in the summary, and an approval by flag needs the same.
-A dry run whose diff Ansible skipped, that names another file, that
-changes none of the partner's entries while its entry changes, that
-changes lines but no parsed value, or that changes another sovereign's
-entries is refused (GB-195), as are `FED_CORE_ACL_SEED` or
-`FED_CORE_ACL_OUT` (GB-194). The dry run after placing must give the same
-entries and the same other changes, and the live configuration must not
-change before the restart, or nothing restarts and the placed files are
+subjects that name one of its CNs or no CN and what they link, and the
+access-control settings) as the core will hold them, and every other
+changed entry, counted, as applied by this restart; the agreement's
+fragment follows, labelled as the agreed rules. The approval digest covers
+the entries the partner can reach and the digest of the other changes:
+other changes than the ones shown need another approval. A dry run whose
+diff Ansible skipped, that names another file, that changes none of the
+partner's entries while its entry changes, that changes lines but no parsed
+value, that changes another sovereign's entries, or that adds a subject
+with no CN (it matches every certificate) is refused (GB-195), as are
+`FED_CORE_ACL_SEED` or `FED_CORE_ACL_OUT` (GB-194). The dry run after
+placing must give the same approval digest, and the live configuration must
+not change before the restart, or nothing restarts and the placed files are
 put back (GB-195). After the restart the live configuration is read again;
-when it does not hold the approved entries, the run says so (GB-196).
+when any entry is not the one the dry run after placing rendered, the run
+says so (GB-196).
 `goatbuilder federate backout <partner>` on such a core reads no
 org fragment either: it takes the partner out of `zenoh_sovereign_peerings`,
 runs the role's play with the paths the core machine resolves, and
 converges only when the live configuration, read after the run, no longer
-holds the partner's rules. Per-vendor cores and `FED_CORE_ACL_ORG` work as
-before. (#1921)
+holds the partner's rules; a value in any entry the role would render raw
+stops it, naming the file, the entry and the field. Per-vendor cores and
+`FED_CORE_ACL_ORG` work as before. (#1921)
