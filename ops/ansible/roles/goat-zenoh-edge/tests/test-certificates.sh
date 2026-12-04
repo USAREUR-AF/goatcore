@@ -183,6 +183,17 @@ else
   fail "the shared root's refusal does not name the partner's CA"; grep -E 'refused' "$LOG" | head -4 || true
 fi
 
+# A CA of our set may not sign a CA of the partner's set.
+W="$(case_work root-ours)"
+leaf "$W/pki" peering-outward fed.xaa.xab.01 root
+leaf "$W/pki" peering-inward fed.xab.xaa.01 root
+cp "$T/theirs-mid-ca.pem" "$W/theirs-ca.pem"
+printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s"}]}\n' \
+  "$(fp "$T/root-ca.pem")" "$(fp "$T/theirs-mid-ca.pem")" > "$W/agreement.json"
+cp "$T/root-ca.pem" "$T/edge/root-ours.pem"
+expect_refusal "our CA that also signs the partner's CA" "$W" "$T/edge/root-ours/tls" \
+  "also signs the partner's CA $(fp "$T/theirs-mid-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/root-ours.pem"
+
 # --- our CA, from the working directory -------------------------------------------
 # When goat_zenoh_edge_our_ca_path is the role's own <cert_dir>/our-ca.pem (its
 # default with the switch on), the role installs our CA itself, from
