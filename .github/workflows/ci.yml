@@ -179,6 +179,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
+      - name: tool cache at the path setup-python's builds are made for
+        # The Python builds setup-python installs find libpython by the path they
+        # were built for, /opt/hostedtoolcache. Installed elsewhere (a self-hosted
+        # runner's own tool cache), a subprocess a test starts without
+        # LD_LIBRARY_PATH loads the system's libpython and loses the job's
+        # packages, or starts not at all. On a GitHub-hosted runner this is
+        # already the tool cache, and the step changes nothing.
+        run: |
+          [ -w /opt/hostedtoolcache ] || sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/hostedtoolcache
+          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -321,6 +331,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
+      - name: tool cache at the path setup-python's builds are made for
+        # The Python builds setup-python installs find libpython by the path they
+        # were built for, /opt/hostedtoolcache. Installed elsewhere (a self-hosted
+        # runner's own tool cache), a subprocess a test starts without
+        # LD_LIBRARY_PATH loads the system's libpython and loses the job's
+        # packages, or starts not at all. On a GitHub-hosted runner this is
+        # already the tool cache, and the step changes nothing.
+        run: |
+          [ -w /opt/hostedtoolcache ] || sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/hostedtoolcache
+          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'

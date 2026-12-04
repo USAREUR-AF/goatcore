@@ -148,7 +148,7 @@ The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted r
 | S3 | The job and its workflow reference no secret but `secrets.GITHUB_TOKEN`. | A pool machine runs code from any branch a maintainer pushed; it is given nothing it could leak. |
 | S4 | Neither the workflow nor the job grants a write permission. | The job's token stays read-only on the pool. |
 
-To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks.
+To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks. A pool job that uses `actions/setup-python` first makes `/opt/hostedtoolcache` its tool cache (`AGENT_TOOLSDIRECTORY`): the Python builds setup-python installs find their `libpython` by that path, and installed anywhere else, a subprocess started without `LD_LIBRARY_PATH` loads the system's `libpython` and loses the job's packages, or does not start. Built: the step "tool cache at the path setup-python's builds are made for" in `python-and-ansible` and `python-tests`.
 
 ## Where they run
 
