@@ -179,11 +179,20 @@ to empty it too, losing those rows (the export cannot be taken
 again once a database was truncated).
 
 When GB-485 refuses a trigger in a database whose guards must fire during the
-copy (the revocation and hub-authority guards on Kratos), the copy needs a
-superuser as the site's role: change the role in the site's interface
-connection string for the founder's subscription to a superuser, run the
-reseed again, and once step 6 has passed, put the replication role back in
-that connection string, so no superuser password stays in it.
+copy (the revocation and hub-authority guards on Kratos), run step 5 again with
+`--copy-as owner`. The copy then runs as the site's own superuser (the role
+`--node-psql` connects as), not through Spock's table copy: inside the copy
+marker, with `application_name` `<subscription>_copy` and the subscription's
+replication origin set, so the guards take the copied rows as the founder's,
+and every table of the database is deleted and streamed in from the founder in
+one transaction, never written to disk. A copy that fails, or whose connection
+drops, keeps nothing; run the step again. No connection string changes and no
+role is given anything. Step 6 then deletes the marker as before. Test:
+`ops/postgres/spock/tests/owner-copy/run.sh`.
+
+A subscription that reads `replicating` while tables it is copying stay
+unfinished is reported by spock-drift-watch
+(`spock_table_sync_pending_tables`) and alerts as `SpockTableCopyStuck`.
 
 ### 4. If step 7 hands rows back
 
