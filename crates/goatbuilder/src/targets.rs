@@ -38,9 +38,17 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 11] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 13] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
+
+/// The built-in steps that work on the machine join-node finishes rather than
+/// on its site's core node.
+const MACHINE_BUILTINS: [&str; 2] = ["utility-play-present", "site-spire-agent"];
+
+/// The built-in steps a type standup builds in phase 14 may name: standup
+/// prints each as a SKIP, since only join-node runs it.
+pub(crate) const STANDUP_SKIPS: [&str; 1] = ["site-spire-agent"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -556,9 +564,9 @@ pub(crate) struct ModelOs {
     pub image: String,
     /// Each Ubuntu release and its state on the model.
     pub ubuntu: BTreeMap<String, String>,
-    /// The image the model's builder writes, pinned (`goatbuilder image`).
+    /// The image the model's builder writes for each Ubuntu release, pinned (`goatbuilder image`).
     #[serde(default)]
-    pub golden_image: Option<GoldenImage>,
+    pub golden_image: BTreeMap<String, GoldenImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -927,7 +935,8 @@ fn shape_problem(t: &TargetType) -> Option<String> {
             if e.label.is_some() || e.tag.is_some() {
                 return Some(format!("phase entry {n} is a built-in step, which has its own label"));
             }
-            if b != "utility-play-present" && t.group_template() != CORE_GROUP {
+            // These work on the machine itself; the others on the site's core node.
+            if !MACHINE_BUILTINS.contains(&b.as_str()) && t.group_template() != CORE_GROUP {
                 return Some(format!("phase entry {n} names the built-in step '{b}', which works on the site's core node; this type's group is {}", t.group_template()));
             }
         }
@@ -944,7 +953,7 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         return Some("it lists services and standup builds it in obs-legs, which deploys none".into());
     }
     match t.site.as_ref().map(|s| s.standup) {
-        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.is_some() || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
+        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.as_deref().is_some_and(|b| !STANDUP_SKIPS.contains(&b)) || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
         Some(Standup::ObsLegs) if t.name != "obs" => Some("obs-legs is how standup builds the type obs, and no other".into()),
         Some(Standup::ObsLegs) if ["baseline", "utility", "stack"].iter().any(|l| t.phases.iter().filter(|e| e.leg.as_deref() == Some(l)).count() != 1) => Some("a type standup builds in obs-legs has one entry for each leg: baseline, utility, stack".into()),
         _ => None,
@@ -1090,7 +1099,7 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
     let refused = |what: String| -> anyhow::Error { goat_errors::coded("GB-414", format!("{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed", t.name, i.var, i.why)).into() };
     let list = i.kind == InputKind::List;
     let mapping = i.kind == InputKind::Mapping;
-    match declared(repo, t, site, node, &i.var, true, list || mapping)? {
+    match declared(repo, t, site, node, &i.var, true, if list || mapping { Shape::List } else { Shape::Text })? {
         None => Err(refused(format!("it is not set (host_vars/{node}, its inventory line, group_vars/{} or group_vars/all)", t.group(site)))),
         Some((Found::Keys(_), at)) if !mapping => Err(refused(format!("{at} sets it to a mapping, not {}", if list { "a list" } else { "one value" }))),
         Some((Found::Entries(_), at)) if mapping => Err(refused(format!("{at} sets it to a list, not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
@@ -1151,6 +1160,14 @@ pub(crate) fn text_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: 
     Ok(declared_var(repo, t, site, node, key, true)?.map(|(v, at)| (v.trim().to_string(), at)).filter(|(v, _)| !v.is_empty()))
 }
 
+/// [`text_of`], where a YAML boolean or number also counts, as its text.
+pub(crate) fn scalar_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<String>> {
+    Ok(declared(repo, t, site, node, key, true, Shape::Scalar)?.and_then(|(v, _)| match v {
+        Found::Text(v) => Some(v.trim().to_string()).filter(|v| !v.is_empty()),
+        Found::Entries(_) | Found::Keys(_) => None,
+    }))
+}
+
 /// Whether a machine resolves `key` where Ansible reads it for that machine
 /// (its host_vars, its inventory lines, its group's vars, then all), a
 /// templated value counting as set. Unset, or set to an empty string, is not.
@@ -1162,7 +1179,7 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
 /// declared, read as [`resolves`] reads a value: `None` when it is not declared
 /// or is not a list.
 pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(usize, String)>> {
-    Ok(declared(repo, t, site, node, key, false, true)?.and_then(|(v, at)| match v {
+    Ok(declared(repo, t, site, node, key, false, Shape::List)?.and_then(|(v, at)| match v {
         Found::Entries(n) => Some((n, at)),
         Found::Text(_) | Found::Keys(_) => None,
     }))
@@ -1171,22 +1188,24 @@ pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, 
 /// [`declared_family`]'s reading for any variable. `templated` keeps a
 /// templated value (as set); otherwise it is not a value to check.
 fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
-    Ok(declared(repo, t, site, node, key, templated, false)?.and_then(|(v, at)| match v {
+    Ok(declared(repo, t, site, node, key, templated, Shape::Text)?.and_then(|(v, at)| match v {
         Found::Text(v) => Some((v, at)),
         Found::Entries(_) | Found::Keys(_) => None,
     }))
 }
 
-/// [`declared_var`], where `list` also takes a YAML list in host_vars or
+/// [`declared_var`], where [`Shape::List`] also takes a YAML list in host_vars or
 /// group_vars, as its number of entries. An inventory line or a
 /// `[group:vars]` section is read as text.
-fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool, list: bool) -> Result<Option<(Found, String)>> {
+/// [`Shape::Scalar`] also takes a YAML boolean or number in host_vars or
+/// group_vars, as its text (`true`, `8081`), the way Ansible reads it.
+fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool, shape: Shape) -> Result<Option<(Found, String)>> {
     let ansible = repo.join("ops/ansible");
     let found = |hit: Option<(Found, String)>| hit.filter(|(v, _)| templated || !matches!(v, Found::Text(v) if v.contains("{{")));
-    if let Some(hit) = in_vars(&ansible, "host_vars", node, key, list)? {
+    if let Some(hit) = in_vars(&ansible, "host_vars", node, key, shape)? {
         return Ok(found(Some(hit)));
     }
-    let inventories: Vec<String> = std::iter::once("inventory/mgmt-hosts-mesh.ini".to_string()).chain(t.inventory(site)).chain(["inventory/mgmt-hosts.ini".to_string()]).collect();
+    let inventories = inventories(t, site);
     let texts: Vec<(String, String)> = inventories.iter().map(|i| (i.clone(), std::fs::read_to_string(ansible.join(i)).unwrap_or_default())).collect();
     for (i, text) in &texts {
         // A host listed twice in one inventory: its later line wins.
@@ -1203,7 +1222,7 @@ fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, temp
     }
     let group = t.group(site);
     for g in [group.as_str(), "all"] {
-        if let Some(hit) = in_vars(&ansible, "group_vars", g, key, list)? {
+        if let Some(hit) = in_vars(&ansible, "group_vars", g, key, shape)? {
             return Ok(found(Some(hit)));
         }
     }
@@ -1215,6 +1234,150 @@ fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, temp
         }
     }
     Ok(None)
+}
+
+/// The inventory files a machine's variables are read from, in that order.
+fn inventories(t: &TargetType, site: &str) -> Vec<String> {
+    std::iter::once("inventory/mgmt-hosts-mesh.ini".to_string()).chain(t.inventory(site)).chain(["inventory/mgmt-hosts.ini".to_string()]).collect()
+}
+
+/// The text of each inventory file of `files` (relative to ops/ansible, or
+/// absolute), as (file, text). A file that does not exist is left out, as
+/// Ansible skips it; one that exists and cannot be read is an error naming it.
+pub(crate) fn ini_texts(repo: &Path, files: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for i in files {
+        match std::fs::read_to_string(repo.join("ops/ansible").join(i)) {
+            Ok(t) => out.push((i.clone(), t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{i} cannot be read: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+/// An INI section header's group and kind (`""`, `"vars"`, `"children"`).
+fn ini_section(line: &str) -> Option<(String, String)> {
+    let head = line.split(['#', ';']).next().unwrap_or_default().trim();
+    let h = head.strip_prefix('[')?.strip_suffix(']')?;
+    let (g, kind) = h.split_once(':').unwrap_or((h, ""));
+    Some((g.trim().to_string(), kind.trim().to_string()))
+}
+
+/// Every `[<group>:vars]` section of the inventory `texts` that sets `key`,
+/// as (group, value as written, file); a templated value is kept as written.
+pub(crate) fn ini_group_values(texts: &[(String, String)], key: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for (i, text) in texts {
+        let mut group: Option<String> = None;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                group = ini_section(line).filter(|(_, k)| k == "vars").map(|(g, _)| g);
+                continue;
+            }
+            let Some(g) = &group else { continue };
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == key {
+                    let v = v.trim().trim_matches(['"', '\'']).trim().to_string();
+                    out.push((g.clone(), v, i.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every group the inventory `texts` name: in a section header (`[g]`,
+/// `[g:children]`, `[g:vars]`) or as a child under `[g:children]`.
+pub(crate) fn ini_groups(texts: &[(String, String)]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for (_, text) in texts {
+        let mut children = false;
+        for line in text.lines().map(str::trim) {
+            if let Some((g, kind)) = ini_section(line) {
+                children = kind == "children";
+                out.insert(g);
+                continue;
+            }
+            let word = line.split(['#', ';']).next().unwrap_or_default().split_whitespace().next().unwrap_or_default();
+            if children && !word.is_empty() {
+                out.insert(word.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Whether an inventory host pattern names `node`: an optional `:port` after
+/// the name, and Ansible's ranges `[a:b]` and `[a:b:step]`, numeric (a leading
+/// zero fixes the width) or of single letters.
+pub(crate) fn host_pattern_covers(pattern: &str, node: &str) -> bool {
+    let close = pattern.rfind(']').map_or(0, |c| c + 1);
+    let name = match pattern[close..].rfind(':') {
+        Some(c) if !pattern[close + c + 1..].is_empty() && pattern[close + c + 1..].bytes().all(|b| b.is_ascii_digit()) => &pattern[..close + c],
+        _ => pattern,
+    };
+    covers(name, node)
+}
+
+fn covers(pat: &str, node: &str) -> bool {
+    let Some(open) = pat.find('[') else { return pat == node };
+    let Some(close) = pat[open..].find(']').map(|c| open + c) else { return pat == node };
+    let (prefix, inner, tail) = (&pat[..open], &pat[open + 1..close], &pat[close + 1..]);
+    let Some(rest) = node.strip_prefix(prefix) else { return false };
+    let parts: Vec<&str> = inner.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return pat == node;
+    }
+    // An empty start is 0, as Ansible reads `[:5]`.
+    let (b, e) = (if parts[0].is_empty() { "0" } else { parts[0] }, parts[1]);
+    let Ok(step) = parts.get(2).map_or(Ok(1), |s| s.parse::<u64>()) else { return false };
+    if step == 0 {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if digits(b) && digits(e) {
+        let width = (b.len() > 1 && b.starts_with('0')).then_some(b.len());
+        let (Ok(lo), Ok(hi)) = (b.parse::<u64>(), e.parse::<u64>()) else { return false };
+        let run = rest.bytes().take_while(u8::is_ascii_digit).count();
+        return (1..=run).any(|k| {
+            let cand = &rest[..k];
+            let shaped = match width {
+                Some(w) => cand.len() == w,
+                None => cand == "0" || !cand.starts_with('0'),
+            };
+            shaped && cand.parse::<u64>().is_ok_and(|v| v >= lo && v <= hi && (v - lo).is_multiple_of(step)) && covers(tail, &rest[k..])
+        });
+    }
+    const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let (Some(lo), Some(hi)) = (LETTERS.find(b).filter(|_| b.len() == 1), LETTERS.find(e).filter(|_| e.len() == 1)) else { return pat == node };
+    let Some(c) = rest.chars().next().filter(char::is_ascii_alphabetic) else { return false };
+    let at = LETTERS.find(c).unwrap_or(usize::MAX);
+    at >= lo && at <= hi && ((at - lo) as u64).is_multiple_of(step) && covers(tail, &rest[1..])
+}
+
+/// `key` on each host line whose pattern names `node` in the inventory
+/// `texts`, as (value as written, file).
+pub(crate) fn ini_host_values(texts: &[(String, String)], node: &str, key: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, text) in texts {
+        let mut hosts = true;
+        for line in text.lines() {
+            let t = line.trim();
+            if let Some((_, kind)) = ini_section(t) {
+                hosts = kind.is_empty();
+                continue;
+            }
+            let mut words = t.split_whitespace();
+            if !hosts || !words.next().is_some_and(|p| host_pattern_covers(p, node)) {
+                continue;
+            }
+            if let Some(v) = words.take_while(|w| !w.starts_with(['#', ';'])).find_map(|w| w.strip_prefix(key)?.strip_prefix('=')) {
+                out.push((v.trim_matches(['"', '\'']).to_string(), i.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// `key` in an inventory's `[<group>:vars]` section; the last one wins.
@@ -1241,9 +1404,21 @@ fn in_ini_vars(text: &str, group: &str, key: &str) -> Option<String> {
     value
 }
 
+/// What a var reader takes from host_vars or group_vars besides a string.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// A string only.
+    Text,
+    /// A string, or a list or mapping, as its number of entries.
+    List,
+    /// A string, or a boolean or number, as its text.
+    Scalar,
+}
+
 /// `key` in `<kind>/<name>.yml|.yaml` or the files of `<kind>/<name>/`,
 /// read in Ansible's order: the last that sets it wins.
-fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Result<Option<(Found, String)>> {
+fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, shape: Shape) -> Result<Option<(Found, String)>> {
+    let (list, scalars) = (shape == Shape::List, shape == Shape::Scalar);
     let mut paths: Vec<std::path::PathBuf> = ["yml", "yaml"].iter().map(|x| ansible.join(kind).join(format!("{name}.{x}"))).collect();
     let mut inside: Vec<std::path::PathBuf> = std::fs::read_dir(ansible.join(kind).join(name)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect()).unwrap_or_default();
     inside.sort();
@@ -1259,6 +1434,8 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Res
         let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| unreadable(format!("it is not readable YAML: {e}")))?;
         match doc.get(key) {
             Some(serde_yaml::Value::String(v)) => hit = Some((Found::Text(v.clone()), at)),
+            Some(serde_yaml::Value::Bool(b)) if scalars => hit = Some((Found::Text(b.to_string()), at)),
+            Some(serde_yaml::Value::Number(n)) if scalars => hit = Some((Found::Text(n.to_string()), at)),
             Some(serde_yaml::Value::Sequence(entries)) if list => hit = Some((Found::Entries(entries.len()), at)),
             Some(serde_yaml::Value::Mapping(keys)) if list => hit = Some((Found::Keys(keys.len()), at)),
             Some(_) if key == FAMILY_KEY => return Err(unreadable(format!("{FAMILY_KEY} is one word, the name of a platform family"))),

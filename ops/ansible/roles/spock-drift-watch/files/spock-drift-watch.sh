@@ -29,6 +29,13 @@
 # site leaves an account with no owner, repaired only by a person
 # (goat-reinstate-netbird-role --set-owner).
 #
+# For every peer and watched database it also reports how many tables a
+# subscription that is enabled has not finished copying (spock.local_sync_status
+# not 'r'): spock_table_sync_pending_tables. Such a subscription reads
+# replicating while the tables it is still copying stay short; a copy that
+# cannot finish (its role lacks what the copy needs) retries without end. It is
+# a count as it stands; the alert fires when it stays above zero.
+#
 # Inputs (from /etc/spock-drift-watch.env, or $SPOCK_DRIFT_ENV_FILE):
 #   SPOCK_DRIFT_SITE        — site label
 #   SPOCK_DRIFT_TEXTFILE    — path to the .prom output file
@@ -99,6 +106,10 @@ emit "# HELP spock_netbird_role_held_above_cap NetBird users this peer holds abo
 emit "# TYPE spock_netbird_role_held_above_cap gauge"
 emit "# HELP spock_netbird_accounts_owner_count_wrong NetBird accounts at this peer without exactly one owner."
 emit "# TYPE spock_netbird_accounts_owner_count_wrong gauge"
+emit "# HELP spock_table_sync_pending_tables Tables an enabled subscription at this peer has not finished copying (spock.local_sync_status not 'r')."
+emit "# TYPE spock_table_sync_pending_tables gauge"
+emit "# HELP spock_table_sync_readable 1 when drift-watch's user can read this peer's spock.local_sync_status, 0 when it cannot and no count is made."
+emit "# TYPE spock_table_sync_readable gauge"
 emit "# HELP spock_ace_lww_lost_rows Rows of a watched table this peer's spock.resolutions shows last-write-wins replaced with different content (insert_exists, update_update). Alert on an increase."
 emit "# TYPE spock_ace_lww_lost_rows gauge"
 emit "# HELP spock_ace_lww_lost_readable 1 when drift-watch's user can read this peer's spock.resolutions (or the database has none), 0 when it cannot and no loss count is made."
@@ -109,7 +120,31 @@ emit "spock_ace_drift_watch_peers{site=\"${SPOCK_DRIFT_SITE}\"} ${PEER_COUNT}"
 
 if [[ "$PEER_COUNT" -lt 2 ]]; then
   echo "spock-drift-watch: ${PEER_COUNT} peer(s) configured; need ≥2 for diff. Emitting heartbeat only."
-  emit "spock_ace_drift_watch_last_run_seconds{site=\"${SPOCK_DRIFT_SITE}\"} $(date +%s)"
+  # Per peer: tables an enabled subscription has not finished copying.
+for peer_json in "${PEERS_LIST[@]}"; do
+  peer_name=$(jq -r '.name' <<<"$peer_json")
+  for db in "${LOST_DBS[@]}"; do
+    access=$(peer_sql "$peer_json" "$db" "$SYNC_ACCESS_SQL" catalog)
+    if [[ "$access" == "ERR" ]]; then
+      fail=$((fail + 1))
+      continue
+    fi
+    if [[ "$access" != "readable" ]]; then
+      [[ "$access" == "denied" ]] && echo "spock-drift-watch: ${peer_name}/${db}: this user cannot read spock.local_sync_status; no copy count" >&2
+      emit "spock_table_sync_readable{site=\"${SPOCK_DRIFT_SITE}\",peer=\"${peer_name}\",db=\"${db}\"} 0"
+      continue
+    fi
+    pending=$(peer_sql "$peer_json" "$db" "$SYNC_PENDING_SQL" catalog)
+    if [[ "$pending" == "ERR" || ! "$pending" =~ ^[0-9]+$ ]]; then
+      fail=$((fail + 1))
+      continue
+    fi
+    emit "spock_table_sync_readable{site=\"${SPOCK_DRIFT_SITE}\",peer=\"${peer_name}\",db=\"${db}\"} 1"
+    emit "spock_table_sync_pending_tables{site=\"${SPOCK_DRIFT_SITE}\",peer=\"${peer_name}\",db=\"${db}\"} ${pending}"
+  done
+done
+
+emit "spock_ace_drift_watch_last_run_seconds{site=\"${SPOCK_DRIFT_SITE}\"} $(date +%s)"
   install -m 0644 "$TMP_OUT" "$SPOCK_DRIFT_TEXTFILE"
   exit 0
 fi
@@ -124,15 +159,21 @@ peer_query() {
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
-  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') FROM \"${table//\"/\"\"}\" t${where:+ WHERE $where};"
+  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') FROM public.\"${table//\"/\"\"}\" t${where:+ WHERE $where};"
 
-  peer_sql "$peer_json" "$db" "$sql"
+  peer_sql "$peer_json" "$db" "$sql" catalog
 }
 
 # Helper: run one statement on one peer's database, with the peer's password
 # and a 3-attempt retry. Echoes the rows, or "ERR" on persistent failure.
+# With "catalog" as the fourth argument the session starts with search_path
+# pg_catalog, pg_temp, so names resolve only from pg_catalog: used for every
+# watched database, which is configuration and may be one a store's login owns;
+# the SQL names public.* and spock.* in full. Without it the database's own
+# path is used: only for the kratos and netbird reports below, whose functions
+# need it, in databases postgres owns.
 peer_sql() {
-  local peer_json="$1" db="$2" sql="$3"
+  local peer_json="$1" db="$2" sql="$3" path="${4:-}"
   local host port user password_env password
   host=$(jq -r '.host'        <<<"$peer_json")
   port=$(jq -r '.port'        <<<"$peer_json")
@@ -145,9 +186,16 @@ peer_sql() {
   fi
   local _attempt out
   for _attempt in 1 2 3; do
-    out=$(PGPASSWORD="$password" psql \
-            -h "$host" -p "$port" -U "$user" -d "$db" \
-            -X -A -t -q -c "$sql" 2>/dev/null) && {
+    if [[ "$path" == catalog ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp' psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null)
+    else
+      # psql-search-path: only kratos, netbird — the ceiling and role reports' functions use the database's own path
+      out=$(PGPASSWORD="$password" psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null)
+    fi && {
       printf '%s' "$out"
       return
     }
@@ -202,6 +250,16 @@ LOST_SQL="SELECT regexp_replace(relname, '^.*[.]', '') || '|' || count(*)
            WHERE conflict_type IN ('insert_exists', 'update_update')
              AND local_tuple IS DISTINCT FROM remote_tuple
            GROUP BY regexp_replace(relname, '^.*[.]', '');"
+
+SYNC_ACCESS_SQL="SELECT CASE
+  WHEN NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'spock') THEN 'absent'
+  WHEN NOT has_schema_privilege('spock', 'USAGE') THEN 'denied'
+  WHEN to_regclass('spock.local_sync_status') IS NULL OR to_regclass('spock.subscription') IS NULL THEN 'absent'
+  WHEN has_table_privilege('spock.local_sync_status', 'SELECT') AND has_table_privilege('spock.subscription', 'SELECT') THEN 'readable'
+  ELSE 'denied' END;"
+SYNC_PENDING_SQL="SELECT count(*) FROM spock.local_sync_status ls
+                     JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                    WHERE s.sub_enabled AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r';"
 
 mapfile -t PEERS_LIST < <(jq -c '.[]' <<<"$SPOCK_DRIFT_PEERS")
 mapfile -t TABLES_LIST < <(jq -c '.[]' <<<"$SPOCK_DRIFT_TABLES")
@@ -331,9 +389,9 @@ mapfile -t LOST_DBS < <(jq -r '[.[].db] | unique | .[]' <<<"$SPOCK_DRIFT_TABLES"
 for peer_json in "${PEERS_LIST[@]}"; do
   peer_name=$(jq -r '.name' <<<"$peer_json")
   for db in "${LOST_DBS[@]}"; do
-    access=$(peer_sql "$peer_json" "$db" "$RESOLUTIONS_ACCESS_SQL")
+    access=$(peer_sql "$peer_json" "$db" "$RESOLUTIONS_ACCESS_SQL" catalog)
     lost=""
-    [[ "$access" == "readable" ]] && lost=$(peer_sql "$peer_json" "$db" "$LOST_SQL")
+    [[ "$access" == "readable" ]] && lost=$(peer_sql "$peer_json" "$db" "$LOST_SQL" catalog)
     if [[ "$access" == "ERR" || "$lost" == "ERR" ]]; then
       fail=$((fail + 1))
       continue

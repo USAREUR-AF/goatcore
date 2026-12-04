@@ -47,10 +47,12 @@ For each (peer-A, peer-B, db, table):
 SELECT
   COUNT(*) AS row_count,
   COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') AS table_hash
-FROM <table> t
+FROM public."<table>" t
 ```
 
-Run on both peers. Compare:
+Run on both peers, in a session that starts with
+`PGOPTIONS=-c search_path=pg_catalog,pg_temp`, so `count`, `md5` and `string_agg` are
+pg_catalog's whatever the database's owner put in `public` or set as its search_path. Compare:
 - If row counts differ → drift count = abs(count_a - count_b).
 - If row counts match but hashes differ → drift count = 1 (column-level divergence; F-003 LWW silent loss class).
 - If both match → drift count = 0.
@@ -119,6 +121,19 @@ log shows replaced with different content:
 ```text
 spock_ace_lww_lost_rows{site,peer,db,table}
 ```
+
+For every peer and watched database it also reports how many tables an
+enabled subscription has not finished copying (`spock.local_sync_status`
+not `r`):
+
+```text
+spock_table_sync_pending_tables{site,peer,db}
+spock_table_sync_readable{site,peer,db}    1, or 0 when this user cannot read the catalog
+```
+
+Such a subscription reads `replicating` while the tables it is still copying
+stay short at that peer. `SpockTableCopyStuck` fires when the count stays
+above zero for two runs.
 
 It counts `insert_exists` and `update_update` rows whose local and remote
 versions differ. A resolution whose two versions are equal, such as one row

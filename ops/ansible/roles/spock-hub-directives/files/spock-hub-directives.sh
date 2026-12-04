@@ -12,8 +12,9 @@
 #      refused_origin and counted in the alert metric;
 #   2. sever_site / restore_site disable / enable this site's subscriptions
 #      from the named node in every Spock database;
-#   3. identity_* and transfer_owner are carried out through this site's
-#      Kratos admin API, only when this site owns the identity
+#   3. identity_* are carried out through this site's Kratos admin API, and
+#      transfer_owner through goat_transfer_owner in its Kratos database,
+#      only when this site owns the identity
 #      (metadata_admin.owner_site; none recorded = the hub). Otherwise the row
 #      is recorded as not_owner and left to the owner.
 #
@@ -26,6 +27,12 @@
 #   HUB_DIRECTIVES_POSTGRES   the local Postgres container (postgres-a); psql runs
 #                             inside it as postgres, as spock-mesh-peering does,
 #                             so no database password is needed
+#   HUB_DIRECTIVES_OWNER_REASSERT  true to re-issue the identities this site
+#                             queued after a partition heals (goat_owner_reassert,
+#                             hub-authority/kratos.sql); off unless "true"
+#
+# The re-issue step logs, per identity, only its id, the queue reason, the
+# result, the attempt number and the count of rows re-issued: never a row.
 #
 # Exit: 0 when every pending directive was recorded, 1 on config error,
 # 2 when a directive failed (recorded as failed; retried by hand, see README).
@@ -39,9 +46,19 @@ source "$ENV_FILE"
 : "${HUB_DIRECTIVES_SITE:?missing}" "${HUB_DIRECTIVES_HUB:?missing}" "${HUB_DIRECTIVES_DBS:?missing}"
 : "${HUB_DIRECTIVES_POSTGRES:?missing}"
 
+# netbird and kratos only: the ledger's and the guard's functions resolve names
+# through the database's own path, and postgres owns both databases.
+# psql-search-path: only netbird, kratos — called with -d netbird or -d kratos
 psqlc() { docker exec -u postgres "$HUB_DIRECTIVES_POSTGRES" psql -U postgres -X -q -v ON_ERROR_STOP=1 "$@"; }
 sql() { # sql <db> <statement>  -> unaligned, tuples only
   psqlc -At -d "$1" -c "$2"
+}
+# Any database in HUB_DIRECTIVES_DBS: the session starts with search_path
+# pg_catalog, pg_temp and the SQL names spock.* in full, so names resolve only
+# from pg_catalog.
+spock_sql() { # spock_sql <db> <statement>  -> unaligned, tuples only
+  docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' "$HUB_DIRECTIVES_POSTGRES" \
+    psql -U postgres -X -q -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"
 }
 lit() { # SQL string literal
   printf "'%s'" "${1//\'/\'\'}"
@@ -60,9 +77,9 @@ set_subs() { # set_subs <provider node> <enable|disable>
   for db in $HUB_DIRECTIVES_DBS; do
     while read -r sub; do
       [[ -n "$sub" ]] || continue
-      sql "$db" "SELECT spock.sub_$2($(lit "$sub"), true);" >/dev/null
+      spock_sql "$db" "SELECT spock.sub_$2($(lit "$sub"), true);" >/dev/null
       n=$((n+1))
-    done < <(sql "$db" "SELECT s.sub_name FROM spock.subscription s JOIN spock.node n ON n.node_id = s.sub_origin
+    done < <(spock_sql "$db" "SELECT s.sub_name FROM spock.subscription s JOIN spock.node n ON n.node_id = s.sub_origin
                          WHERE n.node_name = $(lit "$1");")
   done
   echo "$n subscription(s) $2d"
@@ -71,30 +88,28 @@ set_subs() { # set_subs <provider node> <enable|disable>
 owner_of() { # owner_of <identity id>  -> owner node, or empty when the identity is not here
   local row
   row=$(kratos GET "/admin/identities/$1" 2>/dev/null) || return 0
-  jq -r --arg hub "$HUB_DIRECTIVES_HUB" '.metadata_admin.owner_site // $hub' <<<"$row"
+  jq -r --arg hub "$HUB_DIRECTIVES_HUB" '(.metadata_admin.owner_site // "") | if . == "" then $hub else . end' <<<"$row"
 }
 
-identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout
-  local kind="$1" id="$2" body="$3" cur put
+identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout; non-zero when the act failed
+  local kind="$1" id="$2" body="$3" n
   case "$kind" in
     identity_edit)
-      kratos PATCH "/admin/identities/$id" "$(jq -c .patch <<<"$body")" >/dev/null
+      kratos PATCH "/admin/identities/$id" "$(jq -c .patch <<<"$body")" >/dev/null || return 1
       echo "patched" ;;
     identity_delete)
-      kratos DELETE "/admin/identities/$id" >/dev/null
+      kratos DELETE "/admin/identities/$id" >/dev/null || return 1
       echo "deleted" ;;
     identity_resave)
       # Re-issue the identity's rows with the same ids (goat_identity_resave,
       # in the Kratos revocation guard), so a site that discarded them at a
       # same-email collision receives them as fresh inserts.
-      echo "identity_resave: $(sql kratos "SELECT goat_identity_resave($(lit "$id")::uuid);") row(s) re-issued" ;;
+      n=$(sql kratos "SELECT goat_identity_resave($(lit "$id")::uuid);") || return 1
+      echo "identity_resave: $n row(s) re-issued" ;;
     transfer_owner)
-      cur=$(kratos GET "/admin/identities/$id")
-      put=$(jq -c --arg site "$(jq -r '.site // empty' <<<"$body")" '
-        {schema_id, traits, state, metadata_public,
-         metadata_admin: (if $site == "" then .metadata_admin
-                          else ((.metadata_admin // {}) + {owner_site: $site}) end)}' <<<"$cur")
-      kratos PUT "/admin/identities/$id" "$put" >/dev/null
+      # Through goat_transfer_owner (hub-authority/kratos.sql): the store
+      # keeps owner_site against any other update, a Kratos PUT included.
+      sql kratos "SELECT goat_transfer_owner($(lit "$id")::uuid, $(lit "$(jq -r '.site // empty' <<<"$body")"));" >/dev/null || return 1
       echo "$kind" ;;
   esac
 }
@@ -137,18 +152,72 @@ while IFS=$'\t' read -r id kind subject body origin; do
 done < <(psqlc -At -F $'\t' -d netbird \
            -c "SELECT id, kind, subject, body::text, coalesce(origin, '') FROM goat_hub_directives_pending;")
 
+# The owner's re-assert after heal: identities this site queued when it
+# rejected another site's row as the owner (or holding a higher owner_epoch),
+# re-issued one transaction each. A success removes the queue entry in the
+# same transaction; a failure counts an attempt and is retried next run.
+reasserted=0 reassert_failed=0
+if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+  while IFS=$'\t' read -r rid reason attempts; do
+    [[ -n "$rid" ]] || continue
+    result=$(sql kratos "SELECT public.goat_owner_reassert($(lit "$rid")::uuid);" 2>/dev/null) || result=failed
+    case "$result" in
+      resaved) reasserted=$((reasserted+1)) ;;
+      failed)  reassert_failed=$((reassert_failed+1)) ;;
+    esac
+    echo "spock-hub-directives: reassert $rid $reason $result attempt $((attempts+1))"
+  done < <(sql kratos "SELECT identity_id, reason, attempts FROM public.goat_owner_reassert_list();" | tr '|' '\t')
+fi
+
 if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
+  # A count this run cannot read fails the run and leaves the last file, whose
+  # goat_hub_directives_last_run_seconds then ages: a file with a line without
+  # a value would be refused whole by node_exporter, every series with it.
+  n_refused=$(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'refused_origin';") || n_refused=
+  n_failed=$(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'failed';") || n_failed=
+  n_pending=$(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;") || n_pending=
+  if [[ -z "$n_refused" || -z "$n_failed" || -z "$n_pending" ]]; then
+    echo "spock-hub-directives: could not read the directive counts; metrics file left as it was" >&2
+    exit 1
+  fi
   tmp=$(mktemp)
   {
     echo "# HELP goat_hub_directives_refused_total Directives this site refused because the hub did not commit them (ADR 1205)."
     echo "# TYPE goat_hub_directives_refused_total gauge"
-    echo "goat_hub_directives_refused_total{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'refused_origin';")"
+    echo "goat_hub_directives_refused_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_refused"
     echo "# HELP goat_hub_directives_failed_total Directives that failed at this site."
     echo "# TYPE goat_hub_directives_failed_total gauge"
-    echo "goat_hub_directives_failed_total{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'failed';")"
+    echo "goat_hub_directives_failed_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_failed"
     echo "# HELP goat_hub_directives_pending Directives this site has not yet decided on."
     echo "# TYPE goat_hub_directives_pending gauge"
-    echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;")"
+    echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $n_pending"
+    # The re-assert's counts, whether or not the flag is on: identities this
+    # site has queued wait for it.
+    # A counts query that fails is written as goat_owner_reassert_counts_ok 0,
+    # so the alerts on the counts are not silenced by their series going away.
+    counts_ok=0
+    if [[ -n "${HUB_DIRECTIVES_KRATOS:-}" ]] \
+       && counts=$(sql kratos "SELECT pending, capped, failing, short FROM public.goat_owner_reassert_counts();" 2>/dev/null); then
+      counts_ok=1
+      IFS='|' read -r c_pending c_capped c_failing c_short <<<"$counts"
+      echo "# HELP goat_owner_reassert_pending Identities this site has queued to re-issue after a partition healed."
+      echo "# TYPE goat_owner_reassert_pending gauge"
+      echo "goat_owner_reassert_pending{site=\"$HUB_DIRECTIVES_SITE\"} $c_pending"
+      echo "# HELP goat_owner_reassert_capped Queued identities with 3 attempts in the last hour; a person looks at these."
+      echo "# TYPE goat_owner_reassert_capped gauge"
+      echo "goat_owner_reassert_capped{site=\"$HUB_DIRECTIVES_SITE\"} $c_capped"
+      echo "# HELP goat_owner_reassert_failing Queued identities whose last re-issue attempt failed."
+      echo "# TYPE goat_owner_reassert_failing gauge"
+      echo "goat_owner_reassert_failing{site=\"$HUB_DIRECTIVES_SITE\"} $c_failing"
+      echo "# HELP goat_owner_reship_short Re-issues received here in the last day that left an identity without a first-factor credential, an identifier or an address it had here."
+      echo "# TYPE goat_owner_reship_short gauge"
+      echo "goat_owner_reship_short{site=\"$HUB_DIRECTIVES_SITE\"} $c_short"
+    fi
+    if [[ -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+      echo "# HELP goat_owner_reassert_counts_ok 1 when this run read the re-assert counts from Kratos's database, 0 when the query failed."
+      echo "# TYPE goat_owner_reassert_counts_ok gauge"
+      echo "goat_owner_reassert_counts_ok{site=\"$HUB_DIRECTIVES_SITE\"} $counts_ok"
+    fi
     echo "# HELP goat_hub_directives_last_run_seconds Unix time of the last completed run."
     echo "# TYPE goat_hub_directives_last_run_seconds gauge"
     echo "goat_hub_directives_last_run_seconds{site=\"$HUB_DIRECTIVES_SITE\"} $(date +%s)"
@@ -156,5 +225,5 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
   install -m 0644 "$tmp" "$HUB_DIRECTIVES_TEXTFILE"; rm -f "$tmp"
 fi
 
-echo "spock-hub-directives: $applied applied, $refused refused, $failed failed, $unknown left pending"
+echo "spock-hub-directives: $applied applied, $refused refused, $failed failed, $unknown left pending; $reasserted re-issued, $reassert_failed re-issue(s) failed"
 [[ "$failed" == 0 ]] || exit 2

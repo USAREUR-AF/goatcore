@@ -141,6 +141,7 @@ fn site(prepared: bool) -> Site {
         "ops/scripts/signal-federation-check.py",
         "ops/scripts/standup-mesh-record.py",
         "ops/scripts/inventory-hosts.py",
+        "ops/scripts/spire-federation-effective-check.py",
         "ops/scripts/with-secrets",
         "ops/secrets/posture.py",
         // The gate before a joiner's mesh DNS step (phase 13).
@@ -160,6 +161,8 @@ fn site(prepared: bool) -> Site {
         "ops/ansible/names-collector-deploy.yml",
         "ops/ansible/oci-substrate-deploy.yml",
         "ops/ansible/host-net-publish-deploy.yml",
+        // The site's key service in standby (ADR 1164).
+        "ops/ansible/grant-keyd-deploy.yml",
         // The real phone scripts and the class's declarations.
         "ops/scripts/phone-node-ssh.sh",
         // Phase 1: the phone answers over USB.
@@ -374,6 +377,10 @@ fn site(prepared: bool) -> Site {
         ),
     );
 
+    // ansible-inventory answers the joining node's resolved values for phase
+    // 13's federation gate: none beyond the founder's.
+    executable(&root.join("bin/ansible-inventory"), "#!/bin/sh\nprintf '{}\\n'\n");
+
     // ---- ssh ----
     // With -F it carries the connection as ssh does: through the file's proxy
     // command. The deploy user answers only once the guest script made it.
@@ -437,6 +444,12 @@ fn site(prepared: bool) -> Site {
     executable(
         &checkout.join("ops/scripts/fresh-source.sh"),
         &format!("#!/bin/sh\nprintf 'fresh-source %s\\n' \"$*\" >> '{l}'\necho {FRESH_TRUNK}\n"),
+    );
+    // join-readiness.py is phase 0's read of the goatnet; the stand-in
+    // records it and finds the goatnet ready.
+    executable(
+        &checkout.join("ops/scripts/join-readiness.py"),
+        &format!("import sys\nopen('{l}', 'a').write('readiness ' + ' '.join(sys.argv[1:]) + '\\n')\nprint('join-readiness: the goatnet is ready to take ' + sys.argv[sys.argv.index('--node') + 1])\n"),
     );
     executable(
         &checkout.join("ops/scripts/ansible-preflight.sh"),
@@ -698,7 +711,7 @@ fn a_phone_joins_over_usb_from_phase_1_to_15() {
     let (out, v) = join_phone(&s, &[]);
     let log = s.log();
     assert!(out.status.success(), "{}\nargv:\n{log}", says(&out));
-    assert_eq!(phases(&v), (1..=15).collect::<Vec<u64>>(), "{}", says(&out));
+    assert_eq!(phases(&v), (0..=15).collect::<Vec<u64>>(), "{}", says(&out));
     assert!(
         log.lines().any(|l| l == "adb get-state"),
         "phase 1 asked adb:\n{log}"
@@ -974,7 +987,7 @@ fn no_phone_on_the_cable_is_refused() {
     let (out, v) = join_phone(&s, &[]);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
-    assert_eq!(phases(&v), vec![1], "{all}");
+    assert_eq!(phases(&v), vec![0, 1], "{all}");
     assert!(
         all.contains("GB-314") && all.contains("allow USB debugging") && all.contains("--from 1"),
         "{all}"

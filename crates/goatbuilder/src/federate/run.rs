@@ -131,6 +131,9 @@ pub struct Paths {
     /// (docs/design/federation-key-rotation.md §5). Read by phase 3 when it
     /// exists, so a new key is measured into a new package.
     pub rotation: PathBuf,
+    /// The peering's CA rotation record (FED_CA_ROTATION_RECORD; ADR 1242),
+    /// beside our CA state and outside `work`. `None` when it is not set.
+    pub ca_rotation: Option<PathBuf>,
 }
 
 /// After phase 6 passes: keep a copy of the package the agreement was
@@ -168,6 +171,10 @@ impl Paths {
             rotation: w.join("rotation.json"),
             pki: w.join("pki"),
             signing: crate::federate::runenv::var("FED_SIGNING_KEY")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            ca_rotation: crate::federate::runenv::var("FED_CA_ROTATION_RECORD")
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
@@ -458,7 +465,7 @@ impl Run {
                 // Key values given on the command line are a new answer to
                 // phase 5: it runs, and so does everything that reads its keyring.
                 if p.n == 5
-                    && (s.values.partner_key.is_some() || s.values.partner_ca_fingerprint.is_some())
+                    && (s.values.partner_key.is_some() || !s.values.partner_ca_fingerprint.is_empty())
                 {
                     break;
                 }
@@ -564,12 +571,14 @@ impl Run {
             rec.handoff_commit = commit.to_string();
             rec.handoff_carried = carried.to_string();
             rec.handoff_values.clear();
+            rec.handoff_stop.clear();
         }
-        // Phase 13's core half runs on an import of this stop's result only:
-        // an earlier stop's import, even at the same commit and carried set,
-        // is not one (the edge's address and forwards are live state).
-        if n == 13 {
-            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
+        // Phases 13 and 14 run their core half on an import of this stop's
+        // result only: an earlier stop's import, even at the same commit and
+        // carried set, is not one (13: the edge's address and forwards are
+        // live state; 14: the lines answer the probes that stop fired).
+        if matches!(n, 13 | 14) {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == n));
         }
         self.save();
     }
@@ -581,6 +590,23 @@ impl Run {
             rec.handoff_values = digest.to_string();
         }
         self.save();
+    }
+
+    /// Phase 11's or 13's stop: its own value, after [`Self::bind_handoff`].
+    pub(super) fn bind_stop(&mut self, n: u32, stop: &str) {
+        if let Some(rec) = self.state.phases.get_mut(&n) {
+            rec.handoff_stop = stop.to_string();
+        }
+        self.save();
+    }
+
+    /// Keep a two-driver stop's hand-off object on the phase it stopped at,
+    /// for `status` to show while the run waits.
+    pub(super) fn hand_off(&mut self, n: u32, object: &serde_json::Value) {
+        if let Some(r) = self.state.phases.get_mut(&n) {
+            r.handoff = Some(object.clone());
+            self.save();
+        }
     }
 
     pub(super) fn end(&mut self, p: &Phase, outcome: Outcome, detail: &str) {

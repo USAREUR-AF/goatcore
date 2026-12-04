@@ -13,6 +13,7 @@
 #   5. Assert no exclusion-list table is a member of ory_narrow
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | install spock extension"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.command:
     argv:
       - docker
@@ -37,6 +38,7 @@
       {{ site_id | replace('-', '_') }}{% if intra_site_pair | default(false) | bool %}_a{% endif %}_{{ ory_spock_db }}
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | create Spock node if missing"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.shell:
     cmd: |
       docker exec -i -u postgres {{ ory_spock_postgres_container }} \
@@ -56,6 +58,7 @@
   changed_when: false
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | grant spock-schema permissions to replicator"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   # Same requirement as spock-mesh-peering Block 64Q.4: a peer's sub_create
   # connects here as `replicator` and calls spock.node_info(); without
   # these grants it fails "permission denied for schema spock". Idempotent.
@@ -85,6 +88,7 @@
 # Revocation guard (issue #1505, ADR 1193): goat_revocations + triggers on
 # identities. Before the repset step, which adds goat_revocations. Idempotent.
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | install the revocation guard"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.command:
     argv:
       - docker
@@ -107,12 +111,56 @@
     - ory_spock_revocation_guard | bool
     - ory_spock_db in ory_spock_revocation_guard_sql
 
-# ADR 1205 D8, D10: this site's own name for the hub, as the server setting
-# goat.hub_site that the platform-admin ceiling reads. Cluster-wide, written to
-# postgresql.auto.conf and reloaded, so running apply workers read the new value.
-# The SET first makes goat.hub_site a known name in the session, which ALTER
-# SYSTEM requires of a setting no extension defines.
-- name: "ory-narrow-repset[{{ ory_spock_db }}] | write goat.hub_site from goatnet_hub_site"
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | report a Spock site that names no hub"
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} sets no goatnet_hub_site, so goat_hub_site
+      names no hub and the platform-admin ceiling refuses every platform-admin grant
+      at this site (ADR 1205 D10) until goatnet_hub_site is set and this role
+      is run again.
+  when:
+    - ory_spock_platform_admin_ceiling | bool
+    - ory_spock_db == 'kratos'
+    - (goatnet_hub_site | default('')) | length == 0
+
+# ADR 1205 D10: only the hub makes a platform admin. After the revocation
+# guard; the table it logs to, goat_ceiling_refused, is in no repset.
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | install the platform-admin ceiling"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - -u
+      - postgres
+      - "{{ ory_spock_postgres_container }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - "{{ ory_spock_db }}"
+      - -v
+      - "ON_ERROR_STOP=1"
+      - -q
+      # One transaction: a trigger is never seen without its function, and
+      # a failed install changes nothing.
+      - --single-transaction
+    stdin: "{{ lookup('ansible.builtin.file', ory_spock_platform_admin_ceiling_sql) }}"
+  changed_when: true
+  when:
+    - ory_spock_platform_admin_ceiling | bool
+    - ory_spock_db == 'kratos'
+
+# ADR 1205 D8, D10: this site's own name for the hub, in the table
+# goat_hub_site the ceiling and the owner rule read: in no repset, written
+# here as the installer, which no other role may do. Cleared when
+# goatnet_hub_site is unset. The server setting goat.hub_site is written too,
+# for the portal registry (island-mode-multi-writer.md, version 6), cluster-wide
+# in postgresql.auto.conf and reloaded; the SET first makes it a known name in
+# the session, which ALTER SYSTEM requires of a setting no extension defines.
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | write goat_hub_site from goatnet_hub_site"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.command:
     argv:
       - docker
@@ -132,6 +180,10 @@
       - "hub={{ goatnet_hub_site | default('') }}"
       - -q
     stdin: |
+      BEGIN;
+      DELETE FROM public.goat_hub_site;
+      INSERT INTO public.goat_hub_site (name) SELECT :'hub' WHERE :'hub' <> '';
+      COMMIT;
       SET goat.hub_site = '';
       {% if (goatnet_hub_site | default('')) | length > 0 %}
       ALTER SYSTEM SET goat.hub_site = :'hub';
@@ -144,44 +196,8 @@
     - ory_spock_platform_admin_ceiling | bool
     - ory_spock_db == 'kratos'
 
-- name: "ory-narrow-repset[{{ ory_spock_db }}] | report a Spock site that names no hub"
-  ansible.builtin.debug:
-    msg: >-
-      {{ inventory_hostname }} sets no goatnet_hub_site, so goat.hub_site is
-      unset and the platform-admin ceiling refuses every platform-admin grant
-      at this site (ADR 1205 D10) until goatnet_hub_site is set and this role
-      is run again.
-  when:
-    - ory_spock_platform_admin_ceiling | bool
-    - ory_spock_db == 'kratos'
-    - (goatnet_hub_site | default('')) | length == 0
-
-# ADR 1205 D10: only the hub makes a platform admin. After the revocation
-# guard; the table it logs to, goat_ceiling_refused, is in no repset.
-- name: "ory-narrow-repset[{{ ory_spock_db }}] | install the platform-admin ceiling"
-  ansible.builtin.command:
-    argv:
-      - docker
-      - exec
-      - -i
-      - -u
-      - postgres
-      - "{{ ory_spock_postgres_container }}"
-      - psql
-      - -U
-      - postgres
-      - -d
-      - "{{ ory_spock_db }}"
-      - -v
-      - "ON_ERROR_STOP=1"
-      - -q
-    stdin: "{{ lookup('ansible.builtin.file', ory_spock_platform_admin_ceiling_sql) }}"
-  changed_when: true
-  when:
-    - ory_spock_platform_admin_ceiling | bool
-    - ory_spock_db == 'kratos'
-
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | create ory_narrow repset + populate inclusion list + assert exclusions"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.shell:
     cmd: |
       docker exec -i -u postgres {{ ory_spock_postgres_container }} \

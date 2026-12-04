@@ -533,6 +533,29 @@ pub fn inventory_hosts(repo: &Path, group: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether `host` is a host of the peering inventory
+/// ([`peering_inventory_text`]), in any group or in none, as Ansible's
+/// `hostvars` holds it for the plays of a peering.
+pub fn inventory_has_host(repo: &Path, host: &str) -> bool {
+    // Lines before any section are hosts of no group.
+    let mut hosts = true;
+    for raw in peering_inventory_text(repo).lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            hosts = !rest.split(']').next().unwrap_or_default().contains(':');
+            continue;
+        }
+        let body = line.split(" #").next().unwrap_or(line);
+        if hosts && body.split_whitespace().next() == Some(host) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A plain value from host_vars/<host>.yml, then host_vars/<host>/*.yml in
 /// name order (the last that sets it wins).
 fn host_var(repo: &Path, host: &str, key: &str) -> Option<String> {
@@ -1292,6 +1315,14 @@ fn inputs_part(
         (source_version(repo), goat_version())
     };
     let (certificates, mut rows) = certificates(&Path::new(&work).join("pki"));
+    for detail in hostfw::spire_server_at_joining_site(&fw, &core_group) {
+        rows.push(Readiness {
+            check: "spire-server-host".into(),
+            outcome: "BLOCKED".into(),
+            code: Some("GB-493".into()),
+            detail,
+        });
+    }
     for h in host_firewall.iter().filter(|h| h.outcome == "BLOCKED") {
         rows.push(Readiness {
             check: "host-firewall".into(),
@@ -2727,6 +2758,71 @@ mod tests {
             rows.iter()
                 .any(|x| x.check == "host-firewall" && x.outcome == "BLOCKED"),
             "{rows:?}"
+        );
+    }
+
+    /// A peering's SPIRE server host whose own values put it at a joining site
+    /// blocks the plan with GB-493, naming the host and the setting.
+    #[test]
+    fn a_spire_server_host_at_a_joining_site_blocks_the_plan() {
+        let r = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(r.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::write(
+            r.path().join("ops/ansible/inventory/peering-edges.ini"),
+            "[peering_edges:children]\nvelmara_edge\n[velmara_edge]\nedge-a ansible_host=192.0.2.10\n\
+             [velmara_core]\ncore-b ansible_host=192.0.2.20\n",
+        )
+        .unwrap();
+        let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(
+            gv.join("spire.yml"),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-b\n",
+        )
+        .unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let ws = w.path().display().to_string();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        // Only codes and outcomes are printed: the rows also carry the
+        // certificates' readiness.
+        let codes = |rows: &[Readiness]| -> Vec<(Option<String>, String)> {
+            rows.iter()
+                .map(|x| (x.code.clone(), x.outcome.clone()))
+                .collect()
+        };
+        assert!(
+            rows.iter().all(|x| x.code.as_deref() != Some("GB-493")),
+            "{:?}",
+            codes(&rows)
+        );
+        let hv = r.path().join("ops/ansible/host_vars");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(hv.join("core-b.yml"), "join_founder_site: zagros\n").unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows
+            .iter()
+            .find(|x| x.code.as_deref() == Some("GB-493"))
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(
+            row.detail.contains("core-b") && row.detail.contains("join_founder_site"),
+            "the GB-493 row does not name core-b and join_founder_site"
+        );
+        // A server host not in this inventory blocks the plan too.
+        std::fs::write(
+            gv.join("spire.yml"),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-z\n",
+        )
+        .unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows
+            .iter()
+            .find(|x| x.code.as_deref() == Some("GB-493"))
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(
+            row.detail.contains("core-z") && row.detail.contains("is not in this inventory"),
+            "the GB-493 row does not say core-z is not in this inventory"
         );
     }
 

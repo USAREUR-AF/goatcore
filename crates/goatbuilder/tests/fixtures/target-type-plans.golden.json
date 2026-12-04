@@ -38,6 +38,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the node answers over SSH at --address (its SSH server..."
     },
     {
@@ -134,6 +139,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -600,6 +615,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class obs: its enrolment's NetBird groups are not de..."
     },
     {
@@ -711,6 +731,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge obs --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -885,12 +915,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -1202,6 +1232,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class breakglass: its enrolment's NetBird groups are..."
     },
     {
@@ -1303,6 +1338,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge breakglass --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/zagros-breakglass-nodes.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -1789,6 +1834,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class network-jump: its enrolment's NetBird groups a..."
     },
     {
@@ -1879,6 +1929,16 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire, agent-only] no rule of the live NetBird policy..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire, agent-only] a SPIRE agent on node-x (spire-age..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [network-jump] network-jump host (ADR 1131 - reach to ..."
     },
     {
@@ -1895,6 +1955,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge network-jump --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -2079,6 +2149,26 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire, agent-only] no rule of the live NetBird policy lets zagros's network-jump peers reach mgmt-zagros-01-a's mesh address on tcp 8081: the site attests over its declared LAN address, so the mesh path's rule is gone (read-only, through zagros's management API with ZAGROS_NB_API_TOKEN; GB-491 names each rule at fault) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire, agent-only] a SPIRE agent on node-x (spire-agent-deploy.yml), attesting to zagros's own SPIRE server on mgmt-zagros-01-a at the LAN address 192.0.2.20, the bundle pinned and the join token minted on mgmt-zagros-01-a over Ansible's connection (ADR 1164); it holds no CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e '{\"spire_agent_site_id\":\"zagros\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [network-jump] network-jump host (ADR 1131 — reach to switch, router and out-of-band gear) ==="
     },
     {
@@ -2205,6 +2295,41 @@
       "name": "input",
       "ok": true,
       "detail": "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES  default: set on every play, so Ansible's forked workers run on macOS; it changes nothing elsewhere"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_ca_holder=mgmt-zagros-01-a  derived from inventory/mgmt-hosts.ini [zagros_hosts] by its one router_role A host, else its one host: the site's SPIRE server"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_port=8081  derived from spire_server_host_port where Ansible reads it for the server (host_vars, inventory line, group_vars/zagros_hosts, all), else the spire role's default by the host port the site's SPIRE server publishes its attestation port on"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}  derived from spire_agent_ca_holder (above) by the server's own spire_server_bind_address, which Ansible resolves for it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_api=https://zagros.example.org  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>, the founder's management, whose live NetBird policy the gate reads, verified against the founder's root (--ca-site)"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_token_var=ZAGROS_NB_API_TOKEN  derived from join_founder_site, else this site by <FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_addresses_inventory=inventory/mgmt-hosts-mesh.ini  default: where phase 12 records each machine's mesh address; the gate reads every network-jump machine of the site and the server from it, whatever the run's transport"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_site_id=zagros  derived from site_id in group_vars/zagros_hosts, else the site by the site the CA holder's own site_id must be (an extra var that sets no host's site_id)"
     },
     {
       "name": "input",
@@ -2396,6 +2521,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the node answers over SSH at --address (its SSH server..."
     },
     {
@@ -2571,12 +2701,22 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
     },
     {
       "name": "graph",
       "ok": true,
       "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
     },
     {
       "name": "graph",
@@ -2602,6 +2742,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
     },
     {
       "name": "graph",
@@ -2632,6 +2777,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -2986,6 +3141,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_B_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
     },
     {
@@ -3002,6 +3167,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -3052,6 +3227,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_b_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -3246,7 +3431,7 @@
     {
       "name": "input",
       "ok": true,
-      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's) by https://<that name>/api, the founder's management: the one writer"
+      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>/api, the founder's management: the one writer"
     },
     {
       "name": "input",
@@ -3450,6 +3635,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class obs: its enrolment's NetBird groups are not de..."
     },
     {
@@ -3561,6 +3751,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge obs --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -3735,12 +3935,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
     },
     {
       "name": "phase",
@@ -4077,6 +4277,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class breakglass: its enrolment's NetBird groups are..."
     },
     {
@@ -4178,6 +4383,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge breakglass --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -4689,6 +4904,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class network-jump: its enrolment's NetBird groups a..."
     },
     {
@@ -4779,6 +4999,16 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire, agent-only] no rule of the live NetBird policy..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire, agent-only] a SPIRE agent on node-x (spire-age..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [network-jump] network-jump host (ADR 1131 - reach to ..."
     },
     {
@@ -4795,6 +5025,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge network-jump --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -4979,6 +5219,26 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire, agent-only] no rule of the live NetBird policy lets zagros-b's network-jump peers reach mgmt-zagros-b-01-a's mesh address on tcp 8081: the site attests over its declared LAN address, so the mesh path's rule is gone (read-only, through zagros's management API with ZAGROS_NB_API_TOKEN; GB-491 names each rule at fault) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-b --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_b_network_jump_hosts --server-host mgmt-zagros-b-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire, agent-only] a SPIRE agent on node-x (spire-agent-deploy.yml), attesting to zagros-b's own SPIRE server on mgmt-zagros-b-01-a at the LAN address 192.0.2.20, the bundle pinned and the join token minted on mgmt-zagros-b-01-a over Ansible's connection (ADR 1164); it holds no CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_b_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-b-01-a -e '{\"spire_agent_site_id\":\"zagros-b\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-b-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [network-jump] network-jump host (ADR 1131 — reach to switch, router and out-of-band gear) ==="
     },
     {
@@ -5135,6 +5395,41 @@
       "name": "input",
       "ok": true,
       "detail": "founder_rathole_play=site-rathole-client.yml  derived from join_founder_site (above) by <founder>-rathole-client.yml when it keeps one, else site-rathole-client.yml"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_ca_holder=mgmt-zagros-b-01-a  derived from inventory/mgmt-hosts.ini [zagros_b_hosts] by its one router_role A host, else its one host: the site's SPIRE server"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_port=8081  derived from spire_server_host_port where Ansible reads it for the server (host_vars, inventory line, group_vars/zagros_b_hosts, all), else the spire role's default by the host port the site's SPIRE server publishes its attestation port on"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_address={{ hostvars[\"mgmt-zagros-b-01-a\"].spire_server_bind_address }}  derived from spire_agent_ca_holder (above) by the server's own spire_server_bind_address, which Ansible resolves for it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_api=https://zagros.example.org  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>, the founder's management, whose live NetBird policy the gate reads, verified against the founder's root (--ca-site)"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_token_var=ZAGROS_NB_API_TOKEN  derived from join_founder_site, else this site by <FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_addresses_inventory=inventory/mgmt-hosts-mesh.ini  default: where phase 12 records each machine's mesh address; the gate reads every network-jump machine of the site and the server from it, whatever the run's transport"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_site_id=zagros-b  derived from site_id in group_vars/zagros_b_hosts, else the site by the site the CA holder's own site_id must be (an extra var that sets no host's site_id)"
     },
     {
       "name": "input",
@@ -5321,6 +5616,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the node answers over SSH at --address (its SSH server..."
     },
     {
@@ -5471,12 +5771,22 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_C_..."
     },
     {
       "name": "graph",
       "ok": true,
       "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-c's and zagros's SPIRE servers are not ..."
     },
     {
       "name": "graph",
@@ -5511,6 +5821,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -5532,6 +5847,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-c --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -5836,6 +6161,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-c node-x --unread zagros-c,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_C_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
     },
     {
@@ -5852,6 +6187,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_c_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_C_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_C_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-c's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-c'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-c and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -5912,6 +6257,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_c_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_c_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_c_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -6096,7 +6451,7 @@
     {
       "name": "input",
       "ok": true,
-      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's) by https://<that name>/api, the founder's management: the one writer"
+      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>/api, the founder's management: the one writer"
     },
     {
       "name": "input",
@@ -6300,6 +6655,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class obs: its enrolment's NetBird groups are not de..."
     },
     {
@@ -6411,6 +6771,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-c --node node-x --converge obs --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -6585,12 +6955,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
     },
     {
       "name": "phase",
@@ -6927,6 +7297,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class breakglass: its enrolment's NetBird groups are..."
     },
     {
@@ -7028,6 +7403,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-c --node node-x --converge breakglass --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -7539,6 +7924,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class network-jump: its enrolment's NetBird groups a..."
     },
     {
@@ -7629,6 +8019,16 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire, agent-only] no rule of the live NetBird policy..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire, agent-only] a SPIRE agent on node-x (spire-age..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [network-jump] network-jump host (ADR 1131 - reach to ..."
     },
     {
@@ -7645,6 +8045,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-c --node node-x --converge network-jump --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -7829,6 +8239,26 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire, agent-only] no rule of the live NetBird policy lets zagros-c's network-jump peers reach mgmt-zagros-c-01-a's mesh address on tcp 8081: the site attests over its declared LAN address, so the mesh path's rule is gone (read-only, through zagros's management API with ZAGROS_NB_API_TOKEN; GB-491 names each rule at fault) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-c --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_c_network_jump_hosts --server-host mgmt-zagros-c-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire, agent-only] a SPIRE agent on node-x (spire-agent-deploy.yml), attesting to zagros-c's own SPIRE server on mgmt-zagros-c-01-a at the LAN address 192.0.2.20, the bundle pinned and the join token minted on mgmt-zagros-c-01-a over Ansible's connection (ADR 1164); it holds no CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_c_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-c-01-a -e '{\"spire_agent_site_id\":\"zagros-c\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-c-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [network-jump] network-jump host (ADR 1131 — reach to switch, router and out-of-band gear) ==="
     },
     {
@@ -7985,6 +8415,41 @@
       "name": "input",
       "ok": true,
       "detail": "founder_rathole_play=site-rathole-client.yml  derived from join_founder_site (above) by <founder>-rathole-client.yml when it keeps one, else site-rathole-client.yml"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_ca_holder=mgmt-zagros-c-01-a  derived from inventory/mgmt-hosts.ini [zagros_c_hosts] by its one router_role A host, else its one host: the site's SPIRE server"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_port=8081  derived from spire_server_host_port where Ansible reads it for the server (host_vars, inventory line, group_vars/zagros_c_hosts, all), else the spire role's default by the host port the site's SPIRE server publishes its attestation port on"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_address={{ hostvars[\"mgmt-zagros-c-01-a\"].spire_server_bind_address }}  derived from spire_agent_ca_holder (above) by the server's own spire_server_bind_address, which Ansible resolves for it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_api=https://zagros.example.org  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>, the founder's management, whose live NetBird policy the gate reads, verified against the founder's root (--ca-site)"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_token_var=ZAGROS_NB_API_TOKEN  derived from join_founder_site, else this site by <FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_addresses_inventory=inventory/mgmt-hosts-mesh.ini  default: where phase 12 records each machine's mesh address; the gate reads every network-jump machine of the site and the server from it, whatever the run's transport"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_site_id=zagros-c  derived from site_id in group_vars/zagros_c_hosts, else the site by the site the CA holder's own site_id must be (an extra var that sets no host's site_id)"
     },
     {
       "name": "input",
@@ -8161,6 +8626,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the node answers over SSH at --address (its SSH server..."
     },
     {
@@ -8267,6 +8737,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/door-open.sh' zagros"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini '"
     },
     {
       "name": "phase",
@@ -8733,6 +9213,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class obs: its enrolment's NetBird groups are not de..."
     },
     {
@@ -8854,6 +9339,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/door-open.sh' zagros"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge obs --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini '"
     },
     {
       "name": "phase",
@@ -9028,12 +9523,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -9345,6 +9840,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class breakglass: its enrolment's NetBird groups are..."
     },
     {
@@ -9456,6 +9956,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/door-open.sh' zagros"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge breakglass --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/zagros-breakglass-nodes.ini -i inventory/doors-groupvars.ini '"
     },
     {
       "name": "phase",
@@ -9942,6 +10452,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class network-jump: its enrolment's NetBird groups a..."
     },
     {
@@ -10032,6 +10547,16 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire, agent-only] no rule of the live NetBird policy..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire, agent-only] a SPIRE agent on node-x (spire-age..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [network-jump] network-jump host (ADR 1131 - reach to ..."
     },
     {
@@ -10058,6 +10583,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/door-open.sh' zagros"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge network-jump --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini '"
     },
     {
       "name": "phase",
@@ -10242,6 +10777,26 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire, agent-only] no rule of the live NetBird policy lets zagros's network-jump peers reach mgmt-zagros-01-a's mesh address on tcp 8081: the site attests over its declared LAN address, so the mesh path's rule is gone (read-only, through zagros's management API with ZAGROS_NB_API_TOKEN; GB-491 names each rule at fault) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/doors-groupvars.ini --port 8081 --absent"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire, agent-only] a SPIRE agent on node-x (spire-agent-deploy.yml), attesting to zagros's own SPIRE server on mgmt-zagros-01-a at the LAN address 192.0.2.20, the bundle pinned and the join token minted on mgmt-zagros-01-a over Ansible's connection (ADR 1164); it holds no CA ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e '{\"spire_agent_site_id\":\"zagros\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [A] [network-jump] network-jump host (ADR 1131 — reach to switch, router and out-of-band gear) ==="
     },
     {
@@ -10368,6 +10923,41 @@
       "name": "input",
       "ok": true,
       "detail": "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES  default: set on every play, so Ansible's forked workers run on macOS; it changes nothing elsewhere"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_ca_holder=mgmt-zagros-01-a  derived from inventory/mgmt-hosts.ini [zagros_hosts] by its one router_role A host, else its one host: the site's SPIRE server"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_port=8081  derived from spire_server_host_port where Ansible reads it for the server (host_vars, inventory line, group_vars/zagros_hosts, all), else the spire role's default by the host port the site's SPIRE server publishes its attestation port on"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}  derived from spire_agent_ca_holder (above) by the server's own spire_server_bind_address, which Ansible resolves for it"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_api=https://zagros.example.org  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>, the founder's management, whose live NetBird policy the gate reads, verified against the founder's root (--ca-site)"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_rule_token_var=ZAGROS_NB_API_TOKEN  derived from join_founder_site, else this site by <FOUNDER, - as _, upper>_NB_API_TOKEN, resolved through with-secrets in phase 13"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_mesh_addresses_inventory=inventory/mgmt-hosts-mesh.ini  default: where phase 12 records each machine's mesh address; the gate reads every network-jump machine of the site and the server from it, whatever the run's transport"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "spire_agent_site_id=zagros  derived from site_id in group_vars/zagros_hosts, else the site by the site the CA holder's own site_id must be (an extra var that sets no host's site_id)"
     },
     {
       "name": "input",
@@ -10554,6 +11144,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the phone answers over USB (`adb get-state`: device) -..."
     },
     {
@@ -10734,12 +11329,22 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (ZAGROS_B_..."
     },
     {
       "name": "graph",
       "ok": true,
       "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] zagros-b's and zagros's SPIRE servers are not ..."
     },
     {
       "name": "graph",
@@ -10765,6 +11370,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
     },
     {
       "name": "graph",
@@ -10805,6 +11415,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/phone-node-ssh.sh' --write '<home>/.goat/state/join-node-zagros-b-node-x-usb' --node node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -11169,6 +11789,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py zagros-b node-x --unread zagros-b,zagros -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (ZAGROS_B_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
     },
     {
@@ -11185,6 +11815,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=zagros_b_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ZAGROS_B_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] zagros-b's and zagros's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] zagros-b'\\''s and zagros'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of zagros-b and zagros cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -11235,6 +11875,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_b_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -11434,7 +12084,7 @@
     {
       "name": "input",
       "ok": true,
-      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's) by https://<that name>/api, the founder's management: the one writer"
+      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>/api, the founder's management: the one writer"
     },
     {
       "name": "input",
@@ -11637,6 +12287,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class simple-boundary: its enrolment's NetBird group..."
     },
     {
@@ -11738,6 +12393,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros --node node-x --converge simple-boundary --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -12214,6 +12879,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  --class simple-boundary: its enrolment's NetBird group..."
     },
     {
@@ -12315,6 +12985,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node node-x --converge simple-boundary --state-dir '<home>/.goat/state' --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -12821,6 +13501,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the node answers over SSH at --address (its SSH server..."
     },
     {
@@ -12971,12 +13656,37 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (GAMMA_SPI..."
     },
     {
       "name": "graph",
       "ok": true,
       "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha-core-1 runs alpha's SPIRE server (alpha...."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] alpha's SPIRE server (alpha-core-1) federates ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] gamma's and alpha's SPIRE servers each hold th..."
     },
     {
       "name": "graph",
@@ -13016,6 +13726,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ALPHA_N..."
     },
     {
@@ -13042,6 +13757,16 @@
       "name": "probe",
       "ok": true,
       "detail": "<repo>/ops/scripts/fresh-source.sh --repo <repo>"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' gamma --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -13346,6 +14071,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py gamma node-x --founder-td alpha.zagros.example.org -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (GAMMA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
     },
     {
@@ -13362,6 +14097,46 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=gamma_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"GAMMA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"GAMMA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha-core-1 runs alpha's SPIRE server (alpha.zagros.example.org), before that server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_ca_as_held_by=node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] alpha's SPIRE datastore password (ALPHA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed again ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "'<repo>/ops/scripts/with-secrets' '<repo>/ops/scripts/require-secret.sh' GB-466 ALPHA_SPIRE_DB_PASS 'the site'\\''s own SPIRE server keeps its registration entries and CA journal in a spire database on the site'\\''s Postgres, under this role password'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [A] [spire] alpha's SPIRE server (alpha-core-1) federates with gamma's (gamma.zagros.example.org) and takes its bundle from node-x over the control path (ADR 1164 D2): recognition only. Deploys alpha's server again: it restarts to load the new federation, and is recreated when its bundle endpoint is newly published ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=alpha_hosts -l alpha-core-1 -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"ALPHA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"ALPHA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] gamma's and alpha's SPIRE servers each hold the other's bundle and reach the other's bundle endpoint ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=gamma_hosts -l node-x -e spire_expected_trust_domain=gamma.zagros.example.org -e spire_expected_federated_bundle=alpha.zagros.example.org -e spire_check_bundle_endpoint_url=https://100.127.0.1:8444 && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match alpha-core-1 --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-server-check.yml -e target=alpha_hosts -l alpha-core-1 -e spire_expected_trust_domain=alpha.zagros.example.org -e spire_expected_federated_bundle=gamma.zagros.example.org -e spire_check_bundle_endpoint_url='https://{{ hostvars['\\''gamma-core-1'\\''].mesh_ip_a }}:8444'"
     },
     {
       "name": "phase",
@@ -13432,6 +14207,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=gamma_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/gamma_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/gamma_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -13651,7 +14436,7 @@
     {
       "name": "input",
       "ok": true,
-      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's) by https://<that name>/api, the founder's management: the one writer"
+      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>/api, the founder's management: the one writer"
     },
     {
       "name": "input",
@@ -13855,6 +14640,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  0  the goatnet is ready to take this node: the secrets th..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  1  the phone answers over USB (`adb get-state`: device) -..."
     },
     {
@@ -14010,12 +14800,22 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [spire] node-x carries no SPIRE federation beyond its ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [spire] the site's SPIRE datastore password (DELTA_SPI..."
     },
     {
       "name": "graph",
       "ok": true,
       "detail": " 13  [spire] the site's own SPIRE server and agent (spire-d..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [spire] delta's and alpha's SPIRE servers are not fede..."
     },
     {
       "name": "graph",
@@ -14051,6 +14851,11 @@
       "name": "graph",
       "ok": true,
       "detail": " 13  [node exporter] the node's own node_exporter (node-exp..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
     },
     {
       "name": "graph",
@@ -14091,6 +14896,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "'<repo>/ops/scripts/phone-node-ssh.sh' --write '<home>/.goat/state/join-node-delta-node-x-usb' --node node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 0 [GATE] the goatnet is ready to take this node: the secrets the run looks up (every peer's replicator password too), the core pair's declarations, the router leaf, room and no dead replication state on every existing Spock site, free disk here — read-only, nothing changes (GB-501 to GB-507) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' delta --node node-x --converge core --state-dir '<home>/.goat/state' --play '../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
     },
     {
       "name": "phase",
@@ -14405,6 +15220,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 13 [GATE] [spire] node-x carries no SPIRE federation beyond its founder's, on the values Ansible resolves for it (ansible-inventory --host: host_vars, its inventory line, its groups and all; GB-482, GB-468), before the site's SPIRE server is deployed ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/spire-federation-effective-check.py delta node-x --founder-td alpha.zagros.example.org --unread delta -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] [spire] the site's SPIRE datastore password (DELTA_SPIRE_DB_PASS) resolves, before its SPIRE server is deployed ==="
     },
     {
@@ -14421,6 +15246,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-deploy.yml -e target=delta_hosts -l node-x -e spire_enabled=true -e 'postgres_superuser_password={{ lookup(\"env\", \"DELTA_PG_PASS\") }}' -e 'spire_db_password={{ lookup(\"env\", \"DELTA_SPIRE_DB_PASS\") }}'"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [spire] delta's and alpha's SPIRE servers are not federated by this run: neither site's group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [spire] delta'\\''s and alpha'\\''s SPIRE servers are not federated by this run: neither site'\\''s group_vars declares SPIRE federation with the other, and the trust domain of delta cannot be read from group_vars (ADR 1164 D2)'"
     },
     {
       "name": "phase",
@@ -14491,6 +15326,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=delta_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/delta_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/delta_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -14715,7 +15560,7 @@
     {
       "name": "input",
       "ok": true,
-      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone (else this site's) by https://<that name>/api, the founder's management: the one writer"
+      "detail": "netbird_api=https://zagros.example.org/api  derived from public_mgmt_fqdn of the founder, else its site_dns_zone, in the founder's own group_vars by https://<that name>/api, the founder's management: the one writer"
     },
     {
       "name": "input",
@@ -15568,6 +16413,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 14 [A] [network-jump] the built-in step site-spire-agent ==="
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "SKIPPED — join-node runs site-spire-agent when it finishes the machine; standup builds the type's plays only"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 14 [A] network-jump host (ADR 1131 — reach to switch, router and out-of-band gear) ==="
     },
     {
@@ -16049,6 +16904,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -16180,6 +17040,11 @@
       "name": "graph",
       "ok": true,
       "detail": "     <- obs-stack joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
+      "detail": "     <- renewal joins"
     },
     {
       "name": "graph",
@@ -16404,7 +17269,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-zagros-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -16689,6 +17569,11 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 13 [GATE] acceptance suite (values derived from config; all applicable rows green) ==="
     },
     {
@@ -16705,6 +17590,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/zagros-breakglass-nodes.ini -i inventory/mgmt-hosts-mesh.ini breakglass-nodes.yml -e target=zagros_breakglass_hosts"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 14 [A] [network-jump] the built-in step site-spire-agent ==="
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "SKIPPED — join-node runs site-spire-agent when it finishes the machine; standup builds the type's plays only"
     },
     {
       "name": "phase",
@@ -18052,6 +18947,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/zagros-breakglass-nodes.ini -i inventory/mgmt-hosts-mesh.ini breakglass-nodes.yml -e target=zagros_breakglass_hosts"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 14 [A] [network-jump] the built-in step site-spire-agent ==="
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "SKIPPED — join-node runs site-spire-agent when it finishes the machine; standup builds the type's plays only"
     },
     {
       "name": "phase",
