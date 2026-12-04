@@ -35,7 +35,10 @@
    key-rotation scenario, so a refusal can never mark a check the catalog does not hold.
    Before the first key turns, units/rotation.sh journals both sides' confirmations (phases
    5 and 6, with the partner's key, its CA fingerprint and our agreement's digest), as the
-   partner's step after a transport rotation does.
+   partner's step after a transport rotation does. Every file in units/rotation-keys.d/
+   is read in name order, none when the directory is empty or absent; a key whose file
+   defines rot_partner_step_<key> has that function run as the partner's step, in place
+   of the unit's own step or BLOCKED mark for that key.
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -74,8 +77,13 @@
 13. Phase 14 on the host (lib/engine.sh's accept_as, units/solo.sh's accept_solo) runs
     goatbuilder at verbose, where it prints the acceptance-counts line the checks read,
     unless the caller set GOATBUILDER_LEVEL; under env run as under run.sh.
+14. run.sh --prepare-only, which needs no Docker, runs no docker command, at exit either:
+    run with a recording stand-in for docker and a goatbuilder that refuses everything,
+    the stand-in records no call. The negative control, the same run without
+    --prepare-only's exit path (KEEP unset, its teardown run directly), does record one.
 Exit 0 when all hold; prints one line per failure otherwise.
 """
+import pathlib
 import json
 import os
 import re
@@ -336,7 +344,6 @@ table inet goat_host_firewall {
 
 def hostfw_checks():
     """lib/hostfw.sh: the edge's other-tcp override admits a side's own driver to its probe ports."""
-    import re
     with open(os.path.join(ROOT, "lib", "engine.sh"), encoding="utf-8") as fh:
         engine = fh.read()
     helpers = []
@@ -394,9 +401,8 @@ def hostfw_checks():
         check(not (want & tcp("10.77.1.99")), "hostfw: an address the values do not name reaches the probe ports")
 def launcher_key_mode_checks():
     """A launcher folder's private keys stay 0600; only certificates are opened to 0644."""
-    import re
     for unit in ("bilateral.sh", "onecmd.sh", "nohand-loop.sh"):
-        text = open(os.path.join(ROOT, "units", unit), encoding="utf-8").read()
+        text = pathlib.Path(os.path.join(ROOT, "units", unit)).read_text(encoding="utf-8")
         check(not re.search(r'chmod 0644 "\$pl"/\*(\s|;|$)', text, re.M),
               f"launcher keys: units/{unit} makes the whole launcher folder 0644, private keys included")
         check(re.search(r'chmod 0600 "\$pl"/\*-key\.pem', text) is not None,
@@ -653,7 +659,7 @@ def samples_checks():
     check(p.returncode == 0 and len(names) == 4 and len(set(names)) == 4
           and names[0] == "/r/rot-transport-xaa-before.txt" and names[2] == "/r/rot-transport-xab-before.txt",
           f"rotation: rot_snap does not keep each side's own snapshot apart from the partner's: {names} {p.stderr.strip()}")
-    unit = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = re.sub(r"(?ms)^rot_snap\(\).*?^}\n", "", unit)
     raw = [l.strip() for l in body.splitlines() if re.search(r"-(before|after)\.txt", l)]
     check(not raw, f"rotation: a snapshot path is spelled outside rot_snap: {raw}")
@@ -682,7 +688,7 @@ def samples_checks():
                   'echo "FAILS=$FAILS"\n')
         p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
         called = os.path.join(d, "drive.called")
-        got = open(called).read().strip() if os.path.exists(called) else ""
+        got = pathlib.Path(called).read_text().strip() if os.path.exists(called) else ""
         check(line and "FAILS=0" in p.stdout and got == "drive xab xaa wg 11 13",
               f"rotation: the partner's step from phase 11 does not start through rec.py: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
     # The samples check is given each rotated side's window: from the side's rotation to
@@ -968,11 +974,46 @@ def refused_marks_checks():
           f"refused marks: a first side's refusal marks the second side, which still runs its own rotate: {sorted(c for c in m if 'second' in c)}")
     # The second side still attempts its own rotate after the first side's refusal (a refusal
     # changes nothing), so one run shows each side's own refusal.
-    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
     check(body and 'case " $ROT_REFUSED " in *" $k "*) return 0' not in body.split("drive_rotate", 1)[0],
           "refused marks: rot_one still skips the second side's rotate once the first side was refused")
 
+
+def rotation_key_steps_checks():
+    """units/rotation.sh reads every units/rotation-keys.d/*.sh in name order (none when the
+    directory is absent or empty), and rot_one hands the partner's step for a key to
+    rot_partner_step_<key> when such a file defines it, with the rotating side, the
+    partner and the side's order; without it, the unit's own step or BLOCKED mark stands."""
+    load = 'eval "$(sed -n \'/^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; '
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "units"))
+        p = subprocess.run(["bash", "-c", "set -eu; " + load + "echo loaded"], cwd=ROOT,
+                           capture_output=True, text=True, env={**os.environ, "HERE": d})
+        check(p.returncode == 0 and p.stdout.strip() == "loaded",
+              f"key steps: an absent units/rotation-keys.d stops the unit: rc {p.returncode} {p.stderr.strip()}")
+        kd = os.path.join(d, "units", "rotation-keys.d")
+        os.makedirs(kd)
+        with open(os.path.join(kd, "b-second.sh"), "w") as f:
+            f.write('ORDER="${ORDER:-}b"\n')
+        with open(os.path.join(kd, "a-first.sh"), "w") as f:
+            f.write('ORDER="${ORDER:-}a"\nrot_partner_step_signing() { echo "step $*"; }\n')
+        with open(os.path.join(kd, "notes.txt"), "w") as f:
+            f.write("ORDER=x\n")
+        p = subprocess.run(["bash", "-c", "set -eu; " + load + 'echo "$ORDER"; declare -F rot_partner_step_signing'],
+                           cwd=ROOT, capture_output=True, text=True, env={**os.environ, "HERE": d})
+        check(p.returncode == 0 and p.stdout.split() == ["ab", "rot_partner_step_signing"],
+              f"key steps: units/rotation-keys.d/*.sh not read in name order, or a file not ending .sh read: {p.stdout!r} {p.stderr.strip()}")
+    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    check(re.search(r"^rot_load_key_steps$", src, re.M) is not None,
+          "key steps: units/rotation.sh defines rot_load_key_steps but never calls it")
+    body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
+    hook = 'if declare -F "rot_partner_step_$k" >/dev/null; then\n    "rot_partner_step_$k" "$s" "$them" "$ord"\n  else'
+    at = body.find(hook)
+    rest = body[at:] if at >= 0 else ""
+    check(at >= 0 and rest.find("partner-keyring-$ord\" BLOCKED") > 0 and rest.find('case "$k" in') > 0
+          and rest.find("signing) rot_die") > 0,
+          "key steps: rot_one does not run rot_partner_step_<key> in place of its own partner step and BLOCKED mark")
 
 def refused_changed_nothing_checks():
     """A refused rotation's proof that it changed nothing counts in the verdict: the catalog
@@ -986,7 +1027,7 @@ def refused_changed_nothing_checks():
             cid = f"refused-changed-nothing-{k}-{o}"
             check(checks.get(cid) == f"rot-refused-{k}-{side}-changed-nothing",
                   f"refused changed nothing: key-rotation has no check {cid} on step rot-refused-{k}-{side}-changed-nothing (got {checks.get(cid)!r})")
-    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
     after = body.split("local f0=", 1)[-1] if "local f0=" in body else ""
     ran = body.split("local f0=", 1)[0].rsplit("return 0\n  fi", 1)[-1] + after.split('rec "rot-rotate-$k-$s-ran"', 1)[0]
@@ -1035,13 +1076,13 @@ def rotate_refusal_checks():
     failing the unit. Every code `rotate` refuses with before anything runs
     (each goat_errors::coded in crates/goatbuilder/src/federate/rotation.rs) must
     be one it reads: a hand-declared forwarder's GB-312, for one."""
-    unit = open(os.path.join(ROOT, "units", "rotation.sh")).read()
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text()
     m = re.search(r"why=\"\$\(grep -m1 -oE '([^']+)' \"\$out\"", unit)
     check(m is not None, "rotate refusals: units/rotation.sh has no refusal grep")
     if m is None:
         return
     pattern = m.group(1)
-    src = open(os.path.join(ROOT, "..", "..", "crates", "goatbuilder", "src", "federate", "rotation.rs")).read()
+    src = pathlib.Path(os.path.join(ROOT, "..", "..", "crates", "goatbuilder", "src", "federate", "rotation.rs")).read_text()
     # A run's own fault is not a refusal of the key, and the unit fails on it:
     # a file it could not write (GB-254), a rotation id file that is not one
     # (GB-321), a state the code rules out (GB-322).
@@ -1117,13 +1158,38 @@ def live_images_checks():
 
 def live_clone_gc_checks():
     """live-host.sh clone turns auto gc off in the repository it removes, before the commit that would start one."""
-    src = open(os.path.join(ROOT, "live-host.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "live-host.sh")).read_text(encoding="utf-8")
     body = src.split("\nclone)\n", 1)[1].split("\n  ;;\n", 1)[0] if "\nclone)\n" in src else ""
     lines = [l.strip() for l in body.splitlines()]
     def at(text):
         return next((i for i, l in enumerate(lines) if text in l), -1)
     init, off, commit, rm = at('git -C "$D/src" init'), at('git -C "$D/src" config gc.auto 0'), at('git -C "$D/src" commit'), max(i for i, l in enumerate(lines) if l == 'rm -rf "$D/src"') if 'rm -rf "$D/src"' in lines else -1
     check(-1 < init < off < commit < rm, f"live clone: auto gc is not off between init and commit in the repository clone removes (init {init}, gc.auto 0 {off}, commit {commit}, rm {rm})")
+
+
+def prepare_only_runs_no_docker_checks():
+    """run.sh --prepare-only says it needs no Docker; its exit runs no docker command either."""
+    with tempfile.TemporaryDirectory() as d:
+        bindir, log = os.path.join(d, "bin"), os.path.join(d, "docker.log")
+        os.makedirs(bindir)
+        write_text(os.path.join(bindir, "docker"), '#!/bin/sh\necho "$*" >> "%s"\nexit 0\n' % log)
+        write_text(os.path.join(bindir, "goatbuilder"), "#!/bin/sh\nexit 1\n")
+        for f in ("docker", "goatbuilder"):
+            os.chmod(os.path.join(bindir, f), 0o755)
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+        env.pop("KEEP", None)
+        p = subprocess.run(["bash", os.path.join(ROOT, "run.sh"), "--prepare-only",
+                            "--goatbuilder", os.path.join(bindir, "goatbuilder"), "--work", os.path.join(d, "work")],
+                           env=env, capture_output=True, text=True, timeout=600)
+        calls = read_text(log).splitlines() if os.path.exists(log) else []
+        check(p.returncode in (0, 1) and "spire image:" in p.stdout and not calls,
+              f"prepare-only: rc {p.returncode}, docker called {len(calls)} time(s): {calls[:2]}")
+        # The negative control: the teardown the full run's exit runs does reach the stand-in.
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; WORK={d}/work; '
+                  f'RECORD={d}/rec; GOAT=; GB=; KEEP=0; ONLY=; . {ROOT}/lib/engine.sh; sleep() {{ :; }}; final || true')
+        subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+        check(os.path.exists(log) and "rm -f -v" in read_text(log),
+              "prepare-only control: the full run's teardown made no docker call through the stand-in")
 
 
 def twodriver_end_state_checks():
@@ -1395,6 +1461,7 @@ def acceptance_level_checks():
 
 
 catalog_checks()
+prepare_only_runs_no_docker_checks()
 backout_edge_check()
 srctree_checks()
 srcclone_checks()
@@ -1411,6 +1478,7 @@ gbrelease_checks()
 joinsite_checks()
 joinsite_lab_checks()
 refused_marks_checks()
+rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
 live_images_checks()
