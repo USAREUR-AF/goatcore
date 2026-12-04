@@ -35,13 +35,13 @@ fn rotating_the_leaves_starts_at_phase_8_and_asks_the_helper_to_rotate() {
     );
 }
 
-/// A key this build does not rotate is refused before anything runs, and the
-/// refusal says why.
+/// A key this build does not rotate, or `signing` without its new seed, is
+/// refused before anything runs, and the refusal says why.
 #[test]
 fn a_key_this_build_does_not_rotate_is_refused_before_anything_runs() {
     let w = world();
     for (key, code, why) in [
-        ("signing", "GB-189", "previous seed"),
+        ("signing", "GB-496", "nothing changed"),
         ("everything", "GB-189", "takes one of"),
     ] {
         let (out, _) = w.run(&["rotate", "hello-ally", key]);
