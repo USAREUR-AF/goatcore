@@ -849,6 +849,22 @@ pub(crate) struct SpireAgent {
     pub mesh_ip: Option<String>,
 }
 
+/// The agent play's inventories, `-i <file> -i <file> ...`, as the gate's
+/// `--inventory <file>` words: the group's hosts are judged as that play reads
+/// them. Anything but strict `-i <file>` pairs, or none, is refused, so no
+/// inventory the play is given is left out of the gate (GB-491).
+fn gate_inventories(inv: &str, node: &str) -> Result<String> {
+    let words: Vec<&str> = inv.split_whitespace().collect();
+    let pairs: Option<Vec<&str>> = words.chunks(2).map(|c| match c {
+        ["-i", f] if !f.starts_with('-') => Some(*f),
+        _ => None,
+    }).collect();
+    match pairs {
+        Some(files) if !files.is_empty() => Ok(files.iter().map(|f| format!(" --inventory {f}")).collect()),
+        _ => Err(goat_errors::coded("GB-491", format!("the SPIRE gate before {node}'s agent judges the site's network-jump group in the inventories the agent's play is given, and join-node cannot read them as '-i <file>' pairs from \"{inv}\": undecided, so the plan stops")).into()),
+    }
+}
+
 pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, founder_site: &str, node: &str) -> Result<SpireAgent> {
     let hosts = site_group_hosts(repo, site_group);
     let a: Vec<&str> = hosts.iter().filter(|(_, r)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("A"))).map(|(h, _)| h.as_str()).collect();
@@ -929,9 +945,7 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
         (Some(ip), true) => format!(" --server-bind-ip {ip}"),
         _ => String::new(),
     };
-    // The group's hosts as the agent's play reads them: its own inventories,
-    // each already a word of the command line (`-i <file>`).
-    let named: String = inv.split_whitespace().skip_while(|w| *w != "-i").collect::<Vec<_>>().chunks(2).filter(|c| c[0] == "-i" && c.len() == 2).map(|c| format!(" --inventory {}", c[1])).collect();
+    let named = gate_inventories(inv, node)?;
     let (absent, what) = if on_mesh {
         ("", format!("the one rule of the mesh path is in the live NetBird policy: from {site}'s network-jump peers alone to {server}'s mesh address alone, tcp {port} alone, one-way, and nothing broader reaches that port or a network-jump peer"))
     } else {
@@ -4555,6 +4569,22 @@ mod tests {
         std::fs::create_dir_all(t.path().join("ops/dns/zagros")).unwrap();
         std::fs::write(t.path().join("ops/dns/zagros/mesh-hosts"), "# zagros mesh DNS\n100.127.0.1 isitup.zagros.zagros.example.org\n").unwrap();
         t
+    }
+
+    /// The gate reads the inventories the agent's play is given, from join-node's
+    /// `-i <file>` words: strict pairs, or the plan is refused (GB-491).
+    #[test]
+    fn the_gate_takes_the_plays_inventories_as_strict_pairs_or_refuses() {
+        assert_eq!(gate_inventories("-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini -i inventory/zagros-b-network-jump.ini", "n").unwrap(),
+                   " --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --inventory inventory/zagros-b-network-jump.ini");
+        assert_eq!(gate_inventories("  -i a.ini   -i b.ini ", "n").unwrap(), " --inventory a.ini --inventory b.ini");
+        // A word outside a pair would shift every later file out of its pair:
+        // refused, never a shorter list.
+        for bad in ["", "-i", "x -i a.ini -i b.ini", "-i a.ini x -i b.ini", "-i a.ini -e v -i b.ini", "-i a.ini -i", "-i -i b.ini", "-i a.ini --inventory b.ini"] {
+            let e = gate_inventories(bad, "node-x").expect_err(bad);
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-491"), "{bad:?}: {e}");
+            assert!(e.to_string().contains("node-x") && e.to_string().contains("undecided"), "{e}");
+        }
     }
 
     /// A network-jump machine gets an agent-only SPIRE node that attests to
