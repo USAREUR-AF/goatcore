@@ -1548,6 +1548,10 @@ def rotation_carrier_by_goatbuilder_checks():
     check(not any(k.endswith(("samples-carrier", "old-retired-carrier")) or "-second" in k for k in marks),
           f"carrier: GB-317 on the side with no forwarder marks the key's or the other side's checks: {sorted(marks)}")
     check("REFUSED=[]" in p.stdout, f"carrier: GB-317 on the side with no forwarder counts the key as refused: {p.stdout[-200:]}")
+    # acceptance-carrier-first is recorded during {B}'s rotation (both sides' acceptance after
+    # each rotation): a real result, which a mark would outrank.
+    check("key-rotation.acceptance-carrier-first" not in marks,
+          f"carrier: GB-317 on the side with no forwarder marks acceptance-carrier-first, which {{B}}'s rotation records: {sorted(marks)}")
     # The forwarder's own side refused, by GB-312 or GB-317 alike, is still BLOCKED and the key refused.
     for code in ("GB-312", "GB-317"):
         p, marks = run("xab", code)
@@ -1556,6 +1560,58 @@ def rotation_carrier_by_goatbuilder_checks():
     # First and second follow the catalog's {A} and {B}, not which side is behind the NAT.
     check(re.search(r'for s in "\$A" "\$B"; do', u) is not None and 'ord="$([ "$s" = "$NATED" ]' not in u,
           "carrier: the rotation order or first/second still follows the NAT side, not {A} then {B}")
+
+
+def rotation_goatbuilder_route_checks():
+    """The rotation unit's peering is forwarder-gb's (goatbuilder's own route, units/nohand.sh):
+    every goatbuilder call the unit makes after it, the rotate, the partner's steps and the
+    rerun, carries that route's environment (oc_env, then oc_env_more), never the engine
+    route's drive() values (FED_CORE_CN=core-<s>, FED_CORE_CONFIG_PATH), and acceptance is
+    the route's own strict run with the probe launcher (oc_accept), and the far edge is read
+    from the agreement on the side's driver host, which the engine route's agreement-<them>.json
+    copy never holds on this route."""
+    with tempfile.TemporaryDirectory() as d:
+        for x in ("bin", "rec", "work"):
+            os.makedirs(os.path.join(d, x))
+        ag = {"transport": {"link_subnet": "169.254.40.0/30"}, "parties": [{"sovereign_id": "xaa"}, {"sovereign_id": "xab"}]}
+        write_text(os.path.join(d, "ag.json"), json.dumps(ag))
+        write_text(os.path.join(d, "bin", "docker"), '#!/bin/sh\ncase "$*" in *agreement.json*) cat "%s/ag.json" ;; esac\nexit 0\n' % d)
+        write_text(os.path.join(d, "bin", "gbx"), "#!/bin/sh\nexit 0\n")
+        for f in ("docker", "gbx"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], SRC=os.path.dirname(os.path.dirname(ROOT)),
+                   GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
+                   WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; '
+                  'for f in drive drive_x drive_rotate accept_as; do echo "== $f"; declare -f "$f"; done; '
+                  'echo "== far"; rot_far_edge xaa xab; rot_far_edge xab xaa')
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+        out = p.stdout
+        parts = dict((b.split("\n", 1)[0].strip(), b.split("\n", 1)[1] if "\n" in b else "") for b in out.split("== ")[1:])
+        for f in ("drive", "drive_x", "drive_rotate"):
+            body = parts.get(f, "")
+            check("OC_ENV" in body and "oc_env_more" in body and "FED_CORE_CONFIG_PATH" not in body,
+                  f"goatbuilder route: {f} does not carry forwarder-gb's environment (oc_env, oc_env_more): rc {p.returncode} {p.stderr[-300:]}")
+        check("oc_accept" in parts.get("accept_as", ""), "goatbuilder route: acceptance is not the route's own strict run (oc_accept)")
+        check(parts.get("far", "").split() == ["169.254.40.1", "169.254.40.0"] or parts.get("far", "").split() == ["169.254.40.2", "169.254.40.1"],
+              f"goatbuilder route: the far edge is not read from the agreement on the driver host: {parts.get('far', '')!r} {p.stderr[-300:]}")
+
+
+def rotation_windows_checks():
+    """samples.py --gap takes a lossy gap only inside a rotating side's window: a side whose
+    rotation did not run (its carrier checks NOT APPLICABLE) writes no window, so a gap there
+    is not excused and one gap per rotating side holds."""
+    fns = 'eval "$(sed -n \'/^rot_key_round()/,/^}/p\' units/rotation.sh)"; '
+    script = ('set -euo pipefail; A=xaa; B=xab; RECORD="$1"; '
+              'rot_one() { ROT_NA=""; [ "$2" = xab ] || ROT_NA=1; }; '
+              + fns + 'rot_key_round carrier; cat "$RECORD/rot-carrier.window"')
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+    lines = [l.split("\t") for l in p.stdout.splitlines()]
+    sides = [l[2] for l in lines if len(l) > 2 and l[1] in ("side-start", "side-end")]
+    check(p.returncode == 0 and sides == ["xab", "xab"],
+          f"windows: a side whose rotation did not run writes a rotation window, or the round is missing: rc {p.returncode} {sides} {p.stderr[-200:]}")
 
 
 def samples_loss_decided_checks():
@@ -1692,6 +1748,8 @@ acceptance_level_checks()
 old_retired_leaves_checks()
 rotation_carrier_by_goatbuilder_checks()
 samples_loss_decided_checks()
+rotation_goatbuilder_route_checks()
+rotation_windows_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")
