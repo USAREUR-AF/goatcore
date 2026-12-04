@@ -79,7 +79,8 @@ fi
 log "networks and containers"
 docker network create --subnet "$WAN.0/24" "$P-wan" >/dev/null
 docker network create --subnet "$LAN.0/24" "$P-lan" >/dev/null
-run() { docker run -d --privileged --name "$P-$1" --hostname "$1" --network "$P-$2" --ip "$3" "$IMG" sleep infinity >/dev/null; }
+run() { docker run -d --privileged --name "$P-$1" --hostname "$1" --network "$P-$2" --ip "$3" \
+  --sysctl "net.ipv4.ip_local_reserved_ports=$WG_PORTS" "$IMG" sleep infinity >/dev/null; }
 run forwarder wan "$WAN.10"
 run partner wan "$WAN.20"
 run nat wan "$WAN.30"
