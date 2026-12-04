@@ -575,19 +575,6 @@ and insert its credentials in one transaction. A hub edit of an identity another
 as an `identity_edit` directive the owner carries out (`kratos-x6-group-remove-at-a-edit-at-b`
 grants the reinstated group that way).
 
-Follow-ups to the portal's owner-site rule for P3-P5, P17 and P32 (registry schema version 14),
-not built. Each is reachable only with the portal's own database login, which owns the tables
-and can disable their triggers, so none is a boundary against that login; each falls short of
-the slot rule of version 12:
-
-| # | Follow-up |
-|---|---|
-| 1 | `portal_end_budget` is callable by any session without a marker, so a site that does not own a budget can end it and insert its own; the enrolment writers' marker it checks can be made by any session where the installer has not made it (as in version 12) |
-| 2 | `TRUNCATE` of `topic_budgets` and `probation` is not refused; version 12 refuses it for `slots` with statement triggers |
-| 3 | An org can be deleted at any site (class 3) and inserted again with the same id, which stamps the inserting site as its owner |
-| 4 | `vendors.prefix` and `vendors.synthetic` are not guarded; no Go path writes either after the org is made, and `synthetic` changes the fidelity a blank label reads as |
-| 5 | The refusal of a change to `owner_site` on a row with none names "the hub", not the hub's site name |
-
 The **Verdict** column is designed: it is the verdict the path's class (§1) gives, or its §8 rule.
 It becomes measured when the path's scenario passes both across the cut and inside the delay,
 and, for a one-site-only path, when its refusal scenario passes.
@@ -684,6 +671,16 @@ and, for a one-site-only path, when its refusal scenario passes.
 
 The portal and console paths (§3, §4) get the same three columns once their stores are at the
 multi-writer schema (gate rows I1, I2).
+
+## 12. Follow-ups to the portal's owner-site rule (registry schema version 14)
+
+Not built, for P3-P5, P17 and P32. Each is reachable only with the portal's own database login, which owns the tables and can disable their triggers, so none is a boundary against that login; each falls short of the slot rule of version 12:
+
+1. `portal_end_budget` is callable by any session without a marker, so a site that does not own a budget can end it and insert its own; the enrolment writers' marker it checks can be made by any session where the installer has not made it (as in version 12)
+2. `TRUNCATE` of `topic_budgets` and `probation` is not refused; version 12 refuses it for `slots` with statement triggers
+3. An org can be deleted at any site (class 3) and inserted again with the same id, which stamps the inserting site as its owner
+4. `vendors.prefix` and `vendors.synthetic` are not guarded; no Go path writes either after the org is made, and `synthetic` changes the fidelity a blank label reads as
+5. The refusal of a change to `owner_site` on a row with none names "the hub", not the hub's site name
 
 ## Related
 
