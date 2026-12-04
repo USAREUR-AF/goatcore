@@ -507,6 +507,43 @@ BEGIN
   RETURN 0;
 END $$;
 
+-- The portal's machine revoke (DELETE /api/machines/{anchor}, row P11)
+-- records its machine here after CutMachine, in the forms the cut matches:
+-- the key by exact name (=machine-<handle>, since one handle can begin
+-- another's), the peers by the key stem (machine-<handle>, the match
+-- CutMachine uses) and the bare handle (=<handle>, the peer name the mint
+-- sets). Returns how many of the three it recorded; 0 when all stood.
+-- SECURITY DEFINER so the portal's NetBird role needs EXECUTE on this and
+-- goat_netbird_machine_revoked only, and no right on any table.
+CREATE OR REPLACE FUNCTION goat_netbird_machine_subjects(p_handle text) RETURNS text[]
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['=machine-' || p_handle, 'machine-' || p_handle, '=' || p_handle]
+$$;
+CREATE OR REPLACE FUNCTION goat_revoke_netbird_machine(p_handle text, p_actor text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE s text; n integer := 0;
+BEGIN
+  IF p_handle IS NULL OR NOT goat_netbird_subject_valid('machine-' || p_handle) THEN
+    RAISE EXCEPTION 'machine handle % names no one machine', quote_literal(coalesce(p_handle, ''));
+  END IF;
+  FOREACH s IN ARRAY goat_netbird_machine_subjects(p_handle) LOOP
+    n := n + goat_revoke_netbird_subject(s, p_actor);
+  END LOOP;
+  RETURN n;
+END $$;
+-- Whether this machine's own subjects stand revoked here: the portal's mint
+-- asks before it mints a key named machine-<handle>, and refuses. Only the
+-- machine's own three forms count: a handle may contain '-', so the stem of
+-- machine gw also matches machine gw-1's names, and gw's revocation must not
+-- read as gw-1's here.
+CREATE OR REPLACE FUNCTION goat_netbird_machine_revoked(p_handle text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM unnest(goat_netbird_machine_subjects(p_handle)) s
+                  WHERE goat_revoked('netbird.subject', s))
+$$;
+REVOKE ALL ON FUNCTION goat_revoke_netbird_machine(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION goat_netbird_machine_revoked(text) FROM PUBLIC;
+
 -- Holds (rule X6), where NetBird keeps group membership in group_peers.
 CREATE OR REPLACE FUNCTION goat_netbird_group_peers_exist() RETURNS boolean
 LANGUAGE sql STABLE AS $$
