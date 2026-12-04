@@ -1227,12 +1227,12 @@ def g_planner_and_role_spock():
     database's role setting and a row policy. Runs last: it changes store_db."""
     login, db = "store_login", "store_db"
     R = reseed_module()
-    side = R.Side("node", f"docker exec -i {SP} psql -U postgres")
     d = {"db": db, "node_node": "n_here", "founder_sub": {"sets": ["login_set"]}}
     plant_planner(SP, db, login, ["items"])
     for kind in ("planner", "role"):
         if kind == "role":
             plant_role(SP, db, login, ["items"])
+        side = R.Side("node", f"docker exec -i {SP} psql -U postgres")  # one run of the script
         code = ""
         try:
             out, err = R.classify(side, side, d), ""

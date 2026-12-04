@@ -160,7 +160,10 @@ postgres does not own with `search_path = pg_catalog, pg_temp`; a server older t
 Postgres 16.4 stops the first step (GB-490). Each read of a table's rows takes the
 table's lock, then checks in the same transaction that the name still means the
 plain table first looked up, with the same owner, and that every column type is
-defined in pg_catalog; otherwise the step stops before reading it (GB-495).
+defined in pg_catalog; otherwise the step stops before reading it (GB-495). Before
+it reads a database's tables, it checks in the catalog that the database carries
+no database-wide `role` or `session_authorization` setting, and stops when one
+does (GB-497).
 
 A refusal stops the run at its step. Fix the cause and run the same command
 again: it starts at the step that refused. Steps that passed are not taken

@@ -271,6 +271,7 @@ class Side:
         self.owners = {}
         self.rels = {}
         self.floor_checked = False
+        self.settings_checked = set()
 
     def check_floor(self):
         """The server takes SESSION's options (16.4 or later), else GB-490."""
@@ -300,6 +301,7 @@ class Side:
         p[idx[0] + 1] = user
         other = Side(f"{self.name} as {user}", "")
         other.prefix, other.floor_checked = p, self.floor_checked
+        other.settings_checked = self.settings_checked
         return other
 
     def rel(self, db, t):
@@ -311,8 +313,26 @@ class Side:
             self.rels[(db, t)] = (rows[0][0], rows[0][1])
         return self.rels[(db, t)]
 
+    def check_settings(self, db):
+        """GB-497 when `db` carries a database-wide role or session_authorization
+        setting; read in the catalog, once per database."""
+        if db in self.settings_checked:
+            return
+        rows = self._q("postgres", f"""SELECT u.c FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) AS u(c)
+WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = {lit(db)})
+  AND (r.setrole = 0 OR r.setrole = (SELECT o.oid FROM pg_roles o WHERE o.rolname = session_user))
+  AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%') ORDER BY 1;""")
+        found = [r[0] for r in rows if r and r[0]]
+        if found:
+            raise Refused("GB-497", f"the database {db} at the {self.name} carries {', '.join(found)}: a database-wide role setting "
+                                    "applies to every session in it, and the rebuild does not read its tables while it does. Find out "
+                                    f"who set it; then, as postgres, run ALTER DATABASE {qi(db)} RESET role (and RESET "
+                                    "session_authorization), and run the step again")
+        self.settings_checked.add(db)
+
     def read(self, db, t, sql, prelude=""):
         """`sql` (reading `t`) in one transaction after `t`'s lock and READ_CHECK."""
+        self.check_settings(db)
         oid, owner = self.rel(db, t)
         return self.q(db, READ_CHECK + prelude + f"""BEGIN;
 LOCK TABLE ONLY {t} IN ACCESS SHARE MODE;

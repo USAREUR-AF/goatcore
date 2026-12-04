@@ -357,6 +357,17 @@
       when: not gzpc_imported
       tags: [phase0]
 
+    - name: "gate | no database-wide role setting in the target database"
+      ansible.builtin.include_tasks:
+        file: tasks/postgres-database-role-setting.yml
+        apply:
+          tags: [phase0]
+      vars:
+        pgrs_server: "{{ portal_db_container }}"
+        pgrs_psql: [docker, exec, "{{ portal_db_container }}", psql, -X, -U, postgres, -d, postgres]
+        pgrs_databases: ["{{ portal_db_name }}"]
+      tags: [phase0]
+
     - name: "gate | rows already in the target database"
       ansible.builtin.command:
         argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ portal_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ portal_db_name }}", "-tAc", "{{ gzpc_rows_sql }}"]
@@ -406,6 +417,17 @@
       # portal_traefik_network, so handing it back under that name made the two
       # resolve through each other ("Recursive loop detected in template",
       # zagros-dev). The role reads the group_vars value directly.
+      tags: [phase1]
+
+    - name: "gate | no database-wide role setting after provisioning"
+      ansible.builtin.include_tasks:
+        file: tasks/postgres-database-role-setting.yml
+        apply:
+          tags: [phase1]
+      vars:
+        pgrs_server: "{{ portal_db_container }}"
+        pgrs_psql: [docker, exec, "{{ portal_db_container }}", psql, -X, -U, postgres, -d, postgres]
+        pgrs_databases: ["{{ portal_db_name }}"]
       tags: [phase1]
 
     - name: "gate | rows in the target database after provisioning"
@@ -755,6 +777,17 @@
       ansible.builtin.slurp:
         src: "{{ portal_sqlite_archive_root }}/{{ gzpc_current_after.content | b64decode | trim }}/import-report.txt"
       register: gzpc_report
+      tags: [phase7]
+
+    - name: "gate | no database-wide role setting in the registry database"
+      ansible.builtin.include_tasks:
+        file: tasks/postgres-database-role-setting.yml
+        apply:
+          tags: [phase7]
+      vars:
+        pgrs_server: "{{ portal_db_container }}"
+        pgrs_psql: [docker, exec, "{{ portal_db_container }}", psql, -X, -U, postgres, -d, postgres]
+        pgrs_databases: ["{{ portal_db_name }}"]
       tags: [phase7]
 
     # Counted only when the name is a plain table the portal's login owns; anything
