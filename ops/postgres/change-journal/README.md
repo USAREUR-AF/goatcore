@@ -37,7 +37,9 @@ entry per row, so its size is bounded by the data, not by the outage.
 Schema `cj` and everything in it belong to the `NOLOGIN` role `cj_owner` and
 grant nothing to `PUBLIC`; it is installed and driven by the installing
 superuser. The capture trigger runs as `cj_owner`, so roles that write tracked
-tables need no grant on `cj`.
+tables need no grant on `cj`. `SELECT cj.grant_reader('<role>')` lets the role
+peers connect as read batches (`cj.batch_since`, `cj.changes_since`) and
+nothing else.
 
 There is no replication slot and no retained WAL. Capture uses triggers rather
 than a logical-decoding output plugin, so it works on servers whose

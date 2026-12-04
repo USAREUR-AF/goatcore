@@ -56,7 +56,11 @@ archive timeout lengthens the window; it does not bound it.
 - **Who may use it.** Schema `cj` and every object in it belong to the
   `NOLOGIN` role `cj_owner`; nothing in it is granted to `PUBLIC`; it is
   installed and driven by the installer role only. The capture trigger runs as
-  `cj_owner`, so applications need no grant.
+  `cj_owner`, so applications need no grant. The role a returning site
+  connects as (the replication role) is granted `EXECUTE` on
+  `cj.batch_since` and `cj.changes_since` only, by `cj.grant_reader`; those two
+  run as `cj_owner`, so the role needs no grant on the journal table and can
+  call nothing else in `cj`.
 - **Scope.** The journal tracks only tables that Spock already replicates, and
   never tables that hold identities, credentials or tokens: Kratos, Hydra, the
   portal's registry, and NetBird's `personal_access_tokens` and setup keys.

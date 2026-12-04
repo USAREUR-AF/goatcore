@@ -37,6 +37,7 @@ on the receiving node compares an arriving change against it.
 | 4 privileges | a login with no grant on schema `cj` cannot read `cj.journal`, call `cj.put` or `CALL cj.apply` | pass |
 | | that login's insert into a tracked table it may write succeeds and is journaled | pass |
 | | schema `cj` and every table, sequence, function and procedure in it grant nothing to `PUBLIC` | pass |
+| | a role given `cj.grant_reader` reads `cj.batch_since` and `cj.changes_since`, and cannot call `cj.put`, `CALL cj.apply` or read `cj.journal` | pass (27 of 27 checks, 2026-12-04 09:09 UTC) |
 
 ## Not tested here
 

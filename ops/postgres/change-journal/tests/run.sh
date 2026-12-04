@@ -23,7 +23,8 @@
 #
 # 4 privileges    a login with no grant on schema cj can neither read the
 #                 journal nor call its functions, and its writes to a tracked
-#                 table it may write are still journaled.
+#                 table it may write are still journaled; a role given
+#                 cj.grant_reader reads batches and can do nothing else.
 #
 # Exit 0 when all four pass.
 set -uo pipefail
@@ -219,6 +220,15 @@ test_privileges() {
   check privileges "plain cannot call cj.apply" "$(pq "CALL cj.apply('x', '[]');" | grep -c 'permission denied')" 1
   check privileges "plain's insert into a tracked table succeeds" "$(pq "INSERT INTO pub VALUES (1,'x'); SELECT count(*) FROM pub;")" 1
   check privileges "and is journaled" "$(q a cmp "SELECT count(*) FROM cj.journal WHERE relname='public.pub';")" 1
+  q a cmp "CREATE ROLE reader LOGIN PASSWORD 'r'; SELECT cj.grant_reader('reader');" >/dev/null
+  "$DOCKER" exec --user root "$PFX-a" bash -c "echo 'host cmp reader 127.0.0.1/32 scram-sha-256' >> /etc/postgresql/pg_hba.conf"
+  q a postgres "SELECT pg_reload_conf();" >/dev/null
+  rq() { "$DOCKER" exec -e PGPASSWORD=r "$PFX-a" psql -h 127.0.0.1 -U reader -d cmp -tAXq -c "$1" 2>&1; }
+  check privileges "a reader granted by cj.grant_reader reads a batch" "$(rq "SELECT jsonb_array_length(cj.batch_since(0, 100)) > 0;")" t
+  check privileges "and reads changes_since" "$(rq "SELECT count(*) > 0 FROM cj.changes_since(0, 100);")" t
+  check privileges "a reader cannot call cj.put" "$(rq "SELECT cj.put('public.pub', '{}', '{}');" | grep -c 'permission denied')" 1
+  check privileges "a reader cannot call cj.apply" "$(rq "CALL cj.apply('x', '[]');" | grep -c 'permission denied')" 1
+  check privileges "a reader cannot read cj.journal directly" "$(rq "SELECT count(*) FROM cj.journal;" | grep -c 'permission denied')" 1
   check privileges "schema cj and its objects grant nothing to PUBLIC" \
     "$(q a cmp "SELECT count(*) FROM (
         SELECT nspacl a FROM pg_namespace WHERE nspname = 'cj'

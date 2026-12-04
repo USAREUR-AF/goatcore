@@ -219,13 +219,13 @@ END $$;
 -- Entries after a watermark, in journal order.
 CREATE OR REPLACE FUNCTION cj.changes_since(after_seq bigint, lim int DEFAULT 10000)
 RETURNS SETOF cj.journal
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT * FROM cj.journal WHERE seq IS NOT NULL AND seq > after_seq ORDER BY seq LIMIT lim
 $$;
 
 -- The same, as one JSON array, for a transport that moves text.
 CREATE OR REPLACE FUNCTION cj.batch_since(after_seq bigint, lim int DEFAULT 10000) RETURNS jsonb
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(jsonb_agg(to_jsonb(j) ORDER BY j.seq), '[]') FROM cj.changes_since(after_seq, lim) j
 $$;
 
@@ -317,6 +317,15 @@ BEGIN
   END IF;
   PERFORM set_config('session_replication_role', prev_role, false);
   RAISE NOTICE 'cj.apply from %: % applied, % skipped', source, applied, skipped;
+END $$;
+
+-- Let a role read batches from this journal, and nothing else: the role a
+-- returning site connects as (the replication role). Run by the installer.
+CREATE OR REPLACE FUNCTION cj.grant_reader(r name) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE format('GRANT USAGE ON SCHEMA cj TO %I', r);
+  EXECUTE format('GRANT EXECUTE ON FUNCTION cj.changes_since(bigint, int), cj.batch_since(bigint, int) TO %I', r);
 END $$;
 
 -- Drop delete markers older than the longest outage a peer must survive.
