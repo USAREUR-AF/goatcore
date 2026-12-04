@@ -885,12 +885,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -2616,6 +2616,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -3082,6 +3087,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_b_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -3765,12 +3780,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_b_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_b_obs_hosts -e site_id=zagros-b -l node-x"
     },
     {
       "name": "phase",
@@ -5551,6 +5566,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -5972,6 +5992,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_c_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_c_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_c_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -6645,12 +6675,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_c_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_c_obs_hosts -e site_id=zagros-c -l node-x"
     },
     {
       "name": "phase",
@@ -9088,12 +9118,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) ==="
+      "detail": "=== Phase 13 [A] [obs] observability host: baseline + LUKS (own nodes only) — without mgmt-host-baseline.yml, which phase 5 of this run already ran on the node ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-baseline.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini site-cache-client.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini tang-server.yml -e target=zagros_obs_hosts -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini mgmt-host-luks.yml -e target=zagros_obs_hosts -e site_id=zagros -l node-x"
     },
     {
       "name": "phase",
@@ -10839,6 +10869,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ZAGROS_..."
     },
     {
@@ -11325,6 +11360,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=zagros_b_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/zagros_b_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -13131,6 +13176,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ALPHA_N..."
     },
     {
@@ -13597,6 +13647,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=gamma_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/gamma_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/gamma_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",
@@ -14230,6 +14290,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 13  [key service] grant-keyd standby: skipped, needs grant..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  [mesh DNS] the founder's management API token (ALPHA_N..."
     },
     {
@@ -14686,6 +14751,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini node-exporter-deploy.yml -e target=delta_hosts -e node_exporter_listen_on_mesh=true -l node-x"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 13 [SKIP] [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/delta_hosts pins no digest); pin it to add the standby ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo '>> [key service] grant-keyd standby: skipped, needs grant_keyd_image >= a grant-keyd image built with standby (ops/goatbuilder/image-features.yaml is not in this checkout) (group_vars/delta_hosts pins no digest); pin it to add the standby'"
     },
     {
       "name": "phase",

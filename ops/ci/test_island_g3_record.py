@@ -432,7 +432,7 @@ class Record(unittest.TestCase):
                 raise OSError("HTTP 500")
             return real_run
 
-        seams = ("fetch_job", "fetch_run", "workflow_at", "other_workflows_at", "on_main", "tree_equal", "symlinks_at")
+        seams = ("fetch_job", "fetch_run", "workflow_at", "other_workflows_at", "on_main", "tree_equal", "links_at")
         old = {s: getattr(g3, s, None) for s in seams}
         g3.fetch_job, g3.fetch_run = fetch_job, fetch_run
         if not real_git:
@@ -440,7 +440,7 @@ class Record(unittest.TestCase):
             g3.other_workflows_at = lambda sha: {} if others is None else others
             g3.on_main = lambda sha: on_main
             g3.tree_equal = lambda sha, paths: tree
-            g3.symlinks_at = lambda rev, paths: (links or {}).get(rev, [])
+            g3.links_at = lambda rev, paths: (links or {}).get(rev, [])
         import os
         from unittest import mock
         try:
@@ -677,13 +677,57 @@ class Record(unittest.TestCase):
             c, _ = self.verified(**kw)
             self.assertTrue(c["1"], why)
 
+    def test_the_record_reads_no_pull_request_context(self):
+        # In the merge queue there is no pull request: the record reads only
+        # the repository, its token and API address, origin/main and HEAD.
+        src = (HERE / "island-g3-record.py").read_text()
+        self.assertEqual(sorted(set(re.findall(r'os\.environ(?:\.get)?\(\s*"([A-Z_]+)"', src))),
+                         ["GITHUB_API_URL", "GITHUB_REPOSITORY", "GITHUB_TOKEN"])
+        self.assertNotIn("GITHUB_EVENT", src)
+
+    def test_a_queued_merge_is_checked_as_the_commit_it_would_put_on_main(self):
+        # A merge_group run checks out the queue's commit (main plus the
+        # entries ahead plus this one) on gh-readonly-queue/main/...; HEAD is
+        # that commit and origin/main is main.
+        import subprocess
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        run_sh = self.root / "ops/postgres/spock/tests/partition-harness/run.sh"
+        for f in (run_sh, self.root / "README.md"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("one\n")
+        (self.root / g3.ATTESTATIONS).unlink()
+
+        def git(*args):
+            return subprocess.run(GIT + ["-C", str(self.root)] + list(args), check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "attested")
+        sha = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", sha)
+        queue = {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_HEAD_REF": "", "GITHUB_BASE_REF": ""}
+        for n, (why, path, held) in enumerate((("an entry that changes no deciding path", self.root / "README.md", False),
+                                               ("an entry that changes run.sh", run_sh, True)), 7):
+            git("checkout", "-q", "-b", f"gh-readonly-queue/main/pr-{n}-{sha}", sha)
+            path.write_text("two\n")
+            git("commit", "-q", "-am", why)
+            self.attest(["portal-c1-a"], head_sha=sha)
+            from unittest import mock
+            import os
+            with mock.patch.dict(os.environ, dict(queue, GITHUB_REF=f"refs/heads/gh-readonly-queue/main/pr-{n}-{sha}")):
+                c, _ = self.verified(job={"head_sha": sha}, run={"head_sha": sha}, real_git=True)
+            self.assertEqual(bool(c["1"]), held, why)
+            git("checkout", "-q", "--detach", sha)
+
     def test_the_record_check_runs_on_every_pull_request_and_push_to_main(self):
         # Any later change to what decided a run re-checks the record, so the
         # check that runs --verify has no path filter.
         repo = HERE.parent.parent
         import yaml
         wf = yaml.safe_load((repo / ".github/workflows/island-g3-record.yml").read_text())
-        self.assertEqual(wf[True], {"pull_request": None, "push": {"branches": ["main"]}})
+        self.assertEqual(wf[True], {"pull_request": None, "push": {"branches": ["main"]}, "merge_group": None})
         self.assertEqual(wf["permissions"], {"contents": "read", "actions": "read"})
         steps = [s for j in wf["jobs"].values() for s in j["steps"]]
         verify = [s for s in steps if "island-g3-record.py --verify" in s.get("run", "")]
@@ -719,9 +763,16 @@ class Record(unittest.TestCase):
         self.assertNotIn("python3 -m pip install pyyaml==6.0.2", g3.PRE_RUNS)
 
     def test_python_the_harness_scripts_run_from_stdin_ignores_the_working_directory(self):
-        lib = HERE.parent.parent / "ops/postgres/spock/tests/lib"
-        bare = [f"{f.name}:{n}" for f in sorted(lib.glob("*.sh"))
-                for n, line in enumerate(f.read_text().splitlines(), 1) if re.search(r"\bpython[0-9.]*\s+-(\s|$)", line)]
+        # Python reading its program from standard input, with any other flags,
+        # runs with -I, in every shell file of the harness and its library.
+        tests = HERE.parent.parent / "ops/postgres/spock/tests"
+        stdin = re.compile(r"\bpython[0-9.]*((?:\s+-[A-Za-z]+)*)\s+-(?:\s|$)")
+        self.assertTrue(stdin.search("python3 -u -") and not stdin.search("python3 -c x"), "the pattern")
+        harness_sh = sorted([*(tests / "partition-harness").rglob("*.sh"), *(tests / "lib").glob("*.sh")])
+        self.assertGreater(len(harness_sh), 10)
+        bare = [f"{f.relative_to(tests)}:{n}" for f in harness_sh
+                for n, line in enumerate(f.read_text().splitlines(), 1)
+                for m in stdin.finditer(line) if "-I" not in m.group(1).split()]
         self.assertEqual(bare, [])
 
     def test_a_symlink_where_the_filter_reads_passes_nothing(self):
@@ -766,7 +817,7 @@ class Record(unittest.TestCase):
         git("init", "-q")
         base = commit("base")
         self.assertEqual(verified_at(base)["1"], [])
-        self.assertEqual(g3.symlinks_at(base, filt), [])
+        self.assertEqual(g3.links_at(base, filt), [])
         scenario = self.root / g3.SCENARIOS / "portal-c1-a.sh"
         for why, make, path in (
             ("a scenario that is a symlink", lambda: (scenario.unlink(),
@@ -778,7 +829,7 @@ class Record(unittest.TestCase):
         ):
             make()
             sha = commit(why)
-            self.assertEqual(g3.symlinks_at(sha, filt), [path], why)
+            self.assertEqual(g3.links_at(sha, filt), [path], why)
             self.assertTrue(held(sha), why)
             git("reset", "-q", "--hard", base)
             git("update-ref", "refs/remotes/origin/main", base)
@@ -790,9 +841,15 @@ class Record(unittest.TestCase):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             os.symlink(target, self.root / path)
             sha = commit(why)
-            self.assertEqual(g3.symlinks_at(sha, filt), [path], why)
+            self.assertEqual(g3.links_at(sha, filt), [path], why)
             git("reset", "-q", "--hard", base)
             git("update-ref", "refs/remotes/origin/main", base)
+        # A gitlink (a submodule's commit) there is refused the same way.
+        git("update-index", "--add", "--cacheinfo", f"160000,{base},ops/postgres/spock/tests/sub")
+        git("commit", "-q", "-m", "a gitlink")
+        sha = git("rev-parse", "HEAD")
+        self.assertEqual(g3.links_at(sha, filt), ["ops/postgres/spock/tests/sub"], "a gitlink")
+        git("reset", "-q", "--hard", base)
         # The attested commit's own symlinks hold it, whatever HEAD holds.
         self.attest(["portal-c1-a"])
         self.assertEqual(self.verified(links={"HEAD": []})[0]["1"], [])
