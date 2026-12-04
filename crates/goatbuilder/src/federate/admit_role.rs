@@ -3502,6 +3502,43 @@ mod tests {
         }
     }
 
+    /// group_vars/all.yml declares goat_controller_state_dir as
+    /// `{{ lookup('env', 'HOME') }}/.goat/state`; goat_leaf.py renders that form
+    /// itself, so the leaf path is read the same way. Any other template is
+    /// still refused (GB-236), not guessed.
+    #[test]
+    fn the_leaf_under_a_state_dir_in_the_controllers_home_is_read_as_goat_leaf_reads_it() {
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plugin = std::fs::read_to_string(real.join("ops/ansible/filter_plugins/goat_leaf.py")).unwrap();
+        let r = checkout(&[INV, GV, ("ops/ansible/filter_plugins/goat_leaf.py", plugin.as_str())]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        set_test_inventory_list(Some(
+            serde_json::json!({"core_router": {"hosts": ["zagros-core"]}}),
+        ));
+        let state = |v: &str| {
+            set_test_host_vars(Some(Ok([(
+                "goat_controller_state_dir".to_string(),
+                serde_json::Value::String(v.to_string()),
+            )]
+            .into_iter()
+            .collect())));
+            c.leaf_path(r.path(), "zenoh_router_leaf_cert_path", "router-cert.pem")
+        };
+        let p = state("{{ lookup('env', 'HOME') }}/.goat/state").unwrap();
+        let shown = p.display().to_string();
+        assert!(
+            shown.ends_with("/.goat/state/zagros-leaves/router-cert.pem") && !shown.contains('~') && !shown.contains("{{"),
+            "{shown}"
+        );
+        let e = state("{{ lookup('env', 'XDG_STATE_HOME') }}/goat").unwrap_err();
+        assert!(
+            e.contains("GB-236") && e.contains("goat_controller_state_dir") && e.contains("XDG_STATE_HOME"),
+            "{e}"
+        );
+        set_test_host_vars(None);
+        set_test_inventory_list(None);
+    }
+
     #[test]
     fn the_mode_is_the_machines_as_the_inventory_resolves_it() {
         let vars = |pairs: &[(&str, &str)]| {

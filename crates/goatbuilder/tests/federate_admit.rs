@@ -951,37 +951,8 @@ fn a_role_core_is_admitted_through_the_roles_play_and_its_fragment_on_the_host()
 /// FED_CORE_CERT or FED_CORE_KEY, and restarts the core through the role's play.
 #[test]
 fn on_a_role_core_the_router_leaf_goes_where_the_role_reads_it() {
-    leaf_goes_where_the_role_reads_it(None, true);
-}
-
-/// group_vars/all.yml declares goat_controller_state_dir as
-/// `{{ lookup('env', 'HOME') }}/.goat/state`, which the role's goat_leaf filter
-/// renders itself; admission reads it the same way instead of refusing it (GB-236).
-#[test]
-fn a_state_dir_under_the_controllers_home_is_read_as_the_filter_reads_it() {
-    leaf_goes_where_the_role_reads_it(
-        Some("goat_controller_state_dir: \"{{ lookup('env', 'HOME') }}/.goat/state\"\n"),
-        true,
-    );
-}
-
-/// Any other templated state root is still refused, not guessed (GB-236).
-#[test]
-fn a_state_dir_templated_any_other_way_is_still_refused() {
-    leaf_goes_where_the_role_reads_it(
-        Some("goat_controller_state_dir: \"{{ lookup('env', 'XDG_STATE_HOME') }}/goat\"\n"),
-        false,
-    );
-}
-
-fn leaf_goes_where_the_role_reads_it(all_yml: Option<&str>, resolves: bool) {
     let w = world();
     let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if let Some(text) = all_yml {
-        let f = w.repo.join("ops/ansible/group_vars/all.yml");
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        std::fs::write(f, text).unwrap();
-    }
     for (rel, text) in [
         ("ops/ansible/roles/goat-zenoh/defaults/main.yml", "zenoh_router_image: \"x\"\n".to_string()),
         ("ops/ansible/zenoh-deploy.yml", "- hosts: \"{{ target | mandatory }}\"\n".into()),
@@ -1008,17 +979,6 @@ fn leaf_goes_where_the_role_reads_it(all_yml: Option<&str>, resolves: bool) {
         (out, v)
     };
     let (out, _) = run(&["--review-in-pr"]);
-    if !resolves {
-        assert!(!out.status.success(), "{}", says(&out));
-        let said = says(&out);
-        assert!(
-            said.contains("GB-236")
-                && said.contains("goat_controller_state_dir")
-                && said.contains("XDG_STATE_HOME"),
-            "{said}"
-        );
-        return;
-    }
     assert!(out.status.success(), "{}", says(&out));
     let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
     let leaves = w.root.path().join(".goat/state/zagros-leaves");
