@@ -71,6 +71,10 @@ if ! command -v jq >/dev/null 2>&1; then
   echo "spock-drift-watch: jq not on PATH" >&2
   exit 1
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "spock-drift-watch: python3 not on PATH" >&2
+  exit 1
+fi
 
 TMP_OUT=$(mktemp -t spock-drift-XXXXXX.prom)
 trap 'rm -f "$TMP_OUT"' EXIT
@@ -118,15 +122,40 @@ fi
 # password from the peer's named env var. 3-attempt retry on psql
 # error (network blips, brief postgres bounce). Echoes
 # "<count>|<hash>" or "ERR" on persistent failure.
+#
+# The table is read with COPY public."<table>" TO STDOUT, one line per row,
+# and counted and hashed here: the lines sorted, each one's md5 joined with
+# ',', and the md5 of that (empty for no rows). Both peers must run the same
+# version for their hashes to compare. A `where` needs a query on the table,
+# so it runs only for a peer whose user is not postgres; with postgres the
+# table is refused (ERR, the reason on stderr).
 peer_query() {
   local peer_json="$1" db="$2" table="$3" where="${4:-}"
-  local sql
+  local sql user
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
-  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '') FROM public.\"${table//\"/\"\"}\" t${where:+ WHERE $where};"
+  if [[ -n "$where" ]]; then
+    user=$(jq -r '.user' <<<"$peer_json")
+    if [[ "$user" == postgres ]]; then
+      echo "spock-drift-watch: ${db}.${table}: a 'where' is read with a query on the table; set this peer's user to a login other than postgres" >&2
+      echo "ERR"
+      return
+    fi
+    sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '') FROM public.\"${table//\"/\"\"}\" t WHERE $where;"
+    peer_sql "$peer_json" "$db" "$sql" table
+    return
+  fi
+  sql="COPY public.\"${table//\"/\"\"}\" TO STDOUT;"
+  peer_sql "$peer_json" "$db" "$sql" copy
+}
 
-  peer_sql "$peer_json" "$db" "$sql" table
+# The count and hash of COPY text on stdin, as "<count>|<hash>".
+copy_digest() {
+  python3 -c 'import hashlib, sys
+rows = sys.stdin.buffer.read().split(b"\n")[:-1]
+h = hashlib.md5(",".join(hashlib.md5(r).hexdigest() for r in sorted(rows)).encode()).hexdigest() if rows else ""
+print("%d|%s" % (len(rows), h), end="")'
 }
 
 # Helper: run one statement on one peer's database, with the peer's password
@@ -134,11 +163,14 @@ peer_query() {
 # With "catalog" as the fourth argument the session starts with search_path
 # pg_catalog, pg_temp, so names resolve only from pg_catalog: used for every
 # watched database, which is configuration and may be one a store's login owns;
-# the SQL names public.* and spock.* in full. With "table" the session also
-# refuses to read a view or foreign table (restrict_nonsystem_relation_kind),
-# which a login could put in place of a watched table. Without it the database's own
-# path is used: only for the kratos and netbird reports below, whose functions
-# need it, in databases postgres owns.
+# the SQL names public.* and spock.* in full. With "table" or "copy" the session
+# also refuses to read a view or foreign table (restrict_nonsystem_relation_kind),
+# which a login could put in place of a watched table; "copy" echoes the
+# count and hash of the COPY text the statement writes. Each of these sessions
+# runs as the user it connects as, whatever role setting the database carries
+# (role=none). Without a fourth argument the database's own path is used: only
+# for the kratos and netbird reports below, whose functions need it, in
+# databases postgres owns.
 peer_sql() {
   local peer_json="$1" db="$2" sql="$3" path="${4:-}"
   local host port user password_env password
@@ -153,12 +185,16 @@ peer_sql() {
   fi
   local _attempt out
   for _attempt in 1 2 3; do
-    if [[ "$path" == table ]]; then
-      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' psql \
+    if [[ "$path" == copy ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null | copy_digest)
+    elif [[ "$path" == table ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
               -h "$host" -p "$port" -U "$user" -d "$db" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     elif [[ "$path" == catalog ]]; then
-      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on' psql \
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
               -h "$host" -p "$port" -U "$user" -d "$db" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     else

@@ -120,7 +120,9 @@
     # role other than postgres over that owner's own local connection, so the
     # CHECK constraints its rows meet, including those pg_dump moves to
     # post-data, and the indexes and foreign keys it builds run as that
-    # owner; the rest as postgres. Every part runs in the archive's order.
+    # owner; the rest as postgres. Every part runs in the archive's order. A
+    # part run as postgres starts with role=none: it runs as postgres whatever
+    # role setting the restored database carries.
     - name: "reinit | databases"
       ansible.builtin.shell:
         executable: /bin/bash
@@ -164,13 +166,13 @@
               if [ "$n" = 00 ]; then
                 docker exec -i -u postgres "$C" pg_restore --create -L "$L" -f - < "$D/db-$db.dump" \
                   | python3 "$T" filter --repair {{ postgres_encoding_migrate_repair | quote }} \
-                  | docker exec -i -u postgres "$C" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d template1 >/dev/null
+                  | docker exec -i -e 'PGOPTIONS=-c role=none' -u postgres "$C" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d template1 >/dev/null
               elif [ "$role" = postgres ]; then
                 # A part run as postgres reads no view or foreign table, which a
                 # login could have put in place of one of its tables.
                 docker exec -i -u postgres "$C" pg_restore -L "$L" -f - < "$D/db-$db.dump" \
                   | python3 "$T" filter --repair {{ postgres_encoding_migrate_repair | quote }} \
-                  | docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table' \
+                  | docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c role=none' \
                       -u postgres "$C" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$db" >/dev/null
               else
                 docker exec -i -u postgres "$C" pg_restore -L "$L" -f - < "$D/db-$db.dump" \

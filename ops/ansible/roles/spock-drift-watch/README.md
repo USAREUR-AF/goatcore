@@ -41,18 +41,33 @@ show drift permanently on every goatnet that runs Ory on Spock.
 
 ## How the diff works
 
-For each (peer-A, peer-B, db, table):
+For each (peer-A, peer-B, db, table), each peer's table is read with
+
+```sql
+COPY public."<table>" TO STDOUT
+```
+
+one line per row, and counted and hashed by the script: the lines sorted, the
+md5 of each joined with `,`, and the md5 of that (empty for no rows). Both
+peers must run the same version of the script for their hashes to compare.
+An entry with `where:` is read with a query instead:
 
 ```sql
 SELECT
-  COUNT(*) AS row_count,
-  COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') AS table_hash
-FROM public."<table>" t
+  COUNT(*)::text || '|' ||
+  COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '')
+FROM public."<table>" t WHERE <where>
 ```
 
-Run on both peers, in a session that starts with
-`PGOPTIONS=-c search_path=pg_catalog,pg_temp`, so `count`, `md5` and `string_agg` are
-pg_catalog's whatever the database's owner put in `public` or set as its search_path. Compare:
+and only for a peer whose user is not postgres; with postgres that table is
+refused for the run (the reason on stderr, exit 2).
+
+Every session starts with `PGOPTIONS=-c search_path=pg_catalog,pg_temp
+-c restrict_nonsystem_relation_kind=view,foreign-table
+-c standard_conforming_strings=on -c role=none`: names resolve from pg_catalog
+whatever the database's owner put in `public` or set as its search_path, a view
+or foreign table in place of a table is refused, and the session runs as the
+user it connected as whatever role setting the database carries. Compare:
 - If row counts differ → drift count = abs(count_a - count_b).
 - If row counts match but hashes differ → drift count = 1 (column-level divergence; F-003 LWW silent loss class).
 - If both match → drift count = 0.

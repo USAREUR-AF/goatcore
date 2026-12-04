@@ -953,7 +953,8 @@ def task_cmd(path, name, ctx):
 def g_row_text():
     """A row of a login-owned table turned into text in a postgres session (capture,
     integrity key sets, drift-watch) uses no cast the login made: the login gives its
-    tables' row types a cast to text, and each hash stays what it was before."""
+    tables' row types a cast to text, and each hash, and the rows drift-watch reads
+    and hashes, stay what they were before."""
     login, db = "row_login", "row_db"
     psql(PG, f"CREATE ROLE {login} LOGIN PASSWORD '{PW}'")
     psql(PG, f"CREATE DATABASE {db} OWNER {login}")
@@ -995,8 +996,8 @@ def g_row_text():
         Path(f"{tmp}/psql.out").write_text("")
         r = sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")], env=denv)
         rcs.append(r.returncode)
-        rows = [x for x in Path(f"{tmp}/psql.out").read_text().splitlines() if re.fullmatch(r"\d+\|[0-9a-f]{32}", x)]
-        out["drift-watch"] = sorted(rows)
+        # drift-watch hashes its peers' COPY lines itself: what psql wrote is what it hashed
+        out["drift-watch"] = sorted(Path(f"{tmp}/psql.out").read_text().splitlines())
         return out, rcs
 
     before, rcs0 = hashes()
@@ -1008,7 +1009,7 @@ CREATE CAST (public.items_nopk AS text) WITH FUNCTION public.items_nopk_txt(publ
 """, db=db, user=login)
     after1, rcs1 = hashes()
     after2, rcs2 = hashes()
-    same = before == after1 == after2 and len(before) == 5 and len(before["drift-watch"]) == 4
+    same = before == after1 == after2 and len(before) == 5 and len(before["drift-watch"]) >= 8
     if not same:
         results.append(("row text: hashes after the login's casts equal those before", "FAIL",
                         json.dumps({"before": before, "after": after1})[:1500]))

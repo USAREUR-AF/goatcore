@@ -30,25 +30,40 @@
       # A table's or column's name is chosen by whoever made it: it travels as
       # an oid and psql variables, never inside SQL text.
       # P lists the replicated tables (spock.tables is a view); Q reads them and
-      # refuses a view or foreign table in place of one. The list is taken
-      # before the loop, so a failed list stops the task.
-      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
-      Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # refuses anything but a table. The list is taken before the loop, so a
+      # failed list stops the task.
+      # Each table's primary key columns (every column without one) are read
+      # with COPY <table> (<columns>) TO STDOUT, one line per row; the key set's
+      # hash is computed here, the same method on every member.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      K='import hashlib, json, sys
+      b = sys.stdin.buffer
+      t, pk = b.readline(), b.readline()
+      if not pk:
+          sys.exit(1)
+      t, pk = json.loads(t), json.loads(pk)
+      keys = sorted(b.read().split(b"\n")[:-1])
+      print(json.dumps({"db": sys.argv[1], "table": t, "pk": pk, "rows": len(keys),
+                        "hash": hashlib.md5(b"\n".join(keys)).hexdigest(),
+                        "keys": [k.decode("utf-8", "backslashreplace") for k in keys] if len(keys) <= 500 else None}))'
       for d in {{ pem_key_dbs | map('quote') | join(' ') }}; do
         oids=$("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
         for oid in $oids; do
-          "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL'
-      SELECT format('%I.%I', n.nspname, c.relname) AS t,
-             coalesce((SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ord)
+          "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL' | python3 -c "$K" "$d"
+      SELECT format('%I.%I', n.nspname, c.relname) AS t, c.relkind::text AS kind,
+             coalesce((SELECT string_agg(format('%I', a.attname), ', ' ORDER BY k.ord)
                        FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
                        WHERE i.indrelid = c.oid AND i.indisprimary), '') AS pk
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = :'oid'::oid \gset
-      SELECT CASE WHEN :'pk' <> '' THEN 'format(''%s'', ROW(' || :'pk' || '))' ELSE 'format(''%s'', t)' END AS expr \gset
-      SELECT json_build_object('db', current_database(), 'table', :'t', 'pk', :'pk',
-            'rows', count(*), 'hash', md5(coalesce(string_agg(k, E'\n' ORDER BY k), '')),
-            'keys', CASE WHEN count(*) <= 500 THEN coalesce(json_agg(k ORDER BY k), '[]'::json) END)
-          FROM (SELECT :expr AS k FROM :t t) s;
+      SELECT CASE WHEN :'kind' IN ('r', 'p') THEN 0
+                  ELSE pg_catalog.int4('integrity refuses ' || :'t' || ': relkind ' || :'kind' || ', not a table') END \g /dev/null
+      SELECT to_json(:'t'::text) \g
+      SELECT to_json(:'pk'::text) \g
+      SELECT format('COPY %I.%I %s TO STDOUT', n.nspname, c.relname, CASE WHEN :'pk' <> '' THEN '(' || :'pk' || ')' ELSE '' END)
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r' AND (c.oid = :'oid'::oid OR c.oid IN (SELECT relid FROM pg_partition_tree(:'oid'::oid) WHERE isleaf)) \gexec
       SQL
         done
       done
@@ -98,22 +113,44 @@
     executable: /bin/bash
     cmd: |
       set -euo pipefail
-      P=(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      # The foreign keys come from the catalog. Each one's columns are read with
+      # COPY <table> (<columns>) TO STDOUT from the child and from the parent,
+      # and compared here: a child row whose key columns are all set and whose
+      # key is not among the parent's rows is an orphan.
+      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
+      F='import json, sys
+      x = json.loads(sys.argv[1])
+      parent = set(open(sys.argv[3], "rb").read().split(b"\n")[:-1])
+      x["rows"] = sum(1 for r in open(sys.argv[2], "rb").read().split(b"\n")[:-1]
+                      if b"\\N" not in r.split(b"\t") and r not in parent)
+      if x["rows"] > 0:
+          print(json.dumps(x))'
+      W=$(mktemp -d)
+      trap 'rm -rf "$W"' EXIT
       for db in $("${P[@]}" -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template1' ORDER BY 1"); do
-        "${P[@]}" -d "$db" -c "SELECT json_build_object('db', x.db, 'constraint', x.conname, 'child', x.child, 'parent', x.parent, 'rows', x.n)
-          FROM (SELECT current_database() AS db, con.conname, con.conrelid::regclass::text AS child, con.confrelid::regclass::text AS parent,
-                       (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %s c WHERE %s AND NOT EXISTS (SELECT 1 FROM %s p WHERE %s)',
-                          con.conrelid::regclass, cols.nn, con.confrelid::regclass, cols.j), false, true, '')))[1]::text::bigint AS n
-                FROM pg_constraint con
-                CROSS JOIN LATERAL (
-                  SELECT string_agg(format('c.%I IS NOT NULL', ca.attname), ' AND ') AS nn,
-                         string_agg(format('p.%I = c.%I', pa.attname, ca.attname), ' AND ') AS j
-                  FROM unnest(con.conkey, con.confkey) AS u(ck, fk)
-                  JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.ck
-                  JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.fk) cols
-                WHERE con.contype = 'f' AND con.conparentid = 0
-                  AND con.connamespace NOT IN (SELECT oid FROM pg_namespace WHERE nspname IN ('spock', 'pg_catalog', 'information_schema'))) x
-          WHERE x.n > 0"
+        "${P[@]}" -d "$db" -c "SELECT con.oid, json_build_object('db', current_database(), 'constraint', con.conname,
+                                 'child', con.conrelid::regclass::text, 'parent', con.confrelid::regclass::text)
+          FROM pg_constraint con
+          WHERE con.contype = 'f' AND con.conparentid = 0
+            AND con.connamespace NOT IN (SELECT oid FROM pg_namespace WHERE nspname IN ('spock', 'pg_catalog', 'information_schema'))
+          ORDER BY 1" </dev/null > "$W/keys"
+        while IFS='|' read -r con meta; do
+          for side in child parent; do
+            "${P[@]}" -d "$db" -v con="$con" -v side="$side" > "$W/$side" <<'SQL'
+      SELECT format('COPY %I.%I (%s) TO STDOUT', n.nspname, c.relname, k.cols)
+      FROM pg_constraint con
+      CROSS JOIN LATERAL (SELECT CASE WHEN :'side' = 'child' THEN con.conrelid ELSE con.confrelid END AS rel,
+                                 CASE WHEN :'side' = 'child' THEN con.conkey ELSE con.confkey END AS attnums) s
+      CROSS JOIN LATERAL (SELECT string_agg(format('%I', a.attname), ', ' ORDER BY u.ord) AS cols
+                          FROM unnest(s.attnums) WITH ORDINALITY u(attnum, ord)
+                          JOIN pg_attribute a ON a.attrelid = s.rel AND a.attnum = u.attnum) k
+      JOIN pg_class c ON c.relkind = 'r' AND (c.oid = s.rel OR c.oid IN (SELECT relid FROM pg_partition_tree(s.rel) WHERE isleaf))
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE con.oid = :'con'::oid \gexec
+      SQL
+          done
+          python3 -c "$F" "$meta" "$W/child" "$W/parent" </dev/null
+        done < "$W/keys"
       done
   register: _pem_orphans_raw
   changed_when: false

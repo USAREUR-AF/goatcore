@@ -92,7 +92,7 @@
     - name: "seed-check {{ seed_check_attempt }} | the founder's seed tables"
       # psql-search-path: only netbird, kratos, hydra — seed_databases of spock-seed-current-check.yml, a list in the play; postgres owns each
       ansible.builtin.command:
-        argv: [docker, exec, -e, "PGOPTIONS=-c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table", "{{ peer_postgres_container }}", psql, -U, postgres, -d, "{{ item.db }}", -v, ON_ERROR_STOP=1, -tAc, "{{ _seed_sums_sql }}"]
+        argv: [docker, exec, -e, "PGOPTIONS=-c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table -c role=none", "{{ peer_postgres_container }}", psql, -U, postgres, -d, "{{ item.db }}", -v, ON_ERROR_STOP=1, -tAc, "{{ _seed_sums_sql }}"]
       vars:
         # Columns the service rewrites when a row is USED, not when it is changed,
         # are left out of the row's checksum: NetBird stamps a token's last_used on
@@ -113,7 +113,7 @@
     - name: "seed-check {{ seed_check_attempt }} | the joiner's seed tables"
       # psql-search-path: only netbird, kratos, hydra — seed_databases of spock-seed-current-check.yml, a list in the play; postgres owns each
       ansible.builtin.command:
-        argv: [docker, exec, -e, "PGOPTIONS=-c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table", "{{ postgres_container }}", psql, -U, postgres, -d, "{{ item.db }}", -v, ON_ERROR_STOP=1, -tAc, "{{ _seed_sums_sql }}"]
+        argv: [docker, exec, -e, "PGOPTIONS=-c standard_conforming_strings=on -c restrict_nonsystem_relation_kind=view,foreign-table -c role=none", "{{ postgres_container }}", psql, -U, postgres, -d, "{{ item.db }}", -v, ON_ERROR_STOP=1, -tAc, "{{ _seed_sums_sql }}"]
       vars:
         # Columns the service rewrites when a row is USED, not when it is changed,
         # are left out of the row's checksum: NetBird stamps a token's last_used on

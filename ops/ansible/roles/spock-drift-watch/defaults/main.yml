@@ -80,3 +80,4 @@ spock_drift_watch_enabled: true
 spock_drift_watch_packages:
   - postgresql-client
   - jq
+  - python3

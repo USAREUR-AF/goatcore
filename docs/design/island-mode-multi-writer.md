@@ -300,7 +300,13 @@ is the way back.
    row gates, schema-floor's version read and spock-reseed's row counts and digests read
    a table's rows with `COPY <table> TO STDOUT` and count, hash or take the highest
    value from the lines on the controller (built); spock-reseed reads rows by key over
-   the table owner's own connection (built); `herd-audit-forward.sh` runs as the herd
+   the table owner's own connection (built); `postgres-encoding-migrate`'s capture rows
+   and hash, key sets, foreign-key orphan check and row counts read each table with
+   `COPY <table> TO STDOUT` and count, hash or compare the lines on the host, and its
+   reconcile reads and inserts a table's rows over the table owner's own connection
+   (built); `spock-drift-watch` reads a watched table with `COPY` and hashes the lines
+   locally, and reads a table with a `where` only as a peer user other than postgres
+   (built); `herd-audit-forward.sh` runs as the herd
    database's own login and refuses postgres or any superuser (built); `postgres-encoding-migrate` passes table and column names as
    psql variables, never inside SQL text, and its reconcile reads only plain tables
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every

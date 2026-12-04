@@ -272,6 +272,10 @@ replicated back out. It then runs the key-set and orphan checks again and
 reports them; it fails if a named table still differs. It refuses, writing
 nothing, when a key exists on two members with different content, a table
 has no primary key or more than 10000 rows, or a run is open past phase 1.
+A table that a role other than postgres owns is read and written over that
+owner's own connection, so its triggers, defaults and checks run as the owner;
+where the owner may not use Spock's repair mode, its insert fails and that
+table is left as it was.
 
 The writers stay up during reconcile. For Ory's `networks` that is safe: Ory
 writes that table only when it migrates its schema. For a table services
