@@ -233,6 +233,11 @@ fn refuse(code: &str, msg: String) -> anyhow::Error {
     goat_errors::coded(code, msg).into()
 }
 
+/// GB-254: a file a stage reads or writes, named, with the system's reason.
+fn file_error(path: &Path, what: &str, e: std::io::Error) -> anyhow::Error {
+    refuse("GB-254", format!("{} {what} ({e})", path.display()))
+}
+
 /// GB-318, in the one shape its catalog entry matches.
 fn not_yet(partner: &str, stage: &str, msg: String) -> anyhow::Error {
     refuse("GB-318", format!("`rotate {partner} ca {stage}` cannot run yet: {msg}"))
@@ -629,11 +634,11 @@ fn signing_key_reaches(repo: &Path, f: &Facts, inputs: &[super::preflight::Input
 /// `<work>/rotation.json` naming the rotation `id`, so phase 3 measures a new
 /// package.
 fn record_rotation(work: &Path, id: &str) -> Result<()> {
-    std::fs::create_dir_all(work)?;
+    std::fs::create_dir_all(work).map_err(|e| file_error(work, "cannot be made", e))?;
     let rot = work.join(super::rotation::RECORD_FILE);
     let want = format!("{{\"key\":\"ca\",\"nonce\":\"{id}\"}}\n");
     if std::fs::read_to_string(&rot).ok().as_deref() != Some(want.as_str()) {
-        std::fs::write(&rot, want)?;
+        std::fs::write(&rot, want).map_err(|e| file_error(&rot, "cannot be written", e))?;
     }
     Ok(())
 }
@@ -757,7 +762,7 @@ fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &
     }
     let kept = work.join("pki").join(KEPT_PAIRS);
     let files: Vec<std::path::PathBuf> = match std::fs::symlink_metadata(&kept) {
-        Ok(m) if m.is_dir() => std::fs::read_dir(&kept)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect(),
+        Ok(m) if m.is_dir() => std::fs::read_dir(&kept).map_err(|e| file_error(&kept, "cannot be read", e))?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect(),
         _ => Vec::new(),
     };
     if files.is_empty() {
@@ -769,9 +774,9 @@ fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &
     ca_rotation::write(place, &r)?;
     for f in &files {
         let name = f.file_name().expect("a file in the kept pairs");
-        std::fs::rename(f, work.join("pki").join(name))?;
+        std::fs::rename(f, work.join("pki").join(name)).map_err(|e| file_error(f, "cannot be put back", e))?;
     }
-    std::fs::remove_dir(&kept)?;
+    std::fs::remove_dir(&kept).map_err(|e| file_error(&kept, "cannot be removed", e))?;
     let from = o.from.max(8);
     let mut s = super::run::Surface { stage: "rotate", resume: false, ..Default::default() };
     super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
