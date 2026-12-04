@@ -57,13 +57,20 @@ approval digest binds the fingerprints. A trust root that
 refused until the core is deployed with its play (GB-195), and the bundle
 must be the same just before the restart (GB-195, placed files put back)
 and after it (GB-196). The render must name that bundle only (an
-endpoint carrying its own root is refused) and keep mTLS on. The compose
-file the restart uses is shown in the summary; it must have the role
-template's shape and no more (no entrypoint, configs, secrets, `$` even
-written as a YAML escape, YAML tags such as `!!binary`, YAML anchors or
-merge keys, a volume mode other than `ro`, mount paths Compose
-would clean, two volumes with one target, or a volume inside another's
-target), mount the
+endpoint carrying its own root is refused), keep mTLS on, and listen on
+and dial `tls/` and `quic/` endpoints only. The configuration, the TLS
+folder and everything in it must not be symbolic links on the core host,
+before approval and just before the restart (GB-195). The compose
+file the restart uses is shown in the summary; it must be the role
+template's tree: the same keys at every depth and list items, the values
+the template writes, and each value it fills in its variable's form with
+no quote or line break (so no entrypoint, configs, secrets, device
+request, other healthcheck command, port on every interface or extra
+label; no `$` even written as a YAML escape, YAML tags such as
+`!!binary`, YAML anchors, aliases, merge keys or explicit keys, YAML
+directives or NUL; no volume mode other than `ro` and no read-write
+configuration or TLS mount, mount paths Compose would clean, two volumes
+with one target, or a volume inside another's target), mount the
 configuration and TLS folder admission reads, and its digest is bound and
 checked like the bundle. An inventory that sets `goat_zenoh_admit_restart`,
 or fleet pins that deploy the router with another play than
