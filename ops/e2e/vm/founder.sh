@@ -221,8 +221,8 @@ printf '%s' "$NET" | grep -Eqx '[a-z][a-z0-9]{1,15}' || die "FOUNDER_NET is lowe
 # section 6): the four facts rendered, `goatbuilder grow --yes`, the goatnet's secrets
 # generated, and every standup naming its site.
 case "$PRESET" in
-  lite) SITEARG="" ;;
-  full) SITEARG=" --site $NET" ;;
+  lite) SITEARG=""; ORIGIN="the goatlite" ;;
+  full) SITEARG=" --site $NET"; ORIGIN="the founder's render, handed over by goatbuilder grow" ;;
   *) die "--preset is lite or full" ;;
 esac
 [ "$PRESET" = lite ] || [ "${AVENUE:-cli}" = cli ] || die "a full founder runs the cli avenue: ops/scripts/goat-standup.sh takes no --site"
@@ -750,7 +750,7 @@ PY
 # changes nothing.
 lab_disk_unencrypted() {
   on_laptop "cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The lab machine'\''s disk: the cloud image is not encrypted (GB-481).' 'luks_volumes_mgmt_host: []' > group_vars/$1/zz-vm-disk.yml" || return 1
-  DECLS+=("group_vars/$1/zz-vm-disk.yml: luks_volumes_mgmt_host: [], the lab machine's disk, as the goatlite declares its own: no LUKS volume (the lab's cloud image is not encrypted; GB-481)")
+  DECLS+=("group_vars/$1/zz-vm-disk.yml: luks_volumes_mgmt_host: [], the lab machine's disk, as $ORIGIN declares its own: no LUKS volume (the lab's cloud image is not encrypted; GB-481)")
 }
 # real_disk_unmanaged <group>: the real machine's (--node-address) disk is left as it is,
 # whatever it holds: its group declares the exclusion as the lab's VMs do (GB-481), so
@@ -834,7 +834,7 @@ EOF
 # operator 4 Dec 2026): the lab's cloud image is not encrypted (GB-481).
 if [ "$PRESET" = full ]; then
   on_laptop "cd ~/goatcore/ops/ansible && echo 'luks_volumes_mgmt_host: []' >> group_vars/${NET}_hosts/zz-vm-founder.yml"
-  DECLS+=("group_vars/${NET}_hosts/zz-vm-founder.yml: luks_volumes_mgmt_host: [], the full founder's disk as the goatlite declares its own: not encrypted (GB-481)")
+  DECLS+=("group_vars/${NET}_hosts/zz-vm-founder.yml: luks_volumes_mgmt_host: [], the full founder's disk as $ORIGIN declares its own: not encrypted (GB-481)")
 fi
 # With --then network-jump the jump box's SPIRE agent attests to the founder's SPIRE server
 # over the LAN they share (ADR 1164; join-node refuses otherwise, GB-490), so the server
@@ -1237,7 +1237,7 @@ EOF
     [ -n "$STOPPED" ] || step deadman-watch "env DEADMAN_WATCH_TOKEN=\$(cat ~/.vm-deadman-token) env -C ops/ansible GOAT_AWS_MODE=none ../scripts/with-aws default -- ansible-playbook -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini deadman-watch-deploy.yml -e target=${NET}_hosts" || STOPPED="the dead-man watcher on the founder's machine"
     DECLS+=("Prometheus, Alertmanager and Grafana on at $JSITE (prometheus_enabled, alertmanager_enabled, grafana_enabled), so phase 15 grades the observability rows")
     DECLS+=("the dead-man watcher for $JSITE's obs machine on the founder's machine mgmt-$NET-01, a different site (deadman_watch_enabled, deadman_watch_off_site, deadman_watch_expected_sources [$OBS] for ${NET}_hosts; deadman-watch-deploy.yml), with $OBS's deadman_webhook_url at http://10.88.0.2:9099/$OBS and a per-run token: the lab's placement, where a goatnet uses its relay-health box (standup phase 12); it pages nobody, as no paging key is set")
-    DECLS+=("the obs machine $OBS: the obs class at $JSITE in goatbuilder.yaml, has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at its mesh address $CORE_MESH:9100 (its exporter is bound there by join-node), no LUKS volume and Docker data at /var/lib/docker, as the goatlite declares its own, and the site facts its plays read (site_id, join_founder_site, site_dns_zone, site_enrollment_dns, mesh_enrollment_url, netbird_version, luks_passphrase_envvar; the emmc storage tier)")
+    DECLS+=("the obs machine $OBS: the obs class at $JSITE in goatbuilder.yaml, has_obs_host for $JSITE, its line in [$OG] (not a child of [mgmt_hosts]), and group_vars/$OG with obs_scrape_targets naming $NODE at its mesh address $CORE_MESH:9100 (its exporter is bound there by join-node), no LUKS volume and Docker data at /var/lib/docker, as $ORIGIN declares its own, and the site facts its plays read (site_id, join_founder_site, site_dns_zone, site_enrollment_dns, mesh_enrollment_url, netbird_version, luks_passphrase_envvar; the emmc storage tier)")
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "obs-join-$n" "env OWNER_EMAIL=admin@example.org DEADMAN_WATCH_TOKEN=\$(cat ~/.vm-deadman-token) goatbuilder -v --offline --yes join-node $NET$MODEARG --site $JSITE --node $OBS --class obs --address $OBS_ADDR --from $n --to $n" || { STOPPED="join-node --class obs phase $n"; break; }
     done
@@ -1259,7 +1259,7 @@ EOF
     BGG="$(printf '%s' "$NET" | tr '-' '_')_breakglass_hosts"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, breakglass: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, breakglass: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the breakglass class at $NET"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$BGG]\n$BG ansible_host=$BG_ADDR ansible_user=ubuntu\n' > inventory/$NET-breakglass-nodes.ini && sed -i 's/^has_breakglass_node: false\$/has_breakglass_node: true/' group_vars/${NET}_hosts/vars.yml && grep -qx 'has_breakglass_node: true' group_vars/${NET}_hosts/vars.yml && mkdir -p group_vars/$BGG && printf 'site_id: $NET\nplatform_family: small-computer\nbreakglass_oob_interface: oob0\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$BGG/vars.yml" || STOPPED="declaring the break-glass machine"
-    DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where the goatlite declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface oob0 (QEMU's user network on 198.51.100.0/24 standing in for a bearer with its own way out) and the small-computer family")
+    DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where $ORIGIN declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface oob0 (QEMU's user network on 198.51.100.0/24 standing in for a bearer with its own way out) and the small-computer family")
     STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
     [ -n "$STOPPED" ] || lab_disk_unencrypted "$BGG" || STOPPED="declaring $BGG's disk as the lab's, not encrypted"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
