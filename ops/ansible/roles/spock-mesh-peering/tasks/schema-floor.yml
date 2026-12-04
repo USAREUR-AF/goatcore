@@ -34,7 +34,7 @@
         WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
         AND (r.setrole = 0 OR r.setrole = (SELECT o.oid FROM pg_roles o WHERE o.rolname = session_user))
         AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%');
-        IF s IS NOT NULL THEN RAISE EXCEPTION 'GB-511: the database % carries %: a database-wide role setting applies to every session in it; the schema version is not read while it does. Find out who set it; then, as postgres, run ALTER DATABASE % RESET role (and RESET session_authorization), and run again.', current_database(), s, current_database(); END IF;
+        IF s IS NOT NULL THEN RAISE EXCEPTION 'GB-511: the database % carries %, a role setting (pg_db_role_setting); goatcore never sets one. Check who set it, then, as the bootstrap role, ALTER DATABASE % RESET role, and run again.', current_database(), s, current_database(); END IF;
         END $$
       - -c
       - COPY public.schema_migrations (version) TO STDOUT
