@@ -1376,4 +1376,41 @@ mod tests {
         assert!(check_their_ca(&pem(&[b"cur", b"next"]), &[sha256(b"cur")]).is_err(), "a next CA the agreement does not name is not placed");
         assert!(check_their_ca(b"", &set).is_err());
     }
+
+    // ---- ADR 1242 decision 4: the summary names every
+    // ---- certificate the placed file holds, in the file's order.
+
+    fn ca(cn: &str) -> String {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+        p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        p.not_before = time::OffsetDateTime::from_unix_timestamp(1_790_000_000).unwrap();
+        p.not_after = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        p.self_signed(&key).unwrap().pem()
+    }
+
+    #[test]
+    fn the_review_lists_every_certificate_in_file_order_with_role_subject_fingerprint_and_validity() {
+        let (cur, next) = (ca("xab current CA"), ca("xab next CA"));
+        let fp = |pem: &str| pem_fingerprints(pem.as_bytes())[0].clone();
+        let set = vec![fp(&cur), fp(&next)];
+        // The next CA first in the file: the list follows the file, not the set.
+        let file = format!("{next}{cur}");
+        let list = ca_list(file.as_bytes(), &set);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!((list[0].role, list[1].role), ("next", "current"));
+        assert_eq!((list[0].fingerprint.as_str(), list[1].fingerprint.as_str()), (set[1].as_str(), set[0].as_str()));
+        assert!(list[0].subject.contains("xab next CA") && list[1].subject.contains("xab current CA"), "{list:?}");
+        for l in &list {
+            assert!(l.validity.contains("2026") && l.validity.contains("2027"), "{l:?}");
+        }
+        let text = review_lines(&list);
+        let (a, b) = (text.find("xab next CA").unwrap(), text.find("xab current CA").unwrap());
+        assert!(a < b, "in the file's order: {text}");
+        assert!(text.contains(&groups(&set[0])) && text.contains(&groups(&set[1])), "{text}");
+        // The list's digest moves with the file's order, so an approval of one
+        // order does not place the other.
+        assert_ne!(list_digest(&list), list_digest(&ca_list(format!("{cur}{next}").as_bytes(), &set)));
+    }
 }
