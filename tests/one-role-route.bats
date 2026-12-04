@@ -1,0 +1,318 @@
+#!/usr/bin/env bats
+# SPDX-License-Identifier: Apache-2.0
+#
+# The one-role route: ops/ansible/one-role.yml runs one role, named in
+# ops/ansible/one-role-roles.txt, on the hosts the command names, through
+# ansible-preflight.sh with no bypass switch. The route refuses (GB-537) a role
+# not on the list, missing or all-hosts targets, and a source that is not
+# reviewed: uncommitted or untracked files in what a deploy reads, or commits
+# not on the trunk (fresh-source.sh --reviewed; source_of_record.py check
+# --reviewed for an assembled tree). A play file written into an assembled tree
+# is still refused (GB-064).
+
+ROOT="$BATS_TEST_DIRNAME/.."
+
+setup() {
+  command -v python3 >/dev/null || skip "python3 not installed"
+  command -v git >/dev/null || skip "git not installed"
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+}
+
+# --- the list and the play ------------------------------------------------------
+
+@test "every listed role's own play is that role and nothing more" {
+  python3 -c 'import yaml' 2>/dev/null || skip "PyYAML not installed"
+  run python3 - "$ROOT" <<'PY'
+import os, sys, yaml
+
+class Loader(yaml.SafeLoader):
+    pass
+Loader.add_constructor("!unsafe", lambda l, n: l.construct_scalar(n))
+Loader.add_constructor("!vault", lambda l, n: l.construct_scalar(n))
+
+root = sys.argv[1]
+bad, seen = [], 0
+for line in open(os.path.join(root, "ops/ansible/one-role-roles.txt")):
+    line = line.split("#", 1)[0].strip()
+    if not line:
+        continue
+    seen += 1
+    parts = line.split()
+    if len(parts) != 2:
+        bad.append(f"{line!r}: want '<role> <its own play>'")
+        continue
+    role, play = parts
+    if not os.path.isdir(os.path.join(root, "ops/ansible/roles", role)):
+        bad.append(f"{role}: no ops/ansible/roles/{role}")
+    path = os.path.join(root, "ops/ansible", play)
+    if not os.path.isfile(path):
+        bad.append(f"{role}: no ops/ansible/{play}")
+        continue
+    plays = yaml.load(open(path), Loader=Loader)
+    if not isinstance(plays, list) or len(plays) != 1 or not isinstance(plays[0], dict):
+        bad.append(f"{role}: {play} is not one play")
+        continue
+    p = plays[0]
+    extra = sorted(set(p) - {"name", "hosts", "become", "gather_facts", "roles"})
+    if extra:
+        bad.append(f"{role}: {play} has more than the role: {extra}")
+    if p.get("become") is not True:
+        bad.append(f"{role}: {play} does not run with become: true, as one-role.yml does")
+    if p.get("gather_facts", True) is not True:
+        bad.append(f"{role}: {play} does not gather facts, as one-role.yml does")
+    roles = p.get("roles") or []
+    entry = roles[0] if len(roles) == 1 else None
+    if isinstance(entry, dict):
+        if set(entry) - {"role", "name"}:
+            bad.append(f"{role}: {play}'s role entry carries {sorted(set(entry) - {'role', 'name'})}")
+        entry = entry.get("role") or entry.get("name")
+    if entry != role:
+        bad.append(f"{role}: {play}'s roles are {roles!r}, not [{role}]")
+if seen == 0:
+    bad.append("the list names no role")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "one-role.yml runs the named role on the named hosts, with become and facts" {
+  python3 -c 'import yaml' 2>/dev/null || skip "PyYAML not installed"
+  run python3 - "$ROOT/ops/ansible/one-role.yml" <<'PY'
+import sys, yaml
+plays = yaml.safe_load(open(sys.argv[1]))
+assert isinstance(plays, list) and len(plays) == 1, "one play"
+p = plays[0]
+assert p["hosts"] == "{{ goat_one_role_hosts }}", p["hosts"]
+assert p.get("become") is True
+assert p.get("gather_facts", True) is True
+assert not p.get("roles") and not p.get("post_tasks") and not p.get("vars")
+names = [t.get("ansible.builtin.import_role", t.get("import_role", {})).get("name") for t in p["tasks"]]
+assert names == ["{{ goat_one_role }}"], names
+print("ok")
+PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "one-role.yml passes ansible's syntax check" {
+  command -v ansible-playbook >/dev/null || skip "ansible not installed"
+  run env ANSIBLE_ROLES_PATH="$ROOT/ops/ansible/roles" ansible-playbook --syntax-check -i localhost, \
+    "$ROOT/ops/ansible/one-role.yml" -e goat_one_role=deadman-watch -e goat_one_role_hosts=localhost
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+# --- the route's own checks in ansible-preflight.sh ------------------------------
+
+route() {
+  R="$BATS_TEST_TMPDIR/routerepo"
+  mkdir -p "$R/ops/ansible/roles/app" "$R/ops/ansible/roles/other" "$R/ops/scripts/lib"
+  cp "$ROOT/ops/scripts/lib/one_role.py" "$R/ops/scripts/lib/"
+  printf '# role  its own play\napp app-deploy.yml\n' > "$R/ops/ansible/one-role-roles.txt"
+  run python3 "$R/ops/scripts/lib/one_role.py" check --repo "$R" -- "$@"
+}
+
+@test "a play other than one-role.yml is not the route's concern" {
+  route -i inv.ini app-deploy.yml -e target=zagros_hosts
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "a listed role on named hosts passes, and says it took the route" {
+  route -i inv.ini ops/ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  [ "$output" = one-role ]
+}
+
+@test "the role must be named" {
+  route one-role.yml -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"goat_one_role="* ]]
+}
+
+@test "a role not on the list is refused, even one that exists" {
+  route one-role.yml -e goat_one_role=other -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"one-role-roles.txt"* ]]
+}
+
+@test "the hosts must be named, and never all" {
+  route one-role.yml -e goat_one_role=app
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  for h in all '*' 'zagros_hosts:all' 'all:!zagros_dev_hosts'; do
+    route one-role.yml -e goat_one_role=app -e "goat_one_role_hosts=$h"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
+@test "ansible-preflight.sh runs the route check before the bypass, and asks for a reviewed source" {
+  S="$ROOT/ops/scripts/ansible-preflight.sh"
+  check_line=$(grep -n 'lib/one_role.py" check' "$S" | head -1 | cut -d: -f1)
+  bypass_line=$(grep -n 'GOAT_SKIP_ANSIBLE_PREFLIGHT:-}" = "1"' "$S" | head -1 | cut -d: -f1)
+  [ -n "$check_line" ] && [ -n "$bypass_line" ]
+  [ "$check_line" -lt "$bypass_line" ]
+  grep -q 'FS_ARGS+=(--reviewed)' "$S"
+}
+
+@test "the release ladder judges one-role.yml as the role's own play" {
+  python3 -c 'import yaml' 2>/dev/null || skip "PyYAML not installed"
+  L="$BATS_TEST_TMPDIR/ladderrepo"
+  mkdir -p "$L/ops/release" "$L/ops/pins" "$L/ops/ansible/group_vars/zagros_hosts" "$L/ops/ansible/group_vars/zagros_prod_hosts"
+  cp "$ROOT/ops/release/ladder_gate.py" "$L/ops/release/"
+  printf 'app app-deploy.yml\n' > "$L/ops/ansible/one-role-roles.txt"
+  cat > "$L/ops/pins/fleet-pins.yaml" <<'YAML'
+goatnets:
+  zagros: {members: [zagros_hosts]}
+  zagros_prod: {members: [zagros_prod_hosts]}
+components:
+  app: {var: app_image, fleet: "example/app@sha256:aaaa", deploy_playbook: app-deploy.yml}
+YAML
+  cat > "$L/ops/release/ladder.yaml" <<'YAML'
+rungs:
+  - {name: preprod, goatnet: zagros, status: live}
+  - {name: prod, goatnet: zagros_prod, status: live}
+YAML
+  printf 'app_image: "example/app@sha256:aaaa"\n' > "$L/ops/ansible/group_vars/zagros_hosts/pins.yml"
+  printf 'app_image: "example/app@sha256:bbbb"\n' > "$L/ops/ansible/group_vars/zagros_prod_hosts/pins.yml"
+  run python3 "$L/ops/release/ladder_gate.py" play --repo "$L" -- one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_prod_hosts
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GB-373"* ]]
+}
+
+# --- fresh-source.sh --reviewed on a clone ---------------------------------------
+
+clone_fixture() {
+  O="$BATS_TEST_TMPDIR/origin.git"; W="$BATS_TEST_TMPDIR/seed"; C="$BATS_TEST_TMPDIR/clone"
+  git init -q --bare -b main "$O"
+  git init -q -b main "$W"
+  mkdir -p "$W/ops/ansible/roles/app/tasks" "$W/ops/pins" "$W/ops/scripts/lib" "$W/docs"
+  cp "$ROOT/ops/scripts/fresh-source.sh" "$W/ops/scripts/"
+  echo '- debug: msg=app' > "$W/ops/ansible/roles/app/tasks/main.yml"
+  echo 'components: {}' > "$W/ops/pins/fleet-pins.yaml"
+  echo doc > "$W/docs/a.md"
+  git -C "$W" add -A && git -C "$W" commit -qm seed
+  git -C "$W" remote add origin "$O" && git -C "$W" push -q origin main
+  git clone -q "$O" "$C"
+  git -C "$C" checkout -q -b fix
+}
+
+fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  bash "$C/ops/scripts/fresh-source.sh" --repo "$C" --remote origin "$@"; }
+
+@test "clone: a clean checkout on the trunk passes --reviewed" {
+  clone_fixture
+  fresh --reviewed
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "clone: an untracked play file is refused under --reviewed, and passes without it as before" {
+  clone_fixture
+  echo '- hosts: all' > "$C/ops/ansible/fix-app.yml"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"ops/ansible/fix-app.yml"* ]]
+  fresh
+  [ "$status" -eq 0 ]
+}
+
+@test "clone: an uncommitted role edit is refused under --reviewed" {
+  clone_fixture
+  echo '- debug: msg=edited' > "$C/ops/ansible/roles/app/tasks/main.yml"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+}
+
+@test "clone: a commit not on the trunk in what a deploy reads is refused under --reviewed, a warning without" {
+  clone_fixture
+  echo '- debug: msg=local' > "$C/ops/ansible/roles/app/tasks/main.yml"
+  git -C "$C" commit -qam "local role change"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"local role change"* ]]
+  fresh
+  [ "$status" -eq 0 ]
+  [[ "$output" == *WARN* ]]
+}
+
+@test "clone: a commit not on the trunk outside what a deploy reads passes --reviewed" {
+  clone_fixture
+  echo more > "$C/docs/a.md"
+  git -C "$C" commit -qam "docs only"
+  fresh --reviewed
+  [ "$status" -eq 0 ]
+}
+
+# --- --reviewed on an assembled tree -----------------------------------------------
+
+assembled_fixture() {
+  G="$BATS_TEST_TMPDIR/goatcore"; OB="$BATS_TEST_TMPDIR/overlay.git"; OV="$BATS_TEST_TMPDIR/overlay"; T="$BATS_TEST_TMPDIR/tree"
+  git init -q -b main "$G"
+  mkdir -p "$G/ops/ansible/roles/app/tasks" "$G/ops/scripts/lib"
+  cp "$ROOT/ops/scripts/fresh-source.sh" "$G/ops/scripts/"
+  cp "$ROOT/ops/scripts/lib/source_of_record.py" "$G/ops/scripts/lib/"
+  echo '- debug: msg=app' > "$G/ops/ansible/roles/app/tasks/main.yml"
+  git -C "$G" add -A && git -C "$G" commit -qm core
+  GREF="$(git -C "$G" rev-parse HEAD)"
+  git init -q --bare -b main "$OB"
+  git clone -q "$OB" "$OV" 2>/dev/null
+  git -C "$OV" checkout -q -b main 2>/dev/null || true
+  mkdir -p "$OV/ops/ansible/group_vars/zagros_hosts"
+  echo 'site: zagros' > "$OV/ops/ansible/group_vars/zagros_hosts/vars.yml"
+  echo "$GREF" > "$OV/goatcore.ref"
+  git -C "$OV" add -A && git -C "$OV" commit -qm overlay && git -C "$OV" push -q origin main
+}
+
+assemble() {
+  rm -rf "$T"
+  git clone -q "$G" "$T"
+  (cd "$OV" && git ls-files | while read -r f; do mkdir -p "$T/$(dirname "$f")"; cp "$f" "$T/$f"; done)
+  printf 'goatcore_ref=%s\noverlay_commit=%s\noverlay_path=%s\n' "$GREF" "$(git -C "$OV" rev-parse HEAD)" "$OV" > "$T/.goat-assembled"
+}
+
+sor() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  bash "$T/ops/scripts/fresh-source.sh" --repo "$T" "$@"; }
+
+@test "assembled: an overlay commit on the overlay's main passes --reviewed" {
+  assembled_fixture; assemble
+  sor --reviewed
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "assembled: an overlay commit not on the overlay's main is refused under --reviewed, a warning without" {
+  assembled_fixture
+  echo 'site: zagros-local' > "$OV/ops/ansible/group_vars/zagros_hosts/vars.yml"
+  git -C "$OV" commit -qam "local overlay change"
+  assemble
+  sor --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"local overlay change"* ]]
+  sor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *WARN* ]]
+}
+
+@test "assembled: a play file written into the tree is still refused (GB-064), with or without --reviewed" {
+  assembled_fixture; assemble
+  echo '- hosts: all' > "$T/ops/ansible/fix-app.yml"
+  sor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-064"* ]]
+  [[ "$output" == *"ops/ansible/fix-app.yml"* ]]
+  sor --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-064"* ]]
+}
