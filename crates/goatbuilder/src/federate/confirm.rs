@@ -348,6 +348,8 @@ fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], set: &[u8], h
         let _ = std::fs::remove_file(&staged);
         return Err(moved("placing the checked set", e));
     }
+    // The rename lasts only once the folder holding it is synced.
+    sync_dir(&paths.their_ca).map_err(|e| moved("syncing the folder of their CA file", e))?;
     // The set is placed; a held file left behind is the same set and is not read again.
     let _ = std::fs::remove_file(held);
     Ok(kept)
@@ -499,7 +501,7 @@ pub fn exchange(
                 return fail(
                     "GB-319",
                     format!("their package names another CA set ({}) than {} holds ({}); it is placed only with this run's --partner-ca-fingerprint for each CA, and nothing was moved", their_set.join(", "), paths.their_ca.display(), pem_fingerprints(&pem).join(", ")),
-                    "read their CA fingerprints aloud with them, current and next, then: goatbuilder federate <partner> --from 5 --partner-key <key> --partner-ca-fingerprint <fp> --partner-ca-fingerprint <next fp>",
+                    "read their CA fingerprints aloud with them, then: goatbuilder federate <partner> --from 5 --partner-key <key> with --partner-ca-fingerprint <fp> once for each CA their package names",
                 );
             }
             let record = match replacement_record(paths) {
@@ -615,7 +617,7 @@ pub fn exchange(
         return fail(
             "GB-319",
             format!("their package names the CA set {}, and {} holds another; it is replaced only when this run's values confirm the package's set, and none were given, so nothing was moved", their_set.join(", "), paths.their_ca.display()),
-            "read their CA fingerprints aloud with them, then run phase 5 with --partner-ca-fingerprint once for each (or --confirm at a terminal)",
+            "read their CA fingerprints aloud with them, then run phase 5 with --partner-ca-fingerprint once for each CA their package names",
         );
     }
 
