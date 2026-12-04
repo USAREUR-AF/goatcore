@@ -177,7 +177,8 @@ host it adds.
   digest in the bundle's layout; each download `ops/scripts/bundle-binaries.py`
   lists with a declared digest as `bin/<sha256>` with those bytes, and as a
   manifest item of kind `binary` with that digest and the role's `dest`, which
-  the run puts it at; a bundle with no manifest is missing them all (a download
+  the run puts it at; a bundle with no manifest is refused before this, with
+  GB-458 (a download
   with no declared digest is missing, since no bundle can carry it; on a
   goatlite the list is `--preset lite`, so a playbook no goatlite runs is not
   asked for); each

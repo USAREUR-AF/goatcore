@@ -13,7 +13,7 @@
 //!   downloads to (the run puts each one there from the manifest); a download
 //!   with no declared digest cannot be carried, so it is missing (a download
 //!   the site selects none of is not needed); a bundle with no manifest is
-//!   missing everything it would place;
+//!   refused before this (GB-458);
 //! - packages: each name of the declared set the bundle was built from
 //!   (`packages.txt`) is a mirrored `package` item whose file is in `apt/pool`;
 //!   a package the build left out (`not_in_bundle`), or a bundle with no
@@ -32,9 +32,6 @@ use crate::runner::Cmd;
 pub(crate) fn missing(repo: &Path, dir: &Path, site: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let m: serde_json::Value = std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if !m.is_object() {
-        out.push("manifest.json: the bundle has none that reads, so the run cannot put any download in place".to_string());
-    }
     // The run puts each download where its role looks from the manifest's binary
     // items (standup-bundle-sources.yml): by digest and the dest the role names.
     let placed: Vec<(&str, &str)> = m["items"]

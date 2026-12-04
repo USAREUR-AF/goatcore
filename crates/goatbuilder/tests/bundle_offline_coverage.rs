@@ -159,6 +159,8 @@ fn a_binary_the_manifest_does_not_place_at_its_roles_dest_is_named() {
     assert!(!ok && out.contains("GB-548") && out.contains("/etc/apt/keyrings/docker.asc"), "{out}");
 }
 
+/// With no manifest the run could put no download in place, so it is refused
+/// before phase 1 (GB-458, as for any --bundle run).
 #[test]
 fn a_bundle_with_no_manifest_is_refused_offline() {
     let t = lite_checkout(false);
@@ -166,7 +168,7 @@ fn a_bundle_with_no_manifest_is_refused_offline() {
     complete(&b);
     std::fs::remove_file(b.join("manifest.json")).unwrap();
     let (ok, out) = standup(&t, &b, true);
-    assert!(!ok && out.contains("GB-548") && out.contains("manifest.json"), "{out}");
+    assert!(!ok && out.contains("GB-458") && out.contains("manifest.json") && out.contains("Nothing was changed"), "{out}");
 }
 
 #[test]
