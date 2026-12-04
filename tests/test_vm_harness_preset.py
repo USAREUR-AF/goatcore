@@ -80,7 +80,7 @@ class Preset(unittest.TestCase):
         # The laptop VM is phase 13's vantage, and relay-cert-system-trust asks its system
         # store. Under full the lab puts the goatnet's own root there, before the founder's
         # phase 13; the record says the row passes on a lab-managed store, not a public CA.
-        install = "sudo -n cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/goat-$NET-root.crt && sudo -n update-ca-certificates"
+        install = "sudo -n cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/$NET-root.crt && sudo -n update-ca-certificates"
         self.assertEqual(self.text.count(install), 1)
         at = self.text.index(install)
         self.assertLess(at, self.text.index('step founder-from-12 "$FROM12"'), "before the founder's phase 13")
