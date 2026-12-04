@@ -2091,6 +2091,9 @@ fn stamped(h: &serde_json::Value, body: &str) -> String {
     let mut v: serde_json::Value = serde_json::from_str(body).unwrap();
     v["commit"] = h["commit"].clone();
     v["carried"] = serde_json::Value::String(carried_digest(h));
+    if let Some(s) = h.get("stop").filter(|s| !s.is_null()) {
+        v["stop"] = s.clone();
+    }
     v.to_string()
 }
 
@@ -4160,5 +4163,93 @@ fn a_phase_14_import_that_is_gone_or_changed_gives_a_new_hand_off() {
         }
         stops_again_at_14(&w, why);
         stops_again_at_14(&w, &format!("{why}, again"));
+    }
+}
+
+/// A world at phase 11's or 13's stop. Returns the stop's object.
+fn at_stop(w: &World, n: u32) -> serde_json::Value {
+    match n {
+        11 => at_phase_11(w),
+        _ => at_phase_13(w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true)),
+    }
+}
+
+/// Each stop at 11 and 13 carries a value of its own, `stop`: 32 hex digits,
+/// named by `--stop` in its command and journaled with the stop. A new stop,
+/// at the same commit and with the same carried files, has a new one. The
+/// edge driver's run of 11 or 13 without `--stop` is refused (GB-278).
+#[test]
+fn each_stop_at_11_and_13_carries_a_value_of_its_own() {
+    for n in [11u32, 13] {
+        let w = world();
+        let h = at_stop(&w, n);
+        let s = h["stop"].as_str().unwrap_or_else(|| panic!("{n}: no stop value: {h}")).to_string();
+        assert!(s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{n}: {s}");
+        let cmd = argv_of(&h, "command", "", "");
+        let at = cmd.iter().position(|a| a == "--stop").unwrap_or_else(|| panic!("{n}: no --stop in {cmd:?}"));
+        assert_eq!(cmd.get(at + 1), Some(&s), "{n}: {cmd:?}");
+        assert_eq!(w.state()["phases"][n.to_string()]["handoff_stop"], s.as_str(), "{n}: {}", w.state());
+        let p = n.to_string();
+        let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", &p, "--to", &p]);
+        assert!(out.status.success(), "{n}: {}", says(&out));
+        let s2 = v["handoff"]["stop"].as_str().unwrap_or_default().to_string();
+        assert!(!s2.is_empty() && s2 != s, "{n}: the new stop kept {s}: {s2}");
+        // The edge driver's run without --stop.
+        let h2 = v["handoff"].clone();
+        let edge_work = w.root.path().join("edge-work");
+        carry_to(&w, &h2, &edge_work);
+        let a = argv_of(&h2, "command", "", "");
+        let mut rest: Vec<String> = Vec::new();
+        let mut skip = 0;
+        for x in &a[2..] {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if x == "--stop" {
+                skip = 1;
+                continue;
+            }
+            rest.push(x.clone());
+        }
+        rest.extend(["--work".to_string(), edge_work.display().to_string()]);
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        let (out, _) = w.run(&rest);
+        let all = says(&out);
+        assert!(!out.status.success() && all.contains("GB-278") && all.contains("--stop"), "{n}: {all}");
+    }
+}
+
+/// An edge result made for an earlier stop is not imported for a new one,
+/// even at the same commit and with the same carried files (GB-277): it
+/// names another stop. Nothing is placed, and the journal is unchanged.
+#[test]
+fn an_earlier_stops_edge_result_is_not_imported_for_a_new_stop() {
+    for n in [11u32, 13] {
+        let w = world();
+        let h = at_stop(&w, n);
+        let edge_work = w.root.path().join("edge-work");
+        carry_to(&w, &h, &edge_work);
+        let (out, v) = run_edge_command(&w, &h, &edge_work);
+        assert!(out.status.success(), "{n}: {}", says(&out));
+        let code = v["handoff"]["confirm_code"].as_str().unwrap().to_string();
+        let old = w.root.path().join(format!("old-{n}.json"));
+        std::fs::copy(edge_work.join(format!("handoff/{n}/edge.json")), &old).unwrap();
+        let p = n.to_string();
+        let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", &p, "--to", &p]);
+        assert!(out.status.success(), "{n}: {}", says(&out));
+        let h2 = v["handoff"].clone();
+        assert_eq!(h2["phase"], n, "{n}: no new stop: {}", says(&out));
+        assert_eq!(h2["commit"], h["commit"], "{n}");
+        assert_eq!(carried_digest(&h2), carried_digest(&h), "{n}");
+        let journal = w.state();
+        let a = argv_of(&h2, "import", old.to_str().unwrap(), &code);
+        let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+        let (out, _) = w.run(&rest);
+        let all = says(&out);
+        assert!(!out.status.success(), "{n}: an earlier stop's result was imported: {all}");
+        assert!(all.contains("GB-277"), "{n}: {all}");
+        assert!(!w.work.join(format!("handoff/{n}/edge.json")).exists(), "{n}: placed");
+        assert_eq!(w.state(), journal, "{n}: the journal changed");
     }
 }
