@@ -258,41 +258,51 @@ W="$(case_work two-certs)"
 cat "$T/theirs-ca.pem" "$T/rogue-ca.pem" > "$W/theirs-ca.pem"
 expect_refusal "partner CA file with two certificates" "$W" "$T/edge/x4/tls" "holds 2 certificates"
 
-# A partner's confirmed next CA (ADR 1242) is trusted nowhere yet: phase 5 now
-# confirms their CA file holding {current, next}, and the agreement names both,
-# but the edge installs and trusts only the current CA until the next is placed
-# on purpose. A certificate the next CA signed is refused at the partner listener.
+# A partner's CA set (ADR 1242): an agreement v2 that names their next CA beside
+# the current one has the edge install and trust both, one certificate per
+# fingerprint it names. A v1 agreement names one CA, whatever else it carries.
 ca theirs-next
 NEXT_FP="$(fp "$T/theirs-next-ca.pem")"
-next_agreement() { # $1 work dir: the agreement as v2 composes it, naming their next CA
-  printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s","ca_fingerprint_next":"%s"}]}\n' \
-    "$(fp "$T/ours-ca.pem")" "$(fp "$T/theirs-ca.pem")" "$NEXT_FP" > "$1/agreement.json"
+next_agreement() { # $1 work dir, [$2 spec]: the agreement naming their next CA
+  printf '{"spec":"%s","parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s","ca_fingerprint_next":"%s"}]}\n' \
+    "${2:-federation-agreement/v2}" "$(fp "$T/ours-ca.pem")" "$(fp "$T/theirs-ca.pem")" "$NEXT_FP" > "$1/agreement.json"
 }
-W="$(case_work next-ca-set)"; next_agreement "$W"
-cat "$T/theirs-ca.pem" "$T/theirs-next-ca.pem" > "$W/theirs-ca.pem"
-expect_refusal "a confirmed {current, next} CA set is not installed at the edge" "$W" "$T/edge/n1/tls" "holds 2 certificates"
-W="$(case_work next-ca-alone)"; next_agreement "$W"
-cp "$T/theirs-next-ca.pem" "$W/theirs-ca.pem"
-expect_refusal "a confirmed next CA alone is not installed at the edge" "$W" "$T/edge/n2/tls" "but the agreement names"
-W="$(case_work next-ca-current)"; next_agreement "$W"
-D="$T/edge/n3/tls"
 mkdir -p "$T/next-leaves"
 leaf "$T/next-leaves" partner-next fed.xab.xaa.01 theirs-next
 leaf "$T/next-leaves" partner-current fed.xab.xaa.01 theirs
+leaf "$T/next-leaves" partner-rogue fed.xab.xaa.01 rogue
+W="$(case_work next-ca-set)"; next_agreement "$W"
+# The next CA first: the file's order is not the agreement's.
+cat "$T/theirs-next-ca.pem" "$T/theirs-ca.pem" > "$W/theirs-ca.pem"
+D="$T/edge/n3/tls"
 partner_trusts() { # $1 leaf: verifies against exactly the installed partner CA file
   openssl verify -no-CAfile -no-CApath -partial_chain -trusted "$D/partner-ca.pem" -purpose sslclient "$1" >/dev/null 2>&1
 }
 if ! play "$W" "$D"; then
-  fail "agreement naming a next CA, their CA file the current one: the play failed"; grep -E 'refused|fatal' "$LOG" | head -4
-elif ! cmp -s "$D/partner-ca.pem" "$T/theirs-ca.pem"; then
-  fail "agreement naming a next CA: the installed partner CA is not exactly the current CA"
-elif partner_trusts "$T/next-leaves/partner-next.pem"; then
-  fail "a certificate signed by their confirmed next CA is trusted by the installed partner CA"
-elif ! partner_trusts "$T/next-leaves/partner-current.pem"; then
-  fail "control: a certificate signed by their current CA is not trusted by the installed partner CA"
+  fail "a CA set the agreement names: the play failed"; grep -E 'refused|fatal' "$LOG" | head -4
+elif ! cmp -s "$D/partner-ca.pem" "$W/theirs-ca.pem"; then
+  fail "a CA set the agreement names: the installed partner CA file is not the checked set"
+elif ! partner_trusts "$T/next-leaves/partner-next.pem" || ! partner_trusts "$T/next-leaves/partner-current.pem"; then
+  fail "a CA set the agreement names: a certificate signed by their current or next CA is not trusted"
+elif partner_trusts "$T/next-leaves/partner-rogue.pem"; then
+  fail "a CA set the agreement names: a certificate another CA signed is trusted"
 else
-  pass "agreement naming a next CA: only the current CA is installed; a certificate the next CA signed is refused"
+  pass "a CA set the agreement names is installed; certificates from both CAs are trusted, another CA's are not"
 fi
+W="$(case_work next-ca-alone)"; next_agreement "$W"
+cp "$T/theirs-next-ca.pem" "$W/theirs-ca.pem"
+expect_refusal "a CA set missing its current CA" "$W" "$T/edge/n1/tls" "holds 1 certificates; it must hold exactly 2"
+W="$(case_work next-ca-missing)"; next_agreement "$W"
+expect_refusal "a CA set missing its next CA" "$W" "$T/edge/n2/tls" "holds 1 certificates; it must hold exactly 2"
+W="$(case_work next-ca-rogue)"; next_agreement "$W"
+cat "$T/theirs-ca.pem" "$T/rogue-ca.pem" > "$W/theirs-ca.pem"
+expect_refusal "a CA set with another CA in place of the next" "$W" "$T/edge/n4/tls" "but the agreement names"
+W="$(case_work next-ca-twice)"; next_agreement "$W"
+cat "$T/theirs-ca.pem" "$T/theirs-ca.pem" > "$W/theirs-ca.pem"
+expect_refusal "a CA set holding the current CA twice" "$W" "$T/edge/n5/tls" "more than once"
+W="$(case_work next-ca-v1)"; next_agreement "$W" federation-agreement/v1
+cat "$T/theirs-ca.pem" "$T/theirs-next-ca.pem" > "$W/theirs-ca.pem"
+expect_refusal "a v1 agreement's next-CA member is not read" "$W" "$T/edge/n6/tls" "holds 2 certificates; it must hold exactly 1"
 
 W="$(case_work pinned-fingerprint)"
 expect_refusal "pinned fingerprint that differs from the agreement" "$W" "$T/edge/x5/tls" \
