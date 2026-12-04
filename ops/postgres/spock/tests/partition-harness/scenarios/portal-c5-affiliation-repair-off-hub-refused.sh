@@ -11,8 +11,9 @@
 # (ops/goat-zenoh-portal/internal/registry/affiliation_repair.go), the write
 # behind POST /api/machines/affiliation/repair.
 #
-# Pass beyond the common conditions: the repair at B is refused; after heal
-# the grant holds the repaired spelling at both sites.
+# Pass beyond the common conditions: the repair at B is refused as one made
+# away from the hub; after heal the grant holds the repaired spelling at both
+# sites.
 
 CUSTODIAN="hr-off-$(xid | cut -c1-8)"
 OLD="harness unit"
@@ -28,10 +29,14 @@ seed() {
 write_a() { reg_do a repaired "SELECT portal_repair_grant_affiliation('$CUSTODIAN', '$OLD', '$NEW');" > "$SCRATCH/a"; }
 write_b() { reg_do b repaired "SELECT portal_repair_grant_affiliation('$CUSTODIAN', '$OLD', '$NEW');" > "$SCRATCH/b"; }
 
+c5r_refused_as() { # c5r_refused_as <file> <reason>  -> "refused" when the file records a refusal with that reason, else what it holds
+  if grep -q "^refused:.* $2" "$1"; then echo refused; else cat "$1"; fi
+}
 check() {
   local s
   expect_eq "a: the hub repairs the grant" "$(cat "$SCRATCH/a")" repaired
-  expect_eq "b: B repairs the grant" "$(sed 's/^refused:.*/refused/' "$SCRATCH/b")" refused
+  expect_eq "b: B repairs the grant" \
+    "$(c5r_refused_as "$SCRATCH/b" "is repaired only at the hub")" refused
   for s in a b; do
     expect_eq "$s: $CUSTODIAN's grant spelling" \
       "$(reg "$s" "SELECT affiliation FROM machine_grants WHERE custodian = '$CUSTODIAN';")" "$NEW"

@@ -12,7 +12,8 @@
 # /api/orgs, PUT /api/slots/{anchor}/identity and PUT
 # /api/slots/{anchor}/lifecycle.
 #
-# Pass beyond the common conditions: each of B's three writes is refused at B;
+# Pass beyond the common conditions: each of B's three writes is refused at B,
+# with the store's reason (the claim: the range; the others: the owner site);
 # after heal idx 1 is free, A's slot has no identity, and its lifecycle class
 # is A's at both sites.
 
@@ -38,12 +39,18 @@ write_b() {
   reg_do b set "UPDATE slots SET lifecycle_class = 'real' WHERE slot_id = '$(reg_slot_at b 0)';" > "$SCRATCH/b-lifecycle"
 }
 
+c2r_refused_as() { # c2r_refused_as <file> <reason>  -> "refused" when the file records a refusal with that reason, else what it holds
+  if grep -q "^refused:.* $2" "$1"; then echo refused; else cat "$1"; fi
+}
 check() {
   local s w
   expect_eq "a: A claimed idx" "$(cat "$SCRATCH/claim")" 0
   expect_eq "a: A sets its own slot's lifecycle class" "$(cat "$SCRATCH/a")" set
-  for w in claim identity lifecycle; do
-    expect_eq "b: B's $w of a slot in A's range" "$(sed 's/^refused:.*/refused/' "$SCRATCH/b-$w")" refused
+  expect_eq "b: B's claim of a slot in A's range" \
+    "$(c2r_refused_as "$SCRATCH/b-claim" "is claimed only at the site whose range holds it")" refused
+  for w in identity lifecycle; do
+    expect_eq "b: B's $w change on A's slot" \
+      "$(c2r_refused_as "$SCRATCH/b-$w" "is made only at the site that owns the slot")" refused
   done
   for s in a b; do
     expect_eq "$s: idx 1 is free" "$(reg "$s" "SELECT count(*) FROM slots WHERE slot_id = '$(reg_slot_at "$s" 1)' AND assigned_to IS NULL;")" 1
