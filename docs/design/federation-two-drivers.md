@@ -605,7 +605,14 @@ test environment's two-driver scenario has not run phase 13.
 
 ### Phase 12: the edge router on the edge, its core checks from the controller
 
-**Designed, not built.** Phase 12's edge play, `peering-zenoh-edge.yml`, runs two read-only
+**The role's half is built; goatbuilder's half is designed, not built.** Built: goat-zenoh-edge's
+`tasks/core-checks.yml` holds both checks, `main.yml` reaches the core only through it, the
+controller's play is `ops/ansible/peering-zenoh-core-checks.yml`, and the skip and the GB-550
+refusal are tested (`tests/test_zenoh_core_checked.py`, localhost with a stand-in `docker`). Not
+built: goatbuilder running that play before phase 12's stop, journaling its record, passing the
+digest in the stop's command, and running the checks again at `--from 12` (phase 12's hand-off).
+
+Phase 12's edge play, `peering-zenoh-edge.yml`, runs two read-only
 checks against our core router before it writes anything: that the core's key storage is covered
 by the key-bundle grant (goat-zenoh-edge's `tasks/key-storage-check.yml`) and that each admitted
 ingress scope has a receive store on the core (`tasks/ingress-storage-check.yml`). Both find the
