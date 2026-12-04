@@ -3007,6 +3007,59 @@ mod tests {
         assert_eq!(kept_aside(&w).len(), 1);
     }
 
+    /// The bytes placed are the ones phase 5 checked: a held file written
+    /// again after the check is not what lands in their CA file.
+    #[test]
+    fn the_set_placed_is_the_set_checked_not_the_held_file_as_it_is_later() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let held = w.paths.their_ca.with_file_name("theirs-ca.pem.replacement");
+        let checked = pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        std::fs::write(&held, pems_of(&[b"fake-ca-der", b"another-ca-der"])).unwrap();
+        let from = vec![w.their_fp.clone()];
+        let to = vec![w.their_fp.clone(), sha256(b"fake-next-ca-der")];
+        replace_their_ca(&w.paths, &from, &to, checked.as_bytes(), &held, &sha256(b"our-ca-der")).unwrap();
+        assert_eq!(std::fs::read_to_string(&w.paths.their_ca).unwrap(), checked);
+        assert!(!held.exists(), "the held file is removed once the set is placed");
+    }
+
+    /// Their CA file is replaced in one rename: a replacement that fails
+    /// leaves the old file where it was, whole.
+    #[test]
+    fn a_replacement_that_fails_leaves_their_ca_file_in_place() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let held = w.paths.their_ca.with_file_name("theirs-ca.pem.replacement");
+        // Nothing can be written where the new file is staged.
+        let staged = w.paths.their_ca.with_file_name("theirs-ca.pem.placing");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(staged.join("x"), b"x").unwrap();
+        std::fs::remove_file(&held).unwrap();
+        let checked = pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        let from = vec![w.their_fp.clone()];
+        let to = vec![w.their_fp.clone(), sha256(b"fake-next-ca-der")];
+        let e = replace_their_ca(&w.paths, &from, &to, checked.as_bytes(), &held, &sha256(b"our-ca-der")).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-319"), "{e:#}");
+        assert_eq!(std::fs::read(&w.paths.their_ca).unwrap(), before, "their CA file is where it was, whole");
+    }
+
+    /// With no place for the CA rotation record, nothing is written anywhere,
+    /// least of all relative to the current directory.
+    #[test]
+    fn a_replacement_with_no_place_for_the_record_writes_nothing() {
+        let (mut w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        w.paths.ca_rotation = None;
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let held = w.paths.their_ca.with_file_name("theirs-ca.pem.replacement");
+        let checked = pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        let from = vec![w.their_fp.clone()];
+        let to = vec![w.their_fp.clone(), sha256(b"fake-next-ca-der")];
+        let e = replace_their_ca(&w.paths, &from, &to, checked.as_bytes(), &held, &sha256(b"our-ca-der")).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-319"), "{e:#}");
+        assert_eq!(std::fs::read(&w.paths.their_ca).unwrap(), before);
+        assert!(kept_aside(&w).is_empty());
+        assert!(!std::path::Path::new("-ca").exists(), "nothing written relative to the current directory");
+    }
+
     /// Any other combination is GB-319 and nothing moves.
     fn assert_nothing_moved(w: &World, before: &[u8], step: &Step) {
         assert_eq!(code(step), "GB-319", "{:?}", step.rows);
