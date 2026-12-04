@@ -77,7 +77,7 @@ host="$1"; shift
 [ "$host" = "pi@down" ] && { echo "ssh: connect to host down port 22: No route to host" >&2; exit 255; }
 case "$*" in
   "sudo -n python3 -")
-    SMALL_COMPUTER_ROOT="$GB_MACHINE/root" SMALL_COMPUTER_PATH="$GB_MACHINE/bin:/usr/sbin:/usr/bin:/sbin:/bin" python3 - \
+    SMALL_COMPUTER_ROOT="$GB_MACHINE/root" SMALL_COMPUTER_HOME=/home/goatnet SMALL_COMPUTER_PATH="$GB_MACHINE/bin:/usr/sbin:/usr/bin:/sbin:/bin" python3 - \
       | python3 -c 'import json, sys; f = json.load(sys.stdin); f["root_user"] = True; f["arch"] = "aarch64"; print(json.dumps(f))' ;;
   "sha256sum /boot/firmware/"*) sha256sum "$GB_CARD/${2#/boot/firmware/}" ;;
   "sudo bash /boot/firmware/"*) [ -z "${GB_ON_RUN:-}" ] || sh -c "$GB_ON_RUN"; exit "${GB_SCRIPT_EXIT:-0}" ;;
@@ -101,7 +101,6 @@ esac
         if let Some(m) = &machine {
             let m = m.path();
             std::fs::create_dir_all(m.join("root/home/goatnet/.ssh")).unwrap();
-            std::fs::write(m.join("root/etc/passwd"), "root:x:0:0:root:/root:/bin/bash\ngoatnet:x:1000:1000::/home/goatnet:/bin/bash\n").unwrap();
             std::fs::write(m.join("root/home/goatnet/.ssh/authorized_keys"), format!("{key}\n")).unwrap();
         }
         World { root, machine, key }

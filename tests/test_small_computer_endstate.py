@@ -26,7 +26,7 @@ def machine(tmp_path):
 
 
 def facts(d):
-    env = dict(os.environ, SMALL_COMPUTER_ROOT=str(d / "root"),
+    env = dict(os.environ, SMALL_COMPUTER_ROOT=str(d / "root"), SMALL_COMPUTER_HOME="/home/goatnet",
                SMALL_COMPUTER_PATH="%s:/usr/sbin:/usr/bin:/sbin:/bin" % (d / "bin"))
     out = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
@@ -179,8 +179,11 @@ def test_the_login_users_authorized_keys_are_reported_by_type_key_and_comment(tm
     got = facts(d)["authorized_keys"]["keys"]
     assert got == [{"type": "ssh-ed25519", "key": lines[0].split()[1], "comment": "zagros-operator-one"},
                    {"type": "ssh-ed25519", "key": lines[1].split()[1], "comment": ""}], got
-    (d / "root/etc/passwd").write_text("root:x:0:0:root:/root:/bin/bash\n")
-    assert "error" in facts(d)["authorized_keys"]
+    # A login user the user database does not hold.
+    env = {"SUDO_USER": "zagros-nobody"}
+    out = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, check=True,
+                         env={k: v for k, v in dict(os.environ, SMALL_COMPUTER_ROOT=str(d / "root"), **env).items() if k != "SMALL_COMPUTER_HOME"})
+    assert json.loads(out.stdout)["authorized_keys"] == {"error": "no user zagros-nobody on this machine"}
 
 
 def test_it_runs_on_this_machine_and_prints_json():

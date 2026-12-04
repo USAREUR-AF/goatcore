@@ -18,13 +18,15 @@ usage: small-computer-endstate.py
 
 Two variables are for tests, and are ignored when the script runs as root:
 SMALL_COMPUTER_ROOT is read in place of / for files (not for commands), and
-SMALL_COMPUTER_PATH replaces the fixed PATH the commands are found on. The
-commands get no other variable of the caller's.
+SMALL_COMPUTER_PATH replaces the fixed PATH the commands are found on, and
+SMALL_COMPUTER_HOME is the login user's home in place of the one the user
+database gives. The commands get no other variable of the caller's.
 """
 import base64
 import glob
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -342,12 +344,13 @@ def authorized_keys():
     base64 key and comment of each, options before a key set aside. Public keys
     only: the file holds nothing secret."""
     user = login_user()
-    passwd = read("/etc/passwd")
-    if failed(passwd):
-        return passwd
-    home = next((f[5] for f in (l.split(":") for l in passwd.splitlines()) if len(f) >= 7 and f[0] == user), None)
-    if home is None:
-        return {"error": "/etc/passwd: no user %s" % user}
+    if TESTING and "SMALL_COMPUTER_HOME" in os.environ:
+        home = os.environ["SMALL_COMPUTER_HOME"]
+    else:
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            return {"error": "no user %s on this machine" % user}
     path = os.path.join(home, ".ssh/authorized_keys")
     text = read(path)
     if failed(text):
