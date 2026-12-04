@@ -424,25 +424,30 @@
 - name: spire | restart spire-server when server.conf changed since it was loaded
   ansible.builtin.import_tasks: server-conf-reload.yml
 
+# The wait reads the health Docker last recorded, not a fresh healthcheck:
+# the agent's depends_on (condition: service_healthy) gates on that recorded
+# status, which lags a recovered server by up to one healthcheck interval
+# (30 s). An up naming the agent while it still reads unhealthy replaces a
+# running agent with one left created.
 - name: spire | wait for spire-server healthcheck
   ansible.builtin.command:
-    cmd: "docker exec spire-server {{ spire_bin_dir }}/spire-server healthcheck"
+    cmd: "docker inspect -f {% raw %}'{{.State.Health.Status}}'{% endraw %} spire-server"
   register: spire_srv_health
   retries: "{{ spire_server_health_retries | int }}"
   delay: "{{ spire_server_health_delay_s | int }}"
-  until: spire_srv_health.rc == 0
+  until: spire_srv_health.rc == 0 and (spire_srv_health.stdout | trim) == 'healthy'
   failed_when: false
   changed_when: false
 
 - name: spire | refuse when spire-server never reports healthy
   ansible.builtin.fail:
     msg: >-
-      X-ANSIBLE-007 {{ inventory_hostname }}: spire-server did not report
-      healthy in {{ spire_server_health_retries | int }} checks
+      X-ANSIBLE-007 {{ inventory_hostname }}: Docker did not record spire-server
+      as healthy in {{ (spire_server_health_retries | int) + 1 }} checks
       {{ spire_server_health_delay_s | int }} s apart (last answer:
-      {{ (spire_srv_health.stderr | default('') or spire_srv_health.stdout | default('') or ('exit ' ~ (spire_srv_health.rc | default('unknown')))) | trim }}).
+      {{ (spire_srv_health.stdout | default('') or spire_srv_health.stderr | default('') or ('exit ' ~ (spire_srv_health.rc | default('unknown')))) | trim }}).
       spire-agent was left as it was. Read: docker logs --tail 50 spire-server
-  when: spire_srv_health.rc != 0
+  when: spire_srv_health.rc != 0 or (spire_srv_health.stdout | trim) != 'healthy'
 
 - name: spire | up spire-agent with the healthy spire-server
   ansible.builtin.command:

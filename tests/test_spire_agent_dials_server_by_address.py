@@ -117,13 +117,14 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
             "#!/bin/sh\n"
             "echo \"$@\" >> \"$FAKE_LOG\"\n"
             "if [ \"$1 $2\" = \"container inspect\" ]; then exit \"$AGENT_INSPECT_RC\"; fi\n"
+            "if [ \"$1\" = inspect ]; then echo \"$RECORDED_HEALTH\"; exit 0; fi\n"
             "if [ \"$1\" = exec ]; then exit \"$HEALTH_RC\"; fi\n")
         docker.chmod(0o755)
         main = tasks("main.yml")
         picked = [named(main, n) for n in self.TASK_NAMES]
         (self.tmp / "tasks.yml").write_text(yaml.safe_dump(picked, sort_keys=False))
 
-    def run_role(self, agent_exists, healthy):
+    def run_role(self, agent_exists, healthy, recorded=None):
         log = self.tmp / "docker.log"
         log.write_text("")
         play = self.tmp / "play.yml"
@@ -141,7 +142,8 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
             """))
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", ANSIBLE_NOCOLOR="1",
                    FAKE_LOG=str(log), AGENT_INSPECT_RC="0" if agent_exists else "1",
-                   HEALTH_RC="0" if healthy else "1")
+                   HEALTH_RC="0" if healthy else "1",
+                   RECORDED_HEALTH=recorded or ("healthy" if healthy else "unhealthy"))
         r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)],
                            env=env, capture_output=True, text=True)
         ups = [l.split(" up -d ", 1)[1] for l in log.read_text().splitlines()
@@ -158,6 +160,20 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("X-ANSIBLE-007", r.stdout + r.stderr)
         self.assertEqual(ups, ["spire-server"])
+
+    def test_a_server_docker_still_records_unhealthy_is_refused(self):
+        # The server answers its own healthcheck again, but Docker has not run
+        # its next check (30 s interval): Compose's service_healthy gate reads
+        # the recorded status, so an up naming the agent would leave it created.
+        r, ups = self.run_role(agent_exists=True, healthy=True, recorded="unhealthy")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("X-ANSIBLE-007", r.stdout + r.stderr)
+        self.assertEqual(ups, ["spire-server"])
+
+    def test_the_refusal_counts_every_check(self):
+        # Ansible makes retries + 1 attempts; the test play sets retries 2.
+        r, _ = self.run_role(agent_exists=True, healthy=False)
+        self.assertIn("in 3 checks", " ".join((r.stdout + r.stderr).split()))
 
     def test_no_agent_yet_brings_up_the_server_only(self):
         r, ups = self.run_role(agent_exists=False, healthy=True)

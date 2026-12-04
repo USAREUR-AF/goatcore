@@ -171,8 +171,9 @@ spire_config_dir: "/opt/spire/config"
 spire_data_dir: "/opt/spire/data"
 spire_socket_dir: "/run/spire/sockets"   # agent Workload API socket lives here
 spire_compose_dir: "/opt/mgmt-host"      # overlay rides the mgmt-host project (mgmt net + postgres-a)
-# How long the role waits for spire-server to report healthy before it brings
-# the agent up with it: checks, and seconds between them. A server that never
+# How long the role waits for Docker to record spire-server as healthy before
+# it brings the agent up with it: retries (retries + 1 checks), and seconds
+# between them; the defaults cover two of the server's 30 s healthcheck intervals. A server that never
 # reports healthy is refused (X-ANSIBLE-007) and the agent is left as it was.
 spire_server_health_retries: 10
 spire_server_health_delay_s: 6

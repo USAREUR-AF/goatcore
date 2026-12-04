@@ -4,7 +4,7 @@ Generated from `ops/errors/catalog.yaml` by `ops/ci/check-error-catalog.py --wri
 
 ## What it means
 
-The spire role brought spire-server up and checked its healthcheck a bounded number of times (spire_server_health_retries, spire_server_health_delay_s seconds apart); it never reported healthy. The role stopped before the step that brings spire-agent up with the server: that step, run while the server is not healthy, would replace a running agent with one that never starts. The agent keeps serving the SVIDs it holds; if the server was recreated or restarted it is cut off from it, and ContainerNetnsDetached fires where goat-obs runs on the mgmt host.
+The spire role brought spire-server up and read the health Docker records for it (docker inspect) a bounded number of times (spire_server_health_retries + 1 checks, spire_server_health_delay_s seconds apart); Docker never recorded it as healthy. The role reads Docker's recorded status, not a fresh healthcheck, because spire-agent's depends_on gates on it, and it lags a recovered server by up to one healthcheck interval (30 s). The role stopped before the step that brings spire-agent up with the server: that step, run while the server is not healthy, would replace a running agent with one that never starts. The agent keeps serving the SVIDs it holds; if the server was recreated or restarted it is cut off from it, and ContainerNetnsDetached fires where goat-obs runs on the mgmt host.
 
 ## Why it happens
 
