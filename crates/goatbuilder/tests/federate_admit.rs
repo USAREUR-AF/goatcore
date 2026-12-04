@@ -1175,8 +1175,13 @@ def transport(side):
         ca = "/etc/xaa-zenoh/other/ca.pem"
     if side != "live" and "endpoint-ca" in md:
         eps += ', "tls/192.0.2.9:7447#root_ca_certificate_file=/tmp/other-ca.pem"'
+    mtls = "true"
+    if side != "live" and "mtls-off" in md:
+        mtls = "false"
+    if side != "live" and "endpoint-mtls" in md:
+        eps += ', "tls/192.0.2.9:7447#enable_mtls=false"'
     return ('  listen: {\n    endpoints: [' + eps + '],\n  },\n  transport: {\n    link: {\n      tls: {\n'
-            '        root_ca_certificate: "' + ca + '",\n      },\n    },\n  },\n')
+            '        root_ca_certificate: "' + ca + '",\n        enable_mtls: ' + mtls + ',\n      },\n    },\n  },\n')
 
 def render(ps, side):
     md = mode()
@@ -1295,14 +1300,18 @@ elif "zenoh-deploy.yml" in a:
     # (goat_zenoh_admit_restart); "norestart" stands for a run that does not.
     ask = "goat_zenoh_admit_restart=true" in a
     log("deploy asks for the restart" if ask else "deploy without asking for the restart")
-    out = ["PLAY [core_router] ****", ""]
+    out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Render zenoh docker-compose.yml] ****",
+           "changed: [xaa-core]" if "compose-changed" in md else "ok: [xaa-core]", ""]
     if (changed or ask) and "norestart" not in md:
         n = int(re.search(r'"Id": "c([0-9]+)"', open(ROOT + "/docker.json").read()).group(1)) + 1
         with open(ROOT + "/docker.json", "w") as f:
             f.write('[{"Id": "c%d", "State": {"Running": %s, "StartedAt": "2026-12-04T00:00:0%dZ"}}]\n' % (n, "false" if "down" in md else "true", n))
         out += ["RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****", "changed: [xaa-core]", ""]
         if "nowait" not in md:
-            out += ["RUNNING HANDLER [goat-zenoh : Wait for zenoh router after restart] ****", "ok: [xaa-core]", ""]
+            # The wait polls: a line per miss before its result.
+            out += ["RUNNING HANDLER [goat-zenoh : Wait for zenoh router after restart] ****"]
+            out += ["FAILED - RETRYING: [xaa-core]: Wait for zenoh router after restart (%d retries left)." % n for n in (60, 59)]
+            out += ["fatal: [xaa-core]: FAILED! => {\"msg\": \"Status code was -1\"}" if "waitfatal" in md else "ok: [xaa-core]", ""]
     sys.stdout.write("\n".join(out + ["PLAY RECAP ****"]) + "\n")
 "##;
 
@@ -1429,7 +1438,7 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
 
 /// The core host's compose file, as the role renders it (the mounts that
 /// matter here).
-const COMPOSE: &str = "# Rendered by ops/ansible/roles/goat-zenoh/. Do not edit on host.\n\nservices:\n  xaa-zenoh-router:\n    image: ghcr.io/example-org/zenoh@sha256:00\n    container_name: xaa-zenoh-router\n    volumes:\n      - \"/etc/xaa-zenoh/config.json5:/etc/zenoh/config.json5:ro\"\n      - \"/opt/xaa-zenoh/plugins:/opt/zenoh/plugins:ro\"\n      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
+const COMPOSE: &str = "# Rendered by ops/ansible/roles/goat-zenoh/. Do not edit on host.\n\nservices:\n  xaa-zenoh-router:\n    image: ghcr.io/example-org/zenoh@sha256:00\n    container_name: xaa-zenoh-router\n    restart: unless-stopped\n    command:\n      - --config\n      - /etc/zenoh/config.json5\n    environment:\n      RUST_LOG: \"info\"\n      ZENOH_RUNTIME: \"(rx: (worker_threads: 8))\"\n    volumes:\n      - \"/etc/xaa-zenoh/config.json5:/etc/zenoh/config.json5:ro\"\n      - \"/opt/xaa-zenoh/plugins:/opt/zenoh/plugins:ro\"\n      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
 
 /// `docker inspect` of the router container, the `n`th one created.
 fn docker_json(n: u32, running: bool) -> String {
@@ -2129,6 +2138,8 @@ fn the_compose_file_the_restart_uses_is_checked_shown_and_bound() {
         format!("sha256:{:x}", sha2::Sha256::digest(std::fs::read(&compose).unwrap()))
     };
     assert!(text.contains("/opt/xaa-zenoh/docker-compose.yml") && text.contains(&sha), "{text}");
+    // The file itself is shown, not only its digest.
+    assert!(text.contains("| ") && text.contains("container_name: xaa-zenoh-router") && text.contains("RUST_LOG"), "{text}");
     let first = digest_of(&w);
     std::fs::write(&compose, format!("{COMPOSE}# a comment\n")).unwrap();
     let (out, _) = review(&w, &bin, &plan);
@@ -2205,7 +2216,7 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
 /// reported (GB-196), never confirmed.
 #[test]
 fn a_router_that_does_not_come_up_is_reported() {
-    for (mode, what) in [("down", "not running"), ("nowait", "Wait for zenoh router after restart")] {
+    for (mode, what) in [("down", "not running"), ("nowait", "Wait for zenoh router after restart"), ("waitfatal", "ended 'fatal: [xaa-core]")] {
         let w = world();
         let (bin, _) = slot_pool_core(&w);
         let plan = ready(&w, true);
@@ -2232,6 +2243,90 @@ fn a_render_that_names_another_trust_root_is_refused() {
         let (out, _) = review(&w, &bin, &plan);
         assert!(!out.status.success(), "{mode}: {}", says(&out));
         assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{mode}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+}
+
+/// A compose file outside the role template's shape is refused before
+/// anything is placed: an entrypoint a value broke out into, a second
+/// volume for the configuration's target (Compose keeps the last), or a
+/// config targeting the configuration.
+#[test]
+fn a_compose_file_outside_the_templates_shape_is_refused() {
+    let tls = "      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
+    for (compose, what) in [
+        (
+            COMPOSE.replace(
+                "      RUST_LOG: \"info\"\n",
+                "      RUST_LOG: \"info\"\n    entrypoint: [\"/zenohd\", \"--cfg=transport/link/tls/root_ca_certificate:/tmp/other.pem\"]\n    x-rest:\n",
+            ),
+            "entrypoint",
+        ),
+        (format!("{COMPOSE}      - \"/tmp/other.json5:/etc/zenoh/config.json5:ro\"\n"), "/etc/zenoh/config.json5"),
+        (
+            COMPOSE.replace(tls, &format!("{tls}    configs:\n      - source: other\n        target: /etc/zenoh/config.json5\n")),
+            "configs",
+        ),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("remote/opt/xaa-zenoh/docker-compose.yml"), &compose).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{what}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{what}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+}
+
+/// The restart's own run re-renders for real: a task the approval does not
+/// cover (the compose file's render) that changes is reported (GB-196),
+/// naming it and saying the restart has happened.
+#[test]
+fn a_change_in_the_restarts_own_run_is_reported() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    std::fs::write(w.root.path().join("mode"), "compose-changed").unwrap();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(!out.status.success(), "{}", says(&out));
+    let s = says(&out);
+    assert!(s.contains("GB-196") && s.contains("goat-zenoh : Render zenoh docker-compose.yml") && s.contains("the restart has happened"), "{s}");
+}
+
+/// An inventory that sets the variable only admission's restart run passes
+/// would restart the router on every run of the play: refused.
+#[test]
+fn an_inventory_that_asks_for_the_restart_is_refused() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    federate_world::write(
+        &w.repo.join("ops/ansible/group_vars/core_router/restart.yml"),
+        "goat_zenoh_admit_restart: true\n",
+    );
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-236") && says(&out).contains("goat_zenoh_admit_restart"), "{}", says(&out));
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+}
+
+/// With mTLS off, globally or on an endpoint, the router's peers present no
+/// certificate and no subject's CN matches: refused before anything is
+/// placed.
+#[test]
+fn a_render_without_mtls_is_refused() {
+    for mode in ["mtls-off", "endpoint-mtls"] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains("enable_mtls"), "{mode}: {}", says(&out));
         assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
     }
 }

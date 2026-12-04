@@ -589,6 +589,7 @@ struct Trust {
     /// The compose file the restart uses, on the core host, and its digest.
     compose: String,
     compose_sha: String,
+    compose_text: String,
     /// The router's container, as the compose file names it.
     container: String,
 }
@@ -679,6 +680,18 @@ fn role_trust(
     rendered: &str,
     cfg: &str,
 ) -> Result<Trust, Step> {
+    // Only admission's restart run asks for the restart: an inventory that
+    // sets the variable would restart the router on every run of the play.
+    let var = super::admit_role::ADMIT_RESTART_VAR;
+    if let Some(Ok(vars)) = r.host(repo).map(|h| r.host_vars(repo, &h)) {
+        if vars.contains_key(var) {
+            return Err(fail(
+                "GB-236",
+                format!("our core router's inventory sets {var} for [{}], which only admission's restart run passes; nothing on the core changed", r.group),
+                format!("remove {var} from the inventory's group_vars and host_vars, then run this admission again"),
+            ));
+        }
+    }
     let tls = r.resolved(repo, "goat_zenoh_tls_dir").map_err(|e| {
         fail("GB-236", e, "declare goat_zenoh_tls_dir as a plain value for the core router")
     })?;
@@ -784,6 +797,7 @@ fn role_trust(
         certs,
         compose,
         compose_sha: sha256(&bytes),
+        compose_text: String::from_utf8_lossy(&bytes).into_owned(),
         container: format!("{stack}-router"),
     })
 }
@@ -1462,6 +1476,9 @@ pub fn admit(
             "\n  The compose file the restart uses, {} on [{}] (bound by the approval; its\n  configuration and TLS mounts are the files above; the same just before and after\n  the restart): {}\n",
             t.compose, r.group, t.compose_sha
         ));
+        for l in t.compose_text.lines() {
+            sum.push_str(&format!("    | {l}\n"));
+        }
     }
     sum.push_str(&format!(
         "\n  Certificates:\n    their CA         {} (the one the agreement names)\n    our core         {}\n\n  Staged in {} (compare each with what is in place before approving):\n",
@@ -1818,18 +1835,20 @@ pub fn admit(
     // On a slot-pool role core the router must have come up: the role's wait
     // for it passed, and its container is a new one, running.
     if let (Some(t), Some(r)) = (&trust, &core.role) {
-        let wait = format!("RUNNING HANDLER [goat-zenoh : {}]", super::admit_role::RESTART_HANDLERS[1]);
-        let lines: Vec<&str> = ran.lines().collect();
-        let waited = lines.iter().position(|l| l.starts_with(&wait)).is_some_and(|i| {
-            lines[i + 1..]
-                .iter()
-                .find(|l| !l.trim().is_empty())
-                .is_some_and(|l| l.starts_with("ok: ["))
-        });
+        // The restart's run re-renders for real: a task outside the render,
+        // the leaf and the restart (the compose file) must not have changed.
+        if let Err(tasks) = super::admit_role::restart_changes(&ran) {
+            return fail(
+                "GB-196",
+                format!("our core router restarted, but in the restart's own run {tasks} changed the core host, which the approval does not cover; the restart has happened and nothing was put back"),
+                format!("read the restart's output for what {tasks} changed on [{}], find what changed it after approval, then run: {again}", r.group),
+            );
+        }
+        let waited = super::admit_role::wait_passed(&ran, &r.host(repo).unwrap_or_default());
         let after = capture(repo, &r.inspect_cmd(repo, &t.container))
             .map_err(|rc| format!("docker inspect {} failed (exit {rc})", t.container))
             .and_then(|o| super::admit_role::docker_state(&o));
-        let why = match (&after, waited) {
+        let why = match (&after, waited.as_ref().err()) {
             (Err(e), _) => Some(format!("its container {} cannot be read: {e}", t.container)),
             (Ok((id, _, _)), _) if before.as_ref().is_some_and(|b| &b.0 == id) => Some(format!(
                 "its container {} was not recreated by the restart (still {id}, started {})",
@@ -1837,11 +1856,8 @@ pub fn admit(
                 before.as_ref().map(|b| b.1.as_str()).unwrap_or("")
             )),
             (Ok((id, started, false)), _) => Some(format!("its new container {} ({id}, started {started}) is not running", t.container)),
-            (Ok(_), false) => Some(format!(
-                "the role's '{}' did not pass in the restart's run (no 'ok' after it)",
-                super::admit_role::RESTART_HANDLERS[1]
-            )),
-            (Ok(_), true) => None,
+            (Ok(_), Some(e)) => Some(format!("the role's wait for it did not pass in the restart's run: {e}")),
+            (Ok(_), None) => None,
         };
         if let Some(why) = why {
             return fail(

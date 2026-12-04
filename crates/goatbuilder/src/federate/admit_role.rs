@@ -165,9 +165,14 @@ OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES";
 /// The tag of the goat-zenoh tasks admission runs ([`ADMIT_TASKS`]): both
 /// of its dry runs and its restart run `--tags zenoh-admit`, never the whole
 /// role, so a task outside the subset (the CA bundle and trust roots, the
-/// compose file, the image, the orphaned-store record, the rollback ledger)
-/// never runs under an admission.
+/// image, the orphaned-store record, the rollback ledger) never runs under
+/// an admission. The compose file's render is in the subset, as a task that
+/// must not change ([`TaskClass::Fixed`]): the restart reads it.
 pub const ADMIT_TAG: &str = "zenoh-admit";
+
+/// The play the subset is listed for: the fleet pins' deploy play for the
+/// router. Admission refuses a core whose pins name another.
+pub const ADMIT_PLAY: &str = "zenoh-deploy.yml";
 
 /// What a task of the subset may do to the core host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,6 +505,14 @@ pub fn rendered_root_ca(text: &str) -> Result<String, String> {
                 }
             }
             Kind::Scalar(serde_json::Value::String(s)) => {
+                if let Some(i) = s.find("enable_mtls=") {
+                    if !s[i + "enable_mtls=".len()..].starts_with("true") {
+                        return Err(format!(
+                            "the render's {} holds '{s}', which turns mTLS off on that endpoint: its peers present no certificate, so no subject's CN matches",
+                            &path[1..]
+                        ));
+                    }
+                }
                 for o in [
                     "root_ca_certificate_file",
                     "root_ca_certificate_raw",
@@ -518,21 +531,86 @@ pub fn rendered_root_ca(text: &str) -> Result<String, String> {
         Ok(())
     }
     walk(&root, "")?;
-    root.get("transport")
+    let tls = root
+        .get("transport")
         .and_then(|n| n.get("link"))
-        .and_then(|n| n.get("tls"))
+        .and_then(|n| n.get("tls"));
+    let ca: String = tls
         .and_then(|n| n.get("root_ca_certificate"))
         .and_then(|n| n.str())
         .map(String::from)
-        .ok_or_else(|| "the render sets no transport.link.tls.root_ca_certificate, so the CA bundle the router loads is not known".into())
+        .ok_or("the render sets no transport.link.tls.root_ca_certificate, so the CA bundle the router loads is not known")?;
+    if !matches!(
+        tls.and_then(|n| n.get("enable_mtls")).map(|n| &n.kind),
+        Some(Kind::Scalar(serde_json::Value::Bool(true)))
+    ) {
+        return Err("the render does not set transport.link.tls.enable_mtls: true, so the router's peers need present no certificate and no subject's CN matches".into());
+    }
+    Ok(ca)
 }
 
+/// The top-level keys the role's `templates/docker-compose.yml.j2` writes.
+pub const COMPOSE_TOP_KEYS: [&str; 1] = ["services"];
+
+/// The keys the template writes for its one service. Nothing else (an
+/// `entrypoint`, `configs`, `secrets`, `env_file`, `volumes_from`,
+/// `extends`) is accepted: each can change what the router runs or reads.
+pub const COMPOSE_SERVICE_KEYS: [&str; 11] = [
+    "command",
+    "container_name",
+    "deploy",
+    "environment",
+    "healthcheck",
+    "image",
+    "labels",
+    "ports",
+    "restart",
+    "ulimits",
+    "volumes",
+];
+
+/// The router's command as the template writes it.
+pub const COMPOSE_COMMAND: [&str; 2] = ["--config", "/etc/zenoh/config.json5"];
+
+/// The environment variables the template sets.
+pub const COMPOSE_ENVIRONMENT: [&str; 2] = ["RUST_LOG", "ZENOH_RUNTIME"];
+
 /// The volumes of a compose file's one service, as (host source, container
-/// target). Refused: a file that is not YAML, a service count other than
-/// one, and a volume not written `source:target[:mode]`.
+/// target), once the file is shown to have the template's shape and no
+/// more. Refused: a `$` anywhere (Compose interpolates it), a YAML anchor,
+/// alias or merge key, a top-level key or a service key the template does
+/// not write, a second service, a command other than the template's, an
+/// environment other than its two keys or a value holding a quote or a line
+/// break, a volume not written `source:target[:mode]` or with a relative
+/// source, and two volumes with one target (Compose keeps the last).
 pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
+    if text.contains('$') {
+        return Err("it holds a '$', which Compose interpolates".into());
+    }
     let d: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("it is not YAML ({e})"))?;
+    // serde_yaml resolves anchors, aliases and merge keys silently, so the
+    // text is read for them: an anchor or alias is '&' or '*' starting a
+    // value, a merge key is '<<'.
+    for l in text.lines() {
+        let body = l.trim_start().trim_start_matches("- ");
+        let value = body.split_once(": ").map_or(body, |(_, v)| v).trim_start();
+        if body.starts_with("<<") {
+            return Err(format!("it uses a YAML merge key ({})", l.trim()));
+        }
+        if !body.starts_with('#') && (value.starts_with('&') || value.starts_with('*')) {
+            return Err(format!("it uses a YAML anchor or alias ({})", l.trim()));
+        }
+    }
+    let m = d.as_mapping().ok_or("it is not a mapping")?;
+    for k in m.keys() {
+        let k = k.as_str().unwrap_or("?");
+        if !COMPOSE_TOP_KEYS.contains(&k) {
+            return Err(format!(
+                "it sets the top-level key {k}, which the role's template does not write"
+            ));
+        }
+    }
     let services = d
         .get("services")
         .and_then(|s| s.as_mapping())
@@ -540,9 +618,52 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
     let [(_, svc)] = services.iter().collect::<Vec<_>>()[..] else {
         return Err(format!("it names {} services, not one", services.len()));
     };
-    let mut out = Vec::new();
-    for v in svc
-        .get("volumes")
+    let svc = svc.as_mapping().ok_or("its service is not a mapping")?;
+    for k in svc.keys() {
+        let k = k.as_str().unwrap_or("?");
+        if !COMPOSE_SERVICE_KEYS.contains(&k) {
+            return Err(format!(
+                "its service sets {k}, which the role's template does not write"
+            ));
+        }
+    }
+    let get = |k: &str| svc.get(serde_yaml::Value::String(k.into()));
+    let command: Option<Vec<&str>> = get("command")
+        .and_then(|c| c.as_sequence())
+        .and_then(|s| s.iter().map(|x| x.as_str()).collect());
+    if command.as_deref() != Some(&COMPOSE_COMMAND[..]) {
+        return Err(format!(
+            "its command is not the template's {COMPOSE_COMMAND:?} ({})",
+            serde_yaml::to_string(&get("command"))
+                .unwrap_or_default()
+                .trim()
+        ));
+    }
+    let env = get("environment")
+        .and_then(|e| e.as_mapping())
+        .ok_or("its environment is not the template's mapping")?;
+    let keys: Vec<&str> = env.keys().map(|k| k.as_str().unwrap_or("?")).collect();
+    if keys != COMPOSE_ENVIRONMENT {
+        return Err(format!(
+            "its environment sets {keys:?}, not the template's {COMPOSE_ENVIRONMENT:?}"
+        ));
+    }
+    for (k, v) in env {
+        let v = v.as_str().ok_or_else(|| {
+            format!(
+                "its environment's {} is not a string",
+                k.as_str().unwrap_or("?")
+            )
+        })?;
+        if v.contains(['\n', '\r', '"', '\'']) {
+            return Err(format!(
+                "its environment's {} holds a quote or a line break",
+                k.as_str().unwrap_or("?")
+            ));
+        }
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for v in get("volumes")
         .and_then(|v| v.as_sequence())
         .cloned()
         .unwrap_or_default()
@@ -555,13 +676,86 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
         })?;
         let mut f = s.split(':');
         match (f.next(), f.next()) {
-            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            (Some(a), Some(b)) if a.starts_with('/') && b.starts_with('/') => {
+                if out.iter().any(|(_, t)| t == b) {
+                    return Err(format!("two volumes target {b}; Compose mounts the last"));
+                }
                 out.push((a.to_string(), b.to_string()))
+            }
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "the volume '{s}' has a source or target that is not an absolute path"
+                ))
             }
             _ => return Err(format!("the volume '{s}' is not written source:target")),
         }
     }
     Ok(out)
+}
+
+/// Whether the role's wait for the router passed in a run's output: after
+/// the handler's banner, past any `FAILED - RETRYING:` lines its polling
+/// prints, the result is `ok: [<host>]`.
+pub fn wait_passed(out: &str, host: &str) -> Result<(), String> {
+    let banner = format!("RUNNING HANDLER [goat-zenoh : {}]", RESTART_HANDLERS[1]);
+    let lines: Vec<&str> = out.lines().collect();
+    let i = lines
+        .iter()
+        .position(|l| l.starts_with(&banner))
+        .ok_or_else(|| {
+            format!(
+                "the run did not reach the handler '{}'",
+                RESTART_HANDLERS[1]
+            )
+        })?;
+    let result = lines[i + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with("FAILED - RETRYING:"));
+    match result {
+        Some(l) if *l == format!("ok: [{host}]") => Ok(()),
+        Some(l) => Err(format!(
+            "the handler '{}' ended '{l}', not 'ok: [{host}]'",
+            RESTART_HANDLERS[1]
+        )),
+        None => Err(format!(
+            "the handler '{}' printed no result",
+            RESTART_HANDLERS[1]
+        )),
+    }
+}
+
+/// The tasks outside the render, the leaf and the restart that reported a
+/// change in a run's output (the restart's own run re-renders for real).
+pub fn restart_changes(out: &str) -> Result<(), String> {
+    let mut task: Option<(&str, bool)> = None;
+    let mut bad = Vec::new();
+    for l in out.lines() {
+        if let Some(rest) = l
+            .strip_prefix("TASK [")
+            .or_else(|| l.strip_prefix("RUNNING HANDLER ["))
+        {
+            let name = rest
+                .split_once("] ")
+                .map_or(rest, |(n, _)| n)
+                .trim_end_matches(']');
+            let handler = l.starts_with("RUNNING HANDLER");
+            let allowed = name
+                .split_once(" : ")
+                .is_some_and(|(role, n)| change_allowed(role, n, handler));
+            task = Some((name, allowed));
+        } else if l.starts_with("changed: [") {
+            if let Some((name, false)) = task {
+                bad.push(name.to_string());
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        bad.dedup();
+        Err(bad.join(", "))
+    }
 }
 
 /// A container's (Id, StartedAt, Running) from `docker inspect` as the
@@ -780,6 +974,11 @@ pub fn find(repo: &Path, core_group: &str) -> Result<Option<RoleCore>, String> {
             "[{group}] in {inventory} configures the role, but no single fleet pin in ops/pins/fleet-pins.yaml whose var group_vars/{group}/ sets names a deploy play that exists (deploy_playbook:, else <ledger>-deploy.yml or <component>-deploy.yml)"
         )));
     };
+    if play != ADMIT_PLAY {
+        return Err(refuse(format!(
+            "[{group}] in {inventory} configures the role, but the fleet pins deploy the core router with {play}, and admission's tagged subset is listed for {ADMIT_PLAY}"
+        )));
+    }
     Ok(Some(RoleCore {
         group,
         inventory,
@@ -1883,6 +2082,26 @@ mod tests {
         assert!(!c.play_cmd(r.path(), false).contains("--check"));
     }
 
+    /// A core whose fleet pins deploy the router with another play is
+    /// refused: the admission subset is listed for zenoh-deploy.yml.
+    #[test]
+    fn a_core_deployed_by_another_play_is_refused() {
+        let r = checkout(&[
+            INV,
+            GV,
+            ("ops/ansible/router-deploy.yml", "- hosts: \"{{ target | mandatory }}\"\n"),
+            (
+                "ops/pins/fleet-pins.yaml",
+                "components:\n  zenoh-router:\n    var: zenoh_router_image\n    deploy_playbook: router-deploy.yml\n",
+            ),
+        ]);
+        let e = find(r.path(), "xab_core").unwrap_err();
+        assert!(
+            e.contains("router-deploy.yml") && e.contains("zenoh-deploy.yml"),
+            "{e}"
+        );
+    }
+
     #[test]
     fn the_org_fragment_path_is_the_roles_with_site_id_and_stack_put_in() {
         let role = ("ops/ansible/roles/goat-zenoh/defaults/main.yml", "zenoh_router_image: x\nzenoh_stack: \"{{ site_id }}-zenoh\"   # a comment\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\n");
@@ -2705,14 +2924,26 @@ mod tests {
             .unwrap()
         };
         fn tags_of(v: &serde_yaml::Value) -> BTreeSet<String> {
-            match v.get("tags") {
+            let t: BTreeSet<String> = match v.get("tags") {
                 Some(serde_yaml::Value::String(s)) => [s.clone()].into(),
                 Some(serde_yaml::Value::Sequence(s)) => s
                     .iter()
-                    .filter_map(|x| x.as_str().map(String::from))
+                    .map(|x| {
+                        x.as_str()
+                            .map(String::from)
+                            .expect("a tag that is not a string")
+                    })
                     .collect(),
-                _ => BTreeSet::new(),
+                None => BTreeSet::new(),
+                Some(o) => panic!("tags that are not a list of strings: {o:?}"),
+            };
+            for x in &t {
+                assert!(
+                    !x.contains("{{") && !x.contains("{%"),
+                    "a templated tag: {x}"
+                );
             }
+            t
         }
         fn module<'a>(t: &'a serde_yaml::Value, m: &str) -> Option<&'a serde_yaml::Value> {
             t.get(format!("ansible.builtin.{m}").as_str())
@@ -2744,7 +2975,11 @@ mod tests {
                                 .to_string();
                             let mut tags = inherited.clone();
                             tags.extend(tags_of(&d));
-                            self.role(&dn, "main", &tags, out);
+                            let f = d
+                                .get("tasks_from")
+                                .and_then(|f| f.as_str())
+                                .unwrap_or("main");
+                            self.role(&dn, f.trim_end_matches(".yml"), &tags, out);
                         }
                     }
                 }
@@ -2769,6 +3004,14 @@ mod tests {
                         if let Some(c) = t.get(k) {
                             nested = true;
                             self.list(role, base, c, &tags, out);
+                        }
+                    }
+                    for m in ["include_tasks", "include_role"] {
+                        if let Some(v) = module(&t, m) {
+                            assert!(
+                                v.get("apply").and_then(|a| a.get("tags")).is_none(),
+                                "{m} with apply tags: {v:?}"
+                            );
                         }
                     }
                     for (m, inherit) in [("import_tasks", true), ("include_tasks", false)] {
@@ -2811,7 +3054,7 @@ mod tests {
             load: &load,
         };
         let mut out = Vec::new();
-        for play in load(&root.join("zenoh-deploy.yml")).as_sequence().unwrap() {
+        for play in load(&root.join(ADMIT_PLAY)).as_sequence().unwrap() {
             let ptags = tags_of(play);
             for k in ["pre_tasks", "tasks", "post_tasks"] {
                 if let Some(ts) = play.get(k) {
@@ -2946,6 +3189,27 @@ mod tests {
         }
     }
 
+    /// The subset is listed for one play: the play the fleet pins name for
+    /// the router's image (what admission's [`RoleCore`] runs) is it.
+    #[test]
+    fn the_fleet_pins_deploy_the_router_with_the_admission_play() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pins: serde_yaml::Value = serde_yaml::from_str(
+            &std::fs::read_to_string(root.join("ops/pins/fleet-pins.yaml")).unwrap(),
+        )
+        .unwrap();
+        let comps = pins.get("components").and_then(|c| c.as_mapping()).unwrap();
+        let router: Vec<_> = comps
+            .values()
+            .filter(|c| c.get("var").and_then(|v| v.as_str()) == Some("zenoh_router_image"))
+            .collect();
+        assert_eq!(router.len(), 1);
+        assert_eq!(
+            router[0].get("deploy_playbook").and_then(|v| v.as_str()),
+            Some(ADMIT_PLAY)
+        );
+    }
+
     /// Only the restart asks for the restart, by the extra variable the
     /// role's admission task reads; the dry runs never do.
     #[test]
@@ -2967,7 +3231,7 @@ mod tests {
     /// options) is refused.
     #[test]
     fn the_render_names_one_ca_bundle() {
-        let ok = r#"{ transport: { link: { tls: { root_ca_certificate: "/etc/x/tls/ca-root-cert.pem" } } },
+        let ok = r#"{ transport: { link: { tls: { root_ca_certificate: "/etc/x/tls/ca-root-cert.pem", enable_mtls: true } } },
           listen: { endpoints: ["tls/0.0.0.0:7447"] } }"#;
         assert_eq!(rendered_root_ca(ok).unwrap(), "/etc/x/tls/ca-root-cert.pem");
         for opt in [
@@ -2991,25 +3255,190 @@ mod tests {
             .contains("root_ca_certificate"));
     }
 
-    /// The compose file's mounts, read from its one service.
+    /// The role's compose file as its template renders it (rendered by
+    /// Ansible from `templates/docker-compose.yml.j2` for the synthetic site
+    /// zagros, in check mode).
+    const RENDERED_COMPOSE: &str = include_str!("testdata/goat-zenoh-docker-compose.yml");
+
+    /// The template's own rendered output passes, and gives its mounts.
     #[test]
-    fn the_compose_files_mounts_are_read() {
-        let c = "services:\n  r:\n    image: x\n    volumes:\n      - \"/etc/x/config.json5:/etc/zenoh/config.json5:ro\"\n      - /etc/x/tls:/etc/x/tls:ro\n";
-        assert_eq!(
-            compose_mounts(c).unwrap(),
-            vec![
-                (
-                    "/etc/x/config.json5".to_string(),
-                    "/etc/zenoh/config.json5".to_string()
-                ),
-                ("/etc/x/tls".to_string(), "/etc/x/tls".to_string())
-            ]
-        );
-        assert!(compose_mounts("services:\n  a: {}\n  b: {}\n").is_err());
-        assert!(compose_mounts(
-            "services:\n  r:\n    volumes:\n      - {type: bind, source: /a, target: /b}\n"
+    fn the_templates_compose_file_passes_and_gives_its_mounts() {
+        let m = compose_mounts(RENDERED_COMPOSE).unwrap();
+        assert!(m.contains(&(
+            "/etc/zagros-zenoh/config.json5".to_string(),
+            "/etc/zenoh/config.json5".to_string()
+        )));
+        assert!(m.contains(&(
+            "/etc/zagros-zenoh/tls".to_string(),
+            "/etc/zagros-zenoh/tls".to_string()
+        )));
+    }
+
+    /// The shape the compose check allows is the template's: its top-level
+    /// keys, its one service's keys, its command and its environment keys,
+    /// read from the template itself.
+    #[test]
+    fn the_allowed_compose_shape_is_the_templates() {
+        let tpl = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2"),
         )
-        .is_err());
+        .unwrap();
+        let key = |l: &str, indent: usize| -> Option<String> {
+            let s = l.strip_prefix(&" ".repeat(indent))?;
+            if s.starts_with([' ', '#', '-', '{']) {
+                return None;
+            }
+            s.split_once(':').map(|(k, _)| k.to_string())
+        };
+        let top: Vec<String> = tpl.lines().filter_map(|l| key(l, 0)).collect();
+        assert_eq!(top, COMPOSE_TOP_KEYS);
+        let svc: BTreeSet<String> = tpl.lines().filter_map(|l| key(l, 4)).collect();
+        assert_eq!(
+            svc,
+            COMPOSE_SERVICE_KEYS.iter().map(|s| s.to_string()).collect()
+        );
+        let section = |name: &str| -> Vec<&str> {
+            let mut it = tpl
+                .lines()
+                .skip_while(|l| *l != format!("    {name}:"))
+                .skip(1);
+            let mut out = Vec::new();
+            for l in it.by_ref() {
+                if !l.starts_with("      ")
+                    && !l.trim().is_empty()
+                    && !l.trim_start().starts_with('#')
+                {
+                    break;
+                }
+                out.push(l);
+            }
+            out
+        };
+        let command: Vec<&str> = section("command")
+            .into_iter()
+            .filter_map(|l| l.trim().strip_prefix("- "))
+            .collect();
+        assert_eq!(command, COMPOSE_COMMAND);
+        let env: Vec<String> = section("environment")
+            .into_iter()
+            .filter_map(|l| key(l, 6))
+            .collect();
+        assert_eq!(env, COMPOSE_ENVIRONMENT);
+    }
+
+    /// Anything outside the template's shape is refused: a key the template
+    /// does not write (an entrypoint, configs, secrets, env_file,
+    /// volumes_from, extends, include), another command, another
+    /// environment key or a value with a quote or a line break, a `$`
+    /// (Compose interpolates it), a YAML anchor, alias or merge key, a
+    /// relative volume source, a volume not written source:target, two
+    /// volumes with one target (Compose keeps the last), and another top
+    /// level or a second service.
+    #[test]
+    fn a_compose_file_outside_the_templates_shape_is_refused() {
+        let c = RENDERED_COMPOSE;
+        let svc = "    container_name: zagros-zenoh-router\n";
+        let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
+        let cases: Vec<(String, &str)> = vec![
+            // (a) a value the template interpolates unescaped, breaking out
+            // of its quotes into an entrypoint.
+            (
+                c.replace(
+                    "      RUST_LOG: \"info\"\n",
+                    "      RUST_LOG: \"info\"\n    entrypoint: [\"/zenohd\", \"--cfg=transport/link/tls/root_ca_certificate:/tmp/other.pem\"]\n    x-rest:\n",
+                ),
+                "entrypoint",
+            ),
+            // (b) a duplicate target: Compose keeps the last.
+            (
+                c.replace(vol, &format!("{vol}      - \"/tmp/other.json5:/etc/zenoh/config.json5:ro\"\n")),
+                "/etc/zenoh/config.json5",
+            ),
+            // (c) configs targeting the configuration.
+            (
+                c.replace(svc, &format!("{svc}    configs:\n      - source: other\n        target: /etc/zenoh/config.json5\n")),
+                "configs",
+            ),
+            (format!("{c}configs:\n  other:\n    file: /tmp/other.json5\n"), "configs"),
+            (c.replace("RUST_LOG: \"info\"", "RUST_LOG: \"${LOG}\""), "$"),
+            (c.replace("    restart: unless-stopped\n", "    restart: &r unless-stopped\n"), "anchor"),
+            (c.replace(svc, &format!("{svc}    <<: {{privileged: true}}\n")), "merge"),
+            (c.replace("      - /etc/zenoh/config.json5\n", "      - /tmp/other.json5\n"), "command"),
+            (c.replace("      RUST_LOG: \"info\"\n", "      RUST_LOG: \"info\"\n      EXTRA: \"x\"\n"), "EXTRA"),
+            (c.replace("RUST_LOG: \"info\"", "RUST_LOG: \"in'fo\""), "RUST_LOG"),
+            (c.replace("RUST_LOG: \"info\"", "RUST_LOG: \"info\\nx\""), "RUST_LOG"),
+            (c.replace(vol, "      - \"store:/var/lib/zagros-zenoh/store\"\n"), "store"),
+            (c.replace(vol, "      - \"/var/lib/zagros-zenoh/store\"\n"), "source:target"),
+            (c.replace(svc, &format!("{svc}    env_file: [/tmp/e]\n")), "env_file"),
+            (c.replace(svc, &format!("{svc}    volumes_from: [other]\n")), "volumes_from"),
+            (c.replace(svc, &format!("{svc}    extends: {{service: other}}\n")), "extends"),
+            (format!("{c}include:\n  - /tmp/other.yml\n"), "include"),
+            (format!("{c}  second:\n    image: x\n"), "services"),
+        ];
+        for (text, what) in cases {
+            let e = compose_mounts(&text).expect_err(what);
+            assert!(e.contains(what), "{what}: {e}");
+        }
+    }
+
+    /// The handler's wait polls until the router answers: Ansible prints a
+    /// `FAILED - RETRYING:` line per miss before the result, which must be
+    /// `ok: [<the core machine>]`.
+    #[test]
+    fn the_routers_wait_passes_after_any_number_of_retries() {
+        let banner = "RUNNING HANDLER [goat-zenoh : Wait for zenoh router after restart] ****";
+        let retry = |n: usize| -> String {
+            (0..n)
+                .map(|i| format!("FAILED - RETRYING: [xaa-core]: Wait for zenoh router after restart ({} retries left).\n", 60 - i))
+                .collect()
+        };
+        for n in [0, 1, 25] {
+            let out = format!("{banner}\n{}ok: [xaa-core]\n\nPLAY RECAP ****\n", retry(n));
+            assert_eq!(wait_passed(&out, "xaa-core"), Ok(()), "{n}");
+        }
+        let fatal = format!(
+            "{banner}\n{}fatal: [xaa-core]: FAILED! => {{}}\n",
+            retry(60)
+        );
+        assert!(wait_passed(&fatal, "xaa-core")
+            .unwrap_err()
+            .contains("fatal"));
+        assert!(wait_passed(&format!("{banner}\n{}", retry(3)), "xaa-core").is_err());
+        assert!(wait_passed("PLAY RECAP ****\n", "xaa-core").is_err());
+        let other = format!("{banner}\nok: [other-core]\n");
+        assert!(wait_passed(&other, "xaa-core").is_err());
+    }
+
+    /// The restart's own run re-renders: a change reported by any task but
+    /// the render, the leaf and the restart (the compose file) is named.
+    #[test]
+    fn a_change_in_the_restarts_own_run_is_named() {
+        let ok = "TASK [goat-zenoh : Render zenoh docker-compose.yml] ****\nok: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\nchanged: [xaa-core]\n\nRUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\nchanged: [xaa-core]\n";
+        assert_eq!(restart_changes(ok), Ok(()));
+        let bad = ok.replacen("ok: [xaa-core]", "changed: [xaa-core]", 1);
+        assert!(restart_changes(&bad)
+            .unwrap_err()
+            .contains("goat-zenoh : Render zenoh docker-compose.yml"));
+    }
+
+    /// With mTLS off, globally or on an endpoint, a peer presents no
+    /// certificate and no subject's CN matches: refused.
+    #[test]
+    fn a_render_without_mtls_is_refused() {
+        let ok = r#"{ transport: { link: { tls: { root_ca_certificate: "/etc/x/tls/ca-root-cert.pem", enable_mtls: true } } },
+          listen: { endpoints: ["tls/0.0.0.0:7447"] } }"#;
+        assert!(rendered_root_ca(ok).is_ok());
+        for bad in [
+            ok.replace("enable_mtls: true", "enable_mtls: false"),
+            ok.replace(", enable_mtls: true", ""),
+            ok.replace("tls/0.0.0.0:7447", "tls/0.0.0.0:7447#enable_mtls=false"),
+        ] {
+            assert!(
+                rendered_root_ca(&bad).unwrap_err().contains("enable_mtls"),
+                "{bad}"
+            );
+        }
     }
 
     /// `docker inspect` as the ansible command module prints it.
