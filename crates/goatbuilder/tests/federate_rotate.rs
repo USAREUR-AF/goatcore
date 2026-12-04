@@ -796,3 +796,87 @@ fn a_plain_run_after_announce_keeps_our_next_ca_from_the_record() {
     let t = text(&out);
     assert!(a.w.log().contains(&format!("--next-ca-fingerprint {}", a.next_fp)), "{}\n{t}", a.w.log());
 }
+
+// --- `rotate <partner> ca switch` (ADR 1242 P6, design §2.2) -----------------------
+
+/// The announce world after its announce run, with what switch waits for in
+/// place: the agreement both sides confirmed naming our next CA, and phase 14
+/// passed after the record was announced.
+fn announced_world() -> Announce {
+    let a = announce_world();
+    let next = a.next.display().to_string();
+    a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let ours = federate_world::resigned("xaa", &federate_world::sha256_hex(b"our-ca-der"));
+    std::fs::write(a.w.work.join("ours.canonical.json"), ours).unwrap();
+    std::fs::write(
+        a.w.work.join("agreement.json"),
+        format!(
+            r#"{{"spec":"federation-agreement/v2","parties":[{{"sovereign_id":"xaa","ca_fingerprint":"{}","ca_fingerprint_next":"{}"}},{{"sovereign_id":"xab","ca_fingerprint":"{}"}}]}}"#,
+            federate_world::sha256_hex(b"our-ca-der"),
+            a.next_fp,
+            federate_world::sha256_hex(b"fake-ca-der")
+        ),
+    )
+    .unwrap();
+    // Phase 14 passed after the announce: the record's `since` is earlier.
+    let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    r["since"] = "2000-01-01T00:00:00Z".into();
+    std::fs::write(&a.record, serde_json::to_vec_pretty(&r).unwrap()).unwrap();
+    let path = a.w.work.join("state.json");
+    let mut st: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|_| b"{}".to_vec())).unwrap_or_default();
+    if st.get("schema").is_none() {
+        st = serde_json::json!({"schema": "goatbuilder.federate.state/v1", "peering": "hello-ally", "updated": "2026-01-01T00:00:00Z", "runs": [], "phases": {}, "confirmations": []});
+    }
+    st["phases"]["14"] = serde_json::json!({"outcome": "passed", "inputs": "", "outputs": "", "at": "2026-01-01T00:00:00Z", "run": "r0", "attempts": 1, "detail": ""});
+    std::fs::write(&path, serde_json::to_vec_pretty(&st).unwrap()).unwrap();
+    a.w.clear_log();
+    a
+}
+
+/// switch writes the record first (stage switched, a new id and time), then
+/// runs phases 8 to 14 with phase 8 re-issuing our leaves under our next CA:
+/// the leaf helper gets --rotate and FED_CA_SIGNING=next. Nothing before
+/// phase 8 runs, and no CA key is written under the working folder or the
+/// record's folder.
+#[test]
+fn switching_records_first_and_reissues_our_leaves_under_the_next_ca() {
+    let a = announced_world();
+    let log = a.w.root.path().join("mint.log");
+    exe(
+        &a.w.repo.join("ops/federation/standup/mint-peering-leaves.sh"),
+        &format!("#!/bin/sh\necho \"mint signing=$FED_CA_SIGNING next=$FED_NEXT_CA_CERT $*\" >> '{}'\n", log.display()),
+    );
+    let before: Vec<_> = key_files(&a.w.work).into_keys().collect();
+    let id_before = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&a.record).unwrap()).unwrap()["id"].clone();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189") && !t.contains("GB-319"), "{t}");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(r["stage"], "switched", "{r}");
+    assert_eq!(r["next"], a.next_fp.as_str(), "{r}");
+    assert_ne!(r["id"], id_before, "switch is a stage of its own");
+    assert_ne!(r["since"], "2000-01-01T00:00:00Z", "{r}");
+    let mint = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(mint.contains("--rotate") && mint.contains("signing=next"), "{mint}\n{t}");
+    assert!(mint.contains("next-ca.pem"), "phase 8 reads the next CA's certificate: {mint}");
+    assert!(!a.w.log().contains("federate init"), "a phase before 8 ran: {}", a.w.log());
+    for (p, b) in key_files(&a.w.work).iter().chain(key_files(&a.state).iter()) {
+        assert_ne!(b, a.next_key.as_bytes(), "the next CA's key is at {}", p.display());
+    }
+    assert_eq!(key_files(&a.w.work).into_keys().collect::<Vec<_>>(), before);
+    assert!(key_files(&a.state).is_empty());
+}
+
+/// Before the agreement names our next CA, switch is refused and nothing
+/// changes.
+#[test]
+fn switching_before_the_agreement_names_our_next_ca_changes_nothing() {
+    let a = announced_world();
+    std::fs::write(a.w.work.join("agreement.json"), r#"{"spec":"federation-agreement/v2","parties":[{"sovereign_id":"xaa","ca_fingerprint":"x"},{"sovereign_id":"xab","ca_fingerprint":"y"}]}"#).unwrap();
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("agreement"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+}

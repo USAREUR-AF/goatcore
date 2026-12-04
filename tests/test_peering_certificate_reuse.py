@@ -384,5 +384,60 @@ class CertificateReuse(unittest.TestCase):
         self.assertEqual((self.out / 'our-ca.pem').read_bytes(), self.ca.read_bytes())
 
 
+    # --- switch (ADR 1242): our leaves re-issued under our next CA -------------------
+
+    def verifies_under(self, leaf, ca):
+        return subprocess.run(['openssl', 'verify', '-no-CAfile', '-no-CApath', '-partial_chain',
+                               '-trusted', str(ca), str(leaf)], capture_output=True).returncode == 0
+
+    def test_switch_reissues_our_leaves_under_the_next_ca_and_keeps_both_in_our_ca(self):
+        self.invoke()
+        nxt, nxt_key = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        leaves = sorted(p.name for p in self.out.glob('*-key.pem'))
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt), FED_CA_SIGNING='next', FED_CA_KEY=str(nxt_key))
+        result = subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for leaf in self.out.glob('*.pem'):
+            if leaf.name.endswith('-key.pem') or leaf.name == 'our-ca.pem':
+                continue
+            self.assertTrue(self.verifies_under(leaf, nxt), leaf.name + ' is not issued by the next CA')
+            self.assertFalse(self.verifies_under(leaf, self.ca), leaf.name + ' is still issued by the current CA')
+        self.assertEqual((self.out / 'our-ca.pem').read_bytes(), self.ca.read_bytes() + nxt.read_bytes())
+        # The key came from where the operator keeps it; nothing under <out> holds it.
+        self.assertEqual(sorted(p.name for p in self.out.glob('*-key.pem')), leaves)
+        for b in self.key_material(self.out).values():
+            self.assertNotEqual(b, nxt_key.read_bytes())
+            self.assertNotEqual(b, self.key.read_bytes())
+        # A later run validates the leaves against the next CA, with no key.
+        env.pop('FED_CA_KEY')
+        before = self.snapshot()
+        result = subprocess.run(self.args, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('[reused]', result.stdout)
+        self.assertEqual(before, self.snapshot())
+
+    def test_switch_with_the_current_cas_key_is_refused_and_changes_nothing(self):
+        self.invoke()
+        nxt, _ = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        before = self.snapshot()
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt), FED_CA_SIGNING='next', FED_CA_KEY=str(self.key))
+        result = subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('do not match', result.stdout + result.stderr)
+        self.assertEqual(before, self.snapshot())
+
+    def test_signing_with_the_next_ca_needs_the_agreement_to_name_it(self):
+        self.invoke()
+        nxt, nxt_key = self.next_ca()
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt), FED_CA_SIGNING='next', FED_CA_KEY=str(nxt_key))
+        before = self.snapshot()
+        result = subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('FED_CA_SIGNING', result.stdout + result.stderr)
+        self.assertEqual(before, self.snapshot())
+
+
 if __name__ == '__main__':
     unittest.main()

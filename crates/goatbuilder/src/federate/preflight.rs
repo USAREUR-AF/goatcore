@@ -766,9 +766,18 @@ mod tests {
             get(&v, "FED_NEXT_CA_CERT").value.as_deref(),
             Some(record.with_extension("next-ca.pem").display().to_string().as_str())
         );
+        // Announced: our leaves are still issued by the current CA.
+        assert_eq!(get(&v, "FED_CA_SIGNING").value, None);
+        // Switched: phase 8 issues and validates our leaves under the next CA.
+        r.stage = "switched".into();
+        crate::federate::ca_rotation::write(&record, &r).unwrap();
+        let v = from_deployment(repo.path(), &peering(), "/w", "xab_edge", None);
+        assert_eq!(get(&v, "FED_CA_SIGNING").value.as_deref(), Some("next"));
+        assert_eq!(get(&v, "FED_NEXT_CA_FINGERPRINT").value.as_deref(), Some(next.as_str()));
         r.stage = "retired".into();
         crate::federate::ca_rotation::write(&record, &r).unwrap();
         let v = from_deployment(repo.path(), &peering(), "/w", "xab_edge", None);
+        assert_eq!(get(&v, "FED_CA_SIGNING").value, None);
         assert_eq!(get(&v, "FED_NEXT_CA_FINGERPRINT").value, None);
         assert_eq!(get(&v, "FED_NEXT_CA_CERT").value, None);
         crate::federate::runenv::unset("FED_CA_ROTATION_RECORD");
