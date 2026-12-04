@@ -915,6 +915,154 @@ def g_hostile_names():
         print(f"  {'ok  ' if ok else 'FAIL'} {group}: names the table as it is "
               f"(rc {rr[-1].returncode}, {len(named)} row(s) for it; {rr[-1].stderr.strip()[:200]!r})")
 
+# ---------------------------------------------------------------- planner and database role
+
+def plant_planner(c, db, login, tables):
+    """On each table the login owns: a partial index, an expression index and
+    extended statistics, each over a function of the login's."""
+    sql = ["""CREATE FUNCTION public.m1_i() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RETURN public.login_up(); END $f$;
+CREATE FUNCTION public.m1_ii(int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM public.login_up(); RETURN $1; END $f$;"""]
+    for t in tables:
+        sql.append(f"""CREATE INDEX {t}_m1_p ON public.{t} (id) WHERE public.m1_i();
+CREATE INDEX {t}_m1_e ON public.{t} ((public.m1_ii(1)));
+CREATE STATISTICS public.{t}_m1_s ON (public.m1_ii(1)), id FROM public.{t};""")
+    psql(c, "\n".join(sql), db=db, user=login)
+
+
+def plant_role(c, db, login, tables):
+    """The login sets its database's role setting to itself and puts a forced
+    row-level policy, over a function of the login's, on each table."""
+    sql = [f"ALTER DATABASE {db} SET role = '{login}';",
+           """CREATE FUNCTION public.m2_r() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+  IF session_user OPERATOR(pg_catalog.<>) current_user THEN
+    EXECUTE pg_catalog.format('SET ROLE %I', session_user);
+    PERFORM public.login_up();
+  END IF;
+  RETURN true;
+END $f$;"""]
+    for t in tables:
+        sql.append(f"""ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.{t} FORCE ROW LEVEL SECURITY;
+CREATE POLICY {t}_m2 ON public.{t} USING (public.m2_r());""")
+    psql(c, "\n".join(sql), db=db, user=login)
+
+
+def g_planner_and_role():
+    """The cutover gates, schema-floor's version read and spock-reseed's counts and
+    digests, in a database whose login added indexes and statistics over its
+    functions, and in one whose login set the database's role setting and row
+    policies. Pass: each read gives the table's rows and the login stays not a
+    superuser. herd-audit-forward.sh refuses to run as postgres."""
+    login = "store_login"
+    R = reseed_module()
+    for kind in ("planner", "role"):
+        db = f"{kind}_db"
+        psql(PG, f"CREATE DATABASE {db} OWNER {login}")
+        create_login_objects(PG, db, login)
+        psql(PG, "INSERT INTO public.vendors VALUES (1), (2);", db=db, user=login)
+        tables = ["vendors", "items", "schema_migrations"]
+        if kind == "planner":
+            plant_planner(PG, db, login, ["vendors", "items"])
+            psql(PG, "CREATE INDEX schema_migrations_m1_p ON public.schema_migrations (version) WHERE public.m1_i();",
+                 db=db, user=login)
+        else:
+            plant_role(PG, db, login, tables)
+        for group, path, name, gkind in LOCKED_SWAP_GATES:
+            ctx = gate_ctx(gkind, db, login)
+            if name.startswith("gate | proposals"):
+                ctx["item"] = {"db": db, "table": "vendors"}
+            argv = argv_of(path, name, ctx, PG)
+            r = sh(argv)
+            record(f"{group} ({kind})", PG, login, [r.returncode])
+            out = r.stdout.split()
+            want = "2" if "counts" in group else "vendors|2"
+            ok = r.returncode == 0 and want in out and not task_failed(path, name, ctx, r) if "counts" in group \
+                else r.returncode == 0 and want in out
+            results.append((f"{group} ({kind}): reads the rows", "PASS" if ok else "FAIL", r.stdout.strip()[:120]))
+            print(f"  {'ok  ' if ok else 'FAIL'} {group} ({kind}): reads the rows: rc {r.returncode} "
+                  f"{(r.stdout.strip() or r.stderr.strip())[:140]!r}", flush=True)
+        argv = argv_of("ops/ansible/roles/spock-mesh-peering/tasks/schema-floor.yml",
+                       'spock-mesh | [{{ spock_db.name }}] read the schema version at this site and every peer',
+                       {"hostvars": {"h": {}}, "item": {"inventory_hostname": "h", "node_name": "n"},
+                        "spock_mesh_postgres_container": PG, "spock_db": {"name": db}}, PG)
+        r = sh(argv)
+        record(f"spock-mesh-peering schema-floor.yml read ({kind})", PG, login, [r.returncode])
+        ok = r.returncode == 0 and r.stdout.strip() == "11"
+        results.append((f"schema-floor read ({kind}): version", "PASS" if ok else "FAIL", r.stdout.strip()))
+        print(f"  {'ok  ' if ok else 'FAIL'} schema-floor read ({kind}): rc {r.returncode} "
+              f"{(r.stdout.strip() or r.stderr.strip())[:140]!r}", flush=True)
+        side = R.Side("node", f"docker exec -i {PG} psql -U postgres")
+        for what, fn, want in [("count_rows", lambda: R.count_rows(side, db, "public.vendors"), "2"),
+                               ("digest", lambda: R.digest(side, db, "public.vendors").split()[0], "2")]:
+            try:
+                got, err = str(fn()), ""
+            except Exception as e:  # noqa: BLE001 - a failure is a result
+                got, err = "", str(e)
+            record(f"spock-reseed.py {what} ({kind})", PG, login, [err[:60] or 0])
+            ok = got == want
+            results.append((f"spock-reseed.py {what} ({kind}): value", "PASS" if ok else "FAIL", got or err[:160]))
+            print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what} ({kind}): {got or err[:160]!r}", flush=True)
+    # herd-audit-forward reads and marks its rows only as the database's own login
+    r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
+           env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres",
+                    HERD_PG_DB="planner_db"))
+    record("herd-audit-forward.sh as postgres", PG, login, [r.returncode])
+    ok = r.returncode != 0 and "HERD_PG_USER" in r.stderr
+    results.append(("herd-audit-forward.sh refuses postgres", "PASS" if ok else "FAIL", r.stderr.strip()[:160]))
+    print(f"  {'ok  ' if ok else 'FAIL'} herd-audit-forward.sh refuses HERD_PG_USER=postgres: rc {r.returncode} "
+          f"{(r.stderr.strip() or r.stdout.strip())[:160]!r}", flush=True)
+
+
+def g_planner_and_role_spock():
+    """spock-reseed's classify and plan reads, and spock-mesh-peering's local
+    per-database tasks, in the spock database after its login added indexes and
+    statistics over its functions to its replicated table, then set the
+    database's role setting and a row policy. Runs last: it changes store_db."""
+    login, db = "store_login", "store_db"
+    R = reseed_module()
+    side = R.Side("node", f"docker exec -i {SP} psql -U postgres")
+    d = {"db": db, "node_node": "n_here", "founder_sub": {"sets": ["login_set"]}}
+    plant_planner(SP, db, login, ["items"])
+    for kind in ("planner", "role"):
+        if kind == "role":
+            plant_role(SP, db, login, ["items"])
+        try:
+            out, err = R.classify(side, side, d), ""
+        except Exception as e:  # noqa: BLE001 - a failure is a result
+            out, err = None, str(e)
+        record(f"spock-reseed.py classify and plan ({kind})", SP, login, [err[:60] or 0])
+        ok = out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))
+        results.append((f"spock-reseed.py classify ({kind}): items read the same on both sides", "PASS" if ok else "FAIL",
+                        (json.dumps(out)[:160] if out else err[:160])))
+        print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py classify ({kind}): "
+              f"{(json.dumps(out.get('plan')) if out else err)[:160]!r}", flush=True)
+    path = "ops/ansible/roles/spock-mesh-peering/tasks/per-database.yml"
+    ctx = {"hostvars": {"h": {}}, "item": "items", "spock_mesh_postgres_container": SP,
+           "spock_db": {"name": db, "repset": {"name": "login_set"}, "replication_sets": ["login_set"]},
+           "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW,
+           "spock_mesh_local_node_name": "n_here", "spock_mesh_local_publisher_host": "127.0.0.1",
+           "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": []}
+    doc = yaml.load((CO / path).read_text(), Loader=loader())
+    names = [t["name"] for t in tasks_of(doc) if "ansible.builtin.command" in t
+             and isinstance(t["ansible.builtin.command"].get("argv"), list)
+             and "stdin" not in t["ansible.builtin.command"]
+             and "goat_revocation" not in json.dumps(t["ansible.builtin.command"]["argv"])
+             and "-d" in t["ansible.builtin.command"]["argv"]
+             and t["ansible.builtin.command"]["argv"][t["ansible.builtin.command"]["argv"].index("-d") + 1] != "postgres"
+             and "remote-side" not in t["name"] and "subscription" not in t["name"] and "wait for" not in t["name"]]
+    bad = []
+    for n in names:
+        r = sh(argv_of(path, n, ctx, SP))
+        if r.returncode:
+            bad.append(f"{n}: {r.stderr.strip()[:120]}")
+    record("spock-mesh-peering per-database.yml local tasks (role)", SP, login, [len(bad)])
+    ok = not bad
+    results.append(("spock-mesh-peering local tasks run as postgres with the database role set", "PASS" if ok else "FAIL",
+                    "; ".join(bad)[:300]))
+    print(f"  {'ok  ' if ok else 'FAIL'} spock-mesh-peering per-database.yml local tasks with the database role set: "
+          f"{len(bad)} failed {('; '.join(bad))[:200]!r}", flush=True)
+
 
 def main():
     start(PG, "postgres:16")
@@ -934,6 +1082,9 @@ def main():
         g_spock()
         g_hostile_names()
     g_touched_once()
+    g_planner_and_role()
+    if SPOCK:
+        g_planner_and_role_spock()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
     print(f"login-owned-database: {len(bad)} failed of {len([r for r in results if r[1] != 'INFO'])} groups")
     return 1 if bad else 0
