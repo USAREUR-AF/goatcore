@@ -1112,7 +1112,9 @@ fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
 /// rule in the run after placing, `<root>/deploy-drift` in what the deploy
 /// writes, `<root>/deploy-other` changes the operator subject's CN in what the
 /// deploy writes. Lines are split at newlines only, as the configuration's own
-/// lines are. Each run logs its colour settings.
+/// lines are. Each run logs its colour settings and its tags. `<root>/bundle-drift`
+/// appends `<root>/extra-ca.pem` to the core's CA bundle in the dry run after
+/// placing, `<root>/bundle-drift-deploy` in the deploy.
 const FAKE_ROLE: &str = r##"#!/usr/bin/env python3
 import difflib, json, os, re, sys
 ROOT, LOG, LIVE, PF = "{root}", "{log}", "{live}", "{pf}"
@@ -1221,12 +1223,20 @@ if a and a[0] == "render":
     sys.exit(0)
 log("play " + (a[-1] if a else ""))
 log("colour %s %s" % (os.environ.get("ANSIBLE_NOCOLOR", "unset"), os.environ.get("ANSIBLE_FORCE_COLOR", "unset")))
+log("tags %s" % (a[a.index("--tags") + 1] if "--tags" in a else "none"))
+BUNDLE = os.path.join(os.path.dirname(LIVE), "tls", "ca-root-cert.pem")
+def drift_bundle(flag):
+    if os.path.exists(ROOT + "/" + flag):
+        with open(BUNDLE, "a") as f:
+            f.write(open(ROOT + "/extra-ca.pem").read())
 vars_ = None
 for i, x in enumerate(a):
     if x == "-e" and i + 1 < len(a) and a[i + 1].startswith("@"):
         vars_ = a[i + 1][1:]
 if "zenoh-deploy.yml" in a and "--check" in a:
     log("role dry run with vars" if vars_ else "role dry run")
+    if not vars_:
+        drift_bundle("bundle-drift")
     log("diff size " + os.environ.get("ANSIBLE_MAX_DIFF_SIZE", "unset"))
     md = mode()
     after = render(peers(vars_ or PF), "vars" if vars_ else "placed")
@@ -1256,6 +1266,7 @@ if "zenoh-deploy.yml" in a and "--check" in a:
     out += ["", "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****", "changed: [xaa-core]", "", "PLAY RECAP ****"]
     sys.stdout.write("\n".join(out) + "\n")
 elif "zenoh-deploy.yml" in a:
+    drift_bundle("bundle-drift-deploy")
     with open(LIVE, "w") as f:
         f.write(render(peers(PF), "deployed"))
 "##;
@@ -1309,9 +1320,21 @@ host = a[a.index("--host") + 1]
 groups = [g for g in hosts if host in members(g)]
 vals = {}
 def load(p):
+    last = None
     for l in open(p):
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", l.rstrip("\n"))
-        if m and m.group(2) and not m.group(2).startswith(("[", "{")):
+        l = l.rstrip("\n")
+        item = re.match(r"^\s+-\s+(.*)$", l)
+        if item and last is not None:
+            vals[last].append(item.group(1).strip())
+            continue
+        last = None
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", l)
+        if m and m.group(2).strip() == "[]":
+            vals[m.group(1)] = []
+        elif m and not m.group(2):
+            last = m.group(1)
+            vals[last] = []
+        elif m and not m.group(2).startswith(("[", "{")):
             v = m.group(2).strip()
             if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
                 v = v[1:-1]
@@ -1336,8 +1359,18 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
     let a = w.repo.join("ops/ansible");
     // No org fragment on the host: the role keeps none in this mode.
     std::fs::remove_file(r.join("remote/etc/xaa-zenoh/acl-org-fragment.json5")).unwrap();
-    federate_world::write(&a.join("roles/goat-zenoh/defaults/main.yml"), "zenoh_router_image: \"x\"\nzenoh_stack: \"{{ site_id }}-zenoh\"\nzenoh_identity_model: \"per-vendor\"\ngoat_zenoh_config_path: \"/etc/{{ zenoh_stack }}/config.json5\"\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\nzenoh_sovereign_peerings: []\n");
-    federate_world::write(&a.join("group_vars/core_router/zenoh.yml"), "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: xaa\nzenoh_identity_model: per-uuid-slot-pool\n");
+    federate_world::write(&a.join("roles/goat-zenoh/defaults/main.yml"), "zenoh_router_image: \"x\"\nzenoh_stack: \"{{ site_id }}-zenoh\"\nzenoh_identity_model: \"per-vendor\"\ngoat_zenoh_config_path: \"/etc/{{ zenoh_stack }}/config.json5\"\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\ngoat_zenoh_tls_dir: \"/etc/{{ zenoh_stack }}/tls\"\ngoat_zenoh_extra_ca_paths: []\nzenoh_sovereign_peerings: []\n");
+    // The leaf where the role reads it, declared for the group.
+    federate_world::write(
+        &a.join("group_vars/core_router/zenoh.yml"),
+        &format!(
+            "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: xaa\nzenoh_identity_model: per-uuid-slot-pool\nzenoh_router_leaf_cert_path: {}\nzenoh_router_leaf_key_path: {}\n",
+            r.join("leaf/router-cert.pem").display(),
+            r.join("leaf/router-key.pem").display()
+        ),
+    );
+    // The CA bundle the router loads, on the core host: one root.
+    federate_world::write(&r.join("remote/etc/xaa-zenoh/tls/ca-root-cert.pem"), &ca_pem("zagros-root"));
     let fill = |t: &str| {
         t.replace("{root}", &r.display().to_string())
             .replace("{log}", &w.log.display().to_string())
@@ -1353,6 +1386,15 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
     );
     seed_live(w, None);
     (bin, r.join("drift"))
+}
+
+/// A self-signed CA certificate, as PEM, named `cn`.
+fn ca_pem(cn: &str) -> String {
+    let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let k = rcgen::KeyPair::generate().unwrap();
+    p.self_signed(&k).unwrap().pem()
 }
 
 /// The core host's live configuration: the stand-in role's render of
@@ -1814,7 +1856,7 @@ fn an_escape_byte_in_the_render_is_refused_and_ansible_runs_without_colour() {
     let (out, _) = role_run_env(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"], &[("ANSIBLE_FORCE_COLOR", one)]);
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-195") && says(&out).contains("U+001B"), "{}", says(&out));
-    assert!(w.log().contains("colour 1 unset"), "colour off, forced colour unset: {}", w.log());
+    assert!(w.log().contains("colour 1 0"), "colour off, forced colour off: {}", w.log());
     assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "nothing placed");
 }
 
@@ -1895,4 +1937,129 @@ fn when_ansible_inventory_cannot_list_the_core_group_admission_stops() {
     let (out, _) = review(&w, &bin, &plan);
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-236") && says(&out).contains("ansible-inventory --list"), "{}", says(&out));
+}
+
+/// Admission runs the role's `zenoh-admit` subset only: both dry runs and
+/// the restart.
+#[test]
+fn admission_runs_only_the_zenoh_admit_tasks() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    w.clear_log();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(out.status.success(), "{}", says(&out));
+    let log = w.log();
+    let runs: Vec<&str> = log.lines().filter(|l| l.starts_with("with-aws -> ") && l.contains("zenoh-deploy.yml")).collect();
+    assert_eq!(runs.len(), 3, "the dry runs before approval and after placing, and the restart: {log}");
+    for l in &runs {
+        assert!(l.contains(" --tags zenoh-admit zenoh-deploy.yml"), "{l}");
+    }
+    assert!(runs[2].ends_with("--tags zenoh-admit zenoh-deploy.yml"), "the restart: {}", runs[2]);
+}
+
+/// The router leaf goes where the role reads it as the core machine
+/// resolves it: a host_vars value elsewhere is refused before anything is
+/// placed.
+#[test]
+fn the_leaf_must_go_where_the_core_machine_resolves_the_role_reads_it() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    federate_world::write(
+        &w.repo.join("ops/ansible/host_vars/xaa-core.yml"),
+        "zenoh_router_leaf_cert_path: /srv/other/router-cert.pem\n",
+    );
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(
+        says(&out).contains("GB-236") && says(&out).contains("zenoh_router_leaf_cert_path") && says(&out).contains("/srv/other/router-cert.pem"),
+        "{}",
+        says(&out)
+    );
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+}
+
+/// The CA bundle the router loads at the restart is read from the core,
+/// each certificate shown by fingerprint and subject, and bound by the
+/// approval digest.
+#[test]
+fn the_ca_bundle_the_router_loads_is_shown_and_bound() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(text.contains("/etc/xaa-zenoh/tls/ca-root-cert.pem") && text.contains("CN=zagros-root"), "{text}");
+    let fp = text.lines().find(|l| l.contains("CN=zagros-root")).unwrap_or_default().to_string();
+    assert!(fp.contains("sha256:"), "{text}");
+    let first = digest_of(&w);
+    let bundle = w.root.path().join("remote/etc/xaa-zenoh/tls/ca-root-cert.pem");
+    let mut b = std::fs::read_to_string(&bundle).unwrap();
+    b.push_str(&ca_pem("zagros-second"));
+    std::fs::write(&bundle, b).unwrap();
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(text.contains("CN=zagros-second"), "{text}");
+    assert_ne!(digest_of(&w), first, "the bundle is in the approval digest");
+}
+
+/// A trust root goat_zenoh_extra_ca_paths names on the core must already be
+/// in the bundle: admission never delivers trust roots, so one not yet there
+/// is refused, naming the deploy that shows it.
+#[test]
+fn an_extra_trust_root_not_yet_in_the_bundle_is_refused() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let gv = w.repo.join("ops/ansible/group_vars/core_router/zenoh.yml");
+    let mut v = std::fs::read_to_string(&gv).unwrap();
+    v.push_str("goat_zenoh_extra_ca_paths:\n  - /etc/spire-trust/bundle.pem\n");
+    std::fs::write(&gv, v).unwrap();
+    federate_world::write(&w.root.path().join("remote/etc/spire-trust/bundle.pem"), &ca_pem("spire-extra"));
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(
+        says(&out).contains("GB-195") && says(&out).contains("/etc/spire-trust/bundle.pem") && says(&out).contains("zenoh-deploy.yml"),
+        "{}",
+        says(&out)
+    );
+    // Once the normal deploy has put it in the bundle: admitted for review.
+    let bundle = w.root.path().join("remote/etc/xaa-zenoh/tls/ca-root-cert.pem");
+    let mut b = std::fs::read_to_string(&bundle).unwrap();
+    b.push_str(&std::fs::read_to_string(w.root.path().join("remote/etc/spire-trust/bundle.pem")).unwrap());
+    std::fs::write(&bundle, b).unwrap();
+    let (out, text) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(text.contains("CN=spire-extra"), "{text}");
+}
+
+/// The bundle must be the one approved just before the restart (else the
+/// placed files are put back) and after it (else GB-196).
+#[test]
+fn a_ca_bundle_that_changes_after_approval_is_refused() {
+    for (flag, code) in [("bundle-drift", "GB-195"), ("bundle-drift-deploy", "GB-196")] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        federate_world::write(&w.root.path().join("extra-ca.pem"), &ca_pem("zagros-rogue"));
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{}", says(&out));
+        let digest = digest_of(&w);
+        std::fs::write(w.root.path().join(flag), "").unwrap();
+        w.clear_log();
+        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+        assert!(!out.status.success(), "{flag}: {}", says(&out));
+        assert!(says(&out).contains(code) && says(&out).contains("ca-root-cert.pem"), "{flag}: {}", says(&out));
+        let placed = w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists();
+        if code == "GB-195" {
+            assert!(!placed, "put back: {}", says(&out));
+            assert!(!w.log().contains("play zenoh-deploy.yml"), "nothing restarted: {}", w.log());
+        } else {
+            assert!(placed, "nothing is put back after the restart");
+        }
+    }
 }

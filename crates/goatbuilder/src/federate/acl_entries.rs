@@ -398,9 +398,12 @@ impl Parser<'_> {
             "Infinity" | "NaN" => {
                 serde_json::Value::String(format!("\0{}{body}", if neg { "-" } else { "" }))
             }
-            _ if body.starts_with("0x") || body.starts_with("0X") => {
+            _ if regex::Regex::new(r"^0[xX][0-9a-fA-F]+$")
+                .expect("regex")
+                .is_match(body) =>
+            {
                 let v = i128::from_str_radix(&body[2..], 16).map_err(|_| {
-                    self.err(&format!("a bare word '{w}', which is not a JSON5 number"))
+                    self.err(&format!("the number '{w}', outside the range read here"))
                 })?;
                 let v = if neg { -v } else { v };
                 serde_json::Number::from_i128(v)
@@ -409,12 +412,13 @@ impl Parser<'_> {
                         self.err(&format!("the number '{w}', outside the range read here"))
                     })?
             }
-            _ if !body.is_empty()
-                && body
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || b".eE+-".contains(&c))
-                && body.as_bytes()[0] != b'+'
-                && body.as_bytes()[0] != b'-' =>
+            // JSON5's decimal literal: no leading zero, digits on at least one
+            // side of the point, an optional exponent.
+            _ if regex::Regex::new(
+                r"^(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$",
+            )
+            .expect("regex")
+            .is_match(body) =>
             {
                 let text = if neg {
                     format!("-{body}")
@@ -429,7 +433,7 @@ impl Parser<'_> {
                         .and_then(serde_json::Number::from_f64)
                         .map(serde_json::Value::Number)
                         .ok_or_else(|| {
-                            self.err(&format!("a bare word '{w}', which is not a JSON5 number"))
+                            self.err(&format!("the number '{w}', outside the range read here"))
                         })?,
                 }
             }
@@ -660,6 +664,9 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
             // as JSON, so no id can make two lists read alike.
             let json = |l: &Vec<String>| serde_json::to_string(l).unwrap_or_default();
             let what = format!("policy {} -> {}", json(&subjects), json(&rules));
+            if let Some(id) = n.get("id").and_then(Node::str) {
+                once("policy", id, n.lines.0)?;
+            }
             let mut o = Owner::Nobody;
             for s in &subjects {
                 let so = subject_owner
@@ -957,6 +964,37 @@ pub fn changes(
             ));
         }
     }
+    // What a subject with no CN already live reaches changes what every
+    // sovereign can reach just the same: a policy linking it, or a rule such
+    // a policy names, that the render adds, removes or changes is refused.
+    let wild: BTreeSet<&str> = b
+        .iter()
+        .chain(a.iter())
+        .filter(|e| e.key.starts_with("subject ") && e.wildcard)
+        .map(|e| e.id.as_str())
+        .collect();
+    let mut via: BTreeMap<String, String> = BTreeMap::new();
+    for e in b
+        .iter()
+        .chain(a.iter())
+        .filter(|e| e.key.starts_with("policy "))
+    {
+        if let Some(s) = e.subjects.iter().find(|s| wild.contains(s.as_str())) {
+            via.entry(e.key.clone())
+                .or_insert_with(|| format!("subject {s}"));
+            for r in &e.rules {
+                via.entry(format!("rule {r}"))
+                    .or_insert_with(|| format!("subject {s}"));
+            }
+        }
+    }
+    for (k, s) in &via {
+        if bm.get(k.as_str()).map(|e| &e.canon) != am.get(k.as_str()).map(|e| &e.canon) {
+            return Err(format!(
+                "the dry run changes {k}, which {s}, a subject with no certificate CN, reaches: it matches every certificate, so the change alters what every sovereign can reach; no admission of one partner carries that"
+            ));
+        }
+    }
     let mut out = Changes::default();
     let mut others: Vec<String> = Vec::new();
     for k in keys {
@@ -1018,19 +1056,61 @@ pub fn changes(
 /// The live configuration `text` read after the restart against `approved`,
 /// the rendered side of the dry run after placing ([`Changes::after`]): every
 /// entry, the partner's, every other and the rest of the document, must be
-/// the one approved. `Err` names the entries that differ, or why the text
+/// the one approved, but for the portal's slot and carry subjects that reach
+/// no sovereign (below). `Err` names the entries that differ, or why the text
 /// could not be read.
 pub fn held(text: &str, approved: &str, cns: &BTreeMap<String, String>) -> Result<(), String> {
     check_text(text, "the live configuration")?;
-    let read = |t: &str, what: &str| -> Result<BTreeMap<String, String>, String> {
-        Ok(entries(t, cns)
-            .map_err(|e| format!("{what} does not parse: {e}"))?
-            .into_iter()
-            .map(|e| (e.key, e.canon))
-            .collect())
+    let now =
+        entries(text, cns).map_err(|e| format!("the live configuration does not parse: {e}"))?;
+    let want =
+        entries(approved, cns).map_err(|e| format!("the approved render does not parse: {e}"))?;
+    // The portal splices its slot and carry subjects into the live file on
+    // every slot change, the restart's wait included. One of those is left
+    // out when, on both sides, it names certificate CNs but none a sovereign
+    // or the partner holds, and no policy links it with a subject that does,
+    // or with one that names no CN.
+    let reaching: BTreeSet<&str> = now
+        .iter()
+        .chain(want.iter())
+        .filter(|e| e.key.starts_with("subject "))
+        .filter(|e| e.wildcard || !e.named.is_empty() || e.owner != Owner::Nobody)
+        .map(|e| e.id.as_str())
+        .collect();
+    let linked: BTreeSet<&str> = now
+        .iter()
+        .chain(want.iter())
+        .filter(|e| {
+            e.key.starts_with("policy ") && e.subjects.iter().any(|s| reaching.contains(s.as_str()))
+        })
+        .flat_map(|e| e.subjects.iter().map(String::as_str))
+        .collect();
+    let portal = |e: &Entry| {
+        e.key.starts_with("subject ")
+            && (e.id.starts_with("slot-") || e.id.starts_with("carry-"))
+            && !e.wildcard
+            && e.named.is_empty()
+            && e.owner == Owner::Nobody
+            && !linked.contains(e.id.as_str())
     };
-    let now = read(text, "the live configuration")?;
-    let want = read(approved, "the approved render")?;
+    let left_out: BTreeSet<String> = now
+        .iter()
+        .chain(want.iter())
+        .map(|e| e.key.clone())
+        .filter(|k| {
+            now.iter()
+                .chain(want.iter())
+                .filter(|e| &e.key == k)
+                .all(&portal)
+        })
+        .collect();
+    let map = |es: &[Entry]| -> BTreeMap<String, String> {
+        es.iter()
+            .filter(|e| !left_out.contains(&e.key))
+            .map(|e| (e.key.clone(), e.canon.clone()))
+            .collect()
+    };
+    let (now, want) = (map(&now), map(&want));
     let mut differ: Vec<&str> = now
         .keys()
         .chain(want.keys())
@@ -1409,16 +1489,18 @@ mod tests {
                 "    policies: [\n",
                 "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"any\"] },\n",
             );
-        for base in [named, wild] {
-            let after = base.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
-            let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
-            assert!(
-                c.bound.contains("rule operator-w\tchanged\t"),
-                "{}",
-                c.bound
-            );
-            assert!(!c.other_text().contains("operator-w"), "{}", c.other_text());
-        }
+        // Through a subject with no CN the same change is refused
+        // (a_grant_reached_through_a_live_subject_without_a_cn_is_refused).
+        let after = wild.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+        assert!(changes(&wild, &diff(&wild, &after), "xab", &cns()).is_err());
+        let after = named.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+        let c = changes(&named, &diff(&named, &after), "xab", &cns()).unwrap();
+        assert!(
+            c.bound.contains("rule operator-w\tchanged\t"),
+            "{}",
+            c.bound
+        );
+        assert!(!c.other_text().contains("operator-w"), "{}", c.other_text());
         let set = CONFIG.replace(
             "  access_control: {\n",
             "  access_control: {\n    enabled: true,\n    default_permission: \"deny\",\n",
@@ -1602,8 +1684,7 @@ mod tests {
     }
 
     /// A subject that names no certificate CN matches every certificate, so
-    /// one an admission adds changes every sovereign's reach: refused. One
-    /// already live stays bound and shown.
+    /// one an admission adds changes every sovereign's reach: refused.
     #[test]
     fn a_subject_without_a_cn_added_by_the_render_is_refused() {
         for any in [
@@ -1620,22 +1701,108 @@ mod tests {
                 "{e}"
             );
         }
-        // Already live: bound and shown, with what its policies link.
+        // Already live, a policy added to it: refused as well (see
+        // a_grant_reached_through_a_live_subject_without_a_cn_is_refused).
+    }
+
+    /// Numbers follow JSON5's grammar exactly: no leading zero, a hex number
+    /// needs a digit, a sign once.
+    #[test]
+    fn numbers_follow_the_json5_grammar() {
+        for ok in [
+            "0", "7", "-7", "+7", "0.5", ".5", "5.", "1e3", "1.5E-2", "0x1F", "-0xa", "Infinity",
+            "-NaN",
+        ] {
+            assert!(parse(&format!("{{a: {ok}}}")).is_ok(), "{ok}");
+        }
+        for bad in [
+            "007", "01", "00.5", "0x", "1e", "--1", "+-1", ".", "1.2.3", "0b1", "1_000", "Inf",
+        ] {
+            assert!(parse(&format!("{{a: {bad}}}")).is_err(), "{bad}");
+        }
+    }
+
+    /// Two policies with one id: Zenoh refuses the access control.
+    #[test]
+    fn a_duplicate_policy_id_is_refused() {
+        let t = r#"{ access_control: { policies: [
+          { id: "p", subjects: ["a"], rules: ["x"] },
+          { id: "p", subjects: ["b"], rules: ["y"] },
+        ] } }"#;
+        let e = entries(t, &BTreeMap::new()).unwrap_err();
+        assert!(e.contains("duplicate policy id 'p'"), "{e}");
+    }
+
+    /// A subject with no CN already live matches every certificate: a policy
+    /// the render adds to it, or a change to a rule its policies name,
+    /// changes what every sovereign can reach, and is refused.
+    #[test]
+    fn a_grant_reached_through_a_live_subject_without_a_cn_is_refused() {
         let live = CONFIG.replace(
             "    subjects: [\n",
-            "    subjects: [\n      { id: \"any\", link_protocols: [\"tls\"] },\n",
+            "    subjects: [\n      { id: \"any\", interfaces: [\"eth0\"] },\n",
         );
-        let after = live.replace(
+        // A new policy (and rule) on it.
+        let rule = r#"      { id: "all", messages: ["put"], flows: ["ingress"], permission: "allow", key_exprs: ["**"] },"#;
+        let after = live
+            .replace("    rules: [\n", &format!("    rules: [\n{rule}\n"))
+            .replace(
+                "    policies: [\n",
+                "    policies: [\n      { rules: [\"all\"], subjects: [\"any\"] },\n",
+            );
+        let e = changes(&live, &diff(&live, &after), "xab", &cns()).unwrap_err();
+        assert!(
+            e.contains("subject any") && e.contains("no certificate CN"),
+            "{e}"
+        );
+        // A rule its live policy names, widened.
+        let linked = live.replace(
             "    policies: [\n",
             "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"any\"] },\n",
         );
-        let c = changes(&live, &diff(&live, &after), "xab", &cns()).unwrap();
-        for k in [
-            "subject any\tsame\t",
-            "rule operator-w\tsame\t",
-            "policy [\"any\"] -> [\"operator-w\"]\tadded\t",
-        ] {
-            assert!(c.bound.contains(k), "{k}: {}", c.bound);
-        }
+        let after = linked.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+        let e = changes(&linked, &diff(&linked, &after), "xab", &cns()).unwrap_err();
+        assert!(
+            e.contains("rule operator-w") && e.contains("no certificate CN"),
+            "{e}"
+        );
+        // Unchanged, with another change elsewhere, it stays bound and shown.
+        let after = linked.replace(
+            r#"audit: { key_expr: "ops/**", },"#,
+            r#"audit: { key_expr: "ops/a/**", },"#,
+        );
+        let c = changes(&linked, &diff(&linked, &after), "xab", &cns()).unwrap();
+        assert!(c.bound.contains("subject any\tsame\t"), "{}", c.bound);
+    }
+
+    /// The read-back leaves out the portal's slot and carry subjects that
+    /// name no sovereign's CN and that no policy reaching a sovereign links:
+    /// the portal changes them on every slot change, the restart's wait
+    /// included. One that names a sovereign's CN, or no CN at all, is
+    /// compared.
+    #[test]
+    fn the_read_back_leaves_out_the_portals_unnamed_slot_subjects() {
+        let base = CONFIG.replace(
+            "    subjects: [\n",
+            "    subjects: [\n      { id: \"slot-0a\", cert_common_names: [\"u-1\"] },\n      { id: \"carry-0a\", cert_common_names: [\"unassigned\"] },\n",
+        );
+        let moved = base
+            .replace(
+                r#""slot-0a", cert_common_names: ["u-1"]"#,
+                r#""slot-0a", cert_common_names: ["u-2"]"#,
+            )
+            .replace(
+                r#""carry-0a", cert_common_names: ["unassigned"]"#,
+                r#""carry-0a", cert_common_names: ["c-1"]"#,
+            );
+        assert_eq!(held(&moved, &base, &cns()), Ok(()));
+        let named = base.replace(
+            r#""slot-0a", cert_common_names: ["u-1"]"#,
+            r#""slot-0a", cert_common_names: ["fed.xac.xaa.01"]"#,
+        );
+        assert_eq!(held(&named, &base, &cns()), Err("subject slot-0a".into()));
+        // Another entry still counts.
+        let other = moved.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+        assert_eq!(held(&other, &base, &cns()), Err("rule operator-w".into()));
     }
 }

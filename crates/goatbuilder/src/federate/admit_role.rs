@@ -148,30 +148,184 @@ fn line_kinds(all: &[&str]) -> Vec<LineKind> {
 /// slot-pool core's configuration renders larger than that.
 pub const MAX_DIFF_SIZE: &str = "16777216";
 
-/// What every ansible call admission makes on the core runs under: colour
-/// off (`ANSIBLE_NOCOLOR`, which wins over any forced colour, and
-/// `ANSIBLE_FORCE_COLOR` taken out of the environment), so the output read is
-/// the text Ansible renders, with no escape sequence to take out.
-pub const ANSIBLE_ENV: &str =
-    "env -u ANSIBLE_FORCE_COLOR ANSIBLE_NOCOLOR=1 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES";
+/// What every ansible call admission makes on the core runs under, so the
+/// output read is the text Ansible renders in the form this module reads:
+/// colour off (`ANSIBLE_NOCOLOR=1`, and `ANSIBLE_FORCE_COLOR=0`, since a
+/// forced colour wins over `ANSIBLE_NOCOLOR` in ansible-core 2.20 and an
+/// environment value overrides an ansible.cfg's `force_color`); the default
+/// stdout callback, with skipped hosts shown (so a skipped render is seen),
+/// no check-mode markers and no task arguments in banners; results as JSON;
+/// verbosity 0. An ESC anywhere in the output is refused all the same
+/// ([`render_diff`]): that refusal is what holds whatever the configuration.
+pub const ANSIBLE_ENV: &str = "env -u ANSIBLE_VERBOSITY ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 \
+ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_DISPLAY_SKIPPED_HOSTS=true ANSIBLE_CHECK_MODE_MARKERS=false \
+ANSIBLE_DISPLAY_ARGS_TO_STDOUT=false ANSIBLE_CALLBACK_RESULT_FORMAT=json \
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES";
 
-/// The tasks and handlers of the goat-zenoh role the restart's play may
-/// change, by name: the render of the configuration, the router leaf
-/// certificate and key admission places, and the restart they notify. Any
-/// other task the dry run reports changed (a trust root, the compose file, an
-/// image) would be applied by the restart unshown and unbound.
-pub const CHANGES_ALLOWED: &[&str] = &[
-    "Render zenoh config.json5 directly (slot-pool mode)",
-    "Deliver the goatnet's router leaf cert to host",
-    "Deliver the goatnet's router leaf key to host",
-    "Restart zenoh router",
+/// The tag of the goat-zenoh tasks admission runs ([`ADMIT_TASKS`]): both
+/// of its dry runs and its restart run `--tags zenoh-admit`, never the whole
+/// role, so a task outside the subset (the CA bundle and trust roots, the
+/// compose file, the image, the orphaned-store record, the rollback ledger)
+/// never runs under an admission.
+pub const ADMIT_TAG: &str = "zenoh-admit";
+
+/// What a task of the subset may do to the core host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskClass {
+    /// Nothing: a fact, an assertion, a stat, a slurp, or a read that runs
+    /// in check mode and never reports a change.
+    Read,
+    /// Render the core's configuration, which admission shows and binds.
+    Render,
+    /// Deliver the router leaf certificate or key admission places.
+    Leaf,
+}
+
+/// The render task's name.
+pub const RENDER_TASK: &str = "Render zenoh config.json5 directly (slot-pool mode)";
+
+/// Every task that carries [`ADMIT_TAG`], as (role, name, class); the role is
+/// empty for the play's own tasks. A unit test reads the role and the play
+/// and fails on any tagged task not listed here, so a new one cannot join the
+/// subset unexamined.
+pub const ADMIT_TASKS: &[(&str, &str, TaskClass)] = &[
+    (
+        "",
+        "Read the host's network facts afresh (the mesh interface may be minutes old)",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | edge-queryable lockdown carries its re-grants",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | every fabric-wide read grant is a complete, reviewable line",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | no cross-tenant shape is the fabric-wide grant in disguise",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | no partner anchor holds the fabric-wide read",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | with several sovereign peerings, each reads its own sets only",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | a sovereign read narrowed to sets keeps its interest on the wire name",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | flatten the pre-cut partner slot ranges (ADR 1138)",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | no pre-cut partner slot holds the fabric-wide read",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | lazy storage — read the live slot set from the portal registry",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | lazy storage — refuse to render an anchor list that is not the live one",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Pre-flight | slot-pool salt must be non-empty in per-uuid-slot-pool mode",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Deliver the goatnet's router leaf cert to host",
+        TaskClass::Leaf,
+    ),
+    (
+        "goat-zenoh",
+        "Deliver the goatnet's router leaf key to host",
+        TaskClass::Leaf,
+    ),
+    (
+        "goat-zenoh",
+        "F-258 | resolve identity-model branch",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "GHSA-rr3p | read the portal's slot fragment",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "GHSA-rr3p | refuse to render slot subjects without the fragment",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "GHSA-rr3p | refuse an empty slot fragment",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "GHSA-rr3p | carry the fragment into the render",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "GHSA-rr3p | the fragment's digest matches its content and it declares every pool slot",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Lazy storage | discover active slot anchors (dirs holding rocksdb data)",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
+        "Lazy storage | set zenoh_active_slot_anchors from discovery",
+        TaskClass::Read,
+    ),
+    ("goat-zenoh", RENDER_TASK, TaskClass::Render),
 ];
 
+/// The role's handlers the render and the leaf notify: they run whatever the
+/// tags, after the subset, only on the restart (skipped in check mode).
+pub const RESTART_HANDLERS: &[&str] = &[
+    "Restart zenoh router",
+    "Wait for zenoh router after restart",
+];
+
+/// Whether a task or handler (`role : name` banner) may report a change in
+/// admission's runs: the render, the leaf, and the restart handlers.
+fn change_allowed(role: &str, name: &str, handler: bool) -> bool {
+    if handler {
+        return role == "goat-zenoh" && RESTART_HANDLERS.contains(&name);
+    }
+    ADMIT_TASKS
+        .iter()
+        .any(|(r, n, c)| *r == role && *n == name && *c != TaskClass::Read)
+}
+
 /// The diff of `path` from a slot-pool role core's dry run ([`file_diff`]),
-/// read from the role's render task. Refused, with the reason: an ESC
-/// anywhere in the output, and any other control byte but tab in a diff it
-/// printed; a
-/// task or handler outside [`CHANGES_ALLOWED`] that reports a change; a diff
+/// read from the role's render task (its banner `goat-zenoh : <name>`,
+/// whole). Refused, with the reason: an ESC anywhere in the output, and any
+/// other control byte but tab in a diff it printed; a task or handler that
+/// reports a change other than the render, the leaf ([`ADMIT_TASKS`]) and the
+/// restart handlers ([`RESTART_HANDLERS`]); a diff
 /// Ansible skipped ("diff skipped"), the render task skipped on the host, a
 /// render that changes a file other than `path`, and a render that reports a
 /// change but prints no diff of `path`.
@@ -181,6 +335,7 @@ pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
     let mut seen = false;
     let mut changed = false;
     let mut task = String::new();
+    let mut allowed = false;
     let all: Vec<&str> = output.split('\n').collect();
     // Colour is off for every call; an escape anywhere means it is not, and
     // a coloured header or result line would not be read as one.
@@ -208,24 +363,24 @@ pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
             continue;
         }
         if l.starts_with("TASK [") || l.starts_with("RUNNING HANDLER [") || l.starts_with("PLAY ") {
-            render = l.starts_with("TASK [") && l.contains("Render zenoh config.json5");
-            seen |= render;
-            // `TASK [<role> : <name>] ****`: the name.
-            task = l
+            // `TASK [<role> : <name>] ****`, read whole: the role and the name.
+            let inner = l
                 .split_once('[')
                 .and_then(|(_, r)| r.rsplit_once(']'))
-                .map(|(n, _)| n.split_once(" : ").map_or(n, |(_, n)| n).to_string())
+                .map(|(n, _)| n)
                 .unwrap_or_default();
-            if l.starts_with("PLAY ") {
-                task.clear();
-            }
+            task = (*inner).to_string();
+            let (role, name) = inner.split_once(" : ").unwrap_or(("", inner));
+            let handler = l.starts_with("RUNNING HANDLER [");
+            allowed = !l.starts_with("PLAY ") && change_allowed(role, name, handler);
+            render = l.starts_with("TASK [") && role == "goat-zenoh" && name == RENDER_TASK;
+            seen |= render;
             continue;
         }
-        if l.starts_with("changed: [") && !CHANGES_ALLOWED.contains(&task.as_str()) {
+        if l.starts_with("changed: [") && !allowed {
             return Err(format!(
-                "the role's dry run also changes '{task}' ({}), which the restart would apply and this admission neither shows nor places; only {} may change",
+                "the role's dry run also changes '{task}' ({}), which the restart would apply and this admission neither shows nor places; only the render, the router leaf and the restart may change",
                 l.trim_end(),
-                CHANGES_ALLOWED.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
             ));
         }
         if !render {
@@ -266,6 +421,31 @@ pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
         ));
     }
     Ok(diff)
+}
+
+/// The certificates of a PEM bundle, as (`sha256:<hex of the DER>`,
+/// subject), in the bundle's order. Refused: a bundle that holds no
+/// certificate, and a PEM block that is not one.
+pub fn pem_certs(pem: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (i, p) in x509_parser::pem::Pem::iter_from_buffer(pem).enumerate() {
+        let p = p.map_err(|e| format!("its PEM block {} does not parse ({e})", i + 1))?;
+        if p.label != "CERTIFICATE" {
+            return Err(format!(
+                "its PEM block {} is a {}, not a certificate",
+                i + 1,
+                p.label
+            ));
+        }
+        let c = p
+            .parse_x509()
+            .map_err(|e| format!("its certificate {} does not parse ({e})", i + 1))?;
+        out.push((super::confirm::sha256(&p.contents), c.subject().to_string()));
+    }
+    if out.is_empty() {
+        return Err("it holds no certificate".into());
+    }
+    Ok(out)
 }
 
 /// The core router as the goat-zenoh role's declarations give it.
@@ -533,7 +713,14 @@ impl RoleCore {
     /// The role's play on the core group, from `ops/ansible`, as admission's
     /// dry run (`check`) or restart.
     pub fn play_cmd(&self, repo: &Path, check: bool) -> String {
-        self.play_cmd_with(repo, check, None)
+        self.play_cmd_with(repo, check, None, false)
+    }
+
+    /// Admission's restart on a slot-pool core: the role's [`ADMIT_TAG`]
+    /// subset, which renders the configuration, delivers the leaf and
+    /// restarts the router, and nothing else.
+    pub fn admit_restart_cmd(&self, repo: &Path) -> String {
+        self.play_cmd_with(repo, false, None, true)
     }
 
     /// The role's dry run (`--check --diff`) with the variables in `vars`
@@ -543,7 +730,7 @@ impl RoleCore {
     pub fn check_cmd_with_vars(&self, repo: &Path, vars: &Path) -> String {
         format!(
             "export ANSIBLE_MAX_DIFF_SIZE={MAX_DIFF_SIZE} && {}",
-            self.play_cmd_with(repo, true, Some(vars))
+            self.play_cmd_with(repo, true, Some(vars), true)
         )
     }
 
@@ -552,14 +739,14 @@ impl RoleCore {
     pub fn check_cmd_full_diff(&self, repo: &Path) -> String {
         format!(
             "export ANSIBLE_MAX_DIFF_SIZE={MAX_DIFF_SIZE} && {}",
-            self.play_cmd_with(repo, true, None)
+            self.play_cmd_with(repo, true, None, true)
         )
     }
 
-    fn play_cmd_with(&self, repo: &Path, check: bool, vars: Option<&Path>) -> String {
+    fn play_cmd_with(&self, repo: &Path, check: bool, vars: Option<&Path>, admit: bool) -> String {
         let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         format!(
-            "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}{}",
+            "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}{}{}",
             q(&repo.join("ops/ansible").display().to_string()),
             q(&crate::settings::aws_profile(repo)),
             q(&self.inventory),
@@ -567,6 +754,7 @@ impl RoleCore {
             q(&self.site_id),
             vars.map(|v| format!("-e {} ", q(&format!("@{}", v.display()))))
                 .unwrap_or_default(),
+            if admit { format!("--tags {} ", q(ADMIT_TAG)) } else { String::new() },
             q(&self.play),
             if check { " --check --diff" } else { "" }
         )
@@ -757,6 +945,99 @@ impl RoleCore {
             ));
         }
         Ok(v)
+    }
+
+    /// A list variable as the core machine resolves it: the inventory's
+    /// value for it ([`Self::host_vars`]), else the role's default; each
+    /// element a plain string. A templated element, or a value that is not a
+    /// list, is not guessed.
+    pub fn resolved_list(&self, repo: &Path, key: &str) -> Result<Vec<String>, String> {
+        let not = |why: String| {
+            format!(
+                "our core router's goat-zenoh role declarations do not resolve (GB-236): {key} for [{}] {why}",
+                self.group
+            )
+        };
+        let host = self.host(repo).ok_or_else(|| {
+            not("cannot be read: the group does not hold exactly one machine".into())
+        })?;
+        let vars = self
+            .host_vars(repo, &host)
+            .map_err(|e| not(format!("cannot be read ({e})")))?;
+        let v = match vars.get(key) {
+            Some(v) => v.clone(),
+            None => {
+                let t = std::fs::read_to_string(
+                    repo.join("ops/ansible/roles/goat-zenoh/defaults/main.yml"),
+                )
+                .unwrap_or_default();
+                let d: serde_yaml::Value = serde_yaml::from_str(&t).unwrap_or_default();
+                match d.get(key) {
+                    None => serde_json::Value::Array(Vec::new()),
+                    Some(y) => {
+                        serde_json::to_value(y).map_err(|e| not(format!("is not a list ({e})")))?
+                    }
+                }
+            }
+        };
+        let serde_json::Value::Array(items) = v else {
+            return Err(not(format!("is not a list: {v}")));
+        };
+        items
+            .iter()
+            .map(|i| match i.as_str() {
+                Some(s) if !s.is_empty() && !s.contains("{{") && !s.contains('\'') => {
+                    Ok(s.to_string())
+                }
+                _ => Err(not(format!("holds {i}, which is not a plain path"))),
+            })
+            .collect()
+    }
+
+    /// Where the role reads a router leaf file on the core machine, as the
+    /// inventory resolves it ([`Self::host_vars`]): its `var`
+    /// (`zenoh_router_leaf_cert_path` or `_key_path`), else the role's
+    /// default, `goat_leaf(<file>, goat_router_leaf_site, goat_controller_state_dir)`
+    /// with the machine's values of those two (site_id for the site).
+    pub fn leaf_path(&self, repo: &Path, var: &str, file: &str) -> Result<PathBuf, String> {
+        let not = |why: String| {
+            format!(
+                "our core router's goat-zenoh role declarations do not resolve (GB-236): {var} for [{}] {why}",
+                self.group
+            )
+        };
+        let host = self.host(repo).ok_or_else(|| {
+            not("cannot be read: the group does not hold exactly one machine".into())
+        })?;
+        let vars = self
+            .host_vars(repo, &host)
+            .map_err(|e| not(format!("cannot be read ({e})")))?;
+        let plain = |k: &str| -> Result<Option<String>, String> {
+            match vars.get(k) {
+                None => Ok(None),
+                Some(serde_json::Value::String(s)) => {
+                    let s = s.replace("{{ site_id }}", &self.site_id);
+                    if s.is_empty() || s.contains("{{") {
+                        Err(not(format!(
+                            "takes {k} = '{s}', which is not a plain value"
+                        )))
+                    } else {
+                        Ok(Some(s))
+                    }
+                }
+                Some(v) => Err(not(format!("takes {k} = {v}, which is not a plain value"))),
+            }
+        };
+        if let Some(p) = plain(var)? {
+            return Ok(PathBuf::from(p));
+        }
+        let site = plain("goat_router_leaf_site")?.unwrap_or_else(|| self.site_id.clone());
+        let root = plain("goat_controller_state_dir")?;
+        super::admit_leaf::goat_leaf(repo, file, &site, root.as_deref()).ok_or_else(|| {
+            not(format!(
+                "cannot be resolved: goat_leaf({file}, {site}) failed"
+            ))
+        })
     }
 
     /// A variable as the role resolves it for this group: the group's own
@@ -1959,13 +2240,13 @@ mod tests {
         let cmd = c.check_cmd_with_vars(r.path(), Path::new("/w/admission/run/vars.json"));
         assert!(
             cmd.ends_with(
-                "-e site_id='zagros' -e '@/w/admission/run/vars.json' 'zenoh-deploy.yml' --check --diff"
+                "-e site_id='zagros' -e '@/w/admission/run/vars.json' --tags 'zenoh-admit' 'zenoh-deploy.yml' --check --diff"
             ),
             "{cmd}"
         );
         assert_eq!(
             c.play_cmd(r.path(), true),
-            cmd.replace("-e '@/w/admission/run/vars.json' ", "")
+            cmd.replace("-e '@/w/admission/run/vars.json' --tags 'zenoh-admit' ", "")
                 .replace(
                     &format!("export ANSIBLE_MAX_DIFF_SIZE={MAX_DIFF_SIZE} && "),
                     ""
@@ -2240,18 +2521,187 @@ mod tests {
             let name = other.split(" : ").nth(1).unwrap().split(']').next().unwrap();
             assert!(e.contains(name), "{e}");
         }
-        // The names allowed are the role's own task and handler names.
+        // The handlers allowed are the role's own.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ops/ansible/roles/goat-zenoh");
-        let tasks = std::fs::read_to_string(root.join("tasks/main.yml")).unwrap();
         let handlers = std::fs::read_to_string(root.join("handlers/main.yml")).unwrap();
-        for n in [
-            "Render zenoh config.json5 directly (slot-pool mode)",
-            "Deliver the goatnet's router leaf cert to host",
-            "Deliver the goatnet's router leaf key to host",
-        ] {
-            assert!(tasks.contains(&format!("- name: {n}\n")), "{n}");
+        for n in RESTART_HANDLERS {
+            assert!(handlers.contains(&format!("name: {n}\n")), "{n}");
         }
-        assert!(handlers.contains("name: Restart zenoh router\n"));
+    }
+
+    /// Admission runs the role's `zenoh-admit` subset only, and every task in
+    /// it is one [`ADMIT_TASKS`] names with its class: the role's and the
+    /// play's tagged tasks are exactly that list, each class's tasks use the
+    /// modules the class allows, no tagged task touches the CA bundle or a
+    /// trust root, and no include is tagged (a tag on an include does not
+    /// reach its tasks).
+    #[test]
+    fn the_admit_tag_holds_exactly_the_listed_tasks_and_no_trust_root() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
+        let read = |p: &str| -> Vec<serde_yaml::Value> {
+            let d: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
+            d.as_sequence().unwrap().clone()
+        };
+        let mut tasks: Vec<(String, serde_yaml::Value)> = read("roles/goat-zenoh/tasks/main.yml")
+            .into_iter()
+            .map(|t| ("goat-zenoh".to_string(), t))
+            .collect();
+        for play in read("zenoh-deploy.yml") {
+            for k in ["pre_tasks", "tasks", "post_tasks"] {
+                for t in play
+                    .get(k)
+                    .and_then(|v| v.as_sequence())
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    tasks.push((String::new(), t));
+                }
+            }
+        }
+        let tagged = |t: &serde_yaml::Value, tag: &str| {
+            t.get("tags").is_some_and(|v| match v {
+                serde_yaml::Value::String(s) => s == tag,
+                serde_yaml::Value::Sequence(s) => s.iter().any(|x| x.as_str() == Some(tag)),
+                _ => false,
+            })
+        };
+        let mut seen = Vec::new();
+        for (role, t) in &tasks {
+            if !tagged(t, ADMIT_TAG) {
+                continue;
+            }
+            let name = t
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let class = ADMIT_TASKS
+                .iter()
+                .find(|(r, n, _)| r == role && *n == name)
+                .map(|(_, _, c)| *c)
+                .unwrap_or_else(|| {
+                    panic!("'{role} : {name}' carries {ADMIT_TAG} but is not in ADMIT_TASKS")
+                });
+            let module = [
+                "set_fact",
+                "assert",
+                "stat",
+                "slurp",
+                "setup",
+                "debug",
+                "command",
+                "shell",
+                "template",
+                "copy",
+                "include_tasks",
+                "import_tasks",
+                "include_role",
+                "import_role",
+            ]
+            .iter()
+            .find(|m| {
+                t.get(format!("ansible.builtin.{m}").as_str()).is_some() || t.get(**m).is_some()
+            })
+            .unwrap_or_else(|| panic!("'{name}': a module this test does not know"));
+            let flag = |k: &str| t.get(k).and_then(|v| v.as_bool());
+            let ok = match class {
+                TaskClass::Read => match *module {
+                    "set_fact" | "assert" | "stat" | "slurp" | "setup" | "debug" => true,
+                    "command" | "shell" => {
+                        flag("check_mode") == Some(false) && flag("changed_when") == Some(false)
+                    }
+                    _ => false,
+                },
+                TaskClass::Render => *module == "template",
+                TaskClass::Leaf => *module == "copy",
+            };
+            assert!(ok, "'{name}' ({class:?}) uses {module}");
+            let body = serde_yaml::to_string(t).unwrap().to_lowercase();
+            for w in ["ca-root", "extra_ca", "trust", "ca_root", "spire"] {
+                assert!(
+                    !body.contains(w),
+                    "'{name}' carries {ADMIT_TAG} and mentions {w}"
+                );
+            }
+            assert!(!tagged(t, "trust-anchors"), "'{name}'");
+            seen.push((role.clone(), name));
+        }
+        for (r, n, _) in ADMIT_TASKS {
+            assert!(
+                seen.iter().any(|(sr, sn)| sr == r && sn == n),
+                "'{r} : {n}' is in ADMIT_TASKS but carries no {ADMIT_TAG}"
+            );
+        }
+        // Every task that touches the CA bundle or a trust root is outside
+        // the subset.
+        for (_, t) in &tasks {
+            let body = serde_yaml::to_string(t).unwrap();
+            if body.contains("ca-root-cert")
+                || body.contains("extra_ca")
+                || tagged(t, "trust-anchors")
+            {
+                assert!(!tagged(t, ADMIT_TAG), "{body}");
+            }
+        }
+    }
+
+    /// The two dry runs and the restart run the subset; the role's whole play
+    /// (the back-out's) does not.
+    #[test]
+    fn admission_runs_the_tagged_subset_only() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        for cmd in [
+            c.check_cmd_with_vars(r.path(), Path::new("/w/vars.json")),
+            c.check_cmd_full_diff(r.path()),
+            c.admit_restart_cmd(r.path()),
+        ] {
+            assert!(cmd.contains(" --tags 'zenoh-admit'"), "{cmd}");
+        }
+        assert!(!c.admit_restart_cmd(r.path()).contains("--check"));
+        assert!(!c.play_cmd(r.path(), false).contains("--tags"));
+    }
+
+    /// A banner is matched whole, role and name: the same name under another
+    /// role is neither the role's render nor its leaf.
+    #[test]
+    fn task_banners_are_matched_with_their_role() {
+        let hunk = "--- before: /etc/x/config.json5\n+++ after: /tmp/a\n@@ -1,1 +1,1 @@\n-a\n+b\n\nchanged: [h]\n";
+        let e = render_diff(
+            &format!(
+                "TASK [other : Render zenoh config.json5 directly (slot-pool mode)] ****\n{hunk}"
+            ),
+            "/etc/x/config.json5",
+        )
+        .unwrap_err();
+        assert!(e.contains("other : Render zenoh config.json5"), "{e}");
+        let e = render_diff(
+            &format!("TASK [other : Deliver the goatnet's router leaf cert to host] ****\nchanged: [h]\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n{hunk}"),
+            "/etc/x/config.json5",
+        )
+        .unwrap_err();
+        assert!(e.contains("other : Deliver"), "{e}");
+    }
+
+    /// Every ansible call admission makes pins the output it reads: colour
+    /// off (forced colour off too, which an ansible.cfg could set), the
+    /// default callback with skipped hosts shown, no check-mode markers, no
+    /// task arguments in banners, JSON results, verbosity 0.
+    #[test]
+    fn every_ansible_call_pins_the_output_format() {
+        for pin in [
+            "ANSIBLE_NOCOLOR=1",
+            "ANSIBLE_FORCE_COLOR=0",
+            "ANSIBLE_STDOUT_CALLBACK=default",
+            "ANSIBLE_DISPLAY_SKIPPED_HOSTS=true",
+            "ANSIBLE_CHECK_MODE_MARKERS=false",
+            "ANSIBLE_DISPLAY_ARGS_TO_STDOUT=false",
+            "ANSIBLE_CALLBACK_RESULT_FORMAT=json",
+            "-u ANSIBLE_VERBOSITY",
+        ] {
+            assert!(ANSIBLE_ENV.contains(pin), "{pin}");
+        }
     }
 }

@@ -578,6 +578,113 @@ fn role_rules(
     })
 }
 
+/// On a slot-pool role core, the CA bundle the router loads at the restart
+/// (`<goat_zenoh_tls_dir>/ca-root-cert.pem` as the core machine resolves it),
+/// read from the core host.
+struct Trust {
+    /// The bundle's path on the core host.
+    path: String,
+    /// Its certificates, (fingerprint, subject), in its order.
+    certs: Vec<(String, String)>,
+}
+
+impl Trust {
+    /// The fingerprints, sorted: what the approval digest binds.
+    fn bound(&self) -> String {
+        let mut f: Vec<&str> = self.certs.iter().map(|(f, _)| f.as_str()).collect();
+        f.sort();
+        f.join("\n")
+    }
+}
+
+/// The certificates of `remote` on the core host, fetched to `local`.
+fn fetch_certs(
+    repo: &Path,
+    r: &super::admit_role::RoleCore,
+    remote: &str,
+    local: &Path,
+) -> Result<Vec<(String, String)>, String> {
+    let _ = std::fs::remove_file(local);
+    capture(repo, &r.fetch_cmd(repo, remote, local))
+        .map_err(|rc| format!("{remote} could not be read from the core host (exit {rc})"))?;
+    let pem = std::fs::read(local).map_err(|e| format!("{} cannot be read ({e})", local.display()))?;
+    super::admit_role::pem_certs(&pem).map_err(|e| format!("{remote} on the core host: {e}"))
+}
+
+/// The router leaf goes where the role reads it on the core machine
+/// (`zenoh_router_leaf_cert_path` and `_key_path` as `ansible-inventory --host`
+/// resolves them, host_vars included): a leaf placed anywhere else would not
+/// be the one the router loads.
+fn role_leaf_check(
+    repo: &Path,
+    r: &super::admit_role::RoleCore,
+    cert: Option<&Path>,
+    key: Option<&Path>,
+) -> Result<(), Step> {
+    for (var, file, placed, env) in [
+        ("zenoh_router_leaf_cert_path", "router-cert.pem", cert, "FED_CORE_CERT"),
+        ("zenoh_router_leaf_key_path", "router-key.pem", key, "FED_CORE_KEY"),
+    ] {
+        let want = r.leaf_path(repo, var, file).map_err(|e| {
+            fail("GB-236", e, format!("declare {var} as a plain path for the core router's machine"))
+        })?;
+        if placed != Some(want.as_path()) {
+            return Err(fail(
+                "GB-236",
+                format!(
+                    "our core router's goat-zenoh role declarations do not resolve (GB-236): admission would place the router leaf at {}, but the role reads it on [{}]'s machine at {} ({var} as ansible-inventory --host resolves it, host_vars included)",
+                    placed.map(|p| p.display().to_string()).unwrap_or_else(|| "no path".into()),
+                    r.group,
+                    want.display()
+                ),
+                format!("declare {var} once, for the core router's machine, or set {env} to that path, then run this again"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Read the CA bundle the router loads at the restart, and refuse a trust
+/// root that `goat_zenoh_extra_ca_paths` names on the core but the bundle
+/// does not hold yet: admission never delivers trust roots, and the role's
+/// normal deploy appends them.
+fn role_trust(repo: &Path, r: &super::admit_role::RoleCore, dir: &Path) -> Result<Trust, Step> {
+    let tls = r.resolved(repo, "goat_zenoh_tls_dir").map_err(|e| {
+        fail("GB-236", e, "declare goat_zenoh_tls_dir as a plain value for the core router")
+    })?;
+    let path = format!("{}/ca-root-cert.pem", tls.trim_end_matches('/'));
+    let certs = fetch_certs(repo, r, &path, &dir.join("ca-bundle-approved.pem")).map_err(|e| {
+        fail(
+            "GB-195",
+            format!("the CA bundle our core router loads cannot be read: {e}; nothing on the core changed"),
+            format!("check {path} on [{}] holds the goatnet's CA certificates", r.group),
+        )
+    })?;
+    let extra = r.resolved_list(repo, "goat_zenoh_extra_ca_paths").map_err(|e| {
+        fail("GB-236", e, "declare goat_zenoh_extra_ca_paths as a list of plain paths")
+    })?;
+    for (i, x) in extra.iter().enumerate() {
+        let have = fetch_certs(repo, r, x, &dir.join(format!("extra-ca-{}.pem", i + 1))).map_err(|e| {
+            fail(
+                "GB-195",
+                format!("a trust root goat_zenoh_extra_ca_paths names cannot be read: {e}; nothing on the core changed"),
+                format!("deploy the core router with its play ({}) first, then run this admission again", r.play),
+            )
+        })?;
+        if let Some((f, s)) = have.iter().find(|(f, _)| !certs.iter().any(|(b, _)| b == f)) {
+            return Err(fail(
+                "GB-195",
+                format!(
+                    "the trust root {f} ({s}) in {x}, which goat_zenoh_extra_ca_paths names on [{}], is not in the CA bundle {path} the router loads; admission never delivers trust roots, so it is not admitted with this partner; nothing on the core changed",
+                    r.group
+                ),
+                format!("deploy the core router with its play ({}) first, which appends it to the bundle, then run this admission again", r.play),
+            ));
+        }
+    }
+    Ok(Trust { path, certs })
+}
+
 /// Write a file only its owner can read (a key, or a staged copy of one).
 fn write_private(p: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
@@ -1157,8 +1264,21 @@ pub fn admit(
     // anything is placed. Its diff of the core configuration is the rules
     // shown and approved, and the dry run after placing must show the same.
     let rules: Option<Rules> = match (&core.role, slot_pool) {
-        (Some(r), true) => match role_rules(repo, r, &them, &plan, &dir) {
-            Ok(x) => Some(x),
+        (Some(r), true) => {
+            if let Err(f) = role_leaf_check(repo, r, core.cert.as_deref(), core.key.as_deref()) {
+                return f;
+            }
+            match role_rules(repo, r, &them, &plan, &dir) {
+                Ok(x) => Some(x),
+                Err(f) => return f,
+            }
+        }
+        _ => None,
+    };
+    // The CA bundle the router loads at the restart, bound by the approval.
+    let trust: Option<Trust> = match (&core.role, &rules) {
+        (Some(r), Some(_)) => match role_trust(repo, r, &dir) {
+            Ok(t) => Some(t),
             Err(f) => return f,
         },
         _ => None,
@@ -1170,6 +1290,9 @@ pub fn admit(
     if let (Some(r), Some(o)) = (&rules, &other_sha) {
         parts.push(("role-dry-run".into(), r.changes.bound.clone().into_bytes()));
         parts.push(("role-other-changes".into(), o.clone().into_bytes()));
+    }
+    if let Some(t) = &trust {
+        parts.push(("ca-bundle".into(), t.bound().into_bytes()));
     }
     let refs: Vec<(&str, &[u8])> = parts
         .iter()
@@ -1223,6 +1346,15 @@ pub fn admit(
         }
         _ => format!("What our core will admit for {them}\n\n  The access-control fragment, as rendered from the agreement:\n{}", fragment_text(&fragment)),
     };
+    if let (Some(t), Some(r)) = (&trust, &core.role) {
+        sum.push_str(&format!(
+            "\n  The CA bundle our core loads at the restart, {} on [{}] (bound by the approval;\n  admission never delivers trust roots, and the bundle must be the same just before and\n  after the restart):\n",
+            t.path, r.group
+        ));
+        for (f, s) in &t.certs {
+            sum.push_str(&format!("    {f}  {s}\n"));
+        }
+    }
     sum.push_str(&format!(
         "\n  Certificates:\n    their CA         {} (the one the agreement names)\n    our core         {}\n\n  Staged in {} (compare each with what is in place before approving):\n",
         groups(&agreed_fp),
@@ -1511,10 +1643,35 @@ pub fn admit(
             );
         }
     }
-    let restart = core
-        .play_cmd(repo, &paths.work, false)
-        .or_else(|| core.restart.clone())
-        .unwrap_or_default();
+    if let (Some(t), Some(r)) = (&trust, &core.role) {
+        let now = dir.join("ca-bundle-restart.pem");
+        match fetch_certs(repo, r, &t.path, &now) {
+            Ok(c) if c == t.certs => {}
+            got => {
+                let back = back_all(&backups);
+                return fail(
+                    "GB-195",
+                    format!(
+                        "the CA bundle {} on the core host is not the one approved ({}): {}; {back}",
+                        t.path,
+                        dir.join("ca-bundle-approved.pem").display(),
+                        match got {
+                            Ok(_) => format!("it holds other certificates now ({})", now.display()),
+                            Err(e) => e,
+                        }
+                    ),
+                    format!("find what changed it, then run it again to read and approve the bundle there now: {again}"),
+                );
+            }
+        }
+    }
+    // A slot-pool role core restarts through the role's admission subset only.
+    let restart = match (&rules, &core.role, &core.play) {
+        (Some(_), Some(r), None) => Some(r.admit_restart_cmd(repo)),
+        _ => core.play_cmd(repo, &paths.work, false),
+    }
+    .or_else(|| core.restart.clone())
+    .unwrap_or_default();
     if let Err(rc) = bash(repo, &restart) {
         return fail(
             "GB-196",
@@ -1552,6 +1709,30 @@ pub fn admit(
             "live",
             format!("after the restart the core holds the render approved and read after placing, every entry, read from {} on the core host", rl.cfg),
         ));
+    }
+    if let (Some(t), Some(r)) = (&trust, &core.role) {
+        let now = dir.join("ca-bundle-after.pem");
+        match fetch_certs(repo, r, &t.path, &now) {
+            Ok(c) if c == t.certs => rows.push(ok(
+                "trust",
+                format!("after the restart the CA bundle {} holds the {} certificate(s) approved", t.path, c.len()),
+            )),
+            got => {
+                return fail(
+                    "GB-196",
+                    format!(
+                        "our core router restarted, but the CA bundle {} it loads is not the one approved ({}): {}; the restart has happened and nothing was put back",
+                        t.path,
+                        dir.join("ca-bundle-approved.pem").display(),
+                        match got {
+                            Ok(_) => format!("it holds other certificates now ({})", now.display()),
+                            Err(e) => e,
+                        }
+                    ),
+                    format!("find what changed the bundle on the core, then run: {again}"),
+                );
+            }
+        }
     }
     // Placed and restarted: a later run with the same bytes changes nothing.
     st.confirm(
