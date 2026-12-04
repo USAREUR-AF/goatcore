@@ -11,11 +11,13 @@ session with
     PGOPTIONS=-c search_path=pg_catalog,pg_temp
               -c restrict_nonsystem_relation_kind=view,foreign-table
               -c standard_conforming_strings=on
+              -c role=none
 
 (startup options, which win over the database's own settings; one line in practice) and
 names every object outside pg_catalog with its schema (public.accounts,
 spock.subscription). The session reads no view or foreign table outside the system
-catalogs, and reads a backslash in a string literal as itself.
+catalogs, reads a backslash in a string literal as itself, and runs as the user it
+connected as, whatever role setting the database carries.
 
 This check reads every file under ops/ansible, ops/postgres, ops/scripts, ops/relay,
 ops/e2e and ops/goat-id-console/scripts (not tests/ directories, test_*.py or *.md) and refuses a
@@ -25,7 +27,7 @@ psql command run as postgres that:
     for its cluster, or names one through a variable, or
   - is a wrapper that names no database because its callers add one: a shell function
     or bash array, a command ending in "$@", or a YAML list kept in a variable,
-and does not carry all three options in the same command: a PGOPTIONS=... assignment or
+and does not carry all four options in the same command: a PGOPTIONS=... assignment or
 docker exec -e argument (text inside the SQL does not count), or a docker exec --env-file
 whose file the same source writes with that line (a comment does not count).
 
@@ -71,7 +73,7 @@ DATABASES_FILE = "ops/ci/postgres-search-path-databases.yaml"
 ALWAYS_ALLOWED = {"postgres", "template1"}
 OPTION_VALUE = "search_path=pg_catalog,pg_temp"
 RESTRICT_VALUE = "restrict_nonsystem_relation_kind=view,foreign-table"
-OPTION_PARTS = (OPTION_VALUE, RESTRICT_VALUE, "standard_conforming_strings=on")
+OPTION_PARTS = (OPTION_VALUE, RESTRICT_VALUE, "standard_conforming_strings=on", "role=none")
 OPTIONS_TEXT = " ".join("-c " + o for o in OPTION_PARTS)
 # The option as a line of an env file: a line of its own, in the source's text.
 ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=(-c " + re.escape(OPTION_VALUE) + r"[^\"'\n\\]*)(?:\\n|[\"']|$)")
