@@ -252,6 +252,7 @@ def main():
 
         # --- the partner CA: one CA certificate per fingerprint the agreement names -
         partner_ders = []
+        partner_files = []  # (fingerprint, the file holding that partner CA alone)
         names = ", ".join(theirs_set)
         try:
             _, partner_pem, _ = stage(a.partner_ca, "partner-ca.pem")
@@ -273,6 +274,7 @@ def main():
                 one = os.path.join(tmp, f"partner-ca-{n}.pem")
                 with open(one, "wb") as f:
                     f.write(cert + b"\n")
+                partner_files.append((got, one))
                 bc = extension(text_of(one), "Basic Constraints") or ""
                 if not bc.startswith("CA:TRUE"):
                     raise Refused(f"is not a CA certificate (basicConstraints {bc or 'absent'}).")
@@ -334,6 +336,15 @@ def main():
                         signed.append(issuer)
                         pending.remove((fp, c))
                         grew = True
+            # An issuer that also signs a partner CA would take that CA's leaves as ours.
+            for issuer in signed[len(anchors):]:
+                for pfp, pfile in partner_files:
+                    if openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", issuer,
+                               pfile)[0] == 0:
+                        ifp = sha256(der_of(open(issuer, "rb").read()))
+                        refused.append(f"our CA ({where}) holds {ifp}, which also signs the partner's CA {pfp}: "
+                                       "trusted for our core's side, it would take a leaf the partner's CA issues "
+                                       "as ours. Remove it; name our CA itself.")
             for fp, c in pending:
                 rc, subj, _ = openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=c + b"\n")
                 name = subj.decode(errors="replace").strip().partition("=")[2].strip() if rc == 0 else "?"

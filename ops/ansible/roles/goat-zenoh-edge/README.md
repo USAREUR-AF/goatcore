@@ -63,7 +63,7 @@ private temporary directory and checks those copies:
   `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242).
   When the role installs it, it holds exactly those; placed by hand it may also
   hold the issuers in our set's own chain (each verified as signing a member of
-  our set or another such issuer) and nothing else. It never holds a CA of the partner's set;
+  our set or another such issuer, and signing no CA of the partner's) and nothing else. It never holds a CA of the partner's set;
 - each leaf chains to one CA of our set, for TLS client and server use, and is
   valid for at least `goat_zenoh_edge_cert_min_valid_seconds`;
 - the partner CA file holds exactly one certificate per CA the agreement names
