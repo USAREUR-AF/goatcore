@@ -23,6 +23,19 @@
       } | to_json(sort_keys=True, separators=[',', ':']) | hash('sha256') }}
     _ze_core_checked_given: "{{ goat_zenoh_edge_core_checked | default('', true) | string }}"
 
+# The controller's record says the core was checked for this grant, so the run
+# that writes it must be the one that checks.
+- name: edge | the controller's run checks the core itself
+  ansible.builtin.assert:
+    that:
+      - _ze_core_checked_given | length == 0
+    fail_msg: >-
+      goat_zenoh_edge_core_checks_out and goat_zenoh_edge_core_checked are both set.
+      The run that writes the controller's record must read the core itself: unset
+      goat_zenoh_edge_core_checked for the controller's play. Nothing was written.
+    quiet: true
+  when: goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+
 - name: edge | refuse a grant other than the one the controller checked
   ansible.builtin.assert:
     that:
@@ -69,7 +82,8 @@
 
 # The controller's record, written only after every check above passed. The
 # configuration itself stays hidden (it can hold credentials); only its sha256 is
-# kept, from whichever check read it.
+# kept, from whichever check read it: the sha256 of the text the read returned,
+# without its final newline.
 - name: edge | the folder of the controller's record
   ansible.builtin.file:
     path: "{{ goat_zenoh_edge_core_checks_out | dirname }}"
@@ -77,7 +91,9 @@
     mode: "0755"
   delegate_to: localhost
   become: false
-  when: goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+  when:
+    - goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+    - _ze_core_checked_given | length == 0
 
 - name: edge | record the grant and the core configuration the checks read
   vars:
@@ -94,4 +110,6 @@
          | to_json(sort_keys=True) }}
   delegate_to: localhost
   become: false
-  when: goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+  when:
+    - goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+    - _ze_core_checked_given | length == 0

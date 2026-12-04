@@ -27,13 +27,19 @@
   pre_tasks:
     - name: Read what `goat federate apply` rendered for the edge group
       ansible.builtin.include_tasks: tasks/peering-applied-vars.yml
-    - name: The record's path is named
+    - name: The record's path, the rendered values and one core host are named
       ansible.builtin.assert:
         that:
           - goat_zenoh_edge_core_checks_out | default('', true) | length > 0
+          - fed_work | default('', true) | length > 0
+          - fed_edge_group | default('', true) | length > 0
+          - ansible_play_hosts_all | length == 1
         fail_msg: >-
-          goat_zenoh_edge_core_checks_out is not set: name the file this play
-          writes, <work>/handoff/12/core-checks.json.
+          This play needs goat_zenoh_edge_core_checks_out (the file it writes,
+          <work>/handoff/12/core-checks.json), fed_work and fed_edge_group (where
+          the edge group's rendered values are), and exactly one core host (--limit
+          <with>_core); it was given {{ ansible_play_hosts_all | length }} host(s).
+          Nothing was written.
         quiet: true
   tasks:
     - name: Check our core router against what the edge admits

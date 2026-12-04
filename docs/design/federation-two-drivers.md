@@ -627,7 +627,10 @@ their result:
    core router found on that host. It writes nothing on the core. It writes
    `handoff/12/core-checks.json` in `<work>`: the digest of the grant values the checks read
    (`goat_zenoh_edge_key_bundle_key_exprs`, `goat_zenoh_edge_ingress_key_exprs` and the two
-   scope-check switches, as canonical JSON) and the sha256 of the core configuration they read.
+   scope-check switches, as canonical JSON) and the sha256 of the core configuration they read
+   (the text the read returned, without its final newline). The play needs `fed_work`,
+   `fed_edge_group` and exactly one core host, and a run given `goat_zenoh_edge_core_checked`
+   refuses and writes nothing: the record comes only from a run that read the core.
    A check that fails is phase 12 failed, and no stop is made.
 2. The stop journals that file's digest beside its commit and carried set, and its `command`
    passes the grant digest to the edge play as `goat_zenoh_edge_core_checked`.
