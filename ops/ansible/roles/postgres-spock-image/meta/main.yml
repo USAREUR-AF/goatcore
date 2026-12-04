@@ -14,7 +14,13 @@ galaxy_info:
         - jammy
         - noble
 
-# No meta dependency on rollback-ledger: a meta dependency runs before this
-# role's tasks and would record the new image even when the move fails. The
-# ledger row is written at the end of tasks/main.yml, after verification.
-dependencies: []
+# The ledger row is written `pending` before the move and promoted to `deploy`
+# only by the last task of tasks/main.yml, after verification (explicit mode):
+# a refused, failed or unverified move leaves the row reading `pending`.
+dependencies:
+  - role: rollback-ledger
+    vars:
+      rollback_component: postgres-spock
+      rollback_artifact_type: image
+      rollback_ref: "{{ postgres_spock_image }}"
+      rollback_promote_mode: explicit

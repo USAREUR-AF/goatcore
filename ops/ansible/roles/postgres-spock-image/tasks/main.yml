@@ -34,7 +34,7 @@
   ansible.builtin.shell: |
     set -euo pipefail
     img=$(docker inspect -f '{{ "{{" }}.Config.Image{{ "}}" }}' {{ postgres_spock_container | quote }})
-    rec=$(docker exec {{ postgres_spock_container | quote }} psql -X -q -At -U postgres -c 'select pg_is_in_recovery()')
+    rec=$(docker exec -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ postgres_spock_container | quote }} psql -X -q -At -U postgres -c 'select pg_is_in_recovery()')
     echo "$img|$rec"
   args:
     executable: /bin/bash
@@ -152,15 +152,15 @@
           The env file is restored to {{ _pgs_old_image }}. Put postgres-a back with
           `docker compose up -d --no-deps {{ postgres_spock_service }}` in {{ postgres_spock_compose_dir }},
           or `ops/scripts/rollback.sh postgres-spock 1` (the previous pin from this host's ledger).
-          No ledger row was written.
+          This host's ledger row stays `pending`.
 
 - name: postgres-spock-image | verify replication
   ansible.builtin.import_tasks: verify.yml
 
-- name: postgres-spock-image | record the deploy in the host's ledger
+- name: postgres-spock-image | record the verified deploy in the host's ledger
   ansible.builtin.include_role:
     name: rollback-ledger
+    tasks_from: promote
   vars:
     rollback_component: postgres-spock
-    rollback_artifact_type: image
     rollback_ref: "{{ postgres_spock_image }}"

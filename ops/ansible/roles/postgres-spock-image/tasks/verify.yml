@@ -27,4 +27,4 @@
     fail_msg: >-
       {{ inventory_hostname }} failed verification after moving to {{ postgres_spock_image }}:
       {{ _pgs_state }}. Stop the rollout here. Roll back with `ops/scripts/rollback.sh postgres-spock 1`
-      on this host (the previous pin, {{ _pgs_old_image }}, from its ledger); no ledger row was written.
+      on this host (the previous pin, {{ _pgs_old_image }}, from its ledger); its ledger row stays `pending`.

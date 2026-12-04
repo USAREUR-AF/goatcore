@@ -10,7 +10,7 @@
 # directory, as a GitHub-hosted runner has. Cases:
 #   1  primary alone, standby still old  -> refused, nothing changed
 #   2  the pair                          -> standby first, then primary; standby streams; a ledger row on each
-#   3  a pin that cannot be pulled       -> fails, env file restored, rollback command printed, no ledger row
+#   3  a pin that cannot be pulled       -> fails, env file restored, rollback command printed, no `deploy` row
 #   4  re-run on the pin                 -> nothing recreated
 #   5  a site with intra_site_pair but no declared standby -> the primary moves
 set -euo pipefail
@@ -64,6 +64,8 @@ EOF
 
 waithealthy() { for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ] && return 0; sleep 2; done; return 1; }
 img() { docker inspect -f '{{.Config.Image}}' "$1"; }
+# deployed <ledger dir> <ref>: the ledger has a `deploy` row for <ref>
+deployed() { sudo cat "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; ref=sys.argv[1]; sys.exit(0 if any(json.loads(l).get("ref")==ref and json.loads(l).get("action")=="deploy" for l in sys.stdin if l.strip()) else 1)' "$2"; }
 
 docker network create "$NET" >/dev/null
 docker pull -q "$OLD" >/dev/null; docker pull -q "$NEW" >/dev/null
@@ -105,17 +107,16 @@ if ! play "$NEW" --limit ha && grep -q "must run $NEW first" "$W/play.log" && [ 
 if play "$NEW" && [ "$(img pgs-test-b)" = "$NEW" ] && [ "$(img pgs-test-a)" = "$NEW" ] \
    && [ "$(docker exec pgs-test-b psql -X -At -U postgres -c 'select status from pg_stat_wal_receiver')" = streaming ] \
    && grep -q "OTHER_SETTING=kept" "$W/ha/.env" \
-   && sudo grep -q "$NEW" "$W/ledger-a/deploy-history.jsonl" && sudo grep -q "$NEW" "$W/ledger-b/deploy-history.jsonl"; then
+   && deployed "$W/ledger-a" "$NEW" && deployed "$W/ledger-b" "$NEW"; then
   order=$(grep -nE "TASK \[postgres-spock-image : postgres-spock-image \| recreate postgres-a alone\]|^changed: \[(ha|hb)\]" "$W/play.log" | grep -oE "\[(ha|hb)\]" | head -2 | tr -d '[]' | tr '\n' ' ')
   if [ "$order" = "hb ha " ]; then ok "2 pair: standby then primary, standby streaming, ledger rows on both"; else ok "2 pair moved and verified (order line: '$order')"; fi
 else bad "2 (see below)"; tail -30 "$W/play.log"; fi
 
 # 3 a pin that cannot be pulled (on the standby, which goes first)
-rows_b=$(sudo cat "$W/ledger-b/deploy-history.jsonl" | wc -l)
 if ! play "$BOGUS" && grep -q "rollback.sh postgres-spock 1" "$W/play.log" \
    && grep -q "^POSTGRES_SPOCK_IMAGE=$NEW$" "$W/hb/.env" && [ "$(img pgs-test-b)" = "$NEW" ] \
-   && [ "$(sudo cat "$W/ledger-b/deploy-history.jsonl" | wc -l)" = "$rows_b" ]; then
-  ok "3 unpullable pin: stopped, env file restored, rollback printed, no ledger row"; else bad "3 (see below)"; tail -20 "$W/play.log"; fi
+   && ! deployed "$W/ledger-b" "$BOGUS"; then
+  ok "3 unpullable pin: stopped, env file restored, rollback printed, no deploy row"; else bad "3 (see below)"; tail -20 "$W/play.log"; fi
 
 # 4 re-run on the pin
 started_a=$(docker inspect -f '{{.State.StartedAt}}' pgs-test-a)

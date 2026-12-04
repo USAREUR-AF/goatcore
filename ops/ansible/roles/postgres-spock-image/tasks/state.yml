@@ -4,7 +4,7 @@
 - name: postgres-spock-image | read the state
   ansible.builtin.shell: |
     set -euo pipefail
-    q() { docker exec {{ postgres_spock_container | quote }} psql -X -q -At -U postgres "$@"; }
+    q() { docker exec -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ postgres_spock_container | quote }} psql -X -q -At -U postgres "$@"; }
     img=$(docker inspect -f '{{ "{{" }}.Config.Image{{ "}}" }}' {{ postgres_spock_container | quote }})
     lim="$(q -c 'show max_worker_processes')/$(q -c 'show max_replication_slots')/$(q -c 'show max_wal_senders')"
     if [ "$(q -c 'select pg_is_in_recovery()')" = t ]; then
