@@ -328,9 +328,10 @@ Status: item 2 built for the portal registry (§5.1); not built for the console.
 Built. Versions 1 to 4 are SQL constants in Go: version 1 the SQLite schema moved
 unchanged, versions 2 to 4 the slot leaves (`leaves.go`) and the carriage tables
 (`carriage.go`), made for one site. Version 5 on is one file each,
-`ops/goat-zenoh-portal/internal/registry/migrations/<version>_*.sql`, applied in order at
-start (`registry.Migrations`); the partition harness applies them through the registry's
-own `Open`. Two requirements shape it:
+`ops/goat-zenoh-portal/internal/registry/migrations/<version>_*.sql`, applied in order
+(`registry.Migrations`) by the `goat-zenoh-portal-store` role before the portal starts
+(§5.3); the partition harness applies them through `registry.MigrateAndOpen`. Two
+requirements shape it:
 
 - **A value two sites can create independently is held by a unique index that is not
   the primary key, and the primary key is made at the writing site.** Two sites creating
@@ -360,8 +361,9 @@ registry joins a replication set: version 5 empties the key columns of every org
 and that write replicated to a site still at version 4 would erase its keys.
 `TestMigration5_carriesAPopulatedV4Registry` applies it to a registry populated at
 version 4. The columns version 5 stops writing stay
-until a later version drops them. `store-migrate import` creates version 1 only, and the
-portal applies the later versions when it next starts; `store-migrate export` refuses a
+until a later version drops them. The cutover installs version 1, `store-migrate import`
+fills it as the portal's login, and the store role installs the later versions when the
+portal role next runs (§5.3); `store-migrate export` refuses a
 database past version 1, so from then on the way back is a Postgres point-in-time
 restore.
 
@@ -463,6 +465,36 @@ while any site is below version 11 (`spock_mesh_schema_floor`).
   the missing record and the role that writes it. Where the installer has not
   run, no hub is named: a portal with a site does not start (`ErrHubUnset`) and every
   hub-only write is refused.
+
+### 5.3 Who applies the registry's migrations
+
+Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-registry-schema.md), Proposed); not measured on a goatnet.
+
+- **Owner and login.** The registry database, its `public` schema and every object a
+  migration makes belong to `portal_db_owner` (default `portal_registry_owner`), a role
+  that cannot log in and has no members. `portal_db_user`, the portal's login, holds
+  `CONNECT`, `USAGE` on `public`, row access to the tables (`SELECT` only on
+  `schema_migrations`), the sequences and the functions that are not trigger functions,
+  and no `CREATE` anywhere.
+- **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
+  <login>` prints the build's install script (no database, no secret). The
+  `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema.yml`)
+  through `docker exec ... psql` over the database container's local socket, then
+  records the hub (version 11 above). The portal role includes the store role before it
+  renders or starts the portal; `ops/ci/check-portal-store-before-portal.py` holds every
+  play to that order.
+- **The portal applies none.** `registry.Open` refuses a database older than the build
+  with `X-PORTAL-001`, naming both versions and the store role.
+- **A database the login owns** (every registry made before this) is copied into a new
+  one, not handed over (`files/registry-schema.sh`): `<db>_next`, owned by the owner
+  role, gets the build's schema; every table of the old database must match it by name,
+  column position and type, and an extra table, a changed column type or an older
+  schema version fails the deploy before anything stops. The portal is then stopped,
+  the rows are copied with `pg_dump --data-only`, row counts are compared per table, and
+  the databases are renamed: the old one is kept as `<db>_before_installer_<UTC time>`
+  with connections off until `portal_registry_remove_kept` names it. A failure after the
+  stop leaves the old database serving and no `<db>_next`. The role's test
+  (`tests/schema/run.sh`) runs each case against a throwaway `postgres:16`.
 
 ---
 
