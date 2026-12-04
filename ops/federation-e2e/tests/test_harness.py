@@ -13,6 +13,9 @@
 3. lib/handoff.py on the two-driver contract's own hand-off object: it reads a stop's hand-off
    and an edge run's way back, refuses a confirm code that is not the result's, fills only
    whole-element tokens, and finds each command quoted in the person's text.
+   units/twodrivers.sh records, after phase 12's edge half, what each edge host's partner-facing
+   listener is (lib/edge-evidence.sh, run here on stand-ins), and TD_STOP_AFTER ends a side
+   after that phase's import and reads no end state.
 4. lib/srctree.sh on a worktree that has just fetched a commit no ref holds, its objects
    loose: the clone build() makes is checked out at that commit and holds every object of it,
    so the commit stays readable after the source repository drops those loose objects; and a
@@ -1593,6 +1596,79 @@ def twodriver_end_state_checks():
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
 
 
+def twodriver_edge_evidence_checks():
+    """lib/edge-evidence.sh on stand-ins for ip, ss, docker and openssl, and the two-driver
+    unit's use of it and of TD_STOP_AFTER (gate row B10)."""
+    import hashlib, shutil
+    script = os.path.join(ROOT, "lib", "edge-evidence.sh")
+    check(os.path.isfile(script), "lib/edge-evidence.sh: missing")
+    if os.path.isfile(script):
+        with tempfile.TemporaryDirectory() as d:
+            bind = os.path.join(d, "bin"); os.mkdir(bind)
+            calls = os.path.join(d, "calls")
+            stubs = {
+                "ip": "echo 'wg-xab UP 192.0.2.10/30'",
+                "ss": "echo 'LISTEN 0 128 192.0.2.10:7448 users:((\"zenohd\",pid=7))'",
+                "docker": "echo 'zenohd: Zenoh can be reached at: tls/192.0.2.10:7448'",
+                # The listener asks for a client certificate: the leaf, then exit 1.
+                "openssl": "case \"$1\" in s_client) echo LEAF; echo 'alert certificate required' >&2; exit 1;; x509) cat;; esac",
+            }
+            for name, body in stubs.items():
+                write_text(os.path.join(bind, name), f"#!/usr/bin/env bash\necho \"{name} $*\" >> '{calls}'\n{body}\n")
+                os.chmod(os.path.join(bind, name), 0o700)
+            env = dict(os.environ, PATH=bind + os.pathsep + os.environ["PATH"])
+
+            def evidence(listen):
+                etc = os.path.join(d, "etc"); shutil.rmtree(etc, ignore_errors=True)
+                if listen is not None:
+                    os.makedirs(os.path.join(etc, "goat-zenoh-edge-xab"))
+                    write_text(os.path.join(etc, "goat-zenoh-edge-xab", "config.json5"),
+                               "{\n  mode: \"router\",\n\n  listen: {\n    endpoints: [\n"
+                               f"      \"tls/{listen}:7448\",\n    ],\n  }},\n\n  connect: {{\n    endpoints: [\n"
+                               "      \"tls/198.51.100.7:7447#root_ca_certificate_file=/x\",\n    ],\n  },\n}\n")
+                if os.path.exists(calls):
+                    os.remove(calls)
+                r = subprocess.run(["bash", script, "xab", etc], env=env, capture_output=True, text=True, timeout=30)
+                return r, (read_text(calls) if os.path.exists(calls) else "")
+
+            r, c = evidence("192.0.2.10")
+            out = r.stdout
+            check(r.returncode == 0, f"edge-evidence.sh: a listener refusing the handshake fails the record: {r.stderr}")
+            for want in ("== ip -br addr", "wg-xab UP 192.0.2.10/30", "== ss -ltnp", "192.0.2.10:7448 users",
+                         "== docker logs --tail 40 goat-zenoh-edge-xab", "Zenoh can be reached at",
+                         "tls/192.0.2.10:7448", "alert certificate required", "rc=1"):
+                check(want in out, f"edge-evidence.sh: the record lacks {want!r}")
+            check("ip -br addr" in c and "ss -ltnp" in c and "docker logs --tail 40 goat-zenoh-edge-xab" in c,
+                  f"edge-evidence.sh: a reading was not taken: {c}")
+            check("openssl s_client -connect 192.0.2.10:7448" in c, f"edge-evidence.sh: s_client is not at the listen endpoint's address: {c}")
+            check("198.51.100.7" not in c, "edge-evidence.sh: read a connect endpoint as the listener")
+            check(hashlib.sha256(b"LEAF\n").hexdigest() in out, "edge-evidence.sh: the leaf the read gives is not recorded")
+            # A listener on every address is read at 127.0.0.1, as the edge result's read does.
+            r, c = evidence("0.0.0.0")
+            check(r.returncode == 0 and "openssl s_client -connect 127.0.0.1:7448" in c, f"edge-evidence.sh: 0.0.0.0 is not read at 127.0.0.1: {c}")
+            # No configuration: said, and no handshake is made.
+            r, c = evidence(None)
+            check(r.returncode == 0 and "no listen endpoint" in r.stdout and "s_client" not in c,
+                  f"edge-evidence.sh: a missing configuration is not said, or a handshake was made: {r.stdout} {c}")
+    u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
+    m = re.search(r"^td_edge_evidence\(\) \{.*?^\}$", u, re.S | re.M)
+    check(m is not None and '"$HP-$s-edge"' in m.group(0) and "lib/edge-evidence.sh" in m.group(0),
+          "twodrivers.sh: no td_edge_evidence running lib/edge-evidence.sh on the edge host")
+    lines = u.splitlines()
+    ran = [i for i, x in enumerate(lines) if '"td-$s-handoff-$phase-edge-ran"' in x]
+    ev = [i for i, x in enumerate(lines) if "td_edge_evidence \"$s\" \"$them\" \"$phase\"" in x]
+    imp = [i for i, x in enumerate(lines) if '"td-$s-handoff-$phase-imported"' in x]
+    thn = [i for i, x in enumerate(lines) if '"td-$s-handoff-$phase-then"' in x]
+    stop = [i for i, x in enumerate(lines) if '"${TD_STOP_AFTER:-}"' in x and "$phase" in x]
+    check(ran and ev and ev[0] > ran[-1] and "TD_EVIDENCE_PHASES:-12" in lines[ev[0]],
+          "twodrivers.sh: the evidence is not taken after the edge half of phase 12 (TD_EVIDENCE_PHASES)")
+    check(imp and thn and stop and imp[0] < stop[0] < thn[0], "twodrivers.sh: TD_STOP_AFTER does not end a side between the import and the run after it")
+    um = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
+    body = um.group(0) if um else ""
+    st, es = body.find("TD_STOP_AFTER"), body.find("td_end_state")
+    check(0 <= st < es and "exit 1" in body[st:es], "twodrivers.sh: a run stopped by TD_STOP_AFTER reads the end state or can pass")
+
+
 def rest_relay_checks():
     """The lab's REST relays (lib/engine.sh core_rest_relay) are stopped on every core host
     of the run, and a pid file that names no running relay is neither killed nor taken for
@@ -1791,6 +1867,7 @@ rotation_leaves_leg_checks()
 flow_reader_checks()
 live_images_checks()
 live_clone_gc_checks()
+twodriver_edge_evidence_checks()
 twodriver_end_state_checks()
 rest_relay_checks()
 acceptance_level_checks()
