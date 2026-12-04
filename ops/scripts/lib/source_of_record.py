@@ -72,7 +72,7 @@ for in the tree; any other difference is refused (GB-064, naming the path).
         pin in GOAT_FRESH_SOURCE_TRUNK. With GOAT_FRESH_SOURCE_TRUNK set it
         fetches nothing and re-checks the tree against the pinned commit.
         --reviewed (the one-role route, ops/ansible/one-role.yml): no ignored file
-        in ops/ansible or ops/pins that no layer supplied (the local inventory and
+        under ops/ that no layer supplied (the local inventory and test or editor
         caches aside), and the overlay commit on the overlay's main in what a
         deploy reads, judged
         against the cached main when the trunk is pinned or the run is offline;
@@ -305,7 +305,7 @@ def stray_core_edits(repo, overlay_paths):
 
 # Under --reviewed: ignored files in these paths that no layer supplied are refused,
 # except the local inventory and caches, which are not part of a deploy's source.
-REVIEWED_IGNORED = ["ops/ansible", "ops/pins"]
+REVIEWED_IGNORED = ["ops"]
 IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.pyc$|\.retry$|\.sw[po]$")
 
 

@@ -38,6 +38,7 @@ otherwise; exit 2 on a usage error. Standard library only.
 """
 import os
 import re
+import subprocess
 import sys
 
 CODE = "GB-537"
@@ -61,6 +62,8 @@ VERBOSE = re.compile(r"-v+")
 PATH_ENV = {"ANSIBLE_CONFIG", "ANSIBLE_INVENTORY", "ANSIBLE_ROLES_PATH", "ANSIBLE_COLLECTIONS_PATH",
             "ANSIBLE_COLLECTIONS_PATHS", "ANSIBLE_LIBRARY", "ANSIBLE_MODULE_UTILS", "ANSIBLE_PLAYBOOK_DIR"}
 PLUGIN_ENV = re.compile(r"ANSIBLE_[A-Z_]*PLUGINS")
+# Environment that selects or skips tasks: the role would run half-done.
+TAG_ENV = ("ANSIBLE_RUN_TAGS", "ANSIBLE_SKIP_TAGS")
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Plain group or host names, joined by ":" or ",": no pattern, range, exclusion or intersection.
@@ -95,6 +98,12 @@ def refuse(what, fixes):
 def inside(repo, path):
     real = os.path.realpath(os.path.expanduser(path))
     return real == repo or real.startswith(repo + os.sep)
+
+
+def ignored(repo, path):
+    """Whether git ignores the path in this tree (a local file no commit records)."""
+    return subprocess.run(["git", "-C", repo, "check-ignore", "-q", "--", os.path.realpath(path)],
+                          capture_output=True).returncode == 0
 
 
 def on_route(args):
@@ -139,20 +148,35 @@ def parse(args, usage):
 
 
 def same_tree(repo, books, invs, usage):
-    """The play, the inventories, the config and Ansible's search paths are this tree's."""
-    play = os.path.join(repo, "ops/ansible", PLAY)
+    """The play, the working folder, the inventories, the config and Ansible's search paths are this tree's.
+    Ansible reads the play's own folder (playbook_dir: roles, the list, group_vars) and the working
+    folder (ansible.cfg and the relative paths in it) as given, not as resolved, so both must be
+    ops/ansible itself, not a link to it."""
+    here = os.path.realpath(os.path.join(repo, "ops/ansible"))
+    if os.path.realpath(os.getcwd()) != here:
+        refuse(f"the route runs from this tree's ops/ansible, not from {os.getcwd()}",
+               ["cd ops/ansible && ../scripts/ansible-preflight.sh …", usage])
     for b in books:
-        if os.path.realpath(b) != os.path.realpath(play):
-            refuse(f"{b} is not this tree's ops/ansible/{PLAY}", [usage])
+        if b not in (PLAY, "./" + PLAY):
+            refuse(f"the play is given as {b}; on the route it is {PLAY}, run from ops/ansible", [usage])
+    if not os.path.isfile(PLAY) or os.path.islink(PLAY):
+        refuse(f"ops/ansible/{PLAY} is missing or a link in this tree", [usage])
+    if not invs:
+        refuse(f"{PLAY} needs the inventory named with -i: the default one in ansible.cfg is a local file no commit records",
+               ["give -i inventory/<file> for each inventory the run needs", usage])
     for inv in invs:
-        if not os.path.exists(inv) or not inside(repo, inv):
-            refuse(f"the inventory {inv} is not a file of this tree", ["give the inventory files under ops/ansible/inventory", usage])
+        if not os.path.isfile(inv) or not inside(repo, inv) or ignored(repo, inv):
+            refuse(f"the inventory {inv} is not a file this tree's commits record (missing, a folder, outside the tree, or ignored by git)",
+                   ["give the inventory files under ops/ansible/inventory that the tree carries", usage])
+    for name in TAG_ENV:
+        if os.environ.get(name):
+            refuse(f"{name} is set, which would run only part of the role", [f"unset {name} and re-run"])
     for name, value in sorted(os.environ.items()):
         if name in PATH_ENV or PLUGIN_ENV.fullmatch(name):
             for part in re.split(r"[:,]", value):
-                if part and not inside(repo, part):
-                    refuse(f"{name} points Ansible at {part}, outside this tree, so what runs would not be this tree's",
-                           [f"unset {name}, or point it inside this tree, and re-run"])
+                if "$" in part or (part and not inside(repo, part)):
+                    refuse(f"{name} points Ansible at {part}, outside this tree or through a variable, so what runs would not be this tree's",
+                           [f"unset {name}, or point it inside this tree by a plain path, and re-run"])
     cfg = os.environ.get("ANSIBLE_CONFIG") or "ansible.cfg"
     if not os.path.isfile(cfg) or not inside(repo, cfg):
         refuse(f"no ansible.cfg of this tree is in force (ANSIBLE_CONFIG unset and none in {os.getcwd()}), so Ansible would "

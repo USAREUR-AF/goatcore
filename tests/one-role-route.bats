@@ -280,7 +280,7 @@ route() {
     ops/ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ansible.cfg"* ]]
+  [[ "$output" == *"runs from this tree's ops/ansible"* ]]
 }
 
 @test "on the route, one-role.yml is the only playbook" {
@@ -441,7 +441,7 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   fresh --reviewed
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/netbird/bin/agent"* ]]
+  [[ "$output" == *"ops/netbird/bin"* ]]
 }
 
 @test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
@@ -530,7 +530,7 @@ sor() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 G
   sor --reviewed
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/netbird/bin/agent"* ]]
+  [[ "$output" == *"ops/netbird/bin"* ]]
 }
 
 @test "assembled: a play file written into the tree is still refused (GB-064), with or without --reviewed" {

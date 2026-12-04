@@ -32,11 +32,11 @@
 #   --quiet     print nothing on success (the per-play call under a pinned trunk)
 #   --reviewed  the source must also be reviewed (GB-537, exit 1): no uncommitted
 #               or untracked file under ops/ (roles copy files from all of it), no
-#               ignored file in ops/ansible or ops/pins but the local inventory,
+#               ignored file there but the local inventory and test or editor caches,
 #               no commit not on the trunk that changes ops/ (a warning without
 #               the option), and a pinned trunk must be on the trunk. An assembled
-#               tree: no ignored file the overlay did not supply in ops/ansible or
-#               ops/pins, and its overlay commit on the overlay's main. The
+#               tree: no ignored file under ops/ that no layer supplied, and its
+#               overlay commit on the overlay's main. The
 #               one-role route (ops/ansible/one-role.yml) runs with it.
 # Prints the trunk commit it judged against on stdout (empty when there is none).
 #
@@ -124,13 +124,13 @@ fi
 # --- reviewed: nothing uncommitted, untracked or ignored in what a deploy reads ---
 if [ "$REVIEWED" = 1 ]; then
   DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=all -- "${REVIEWED_PATHS[@]}" 2>/dev/null || echo "?? (git status failed)")"
-  IGNORED="$(git -C "$REPO" status --porcelain --untracked-files=all --ignored=matching -- "${PATHS[@]}" 2>/dev/null \
+  IGNORED="$(git -C "$REPO" status --porcelain --untracked-files=all --ignored=matching -- "${REVIEWED_PATHS[@]}" 2>/dev/null \
     | sed -n 's/^!! //p' | grep -Ev "$IGNORED_OK" | sed 's/^/!! /' || true)"
   DIRTY="$(printf '%s\n%s\n' "$DIRTY" "$IGNORED" | grep . || true)"
   if [ -n "$DIRTY" ]; then
     N="$(printf '%s\n' "$DIRTY" | grep -c .)"
     {
-      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; ignored files in ${PATHS[*]} but the local inventory), and this run needs a reviewed source; refusing before any host is touched."
+      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; of ignored files, all but the local inventory and test or editor caches), and this run needs a reviewed source; refusing before any host is touched."
       printf '%s\n' "$DIRTY" | sed -n '1,10s/^/    /p'
       if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
       echo "  fix: land the change on $TRUNK through review, bring this checkout onto it, and re-run; a run renders only what a reviewed commit records."

@@ -23,16 +23,16 @@ Not overridable by design: `.claude/hooks/pretooluse-agent-reference-guard.sh`.
 To put one role's fix onto a goatnet, run the role through `ops/ansible/one-role.yml` instead of writing a play file into the tree and setting `GOAT_SKIP_ANSIBLE_PREFLIGHT=1`. The route needs no switch:
 
 ```bash
-ops/scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini one-role.yml \
+cd ops/ansible && ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini one-role.yml \
   -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>
 ```
 
-Run it from `ops/ansible`. Only a role listed in `ops/ansible/one-role-roles.txt` runs this way, with only the extra vars its line lists, given as `-e key=value`. The hosts must be plain group or host names given on the command line, never `all`, a pattern, a range or an exclusion. The route takes no option that could set extra vars another way, skip part of the role or load code from elsewhere (`--tags`, `-M`, `-c` and the like). The play, the inventory, `ansible.cfg` and Ansible's roles, collections, module and plugin paths must all be this tree's. The route refuses `GOAT_SKIP_ANSIBLE_PREFLIGHT=1`.
+Run it from `ops/ansible`, naming each inventory with `-i`: a file the tree's commits record, not the ignored local default. Only a role listed in `ops/ansible/one-role-roles.txt` runs this way, with only the extra vars its line lists, given as `-e key=value`. The hosts must be plain group or host names given on the command line, never `all`, a pattern, a range or an exclusion. The route takes no option that could set extra vars another way, skip part of the role or load code from elsewhere (`--tags`, `-M`, `-c` and the like). The play, the inventory, `ansible.cfg` and Ansible's roles, collections, module and plugin paths must all be this tree's, by plain path; tags set in the environment are refused. The route refuses `GOAT_SKIP_ANSIBLE_PREFLIGHT=1`.
 
 The route also needs a reviewed source:
 
 - no uncommitted or untracked file under `ops/`;
-- no ignored file in `ops/ansible` or `ops/pins`, apart from the local inventory and test or editor caches;
+- no ignored file under `ops/`, apart from the local inventory and test or editor caches;
 - no commit off the trunk that changes `ops/`;
 - in an assembled tree, an overlay commit on the overlay's main.
 

@@ -11,7 +11,9 @@
 # role (besides goat_one_role and goat_one_role_hosts): those its own play
 # documents. tests/one-role-route.bats checks every line against its play, so
 # a role whose play does more setup cannot be run half-done. A role whose own
-# play only a driver runs with inputs it verified (release-file) is not listed.
+# play only a driver runs with inputs it verified (release-file) is not listed,
+# nor one that ships a file it builds into an ignored path (ntp-health-agent):
+# the route refuses ignored files under ops/.
 audit-fifo-evict            audit-fifo-evict.yml
 consistency-health          consistency-health-deploy.yml
 crypto-posture              crypto-posture-deploy.yml
@@ -34,6 +36,5 @@ netbird-boot-selfheal       netbird-boot-selfheal-deploy.yml
 netbird-client-pin          netbird-client-pin-deploy.yml
 network-tap-machine         network-tap-machine.yml
 node-net-health             node-net-health-deploy.yml
-ntp-health-agent            ntp-health-agent-deploy.yml
 ntp-health-pub              ntp-health-pub-deploy.yml
 topic-decode-health-guard   topic-decode-health-guard.yml
