@@ -15,7 +15,8 @@
 # sources are set aside for the run, renamed with .goat-bundle-off, which apt does not read.
 #
 # absent: the source and the copy are removed and any source set aside is put back, so
-# the host's sources are as they were before the run. Both standup and join-node run it after their last phase.
+# the host's sources are as they were before the run. apt re-reads them, except in an
+# offline run, which reaches nothing. Both standup and join-node run it after their last phase.
 #
 # Safe to re-run.
 - name: "standup: the site bundle's package mirror as the first apt source on {{ target | default('?') }} ({{ standup_bundle_state }})"
@@ -69,7 +70,9 @@
         - name: apt reads its own sources again
           ansible.builtin.command:
             argv: [apt-get, update]
-          when: standup_bundle_source_removed.changed or standup_bundle_put_back.changed
+          # Offline, the restored sources are the internet's: the next online run's
+          # apt reads them, and this run fetches nothing.
+          when: (standup_bundle_source_removed.changed or standup_bundle_put_back.changed) and not (standup_bundle_only | bool)
           changed_when: true
 
     - name: the bundle's mirror is listed first
