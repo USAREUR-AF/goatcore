@@ -140,8 +140,10 @@ host it adds.
   touching a host and lists each missing item (GB-548). **Built**: images by
   digest in the bundle's layout; each download `ops/scripts/bundle-binaries.py`
   lists with a declared digest as `bin/<sha256>` with those bytes (a download
-  with no declared digest is missing, since no bundle can carry it); packages
-  are missing while the manifest lists them under `not_in_bundle`. Test:
+  with no declared digest is missing, since no bundle can carry it); each
+  package of the declared set the bundle was built from (`packages.txt`) as a
+  mirrored item whose file is in `apt/pool`, a package the build left out
+  (`not_in_bundle`) or a bundle with no package mirror being missing. Test:
   `crates/goatbuilder/tests/bundle_offline_coverage.rs`.
 - **Against the pins.** A pin changed after the bundle was built is a missing
   item: an online run fetches it and names it, and an offline run refuses.

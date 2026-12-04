@@ -10,7 +10,10 @@
 //!   lists with a declared digest is `bin/<sha256>`, and its bytes have that
 //!   digest; a download with no declared digest cannot be carried, so it is
 //!   missing (a download the site selects none of is not needed);
-//! - packages: missing while the manifest lists them under `not_in_bundle`.
+//! - packages: each name of the declared set the bundle was built from
+//!   (`packages.txt`) is a mirrored `package` item whose file is in `apt/pool`;
+//!   a package the build left out (`not_in_bundle`), or a bundle with no
+//!   package mirror, is missing.
 //!
 //! An online run is not checked here: it fetches what the bundle lacks and names it.
 
@@ -51,9 +54,30 @@ pub(crate) fn missing(repo: &Path, dir: &Path, site: &str) -> Result<Vec<String>
         }
     }
 
+    // Packages: the declared set the bundle was built from (packages.txt) is each
+    // a mirrored item whose file is in the pool; the build names what it left out.
+    let mut named: Vec<&str> = Vec::new();
     for k in m["not_in_bundle"].as_array().into_iter().flatten() {
+        let why = k["why"].as_str().unwrap_or("not in the bundle");
         if k["kind"] == "packages" {
-            out.push(format!("packages: {}", k["why"].as_str().unwrap_or("the bundle holds none")));
+            out.push(format!("packages: {why}"));
+        } else if k["kind"] == "package" {
+            let name = k["name"].as_str().unwrap_or("?");
+            named.push(name);
+            out.push(format!("package {name}: {why}"));
+        }
+    }
+    let items: Vec<&serde_json::Value> = m["items"].as_array().into_iter().flatten().filter(|i| i["kind"] == "package").collect();
+    for i in &items {
+        let source = i["source"].as_str().unwrap_or("");
+        if !dir.join(source).is_file() {
+            out.push(format!("package {}: {source} is not in the bundle", i["name"].as_str().unwrap_or("?")));
+        }
+    }
+    let declared = std::fs::read_to_string(dir.join("packages.txt")).unwrap_or_default();
+    for name in declared.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if !named.contains(&name) && !items.iter().any(|i| i["name"] == name) {
+            out.push(format!("package {name}: declared, and not mirrored in apt/"));
         }
     }
     Ok(out)
