@@ -462,7 +462,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 13 (`spock_mesh_schema_floor`).
+while any site is below version 14 (`spock_mesh_schema_floor`).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -595,6 +595,13 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
   guard reads only that marker, and a temporary table counts for nothing. A database
   without them keeps version 12's temporary table.
+- **Version 14, a schema's bytes in its row** (§5 B4). `topic_schemas` gains `content`
+  (`bytea`); an upload stores its bytes there as well as in its file, and every read
+  (fetch, render, decode, the format check, the pub/sub snapshot) takes them from the row,
+  so a site that holds the row by replication serves it. A row uploaded before version 14
+  has no bytes in the row and is read from its file, at the site that has the file. A site
+  at version 13 cannot apply a replicated row that carries `content`, so every site reaches
+  version 14 before the registry is wired into replication.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
