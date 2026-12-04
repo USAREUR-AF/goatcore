@@ -519,6 +519,12 @@ pub fn stopped(id: &str, name: &str, why: &str) {
     end_without_command("stopped", why);
 }
 
+/// The open step did its work in this process, started no command, and it
+/// holds: `what` says what it did.
+pub fn done(what: &str) {
+    let _ = what;
+}
+
 /// The open step ends as `result` with `why`, having started no command.
 fn end_without_command(result: &'static str, why: &str) {
     verdict(why);
@@ -1777,6 +1783,41 @@ mod tests {
         assert_eq!(finishes[0]["result"], "stopped", "{f}");
         assert_eq!(finishes[0]["why"], serde_json::json!(["run the step above, then resume with --from 12"]), "{f}");
         assert_eq!(failed_step(), None, "a stop on purpose is not a failure");
+    }
+
+    #[test]
+    fn a_step_done_in_process_says_so() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "grow", vec![], None);
+        phase("1", "write the grown configuration", "");
+        done("wrote ops/goatbuilder/goatbuilder.yaml");
+        end();
+        let f = frame();
+        assert!(f.contains("Phase 1 \u{b7} write the grown configuration"), "{f}");
+        assert!(f.contains("  ok: wrote ops/goatbuilder/goatbuilder.yaml"), "{f}");
+    }
+
+    #[test]
+    fn progress_json_a_step_done_in_process_finishes_ok_with_exit_0() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "grow", vec![], None);
+        phase("1", "write the grown configuration", "");
+        done("wrote ops/goatbuilder/goatbuilder.yaml");
+        let run = end().expect("the run");
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 1, "{f}");
+        assert_eq!(finishes[0]["step"], "1", "{f}");
+        assert_eq!(finishes[0]["result"], "ok", "{f}");
+        assert_eq!(finishes[0]["exit"], 0, "{f}");
+        assert_eq!(run.phases[0].exit, Some(0), "{:?}", run.phases);
     }
 
     fn frame_peek() -> String {
