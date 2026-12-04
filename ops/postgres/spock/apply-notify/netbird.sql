@@ -1,0 +1,55 @@
+-- apply-notify/netbird.sql: a NetBird change that Spock applies at this site
+-- notifies this site's management (docs/design/island-mode-multi-writer.md
+-- section 3.4).
+--
+-- NetBird management pushes network maps only after a write it made itself.
+-- Each NetBird table of the netbird_mgmt repset gets a row trigger, enabled
+-- ALWAYS so it fires inside Spock's apply, that sends
+--   NOTIFY goat_netbird_applied, '<account id>'
+-- for a change management did not make: one Spock applies (its apply session
+-- has a replication origin set up) or one goat writes under
+-- session_replication_role = replica. A row with no account id sends an
+-- empty payload, which means every account. Postgres sends notifications at
+-- commit and sends identical ones from one transaction once.
+--
+-- Installed by spock-mesh-peering after NetBird has created its tables, and
+-- by the partition harness; idempotent. A table of the list that does not
+-- exist stops the install.
+
+CREATE OR REPLACE FUNCTION goat_netbird_apply_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  r jsonb;
+BEGIN
+  IF NOT pg_replication_origin_session_is_setup()
+     AND current_setting('session_replication_role') <> 'replica' THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'DELETE' THEN r := to_jsonb(OLD); ELSE r := to_jsonb(NEW); END IF;
+  PERFORM pg_notify('goat_netbird_applied',
+                    coalesce(CASE WHEN TG_TABLE_NAME = 'accounts' THEN r->>'id' ELSE r->>'account_id' END, ''));
+  RETURN NULL;
+END;
+$$;
+
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'accounts', 'account_onboardings', 'group_peers', 'groups', 'jobs',
+    'name_server_groups', 'network_resources', 'network_routers', 'networks',
+    'peers', 'personal_access_tokens', 'policies', 'policy_rules',
+    'posture_checks', 'records', 'routes', 'setup_keys', 'user_invites',
+    'users', 'zones'
+  ] LOOP
+    IF to_regclass(format('public.%I', t)) IS NULL THEN
+      RAISE EXCEPTION 'apply-notify: NetBird table public.% does not exist; install after NetBird has created its tables', t;
+    END IF;
+    EXECUTE format('DROP TRIGGER IF EXISTS goat_netbird_apply_notify ON public.%I', t);
+    EXECUTE format('CREATE TRIGGER goat_netbird_apply_notify AFTER INSERT OR UPDATE OR DELETE ON public.%I
+                    FOR EACH ROW EXECUTE FUNCTION goat_netbird_apply_notify()', t);
+    EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER goat_netbird_apply_notify', t);
+  END LOOP;
+END;
+$$;

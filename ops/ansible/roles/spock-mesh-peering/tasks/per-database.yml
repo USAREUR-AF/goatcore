@@ -171,6 +171,7 @@
   when: >-
     (spock_mesh_revocation_guard | bool and spock_db.name in spock_mesh_revocation_guard_sql)
     or (spock_mesh_hub_authority | bool and spock_db.name in spock_mesh_hub_authority_sql)
+    or (spock_mesh_apply_notify | bool and spock_db.name in spock_mesh_apply_notify_sql)
 
 # Revocation guard (issue #1505, ADR 1193). Creates goat_revocations and the
 # capture/guard/re-apply triggers on the NetBird tables. Runs before the repset
@@ -231,6 +232,30 @@
   when:
     - spock_mesh_hub_authority | bool
     - spock_db.name in spock_mesh_hub_authority_sql
+
+- name: "spock-mesh | [{{ spock_db.name }}] install the apply notification"
+  # psql-search-path: only netbird — the trigger function resolves names through the database's own path; postgres owns the database (checked above)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - -u
+      - postgres
+      - "{{ spock_mesh_postgres_container }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - "{{ spock_db.name }}"
+      - -v
+      - "ON_ERROR_STOP=1"
+      - -q
+    stdin: "{{ lookup('ansible.builtin.file', spock_mesh_apply_notify_sql[spock_db.name]) }}"
+  changed_when: true
+  when:
+    - spock_mesh_apply_notify | bool
+    - spock_db.name in spock_mesh_apply_notify_sql
 
 - name: "spock-mesh | [{{ spock_db.name }}] curate repset membership per-table"
   ansible.builtin.command:
