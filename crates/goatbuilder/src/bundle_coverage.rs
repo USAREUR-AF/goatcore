@@ -103,7 +103,7 @@ pub(crate) fn check(repo: &Path, dir: &Path, site: &str) -> Result<()> {
 
 /// Every download the roles declare, for one architecture, as
 /// ops/scripts/bundle-binaries.py lists them.
-fn binaries(repo: &Path, arch: &str) -> Result<Vec<serde_json::Value>> {
+pub(crate) fn binaries(repo: &Path, arch: &str) -> Result<Vec<serde_json::Value>> {
     let script = repo.join("ops/scripts/bundle-binaries.py");
     let o = Cmd::new("python3").arg(&script).args(["--arch", arch]).current_dir(repo).output().map_err(|e| goat_errors::coded("GB-320", format!("could not start python3 for {}: {e}", script.display())))?;
     if !o.status.success() {

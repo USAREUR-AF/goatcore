@@ -8,14 +8,18 @@
 //!     images/         one OCI image layout holding every image the site's pins name
 //!     packages.txt    with `--ubuntu`: the site's package set (ops/scripts/bundle-packages.py)
 //!     apt/            with `--ubuntu`: a partial mirror of that Ubuntu release
+//!     bin/<sha256>    each file the roles download, named by its declared digest
 //!
 //! Built here: the images (copied by digest with `crane`, so a pinned digest is
 //! the digest in the layout), the package mirror (resolved by
 //! ops/scripts/bundle-apt.sh in the release's container, pinned by digest in
-//! ops/goatbuilder/bundle-ubuntu.yaml) and the manifest. Not built yet: the
-//! binaries (`bin/`); the manifest lists them as not in the bundle, with each
-//! package the release does not carry. `--dry-run` prints what would be copied
-//! and writes nothing.
+//! ops/goatbuilder/bundle-ubuntu.yaml), the binaries (each download
+//! ops/scripts/bundle-binaries.py lists with a declared digest and a URL,
+//! fetched and checked against that digest) and the manifest. The manifest
+//! names each declared download the bundle does not carry, and why: its URL is
+//! learned only at run time, or it has no declared digest; and each package the
+//! release does not carry. `--dry-run` prints what would be copied and writes
+//! nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -185,7 +189,14 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         }
         None => checks.push(row("note", "no --ubuntu release named: the bundle holds no packages, and a stand-up fetches them".into())),
     }
-    checks.push(row("note", "not in the bundle yet: the binaries (bin/); a stand-up still fetches those".into()));
+    let downloads = crate::bundle_coverage::binaries(repo, o.arch)?;
+    let plan = bin_plan(&downloads);
+    for (sha, url, _) in &plan.fetch {
+        checks.push(row("binary", format!("bin/{sha} <- {url}")));
+    }
+    for n in &plan.not_carried {
+        checks.push(row("note", format!("not in the bundle: {} ({}): {}", n["task"].as_str().unwrap_or("?"), n["file"].as_str().unwrap_or("?"), n["why"].as_str().unwrap_or("?"))));
+    }
     if o.dry_run {
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
@@ -223,7 +234,13 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         let (name, digest) = r.rsplit_once('@').unwrap_or((r.as_str(), ""));
         json!({"kind": "image", "name": name, "digest": digest, "source": r})
     }).collect();
-    let mut not_in_bundle = vec![json!({"kind": "binaries", "why": "the binaries are not built yet"})];
+    // The binaries: each declared digest with a URL, fetched once into bin/.
+    if let Err(why) = fetch_binaries(&out.join("bin"), &plan) {
+        checks.push(Check { name: "failed".into(), ok: false, detail: why, fix: Some("read which download failed above (an address that could not be reached, a release that no longer serves the file, bytes that changed since the digest was declared), then run again".into()) });
+        return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+    }
+    items.extend(plan.carried.iter().cloned());
+    let mut not_in_bundle = plan.not_carried.clone();
     let mut ubuntu_record = serde_json::Value::Null;
     match &ubuntu {
         Some((release, (codename, image))) => {
@@ -264,10 +281,124 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
     });
     std::fs::write(out.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n").map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", out.join("manifest.json").display())))?;
     let packages = items.iter().filter(|i| i["kind"] == "package").count();
-    checks.push(row("written", format!("{} ({} images, {packages} packages)", out.join("manifest.json").display(), refs.len())));
+    checks.push(row("written", format!("{} ({} images, {} binaries, {packages} packages)", out.join("manifest.json").display(), refs.len(), plan.fetch.len())));
     let mut r = Report::new("bundle", checks, EXIT_REFUSED);
     r.exit = EXIT_OK;
     Ok(r)
+}
+
+/// What the bundle does with each declared download (ops/scripts/bundle-binaries.py).
+struct BinPlan {
+    /// Each digest to fetch once: (sha256, url, the first task that names it).
+    fetch: Vec<(String, String, String)>,
+    /// A manifest item per declared download the bundle carries.
+    carried: Vec<serde_json::Value>,
+    /// A `not_in_bundle` entry per download the bundle cannot carry, with why.
+    not_carried: Vec<serde_json::Value>,
+}
+
+/// Every download with a declared digest has a bundle path, `bin/<sha256>`, or
+/// is named with the reason it has none. A download the site selects none of
+/// is not needed.
+fn bin_plan(rows: &[serde_json::Value]) -> BinPlan {
+    let mut p = BinPlan { fetch: Vec::new(), carried: Vec::new(), not_carried: Vec::new() };
+    for r in rows {
+        let check = r["check"].as_str().unwrap_or("?");
+        if check == "unselected" {
+            continue;
+        }
+        let task = r["task"].as_str().unwrap_or("?");
+        let named = |why: String| json!({"kind": "binary", "file": r["file"], "task": r["task"], "item": r["item"], "sha256": r["sha256"], "dest": r["dest"], "why": why});
+        match (r["sha256"].as_str().filter(|s| !s.is_empty()), r["url"].as_str().filter(|u| !u.is_empty())) {
+            (Some(sha), Some(url)) => {
+                if !p.fetch.iter().any(|(s, _, _)| s == sha) {
+                    p.fetch.push((sha.to_string(), url.to_string(), task.to_string()));
+                }
+                let name = r["dest"].as_str().and_then(|d| d.rsplit('/').next()).unwrap_or(task);
+                p.carried.push(json!({"kind": "binary", "name": name, "digest": format!("sha256:{sha}"), "source": format!("bin/{sha}"), "url": url, "file": r["file"], "task": r["task"], "item": r["item"], "dest": r["dest"]}));
+            }
+            (Some(_), None) => p.not_carried.push(named("its URL is learned only at run time (a release API or a mirror probe), so the bundle cannot fetch it".into())),
+            (None, _) => p.not_carried.push(named(format!("it has no declared digest ({check}), so no bundle can carry it"))),
+        }
+    }
+    p
+}
+
+/// Fetch each planned digest into `dir/<sha256>`: written to a `.part` file,
+/// checked, then renamed, so `bin/` holds only files with their digest. A file
+/// already there with its digest is kept. The first failure stops the bundle.
+fn fetch_binaries(dir: &Path, plan: &BinPlan) -> std::result::Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    if plan.fetch.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("GB-254: {}: {e}", dir.display()))?;
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(120)).build();
+    for (sha, url, task) in &plan.fetch {
+        let to = dir.join(sha);
+        if to.is_file() && sha256_file(&to) == *sha {
+            continue;
+        }
+        let part = dir.join(format!("{sha}.part"));
+        let mut last = String::new();
+        let mut got = None;
+        for attempt in 0..3u32 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(2u64 << attempt));
+            }
+            match agent.get(url).call() {
+                Ok(resp) => {
+                    let mut hasher = Sha256::default();
+                    let copied = std::fs::File::create(&part).and_then(|f| {
+                        let mut w = HashingWriter { inner: std::io::BufWriter::new(f), hasher: &mut hasher };
+                        std::io::copy(&mut resp.into_reader(), &mut w)?;
+                        std::io::Write::flush(&mut w.inner)
+                    });
+                    match copied {
+                        Ok(()) => {
+                            got = Some(format!("{:x}", hasher.finalize()));
+                            break;
+                        }
+                        Err(e) => last = format!("the download was cut off: {e}"),
+                    }
+                }
+                Err(ureq::Error::Status(code, _)) if code != 429 && code < 500 => {
+                    last = format!("the server answered {code}");
+                    break;
+                }
+                Err(ureq::Error::Status(code, _)) => last = format!("the server answered {code}"),
+                Err(ureq::Error::Transport(t)) => last = t.to_string(),
+            }
+        }
+        let Some(fetched) = got else {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{task}: {url} could not be fetched: {last}. The manifest was not written."));
+        };
+        if fetched != *sha {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{task}: {url} has sha256 {fetched}, and the checkout declares {sha}: it is not the declared file, so it is not in the bundle. The manifest was not written."));
+        }
+        std::fs::rename(&part, &to).map_err(|e| format!("GB-254: {}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
+/// A writer that hashes what it writes.
+struct HashingWriter<'a, W: std::io::Write> {
+    inner: W,
+    hasher: &'a mut sha2::Sha256,
+}
+
+impl<W: std::io::Write> std::io::Write for HashingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        sha2::Digest::update(self.hasher, &buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// A run's `--bundle DIR` is this run's site bundle, or the run is refused before
