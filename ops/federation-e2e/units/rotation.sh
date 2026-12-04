@@ -33,7 +33,9 @@ eval "$(declare -f unit_main | sed '1s/^unit_main /rot_peering_up /')"
 # Per-key extensions: every units/rotation-keys.d/*.sh, read in name order. A file that
 # defines rot_partner_step_<key> runs the partner's step for that key (arguments: the
 # rotating side, the partner, the side's order first or second) in place of the unit's own
-# step or BLOCKED mark for it, in rot_one. No file is needed: without one, nothing changes.
+# step or BLOCKED mark for it, in rot_one. A file that defines rot_rotate_args_<key>
+# (arguments: the rotating side, the partner) prints the key's own arguments for the rotate
+# command line, passed as $ROT_EXTRA. No file is needed: without one, nothing changes.
 rot_load_key_steps() {
   local f
   for f in "$HERE"/units/rotation-keys.d/*.sh; do
@@ -59,7 +61,7 @@ export -f drive_x
 # directory). drive() is copied with only its goatbuilder command swapped, and the copy is
 # refused when the swap finds no line or changes any line but that one.
 make_drive_rotate() {
-  eval "$(declare -f drive | sed '1s/^drive /drive_rotate /; s/goatbuilder -C \/opt\/goat --yes federate "\$them" --as "\$s" --from "\$from" --to "\$to"$/goatbuilder -C \/opt\/goat --yes federate rotate "$them" "$ROT_KEY" --as "$s"/')"
+  eval "$(declare -f drive | sed '1s/^drive /drive_rotate /; s/goatbuilder -C \/opt\/goat --yes federate "\$them" --as "\$s" --from "\$from" --to "\$to"$/goatbuilder -C \/opt\/goat --yes federate rotate "$them" "$ROT_KEY" --as "$s" $ROT_EXTRA/')"
   # shellcheck disable=SC2016 # the literal text of the swapped line, not an expansion
   declare -f drive_rotate | grep -q 'federate rotate "\$them" "\$ROT_KEY"' \
     || die "rotation.sh: drive() no longer has the command line drive_rotate swaps; update the sed above"
@@ -141,8 +143,13 @@ rot_one() { # $1 key, $2 side
   rot_all_material "$s" "$sb"
   rot_all_material "$them" "$pb"
   out="$RECORD/rot-$k-$s-rotate.out"
-  rc=0; ROT_KEY="$k" drive_rotate "$s" "$them" goatbuilder 0 0 > "$out" 2>&1 || rc=$?
-  why="$(grep -m1 -oE '(GB-189|GB-282|GB-298|GB-303|GB-309|GB-312|GB-317|GB-328)[^|]*' "$out" || true)"
+  # A key's own arguments for the rotate command line (rot_rotate_args_<key>, units/rotation-keys.d).
+  local extra=""
+  if declare -F "rot_rotate_args_$k" >/dev/null; then
+    extra="$("rot_rotate_args_$k" "$s" "$them")" || rot_die "rotation: the arguments for the $k rotation on $s could not be made (rot_rotate_args_$k)"
+  fi
+  rc=0; ROT_KEY="$k" ROT_EXTRA="$extra" drive_rotate "$s" "$them" goatbuilder 0 0 > "$out" 2>&1 || rc=$?
+  why="$(grep -m1 -oE '(GB-189|GB-282|GB-298|GB-303|GB-309|GB-312|GB-317|GB-328|GB-495|GB-496)[^|]*' "$out" || true)"
   if [ "$rc" != 0 ] && [ -n "$why" ]; then
     # A refusal changes nothing: both sides' material is read again and compared with the
     # material before it, the edge's live carrier pair is shown, and no carrier key was set
