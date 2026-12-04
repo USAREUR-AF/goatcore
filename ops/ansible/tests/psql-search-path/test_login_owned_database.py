@@ -1643,6 +1643,31 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
     ok = rcs == [0, 0, 0, 0] and seen == "1 1"
     results.append(("finish.yml probe: the row is read back", "PASS" if ok else "FAIL", f"{seen!r} rc {rcs}"))
     print(f"  {'ok  ' if ok else 'FAIL'} finish.yml probe: read {seen!r} rc {rcs}")
+    # drift-watch with a `where` entry: read with a query only as a peer user that is
+    # not a superuser; for postgres or another superuser the entry is skipped with
+    # GB-537 and its readable metric 0, and the run still ends 0
+    psql(c, f"CREATE ROLE check_admin LOGIN SUPERUSER PASSWORD '{PW}'")
+    for user, refused in (("check_admin", True), ("postgres", True), (login, False)):
+        peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": "owned_db", "user": user, "password_env": "PW"}
+                 for n in ("one", "two")]
+        Path(f"{tmp}/out.prom").unlink(missing_ok=True)
+        Path(f"{tmp}/env").write_text(
+            f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
+            f"SPOCK_DRIFT_TABLES={shlex.quote(json.dumps([{'db': 'owned_db', 'table': 'ta', 'where': 'id > 0'}]))}\nPW={PW}\n")
+        r = sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")], timeout=120,
+               env=dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"], SPOCK_DRIFT_ENV_FILE=f"{tmp}/env"))
+        record(f"spock-drift-watch.sh where entry as {user}", c, login, [r.returncode])
+        prom = Path(f"{tmp}/out.prom").read_text() if Path(f"{tmp}/out.prom").exists() else ""
+        readable = re.findall(r'^spock_ace_drift_readable\{[^}]*\} (\d+)$', prom, re.M)
+        drift = re.findall(r'^spock_ace_drift_rows\{[^}]*\} (\d+)$', prom, re.M)
+        if refused:
+            ok = r.returncode == 0 and "GB-537" in r.stderr and readable == ["0"] and drift == []
+        else:
+            ok = r.returncode == 0 and "GB-537" not in r.stderr and readable == ["1"] and drift == ["0"]
+        results.append((f"spock-drift-watch.sh where entry as {user}: {'refused' if refused else 'compared'}",
+                        "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh where entry as {user}: rc {r.returncode} "
+              f"readable {readable} drift {drift} {r.stderr.strip()[-200:]!r}")
 
 
 def main():
