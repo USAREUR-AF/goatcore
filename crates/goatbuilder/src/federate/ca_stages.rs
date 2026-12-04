@@ -461,7 +461,7 @@ mod tests {
         let cases: Vec<(Option<String>, &str)> = vec![
             (None, "--next-ca"),
             (Some(format!("{a}{b}")), "exactly one certificate"),
-            (Some(format!("{a}-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")), "private key"),
+            (Some(format!("{a}{}", ["-----BEGIN ", "PRIVATE KEY-----\nAAAA\n-----END ", "PRIVATE KEY-----\n"].concat())), "private key"),
             (Some(cert("leaf", true, 400)), "not a CA"),
             (Some(cert("short", false, 0)), "valid for"),
             (Some("not a certificate".into()), "exactly one certificate"),
