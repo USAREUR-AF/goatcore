@@ -1036,6 +1036,104 @@ fn a_joiners_core_node_runs_its_declared_minio_and_audit_subscriber() {
     assert!(!log.contains("mgmt-host-baseline") && !log.contains("minio-bootstrap.yml"), "nothing after phase 3 ran:\n{log}");
 }
 
+/// Gate row I3: gamma declares the site services that write no identity
+/// client (its LAN DNS, the docs and CLI download surfaces, the log shipper,
+/// the consistency aggregator), with the real plays and roles copied, so the
+/// credentials the run requires are the ones they read. This test's copy
+/// only.
+fn declare_site_services_at_gamma(checkout: &Path) {
+    let pins = checkout.join("ops/pins/fleet-pins.yaml");
+    let mut text = std::fs::read_to_string(&pins).unwrap();
+    text.push_str("  consistency-aggregator: {}\n");
+    std::fs::write(&pins, text).unwrap();
+    let gv = checkout.join("ops/ansible/group_vars/gamma_hosts/vars.yml");
+    let mut text = std::fs::read_to_string(&gv).unwrap();
+    for on in SITE_SERVICE_SWITCHES {
+        text.push_str(&format!("{on}: true\n"));
+    }
+    std::fs::write(&gv, text).unwrap();
+    let r = repo_root();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        std::fs::copy(r.join("ops/ansible").join(play), checkout.join("ops/ansible").join(play)).unwrap();
+    }
+    for role in ["lan-coredns", "goat-docs", "goat-get", "goat-logship", "consistency-console"] {
+        copy_tree(&r.join("ops/ansible/roles").join(role), &checkout.join("ops/ansible/roles").join(role));
+    }
+}
+
+/// The switches gamma turns on for its site services, and each service's
+/// play, in the order join-node runs them.
+const SITE_SERVICE_SWITCHES: [&str; 5] = ["lan_coredns_enabled", "goat_docs_enabled", "goat_get_enabled", "goat_logship_enabled", "consistency_aggregator_enabled"];
+/// The credentials gamma's site services read, as the roles name them, with
+/// the stand-in value each run holds; and the phase 3 gate each one is (one
+/// name, or the alternatives a role accepts, the first that holds a value).
+const SITE_SERVICE_SECRETS: [(&str, &str); 1] = [("GOAT_CLI_RELEASE_TOKEN", "CLITOKEN-SENTINEL-0011")];
+const SITE_SERVICE_GATES: [&str; 1] = ["GOAT_CLI_RELEASE_TOKEN|GH_TOKEN|GHCR_READ_TOKEN"];
+const SITE_SERVICE_PLAYS: [(&str, &str); 5] = [
+    ("lan-coredns", "lan-coredns-deploy.yml"),
+    ("goat-docs", "goat-docs-deploy.yml"),
+    ("goat-get", "goat-get-deploy.yml"),
+    ("goat-logship", "goat-logship-deploy.yml"),
+    ("consistency-aggregator", "consistency-aggregator-deploy.yml"),
+];
+
+/// Gate row I3, the site services: each one gamma declares runs its own play
+/// on gamma's core node after the site's storage, the LAN DNS first, and each
+/// is named built, none as a gap; one gamma does not declare runs nothing.
+#[test]
+fn a_joiners_core_node_runs_the_site_services_it_declares() {
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout);
+    let (out, v) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let at = |p: &str| {
+        plays
+            .iter()
+            .position(|l| l.contains(&format!("{p} -e target=gamma_hosts -l gamma-core-1")))
+            .unwrap_or_else(|| panic!("{p} did not run for the joiner: {plays:#?}"))
+    };
+    let order: Vec<usize> = SITE_SERVICE_PLAYS.iter().map(|(_, p)| at(p)).collect();
+    assert!(at("audit-subscriber-deploy.yml") < order[0], "{plays:#?}");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{plays:#?}");
+    let named: Vec<&str> = v["checks"].as_array().unwrap().iter().filter(|c| c["name"] == "not-run").filter_map(|c| c["detail"].as_str()).collect();
+    for (svc, _) in SITE_SERVICE_PLAYS {
+        assert!(!named.iter().any(|d| d.starts_with(&format!("{svc} \u{2014} "))), "{svc} is built and named: {named:#?}");
+    }
+    // Exactly the credentials the plays and roles read, each a phase 3 gate.
+    let required: std::collections::BTreeSet<String> = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["detail"].as_str())
+        .filter_map(|d| d.strip_prefix("=== Phase 3 [GATE] [site services] "))
+        .map(|d| d.split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(required, SITE_SERVICE_GATES.iter().map(|g| g.to_string()).collect(), "{v:#}");
+    assert_no_secret_in_any_record(&s, &says(&out));
+    // One credential missing: phase 3 stops the run with GB-512, naming it,
+    // and no site service's play runs.
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout);
+    let (out, _) = join_node_env(&s, Some("2"), &[], &[]);
+    assert!(!out.status.success(), "{}", says(&out));
+    let text = says(&out);
+    assert!(text.contains("GB-512: GOAT_CLI_RELEASE_TOKEN is not set"), "{text}");
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        assert!(!log.contains(play), "{play} ran after phase 3 refused:\n{log}");
+    }
+    // Not declared: no step runs it.
+    let s = site();
+    let (out, _) = join_node(&s, Some("2"));
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        assert!(!log.contains(play), "{play} ran for a site that does not declare it:\n{log}");
+    }
+}
+
 /// Gate row I3, the front door: gamma declares signal federation off and no
 /// ACME delivery, so it is a LAN site, and its core node gets the LAN routes
 /// (lan-traefik-routes.yml) for the site's core group, limited to the node,

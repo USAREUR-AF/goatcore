@@ -1548,7 +1548,41 @@ impl Converge<'_> {
             }
         }
         self.site_storage(ev, &l)?;
+        self.site_services(ev)?;
         self.admin_surfaces(ev)
+    }
+
+    /// The site services a joining site declares that write no identity
+    /// client (gate row I3): its LAN DNS, the docs and CLI download surfaces,
+    /// the log shipper and the consistency aggregator (`SITE_SERVICES`), each
+    /// only when the end-state model marks it present on this node, after the
+    /// site's storage. Each credential their plays read is required in phase 3,
+    /// before the node changes (GB-512). A model that was not read deploys
+    /// none; the publishers' SKIP line already says why.
+    fn site_services(&self, ev: &mut Vec<Phase>) -> Result<()> {
+        let Converge { repo, r, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let present: Vec<(&str, &str)> = SITE_SERVICES
+            .iter()
+            .copied()
+            .filter(|(name, _)| services.get(*name).is_some_and(|s| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && here(s)))
+            .collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let missing: Vec<String> = present.iter().filter(|(_, play)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play)| format!("{name} (ops/ansible/{play})")).collect();
+        if !missing.is_empty() {
+            return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })).into());
+        }
+        self.require_credentials(ev, &present, &site_service_ledger, "GB-512", "the site's services", "[site services]")?;
+        for (name, play) in present {
+            ev.push(p13("A", &format!("[site services] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+        }
+        Ok(())
     }
 
     /// The site's own object store and audit writer (gate row I3, #725), after
@@ -2637,6 +2671,30 @@ const PUBLISHERS: [(&str, &str); 9] = [
 /// the audit subscriber writes into MinIO. End-state catalog names.
 const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("audit-subscriber", "audit-subscriber-deploy.yml")];
 
+/// The site services join-node deploys at a joining site's core node that
+/// write no identity client (gate row I3), in the order it runs them: the
+/// LAN DNS first, since the others' names resolve through it. End-state
+/// catalog names.
+const SITE_SERVICES: [(&str, &str); 5] = [
+    ("lan-coredns", "lan-coredns-deploy.yml"),
+    ("goat-docs", "goat-docs-deploy.yml"),
+    ("goat-get", "goat-get-deploy.yml"),
+    ("goat-logship", "goat-logship-deploy.yml"),
+    ("consistency-aggregator", "consistency-aggregator-deploy.yml"),
+];
+
+/// The secrets ledger entry of a `SITE_SERVICES` service: the catalog's
+/// `ledger` (the aggregator's is the consistency console's), else its name.
+fn site_service_ledger(name: &str) -> &'static str {
+    match name {
+        "consistency-aggregator" => "consistency-console",
+        "lan-coredns" => "lan-coredns",
+        "goat-docs" => "goat-docs",
+        "goat-get" => "goat-get",
+        _ => "goat-logship",
+    }
+}
+
 /// The admin surfaces join-node deploys at a joining site's core node once the
 /// goatnet opens a write class (gate rows I3, I4), in the order it runs them:
 /// the portal and the id console before the onboard-runner, which works for
@@ -2721,7 +2779,7 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 16] = [
+const BUILDERS: [(&str, &[&str]); 21] = [
     ("minio-bootstrap.yml", &["minio"]),
     ("portal-deploy.yml", &["portal"]),
     ("id-admin-console-deploy.yml", &["id-admin-console"]),
@@ -2736,6 +2794,11 @@ const BUILDERS: [(&str, &[&str]); 16] = [
     ("grant-keyd-deploy.yml", &["grant-keyd"]),
     ("goat-coredns.yml", &["mesh-coredns"]),
     ("dashboard-deploy.yml", &["netbird-dashboard"]),
+    ("lan-coredns-deploy.yml", &["lan-coredns"]),
+    ("goat-docs-deploy.yml", &["goat-docs"]),
+    ("goat-get-deploy.yml", &["goat-get"]),
+    ("goat-logship-deploy.yml", &["goat-logship"]),
+    ("consistency-aggregator-deploy.yml", &["consistency-aggregator"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node; Grafana too, unless the step turns it
     // off (built_by).
