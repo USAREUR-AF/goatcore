@@ -45,10 +45,18 @@ drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
   docker exec "${OC_ENV[@]}" -w /opt/goat "$h" goatbuilder -C /opt/goat --yes federate "$them" --as "$s" --from "$from" --to "$to"
 }
 # Strict acceptance from one side: the route's own run, with the drill's probe launcher.
+# It runs in this shell (oc_accept needs this shell's settings), never under rec's bash -c.
 accept_as() { # $1 sovereign, $2 them, $3 avenue
   oc_accept "$1" "$2"
 }
-export -f drive accept_as
+# The route's environment is made by functions of this shell (oc_env, the loop's oc_env_more)
+# from values of this shell, so every step that reaches goatbuilder runs here, in a
+# subshell of this one (rot_here), and rec records its output; never under rec's bash -c,
+# where none of them is defined.
+export -f drive
+# rot_here <output file> <command...>: the command in a subshell of this shell, its output
+# to the file; returns its exit status.
+rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }
 # shellcheck source=/dev/null
 . "$HERE/lib/flow.sh"
 
@@ -279,13 +287,16 @@ PY
         # passed too. The agreement carries no WireGuard key, so it is the one held now.
         ad="$(docker exec "$(drv_host "$them")" sha256sum "/var/lib/goat-federation/$s/agreement.json" | cut -d' ' -f1)"
         t0="$(date +%s.%N)"; printf '%s\tpartner-step-start\n' "$t0" >> "$RECORD/rot-$k-$s.times"
-        rec "rot-partner-step-$k-$s" -- bash -c "DRIVE_EXTRA='--accept-partner-package $d --partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad' drive_x '$them' '$s' '$AVENUE' 5 14"
+        local po="$RECORD/rot-partner-step-$k-$s.out" prc=0
+        DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+          rot_here "$po" drive_x "$them" "$s" "$AVENUE" 5 14 || prc=$?
+        rec "rot-partner-step-$k-$s" -- bash -c "cat '$po'; exit $prc"
         # drive_x stops at phase 10's hand-off; phase 11 is where the partner replaces our
         # peer key. It stops at 13: phase 14 through drive has no acceptance surfaces, and
         # the acceptance step below covers 14.
-        # rec.py starts its command as a program; drive is a function, exported to child
-        # shells by lib/engine.sh's export_helpers, so it runs through bash -c.
-        rec "rot-partner-step-from-11-$k-$s" -- bash -c "drive '$them' '$s' '$AVENUE' 11 13"
+        # rec.py starts its command as a program, where drive and the route's environment
+        # are not defined: drive runs here, and rec records its output.
+        local fo="$RECORD/rot-partner-step-from-11-$k-$s.out" frc=0; rot_here "$fo" drive "$them" "$s" "$AVENUE" 11 13 || frc=$?; rec "rot-partner-step-from-11-$k-$s" -- bash -c "cat '$fo'; exit $frc"
         printf '%s\tpartner-step-end\n' "$(date +%s.%N)" >> "$RECORD/rot-$k-$s.times"
         rec "rot-tunnel-back-$k-$s" -- bash -c \
           "i=\$(iface '$s' '$them'); for _ in \$(seq 1 30); do t=\$(docker exec $HP-$s-edge wg show \$i latest-handshakes | cut -f2); [ \"\${t:-0}\" -gt '${t0%%.*}' ] 2>/dev/null && break; sleep 2; done
@@ -295,16 +306,20 @@ PY
       signing) rot_die "the partner's step after a $k rotation waits on the operator's decision in docs/design/federation-key-rotation.md §5" ;;
     esac
   fi
+  local ao arc
   for x in "$s" "$them"; do
+    ao="$RECORD/rot-acceptance-$k-$x.out"; arc=0
+    accept_as "$x" "$(other "$x")" "$AVENUE" > "$ao" 2>&1 || arc=$?
     rec "rot-acceptance-$k-$x" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" \
-      --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" -- bash -c "accept_as '$x' '$(other "$x")' '$AVENUE'"
+      --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" -- bash -c "cat '$ao'; exit $arc"
   done
   # The ordinary command again, from phase 1 with nothing changed: the resume skips 3, 6
   # and 9 (and the stops at 5 and 10, unchanged since they passed), and nothing rotates.
-  local ro="$RECORD/rot-rerun-after-$k-$s.out"
+  local ro="$RECORD/rot-rerun-after-$k-$s.out" rrc=0
+  rot_here "$ro" drive "$s" "$them" "$AVENUE" 1 14 || rrc=$?
   rec "rot-rerun-after-$k-$s" -- bash -c \
-    "drive '$s' '$them' '$AVENUE' 1 14 > '$ro' 2>&1; rc=\$?; tail -40 '$ro'
-     [ \$rc = 0 ] || exit \$rc
+    "tail -40 '$ro'
+     [ $rrc = 0 ] || exit $rrc
      for n in 3 6 9; do grep -q \"phase \$n unchanged since it passed\" '$ro' || { echo \"phase \$n was not skipped\"; exit 1; }; done
      ! grep -qF -- '--rotate' '$ro' || { echo 'the ordinary command rotated something'; exit 1; }"
 }
@@ -412,7 +427,10 @@ rot_confirmed() { # $1 side
   pub="$(cat "$WORK/$them/keys/signing.pub")"
   fp="$(docker exec "$(drv_host "$them")" python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["identity"]["ca_fingerprint"])' "/var/lib/goat-federation/$s/ours.canonical.json")"
   ad="$(docker exec "$(drv_host "$s")" sha256sum "/var/lib/goat-federation/$them/agreement.json" | cut -d' ' -f1)"
-  rec "rot-confirmed-$s" -- bash -c "DRIVE_EXTRA='--partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad' drive_x '$s' '$them' '$AVENUE' 5 6"
+  local co="$RECORD/rot-confirmed-$s.out" crc=0
+  DRIVE_EXTRA="--partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+    rot_here "$co" drive_x "$s" "$them" "$AVENUE" 5 6 || crc=$?
+  rec "rot-confirmed-$s" -- bash -c "cat '$co'; exit $crc"
 }
 
 unit_main() {
