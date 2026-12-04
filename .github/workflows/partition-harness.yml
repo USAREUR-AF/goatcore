@@ -240,6 +240,9 @@ jobs:
           portal-c2-collect-once-both-sides
           portal-c2-machine-enroll-both-sides
           portal-c2-enrolment-owner-only
+          portal-c2-vendor-edit-owner-only
+          portal-c2-budget-edit-owner-only
+          portal-c2-decide-off-owner-refused
           portal-c3-grant-revoke-both-sides
           portal-c4-probation-hold-both-sides
           portal-c5-affiliation-repair-hub-only
