@@ -109,7 +109,7 @@ Edits are admissible while the proposal is `proposed` or `sponsor_approved`. Aft
 
 ## 8. The upstream half — say what a field decides
 
-The optional GitHub username prefills the preview for advance security notices. An admin can save a corrected username or clear it in the review editor. The saved username carries no verified account binding. [ADR 1290](../adr/1290-security-notice-repository-access-requires-an-explicit-admin-action.md)
+The optional GitHub username prefills the preview for advance security notices. An admin can save a corrected username or clear it in the review editor. The saved username carries no verified account binding. [ADR 1291](../adr/1291-security-notice-repository-access-requires-an-explicit-admin-action.md)
 
 Both the invite email and the intake form now name the consequence rather than the format:
 

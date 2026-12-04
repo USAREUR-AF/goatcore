@@ -1,4 +1,4 @@
-# ADR 1290 — Security-notice repository access requires an explicit admin action
+# ADR 1291 — Security-notice repository access requires an explicit admin action
 
 | Field | Value |
 |---|---|

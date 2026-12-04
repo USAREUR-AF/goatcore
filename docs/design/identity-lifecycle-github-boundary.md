@@ -2,7 +2,7 @@
 
 **Status:** built locally. Deployment verification is separate.
 
-[Decision record](../adr/1290-security-notice-repository-access-requires-an-explicit-admin-action.md) · [Issue 1680](https://github.com/USAREUR-AF/goatcore/issues/1680)
+[Decision record](../adr/1291-security-notice-repository-access-requires-an-explicit-admin-action.md) · [Issue 1680](https://github.com/USAREUR-AF/goatcore/issues/1680)
 
 ## Implementation plan
 

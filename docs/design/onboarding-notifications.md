@@ -465,7 +465,7 @@ What changed, by step:
   for ZAGROS; see the latent-limitation note below for non-ZAGROS goatnets).
 
 GitHub repository grants and their welcome rendering are retired under
-[ADR 1290](../adr/1290-security-notice-repository-access-requires-an-explicit-admin-action.md).
+[ADR 1291](../adr/1291-security-notice-repository-access-requires-an-explicit-admin-action.md).
 Welcome messages do not list grant outcomes or request a GitHub username.
 Worked examples point at public repositories and need no onboarding invitation.
 

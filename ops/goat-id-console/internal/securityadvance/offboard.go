@@ -186,12 +186,12 @@ func (c githubClient) verifyRepoAccess(ctx context.Context, repo string, account
 // Remove checks every private repository. A failed operation is carried in the
 // result even if the remaining repositories were checked successfully.
 func (o *Offboarder) Remove(ctx context.Context, accountID int64) (int, error) {
-	return o.check(ctx, accountID, o.githubClient.removeRepoAccess)
+	return o.check(ctx, accountID, o.removeRepoAccess)
 }
 
 // Check reads effective access and pending invitations without changing either.
 func (o *Offboarder) Check(ctx context.Context, accountID int64) (int, error) {
-	return o.check(ctx, accountID, o.githubClient.verifyRepoAccess)
+	return o.check(ctx, accountID, o.verifyRepoAccess)
 }
 
 func (o *Offboarder) check(ctx context.Context, accountID int64, verify func(context.Context, string, Account) error) (int, error) {

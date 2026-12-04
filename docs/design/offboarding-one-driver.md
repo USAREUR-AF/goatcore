@@ -9,7 +9,7 @@ saved on both success and failure. Decision: ADR 1187.
 **Id console:** the Offboard button takes the reason and day and `/departures` is the register: built. The console running every plane and every goatnet: designed, not built.
 **Access review** (`/access-review` in the id console): built.
 **`goat admin offboard`:** designed, not built.
-**GitHub cleanup:** built as a separate step on the console departure under [ADR 1290](../adr/1290-security-notice-repository-access-requires-an-explicit-admin-action.md).
+**GitHub cleanup:** built as a separate step on the console departure under [ADR 1291](../adr/1291-security-notice-repository-access-requires-an-explicit-admin-action.md).
 **Not this document:** granting or demoting a platform admin is [platform-admin-lifecycle.md](platform-admin-lifecycle.md) (ADR 1182). This is for a person who has LEFT. Credential inventory and rotation runbooks live in the private `goat-credentials` repo.
 
 ## The question this answers
