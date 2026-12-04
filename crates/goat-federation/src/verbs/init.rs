@@ -823,11 +823,42 @@ mod tests {
             with_transport,
             with_data: false,
             package_version: super::super::PackageVersion::V1,
+            next_ca_fingerprint: None,
             signing_key: None,
             out: None,
             json: true,
             declaration: None,
         }
+    }
+
+    // --- our next CA (ADR 1242): identity.ca_fingerprint_next, v2 only ------------
+
+    const CUR: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const NEXT: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+    #[test]
+    fn our_next_ca_is_announced_only_in_a_v2_package() {
+        let mut a = args(false);
+        assert_eq!(next_ca_of(&a), Ok(None));
+        a.next_ca_fingerprint = Some(NEXT.into());
+        let e = next_ca_of(&a).unwrap_err();
+        assert!(e.contains("package v2"), "{e}");
+        a.package_version = super::super::PackageVersion::V2;
+        assert_eq!(next_ca_of(&a), Ok(Some(NEXT.to_string())));
+        a.next_ca_fingerprint = Some("sha256:ABC".into());
+        assert!(next_ca_of(&a).unwrap_err().contains("sha256:<64 lowercase hex>"));
+    }
+
+    #[test]
+    fn the_identity_carries_our_next_ca_beside_the_current_and_never_the_same_one() {
+        let id = identity_obj(JVal::Str(CUR.into()), JVal::Str("spiffe://xaa.example.org".into()), Some(NEXT)).unwrap();
+        let JVal::Obj(m) = id else { panic!("an object") };
+        let keys: Vec<&str> = m.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["ca_fingerprint", "ca_fingerprint_next", "trust_domain"]);
+        let JVal::Obj(m) = identity_obj(JVal::Str(CUR.into()), JVal::Str("spiffe://xaa.example.org".into()), None).unwrap() else { panic!() };
+        assert_eq!(m.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["ca_fingerprint", "trust_domain"]);
+        let e = identity_obj(JVal::Str(CUR.into()), JVal::Str("spiffe://xaa.example.org".into()), Some(CUR)).unwrap_err();
+        assert!(e.contains("different CA"), "{e}");
     }
 
     const DECL: &str = "sovereign_id = \"xaa\"\nterm_days = 30\ncut_contact = \"fed-ops@example.org\"\n\n[transport]\ninterface = \"wg-fed0\"\nendpoint = \"192.0.2.10:51820\"\nlistener = true\nproposed_link_subnet = \"169.254.77.0/31\"\nmeasured_mtu = 1380\n";

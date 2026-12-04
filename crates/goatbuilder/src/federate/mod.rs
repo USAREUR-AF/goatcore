@@ -2301,6 +2301,34 @@ mod tests {
         }
     }
 
+    /// While our CA's rotation is announced (ADR 1242), phase 3 of a v2
+    /// peering emits our next CA: FED_NEXT_CA_FINGERPRINT, which goatbuilder
+    /// derives from the CA rotation record, becomes `--next-ca-fingerprint`.
+    /// Without it, or on a v1 peering, phase 3 is the line it was.
+    #[test]
+    fn phase_3_announces_our_next_ca_on_a_v2_peering_when_one_is_set() {
+        let work = tempfile::tempdir().unwrap();
+        let work_s = work.path().display().to_string();
+        let o = Options { with: "velmara", env: None, r#as: None, edge_group: None, work: Some(&work_s), mock: None, from: 1, to: 99, dry_run: true, table: false };
+        let next = format!("sha256:{}", "2".repeat(64));
+        let words = |v: &str, n: Option<&str>| {
+            runenv::set("FED_PACKAGE_VERSION", v);
+            match n {
+                Some(n) => runenv::set("FED_NEXT_CA_FINGERPRINT", n),
+                None => runenv::unset("FED_NEXT_CA_FINGERPRINT"),
+            }
+            let ps = plan_with(&repo(), &o, &work_s, "edge-x", "resume", true, false);
+            ps.iter().find(|p| p.n == 3).unwrap().verb.clone().expect("in process").1
+        };
+        let with = words("v2", Some(&next));
+        assert!(with.join(" ").contains(&format!("--next-ca-fingerprint {next}")), "{with:?}");
+        assert!(verbs::parses(&with), "{with:?}");
+        assert!(!words("v2", None).join(" ").contains("--next-ca-fingerprint"));
+        assert!(!words("v1", Some(&next)).join(" ").contains("--next-ca-fingerprint"));
+        runenv::unset("FED_PACKAGE_VERSION");
+        runenv::unset("FED_NEXT_CA_FINGERPRINT");
+    }
+
     /// FED_MEASURE=ssh: phase 3 runs `goatbuilder federate init --over-ssh` in
     /// process with no DOCKER_HOST, whoever runs the other verbs; its words
     /// parse as the verb line, so the plan runs what it prints. Every other
