@@ -466,7 +466,26 @@ fn from_deployment(
             format!("<deploy.state_dir>/{site}-ca/<partner>-ca-rotation.json"),
         ),
     };
+    // While our CA's rotation is announced or switched, our next CA comes
+    // from the record, for every run: phase 3 announces it, and the directory
+    // step and phase 8 read the copy of its certificate beside the record.
+    let read_at = crate::federate::runenv::var("FED_CA_ROTATION_RECORD")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| record.clone());
+    let under_way = read_at
+        .as_ref()
+        .and_then(|p| crate::federate::ca_rotation::read(Path::new(p)).ok().flatten().map(|r| (p.clone(), r)))
+        .filter(|(_, r)| matches!(r.stage.as_str(), "announced" | "switched"));
+    let next_fp = under_way.as_ref().and_then(|(_, r)| r.next.clone());
+    let next_cert = under_way
+        .as_ref()
+        .map(|(p, _)| crate::federate::ca_rotation::next_cert_path(Path::new(p)))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string());
     v.push(input("FED_CA_ROTATION_RECORD", record, record_src));
+    v.push(input("FED_NEXT_CA_FINGERPRINT", next_fp, "the CA rotation record, while our CA's rotation is announced or switched".to_string()));
+    v.push(input("FED_NEXT_CA_CERT", next_cert, "beside the CA rotation record, while our CA's rotation is announced or switched".to_string()));
     let home = crate::federate::runenv::var("HOME").unwrap_or_default();
     let (ident, ident_src) = match gv("goat_federation_age_identity") {
         Some(i) => (Some(i), at("goat_federation_age_identity")),

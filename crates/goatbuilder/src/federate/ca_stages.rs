@@ -130,6 +130,12 @@ pub fn status(f: &Facts) -> String {
     }
 }
 
+/// `sha256:<hex>` of `b`.
+pub(crate) fn sha256_of(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{}", Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>())
+}
+
 /// The fingerprint of `--next-ca`, checked: exactly one certificate and no
 /// private key, a CA, not our current CA, never retired, valid long enough.
 fn next_ca(f: &Facts, w: &str) -> Result<String> {
@@ -179,7 +185,12 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 return Err(not_yet(p, w, format!("`rotate {p} ca announce` is for a package v2 peering; {p} runs package v1, whose package carries one CA, so our CA rotates with a gap: goatbuilder federate rotate {p} ca gap --next-ca <pem> (ADR 1242 decision 6). Nothing ran")));
             }
             if let Some(r) = under_way(&f.record) {
-                return Err(not_yet(p, w, format!("a rotation of our CA is under way on {p} (stage {}); finish it before announcing another. `rotate {p} ca` names the next stage. Nothing ran", r.stage)));
+                // The same announce again, with the file the record names, resumes it.
+                let resumes = r.stage == "announced"
+                    && f.next_ca.as_ref().is_some_and(|b| r.next_cert_sha256.as_deref() == Some(sha256_of(b).as_str()));
+                if !resumes {
+                    return Err(not_yet(p, w, format!("a rotation of our CA is under way on {p} (stage {}); finish it before announcing another. `rotate {p} ca` names the next stage. Nothing ran", r.stage)));
+                }
             }
             if f.record.as_ref().is_some_and(|r| r.compromised) {
                 return Err(not_yet(p, w, format!("the CA rotation record of {p} marks our CA compromised (gap --compromised); a compromised CA is never overlapped, so announce is refused (ADR 1242 decision 7). Nothing ran")));
@@ -308,6 +319,9 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         return Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED));
     };
     let to = check(stage, &f)?;
+    if stage == Stage::Announce {
+        return announce(repo, o, &f, &place, to.unwrap_or_default());
+    }
     Err(refuse(
         "GB-189",
         format!(
@@ -317,6 +331,51 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
             to.map(|t| format!(" (it would move to {t})")).unwrap_or_default()
         ),
     ))
+}
+
+/// The announce run (design §2.2): the record first (stage announced, our
+/// next CA, the digest of the exact file given, a new id unless resumed), a
+/// copy of the next CA's certificate beside it, then `<work>/rotation.json`
+/// naming the rotation so phase 3 measures a new package, then phases 3 to
+/// 14. Every phase takes our next CA from the record (preflight: phase 3's
+/// FED_NEXT_CA_FINGERPRINT, the directory step's and phase 8's
+/// FED_NEXT_CA_CERT). No CA key is read: announcing changes no leaf.
+fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: String) -> Result<crate::Report> {
+    let bytes = f.next_ca.clone().unwrap_or_default();
+    let digest = sha256_of(&bytes);
+    let record = match f.record.clone() {
+        Some(r) if r.stage == "announced" && r.next_cert_sha256.as_deref() == Some(digest.as_str()) => r,
+        old => {
+            let mut r = Record::new("announced", &f.current);
+            if let Some(old) = old {
+                r.retired = old.retired;
+                r.compromised = old.compromised;
+                r.partner_retired = old.partner_retired;
+                r.partner_replaced = old.partner_replaced;
+            }
+            r.id = format!("ca-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+            r.next = Some(next.clone());
+            r.next_cert_sha256 = Some(digest);
+            ca_rotation::write(place, &r)?;
+            r
+        }
+    };
+    ca_rotation::write_next_cert(place, &bytes)?;
+    let work = std::path::PathBuf::from(super::work_dir(o));
+    std::fs::create_dir_all(&work)?;
+    let rot = work.join(super::rotation::RECORD_FILE);
+    let want = format!("{{\"key\":\"ca\",\"nonce\":\"{}\"}}\n", record.id);
+    if std::fs::read_to_string(&rot).ok().as_deref() != Some(want.as_str()) {
+        std::fs::write(&rot, want)?;
+    }
+    let from = o.from.max(3);
+    let mut s = super::run::Surface {
+        stage: "rotate",
+        again: (from <= 3).then(|| format!("goatbuilder federate {} {} ca announce --next-ca <pem>", super::rotation::VERB, o.with)),
+        resume: false,
+        ..Default::default()
+    };
+    super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
 }
 
 #[cfg(test)]
