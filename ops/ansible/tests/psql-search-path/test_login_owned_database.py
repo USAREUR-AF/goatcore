@@ -56,7 +56,7 @@ PG = f"{TAG}-pg"
 SP = f"{TAG}-spock"
 PW = "throwaway-test-only"
 SESSION_OPTIONS = ("-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table"
-                   " -c standard_conforming_strings=on")
+                   " -c standard_conforming_strings=on -c role=none")
 results: list[tuple[str, str, str]] = []
 
 

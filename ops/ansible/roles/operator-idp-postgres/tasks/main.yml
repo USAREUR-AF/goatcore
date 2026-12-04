@@ -128,7 +128,7 @@
           - docker
           - exec
           - -e
-          - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
+          - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
           - --env-file
           - "{{ operator_idp_pg_env.path }}"
           - "{{ operator_idp_pg_container_name }}"
