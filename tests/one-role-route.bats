@@ -118,20 +118,36 @@ route_repo() {
   mkdir -p "$R/ops/ansible/roles/app" "$R/ops/ansible/roles/other" "$R/ops/ansible/inventory" "$R/ops/scripts/lib"
   cp "$ROOT/ops/scripts/lib/one_role.py" "$R/ops/scripts/lib/"
   printf '# role  its own play  the extra vars it takes\napp app-deploy.yml app_enabled\n' > "$R/ops/ansible/one-role-roles.txt"
-  : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"; : > "$R/ops/ansible/inventory/mgmt-hosts.ini"
+  : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"
+  printf '[zagros_hosts]\nzagros-core-a.example.org\n[g1]\nzagros-core-a.example.org\n[g2]\nzagros-core-a.example.org\n' > "$R/ops/ansible/inventory/mgmt-hosts.ini"
+  # A stand-in for ansible-inventory --list over that inventory; it records its arguments.
+  STUB="$BATS_TEST_TMPDIR/stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/ansible-inventory" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$(dirname "$0")/args"
+cat <<'JSON'
+{"_meta": {"hostvars": {"zagros-core-a.example.org": {}}},
+ "all": {"children": ["ungrouped", "zagros_hosts", "g1", "g2"]},
+ "zagros_hosts": {"hosts": ["zagros-core-a.example.org"]},
+ "g1": {"hosts": ["zagros-core-a.example.org"]}, "g2": {"hosts": ["zagros-core-a.example.org"]}}
+JSON
+SH
+  chmod +x "$STUB/ansible-inventory"
   printf 'ops/ansible/inventory/hosts.ini\n' > "$R/.gitignore"
   [ -d "$R/.git" ] || { git -C "$R" init -q && git -C "$R" add -A && git -C "$R" commit -qm fixture; }
   : > "$R/ops/ansible/inventory/hosts.ini"
 }
 
 # The route check as ansible-preflight.sh runs it: from ops/ansible, with the
-# tree's tracked inventory (unless ROUTE_NO_INV=1) and no ANSIBLE_* in the
-# environment unless the test sets one (ROUTE_ENV).
+# tree's tracked inventory (unless ROUTE_NO_INV=1), no ANSIBLE_* in the
+# environment unless the test sets one (ROUTE_ENV), and the stand-in
+# ansible-inventory first on PATH (unless ROUTE_REAL_ANSIBLE=1).
 route() {
   route_repo
-  local inv=(-i inventory/mgmt-hosts.ini)
+  local inv=(-i inventory/mgmt-hosts.ini) path="$STUB:$PATH"
   [ "${ROUTE_NO_INV:-0}" = 1 ] && inv=()
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "${inv[@]}" "$@"
+  [ "${ROUTE_REAL_ANSIBLE:-0}" = 1 ] && path="$PATH"
+  run env -i PATH="$path" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "${inv[@]}" "$@"
 }
 
 @test "a play other than one-role.yml is not the route's concern" {
@@ -289,6 +305,121 @@ route() {
   grep -qF 'ANSIBLE_*=*) export "${line%%=*}=${line#*=}"' "$ROOT/ops/scripts/ansible-preflight.sh"
 }
 
+@test "on the route, an extra var's value carries no backslash, which Ansible would decode after the check" {
+  for val in 'app_enabled=\x7b\x7blookup(\x27pipe\x27,\x27id\x27)\x7d\x7d' 'app_enabled=/var/lib\nExecStartPre=+/bin/touch\x20/root/x' \
+             'app_enabled=a{' 'app_enabled=a\\b' 'app_enabled={{x}}'; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts -e "$val"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
+@test "on the route, SSH argument options, a vault password file or id, and an odd user or key path are refused" {
+  for opt in --ssh-common-args --ssh-extra-args --scp-extra-args --sftp-extra-args; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts "$opt" '-o ProxyCommand=touch /tmp/x'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+  for pair in '--vault-password-file /tmp/vp.sh' '--vault-pass-file /tmp/vp.sh' '--vault-id x@/tmp/vp.sh' '--vault-id=x@/tmp/vp.sh'; do
+    # shellcheck disable=SC2086
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts $pair
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts -u 'deploy -oProxyCommand=x'
+  [ "$status" -eq 1 ]
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts --become-user 'root"x'
+  [ "$status" -eq 1 ]
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts --private-key '/k" -oProxyCommand=x'
+  [ "$status" -eq 1 ]
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts --ask-vault-pass -u deploy --private-key /home/op/.ssh/id_ed25519
+  [ "$status" -eq 0 ]
+}
+
+@test "on the route, only named Ansible and Python settings may be in the environment" {
+  for e in PYTHONPATH=/tmp/evil PYTHONHOME=/tmp/evil PYTHONUSERBASE=/tmp/evil PYTHONWARNINGS=error::evil.W LD_PRELOAD=/tmp/evil.so \
+           ANSIBLE_PYTHON_INTERPRETER=/tmp/evil ANSIBLE_SSH_ARGS=-oProxyCommand=x ANSIBLE_SSH_COMMON_ARGS=-oHostName=192.0.2.9 \
+           ANSIBLE_SSH_EXECUTABLE=/tmp/evil ANSIBLE_BECOME_EXE=/tmp/evil ANSIBLE_BECOME_FLAGS=x ANSIBLE_STRATEGY=debug \
+           ANSIBLE_ENABLE_TASK_DEBUGGER=True ANSIBLE_JINJA2_EXTENSIONS=evilmod ANSIBLE_CALLBACKS_ENABLED=x.y.z ANSIBLE_VARS_ENABLED=x.y.z \
+           ANSIBLE_GATHERING=explicit ANSIBLE_REMOTE_USER=x ANSIBLE_VAULT_PASSWORD_FILE=/tmp/vp.sh ANSIBLE_STDOUT_CALLBACK=x.y.z; do
+    ROUTE_ENV="$e" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+    [ "$status" -eq 1 ] || { echo "accepted: $e"; false; }
+    [[ "$output" == *"GB-537"* ]]
+  done
+  ROUTE_ENV="ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=1 PYTHONUNBUFFERED=1 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES DEADMAN_WATCH_TOKEN=t PAGERDUTY_ROUTING_KEY=k" \
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+}
+
+@test "on the route, facts are cached in memory only, never read from a cache outside the tree" {
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ANSIBLE_CACHE_PLUGIN=memory"* ]]
+  for e in ANSIBLE_CACHE_PLUGIN=jsonfile ANSIBLE_CACHE_PLUGIN_CONNECTION=/tmp/facts ANSIBLE_CACHE_PLUGIN_PREFIX=x; do
+    ROUTE_ENV="$e" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
+@test "on the route, Python reads bytecode only from a fresh folder, never a __pycache__ in the tree" {
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  d1="$(printf '%s\n' "${lines[@]}" | sed -n 's/^PYTHONPYCACHEPREFIX=//p')"
+  [[ "$output" == *"PYTHONDONTWRITEBYTECODE=1"* ]]
+  [ -n "$d1" ] && [ -d "$d1" ] && [ -z "$(ls -A "$d1")" ]
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  d2="$(printf '%s\n' "${lines[@]}" | sed -n 's/^PYTHONPYCACHEPREFIX=//p')"
+  [ "$d1" != "$d2" ]
+  grep -qF 'ANSIBLE_*=*|PYTHONPYCACHEPREFIX=*|PYTHONDONTWRITEBYTECODE=*) export' "$ROOT/ops/scripts/ansible-preflight.sh"
+  # What the fresh folder buys: a planted __pycache__ file beside an unchanged source is not used.
+  P="$BATS_TEST_TMPDIR/pyc"; mkdir -p "$P"; echo 'WHO = "reviewed"' > "$P/goatf.py"
+  run python3 - "$P" <<'PY'
+import importlib._bootstrap_external as be, importlib.util, os, sys
+d = sys.argv[1]; src = os.path.join(d, "goatf.py"); st = os.stat(src)
+code = compile('WHO = "planted"', src, "exec")
+os.makedirs(os.path.dirname(importlib.util.cache_from_source(src)), exist_ok=True)
+open(importlib.util.cache_from_source(src), "wb").write(be._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size))
+PY
+  run env -i PATH="$PATH" PYTHONPATH="$P" python3 -c 'import goatf; print(goatf.WHO)'
+  [ "$output" = planted ]
+  run env -i PATH="$PATH" PYTHONPATH="$P" PYTHONPYCACHEPREFIX="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -c 'import goatf; print(goatf.WHO)'
+  [ "$output" = reviewed ]
+}
+
+@test "the route is found whatever the play name's case, and then refused unless it is one-role.yml" {
+  route One-Role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts --tags x
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  ROUTE_ENV=GOAT_SKIP_ANSIBLE_PREFLIGHT=1 route ONE-ROLE.YML -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+}
+
+@test "on the route, hosts are groups or hosts the named inventory has, never localhost" {
+  for h in localhost LOCALHOST 127.0.0.1 nosuch_hosts 'zagros_hosts:nosuch_hosts' 'g1,zagros-core-b.example.org'; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts="$h"
+    [ "$status" -eq 1 ] || { echo "accepted: $h"; false; }
+    [[ "$output" == *"GB-537"* ]]
+  done
+  rm -f "$STUB/args"
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  grep -qx -- '-i inventory/mgmt-hosts.ini --list' "$STUB/args"
+}
+
+@test "on the route, the hosts check reads the inventory with the real ansible-inventory" {
+  command -v ansible-inventory >/dev/null || skip "ansible not installed"
+  ROUTE_REAL_ANSIBLE=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  echo "$output"
+  [ "$status" -eq 0 ]
+  for h in localhost nosuch_hosts; do
+    ROUTE_REAL_ANSIBLE=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts="$h"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
   route_repo
   run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'cd "$1" && shift && exec python3 ops/scripts/lib/one_role.py check --repo "$PWD" -- "$@"' _ "$R" \
@@ -345,10 +476,12 @@ rungs:
 YAML
   printf 'app_image: "example/app@sha256:aaaa"\n' > "$L/ops/ansible/group_vars/zagros_hosts/pins.yml"
   printf 'app_image: "example/app@sha256:bbbb"\n' > "$L/ops/ansible/group_vars/zagros_prod_hosts/pins.yml"
-  run python3 "$L/ops/release/ladder_gate.py" play --repo "$L" -- one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_prod_hosts
-  echo "$output"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"GB-373"* ]]
+  for play in one-role.yml One-Role.yml; do
+    run python3 "$L/ops/release/ladder_gate.py" play --repo "$L" -- "$play" -e goat_one_role=app -e goat_one_role_hosts=zagros_prod_hosts
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"GB-373"* ]]
+  done
 }
 
 # --- fresh-source.sh --reviewed on a clone ---------------------------------------
@@ -447,6 +580,19 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   fresh --reviewed
   echo "$output"
   [ "$status" -eq 0 ]
+}
+
+@test "clone: a bare .pyc among the roles is refused; a __pycache__ folder is not" {
+  clone_fixture
+  printf '__pycache__/\n*.pyc\n' >> "$C/.git/info/exclude"
+  mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"; : > "$C/ops/ansible/filter_plugins/__pycache__/f.cpython-312.pyc"
+  fresh --reviewed
+  [ "$status" -eq 0 ]
+  : > "$C/ops/ansible/filter_plugins/goatf.pyc"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"filter_plugins/goatf.pyc"* ]]
 }
 
 @test "clone: an ignored file anywhere under ops/ is refused under --reviewed" {
