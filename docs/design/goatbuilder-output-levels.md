@@ -341,7 +341,8 @@ accept them too.
   unchanged. Only these verbs' probes show: a dry run of a verb that drives
   hosts also starts no run, and its probes stay off stderr at every level, so
   `-o json` stdout and stderr together stay one JSON document (the parity
-  gates read them so).
+  gates read them so). For the same reason a read-only verb run with `-o json`
+  or `-o yaml` writes its probes to its log alone, at every level.
 
 ### Not in scope
 
