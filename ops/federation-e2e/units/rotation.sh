@@ -296,6 +296,21 @@ rot_retired() { # $1 key
 # agreement's digest, the values the partner's step after a transport rotation passes. The
 # lab binds the keyring by hand, so without this the side that rotates transport first has
 # none, and its rotate and the ordinary command after it stop at phase 5 for the call.
+# The operator's pass criterion for loss across a key rotation (4 Dec): each rotating side
+# may have one gap in delivery of 5 to 60 s (lib/samples.py GAP_MIN_S, GAP_MAX_S), and
+# nothing is lost outside it. The span and windows lib/samples.py check reads for it, over
+# the keys given: from the first window record to the last, and one --rotation per rotated
+# side. Nothing when no key given has a window record.
+rot_loss_args() { # $@ the keys rotated
+  local k f
+  for k in "$@"; do f="$RECORD/rot-$k.window"; [ -f "$f" ] && cat "$f"; done | awk -F'\t' '
+    NR == 1 || $1 + 0 < lo + 0 { lo = $1 }
+    NR == 1 || $1 + 0 > hi + 0 { hi = $1 }
+    $2 == "side-start" { a[$3] = $1 }
+    $2 == "side-end" && ($3 in a) { w = w " --rotation " a[$3] " " $1; delete a[$3] }
+    END { if (NR) printf "--from %s --to %s%s\n", lo, hi, w }'
+}
+
 rot_confirmed() { # $1 side
   local s="$1" them pub fp ad; them="$(other "$s")"
   pub="$(cat "$WORK/$them/keys/signing.pub")"
@@ -363,7 +378,17 @@ PY
        python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in transport|carrier) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
-  # Not decidable yet: how much may be lost across a rotation (the same question as B4's).
-  mark "key-rotation.samples-loss" BLOCKED "loss tolerance across a rotation awaits the operator's decision (as B4); the flow's figures are in rot-samples.json"
+  # The operator's criterion (rot_loss_args): over every rotated key, one gap of 5 to 60 s
+  # per rotating side, and nothing lost outside one.
+  local span
+  # shellcheck disable=SC2086
+  span="$(rot_loss_args $rotated)"
+  if [ -n "$span" ]; then
+    rec "rot-samples-loss" -- bash -c \
+      "python3 '$HERE/lib/samples.py' check --gap $span \
+         --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
+  else
+    mark "key-rotation.samples-loss" "NOT APPLICABLE" "no key rotated in this run"
+  fi
   rec "rot-no-pending" -- bash -c "for s in $NATED $PARTNER; do o=\$(docker exec \$(drv_host \$s) find /var/lib/goat-federation -name .rotation-pending) || { echo \"could not search \$s\"; exit 1; }; [ -z \"\$o\" ] || { echo \"\$o\"; exit 1; }; done; echo none"
 }

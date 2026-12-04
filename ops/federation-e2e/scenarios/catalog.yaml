@@ -1308,8 +1308,9 @@ scenarios:
       (spire-ca-rotation, BLOCKED).
       Values are stored during and after every rotation and the last five of each flow are
       stored (samples-resume), and no .rotation-pending file remains. How much a flow may lose
-      during a rotation is an operator decision not yet made (the same as gate row B4's
-      re-convergence): samples-loss reads BLOCKED until it is, with the flow's figures kept. The partner's step
+      during a rotation is the operator's criterion (4 Dec): each rotating side may have one
+      gap in delivery of 5 to 60 s, and nothing is lost outside it (samples-loss, over every
+      rotated side's window). The partner's step
       after a transport or signing rotation waits on §5's decision.
     checks:
       - {id: rotate-leaves-first-ran, step: "rot-rotate-leaves-{A}-ran"}
