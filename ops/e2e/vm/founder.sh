@@ -229,7 +229,10 @@ for t in qemu-system-x86_64 qemu-img ssh scp curl python3 sha256sum xorriso; do 
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "no usable /dev/kvm"
 WORK="$(cd "$WORK" && pwd)"; IMAGE="$(cd "$(dirname "$IMAGE")" && pwd)/$(basename "$IMAGE")"
 mkdir -p "$RECORD"; RECORD="$(cd "$RECORD" && pwd)"
-BOX_MEM="${FOUNDER_BOX_MB:-8192}"; LAPTOP_MEM="${FOUNDER_LAPTOP_MB:-2560}"; NODE_MEM="${FOUNDER_NODE_MB:-3072}"
+BOX_MEM="${FOUNDER_BOX_MB:-8192}"; BOX_DISK=""; LAPTOP_MEM="${FOUNDER_LAPTOP_MB:-2560}"; NODE_MEM="${FOUNDER_NODE_MB:-3072}"
+# A full-preset founder runs every component of the full preset on the one box: more
+# memory than a goatlite, and an 80G disk (cloud-init grows the root to it on first boot).
+if [ "${PRESET:-lite}" = full ]; then BOX_MEM="${FOUNDER_BOX_MB:-12288}"; BOX_DISK=80G; fi
 NB_VERSION="0.75.1"   # the NetBird client every machine of the run is pinned to
 NODE_N=3; NODE_ADDR="10.88.0.$NODE_N"   # the node VM: seed() gives it 10.88.0.<n>
 PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NODE=$NET-node-2
@@ -373,6 +376,18 @@ if [ "$NODE_IMAGE" = debian-13 ]; then
 fi
 SSH_O=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=30)
 on_laptop() { ssh "${SSH_O[@]}" -i "$WORK/laptop-key" -p "$PORT" lab@127.0.0.1 "$@"; }
+# gb_yaml [GROUP...] < goatbuilder.yaml: the run's goatbuilder.yaml, from stdin. A goatlite
+# has none, so it is written whole. A full-preset founder has the one goatbuilder grow
+# wrote: the run's sites go into it, grow's preset, secrets store and deploy facts stay,
+# and each GROUP joins the goatnet's groups.
+gb_yaml() {
+  if [ "${PRESET:-lite}" = full ]; then
+    local g a=""; for g in "$@"; do a="$a --group $g"; done
+    on_laptop "cd ~/goatcore && python3 ops/e2e/vm/goatbuilder-yaml-merge.py ops/goatbuilder/goatbuilder.yaml$a"
+  else
+    on_laptop "cd ~/goatcore && cat > ops/goatbuilder/goatbuilder.yaml"
+  fi
+}
 PIDS=()
 mask() { sed -E -i 's/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/<uuid-masked>/g; s/nbp_[A-Za-z0-9]+/<token-masked>/g' "$1"; }
 finish() {
@@ -480,7 +495,7 @@ LISTEN_RC=0; LISTENERS=$([ "$THEN" != network-jump ] || [ -z "$REAL" ] || real_n
 [ "$LISTEN_RC" = 0 ] || [ "$LISTEN_RC" = 1 ] || die "the jump box $REAL: its TCP listeners could not be read (sudo -n ss -Hltnp over SSH), so phase 15's network-jump-accepts-only-ssh cannot be checked before the run; no VM was made"
 REAL_FAMILY=host-class; TP_FAMILY=host-class; NJ_FAMILY=host-class
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
-qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2"
+qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2" ${BOX_DISK:+"$BOX_DISK"}
 qemu-img create -q -f qcow2 -F qcow2 -b "$NODE_BASE" "$R/node.qcow2" 30G
 seed box ubuntu 2; seed node ubuntu "$NODE_N"
 if [ -n "$WIRE_PORTS" ]; then
@@ -856,7 +871,7 @@ if [ -z "$STOPPED" ]; then
     # does not make (ops/goatbuilder/fixtures/join-node-third-site has the shape). The
     # record lists each of these as a declaration.
     JUP="$(printf '%s' "$JSITE" | tr '[:lower:]-' '[:upper:]_')"; JG="$(printf '%s' "$JSITE" | tr '-' '_')_hosts"
-    on_laptop "cd ~/goatcore && cat > ops/goatbuilder/goatbuilder.yaml" <<EOF
+    gb_yaml "$JG" <<EOF
 schema: goatbuilder/v1
 repo: {source: example-org/example-repo, image_namespace: ghcr.io/example-org}
 components:
@@ -992,8 +1007,14 @@ EOF
     # sidecar: the end-state model then reads its services as the goatnet's (a
     # service the goatlite declares absent is absent here too), and goatbuilder
     # reads its deploy ledgers under the goatnet's environment.
+    # A full-preset goatnet's members are its environment's groups in goatbuilder.yaml,
+    # where gb_yaml put $JG above.
+    if [ "${PRESET:-lite}" = full ]; then
+      DECLS+=("the joining site's group, $JG, a member of the goatnet $NET: in its environment's groups in goatbuilder.yaml")
+    else
     on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $JG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $JG' ops/pins/lite-pins.yaml"
     DECLS+=("the joining site's group, $JG, a member of the goatnet $NET in ops/pins/lite-pins.yaml")
+    fi
     # The founder's management host and the joining site's reach each other (ADR 1131:
     # a management host is INFRA, and INFRA reaches INFRA; ADR 1114): the rule growth
     # declares in the founder's rule intents, applied by standup phase 12 again,
@@ -1033,7 +1054,8 @@ PY
     on_laptop "cd ~/goatcore && sed -e 's/^site_id: $NET\([[:space:]]\|\$\)/site_id: $JSITE\1/' -e 's|^out_dir: \(.*\)/$NET-leaves|out_dir: \1/$JSITE-leaves|' -e 's/urn:goat:$NET:/urn:goat:$JSITE:/g' -e 's/\\.$NET\\.$zone/.$JSITE.$zone/g' ops/enrollment/manifests/$NET-certs.yaml > ops/enrollment/manifests/$JSITE-certs.yaml"
     DECLS+=("the site's certificate manifest: the founder's, under the goatnet's CA")
   else
-  on_laptop "cd ~/goatcore && cat > ops/goatbuilder/goatbuilder.yaml && sed -i '/^mgmt-$NET-01 /a $NODE ansible_host=$NODE_ADDR ansible_user=ubuntu site_name=$NET-b router_role=B signal_uri=netbird.$zone:443' ops/ansible/inventory/mgmt-hosts.ini" <<EOF
+  on_laptop "cd ~/goatcore && sed -i '/^mgmt-$NET-01 /a $NODE ansible_host=$NODE_ADDR ansible_user=ubuntu site_name=$NET-b router_role=B signal_uri=netbird.$zone:443' ops/ansible/inventory/mgmt-hosts.ini"
+  gb_yaml <<EOF
 schema: goatbuilder/v1
 repo: {source: example-org/example-repo, image_namespace: ghcr.io/example-org}
 components:
