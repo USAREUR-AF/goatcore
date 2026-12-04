@@ -1693,3 +1693,131 @@ def test_a_package_naming_another_party_is_not_offered(tmp_path):
     assert not (tmp_path / d.INCOMING).exists(), warnings
     assert theirs.read_bytes() == on_disk
     assert any("GB-191" in w and "`xac`" in w and "`xab`" in w for w in warnings), warnings
+
+
+# ---- ADR 1242 decision 4: a partner's CA set, placed as phase 5 confirmed it ----------
+
+def package_v2_with_next(tmp_path, sid, fingerprint, next_fp, name=None):
+    """sid's conformance package as package v2 announcing next_fp as its next CA, re-signed."""
+    src = XAA if sid == "xaa" else XAB
+    pkg = {k: v for k, v in json.loads(src.read_bytes()).items() if k != "signature"}
+    pkg["spec"] = "federation-package/v2"
+    pkg["identity"] = dict(pkg["identity"], ca_fingerprint=fingerprint, ca_fingerprint_next=next_fp)
+    seed = d.load_seed(str(KEY[sid]))
+    raw = d.canonical(dict(pkg, signature=d.b64(d.sign(seed, d.canonical(pkg)))))
+    p = tmp_path / (name or f"{sid}.v2.canonical.json")
+    p.write_bytes(raw)
+    return p
+
+
+def serve_v2_partner(server, tmp_path, hosted):
+    """xab publishes a v2 package announcing a next CA; the directory then serves `hosted`
+    (names of the CAs minted here: cur, next, other) as their CA. Returns the work
+    directory, the fingerprints by name and the certificates by name."""
+    pems, fps = {}, {}
+    for n in ("cur", "next", "other"):
+        pems[n], fps[n] = mint_ca(tmp_path, f"xab-{n}")
+    (tmp_path / "xab-cur.pem").write_bytes(pems["cur"])
+    pkg = package_v2_with_next(tmp_path, "xab", fps["cur"], fps["next"])
+    run("--url", server, "--ours", pkg, "--key", KEY["xab"], "--ca", tmp_path / "xab-cur.pem")
+    Server.hosted["xab/ca"] = b"".join(pems[n] for n in hosted)
+    work = tmp_path / "work"
+    work.mkdir()
+    return work, fps, pems
+
+
+def lookup_xab(server, work, *extra):
+    return run("--url", server, "--ours", XAA, "--their-id", "xab", "--theirs", work / "theirs.canonical.json",
+               "--work", work, *extra)
+
+
+def placed(work):
+    return [d.sha256_of(c) for c in d.pem_certificates((work / "theirs-ca.pem").read_bytes())]
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_v2_partners_ca_set_is_placed_one_certificate_per_fingerprint_and_read_back(server, tmp_path):
+    work, fps, _ = serve_v2_partner(server, tmp_path, ["next", "other", "cur"])
+    rc, out = lookup_xab(server, work)
+    assert rc == 0, out
+    # Exactly the set the package names, the current CA first; never the rest of what is served.
+    assert placed(work) == [fps["cur"], fps["next"]], out
+    assert f"their CA fingerprint:  {d.fingerprint_groups(fps['cur'])}" in out
+    assert f"their next CA:         {d.fingerprint_groups(fps['next'])}" in out
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_ca_set_whose_next_ca_is_not_served_is_not_placed(server, tmp_path):
+    work, fps, _ = serve_v2_partner(server, tmp_path, ["cur"])
+    rc, out = lookup_xab(server, work)
+    assert rc == 0 and "FAIL    CA fingerprint" in out and fps["next"] in out, out
+    assert not (work / "theirs-ca.pem").exists()
+
+
+@needs_ed25519
+@needs_openssl
+def test_the_ca_set_phase_5_confirmed_is_placed(server, tmp_path):
+    work, fps, _ = serve_v2_partner(server, tmp_path, ["cur", "next"])
+    rc, out = lookup_xab(server, work, "--confirmed-ca", fps["next"], "--confirmed-ca", fps["cur"])
+    assert rc == 0, out
+    assert placed(work) == [fps["cur"], fps["next"]], out
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_next_ca_changed_after_phase_5_is_a_new_question_and_nothing_is_placed(server, tmp_path):
+    work, fps, _ = serve_v2_partner(server, tmp_path, ["cur", "next", "other"])
+    # Phase 5 confirmed {cur, other}; the package now names {cur, next}.
+    rc, out = lookup_xab(server, work, "--confirmed-ca", fps["cur"], "--confirmed-ca", fps["other"])
+    assert rc == 0, out
+    assert "FAIL    CA set" in out and "GB-330:" in out, out
+    assert fps["next"] in out and fps["other"] in out, "names the next CA served and the one confirmed"
+    assert not (work / "theirs-ca.pem").exists() and not (work / "theirs-ca.pem.unconfirmed").exists()
+    assert "their CA fingerprint:  " not in out, "nothing is read back from a set no one confirmed"
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_next_ca_dropped_or_added_after_phase_5_is_a_new_question(server, tmp_path):
+    work, fps, _ = serve_v2_partner(server, tmp_path, ["cur", "next"])
+    # Phase 5 confirmed the current CA alone; the package now announces a next CA.
+    rc, out = lookup_xab(server, work, "--confirmed-ca", fps["cur"])
+    assert rc == 0 and "GB-330:" in out and fps["next"] in out, out
+    assert not (work / "theirs-ca.pem").exists()
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_v1_package_names_one_ca_whatever_else_it_carries(server, tmp_path):
+    pems, fps = {}, {}
+    for n in ("cur", "next"):
+        pems[n], fps[n] = mint_ca(tmp_path, f"xab-{n}")
+    (tmp_path / "xab-cur.pem").write_bytes(pems["cur"])
+    src = {k: v for k, v in json.loads(XAB.read_bytes()).items() if k != "signature"}
+    src["identity"] = dict(src["identity"], ca_fingerprint=fps["cur"], ca_fingerprint_next=fps["next"])
+    seed = d.load_seed(str(KEY["xab"]))
+    pkg = tmp_path / "xab.v1.canonical.json"
+    pkg.write_bytes(d.canonical(dict(src, signature=d.b64(d.sign(seed, d.canonical(src))))))
+    run("--url", server, "--ours", pkg, "--key", KEY["xab"], "--ca", tmp_path / "xab-cur.pem")
+    Server.hosted["xab/ca"] = pems["cur"] + pems["next"]
+    work = tmp_path / "work"
+    work.mkdir()
+    rc, out = lookup_xab(server, work)
+    assert rc == 0, out
+    assert placed(work) == [fps["cur"]], out
+    assert "their next CA" not in out
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_ca_set_on_disk_is_never_replaced(server, tmp_path):
+    work, fps, pems = serve_v2_partner(server, tmp_path, ["cur", "next"])
+    (work / "theirs-ca.pem").write_bytes(pems["cur"])
+    rc, out = lookup_xab(server, work)
+    assert rc == 0 and "WARN    theirs-ca.pem" in out, out
+    assert placed(work) == [fps["cur"]], "left as it is"
+    (work / "theirs-ca.pem").write_bytes(pems["next"] + pems["cur"])
+    rc, out = lookup_xab(server, work)
+    assert rc == 0 and "WARN    theirs-ca.pem" not in out, out
