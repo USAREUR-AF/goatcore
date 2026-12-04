@@ -708,6 +708,10 @@ fn announce_world() -> Announce {
         ),
     )
     .unwrap();
+    // The declaration phase 3 offers our package from: a 30-day term.
+    let ctx = w.profile.join("contexts/default");
+    std::fs::create_dir_all(&ctx).unwrap();
+    std::fs::write(ctx.join("federation.toml"), "sovereign_id = \"xaa\"\nterm_days = 30\ncut_contact = \"ops@example.org\"\n").unwrap();
     Announce { w, record, state, next, next_fp, next_key: key }
 }
 

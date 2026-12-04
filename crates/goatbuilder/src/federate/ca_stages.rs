@@ -104,6 +104,10 @@ pub struct Facts {
     /// Seconds from now to the end of the agreement's term (the day its
     /// `expires` names), or why it cannot be read.
     pub term_seconds: std::result::Result<i64, String>,
+    /// The term the next agreement is offered for: the declaration's
+    /// `term_days` (phase 3's `expires` is today plus it), or why it cannot be
+    /// read.
+    pub term_days: std::result::Result<i64, String>,
     /// Our CA as the goat profile derives it (`identity.ca_fingerprint`, what
     /// phase 3 puts in our package), or why it could not be derived.
     pub profile_ca: std::result::Result<String, String>,
@@ -362,10 +366,14 @@ fn next_ca(f: &Facts, w: &str) -> Result<String> {
         Ok(t) => *t,
         Err(why) => return Err(not_yet(p, w, format!("--next-ca must stay valid for the agreement's term and a leaf's lifetime, and the agreement's term cannot be read: {why}. Nothing ran"))),
     };
-    let need = term.max(0) + f.min_valid_seconds;
+    let declared = match &f.term_days {
+        Ok(d) => d.saturating_mul(86_400),
+        Err(why) => return Err(not_yet(p, w, format!("--next-ca must stay valid for the term the next agreement is offered for and a leaf's lifetime, and the declaration's term_days cannot be read: {why}. Nothing ran"))),
+    };
+    let need = term.max(declared).max(0) + f.min_valid_seconds;
     let left = cert.validity().not_after.timestamp() - chrono::Utc::now().timestamp();
     if left < need {
-        return Err(not_yet(p, w, format!("--next-ca is valid for {left} more seconds; it must be valid for at least {need}: the agreement's term ({term} seconds left) and a leaf's lifetime ({} seconds). Nothing ran", f.min_valid_seconds)));
+        return Err(not_yet(p, w, format!("--next-ca is valid for {left} more seconds; it must be valid for at least {need}: the longer of the agreement's term ({term} seconds left) and the term the next agreement is offered for (term_days, {declared} seconds), plus a leaf's lifetime ({} seconds). Nothing ran", f.min_valid_seconds)));
     }
     use sha2::{Digest, Sha256};
     let fp = format!("sha256:{}", Sha256::digest(der).iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -568,6 +576,15 @@ pub(crate) fn term_left(agreement: &Path) -> std::result::Result<i64, String> {
     Ok((end - chrono::Utc::now()).num_seconds().max(0))
 }
 
+/// The declaration's `term_days` (`<context>/federation.toml`): phase 3 offers
+/// our package until today plus it.
+fn declared_term_days(site: &goat_federation::verbs::Site) -> std::result::Result<i64, String> {
+    let path = site.declaration_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("no declaration at {} ({e})", path.display()))?;
+    let v: toml::Value = toml::from_str(&text).map_err(|e| format!("the declaration {} is not TOML ({e})", path.display()))?;
+    v.get("term_days").and_then(|d| d.as_integer()).ok_or_else(|| format!("the declaration {} carries no integer term_days", path.display()))
+}
+
 /// The CA rotation record's place: FED_CA_ROTATION_RECORD, else the edge
 /// group's goat_federation_ca_rotation_record, else beside our CA state. One
 /// inside the working folder is refused (GB-319).
@@ -619,6 +636,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         Some(path) => Some(std::fs::read(path).map_err(|e| not_yet(o.with, ca.stage.as_deref().unwrap_or("?"), format!("--next-ca {} cannot be read ({e}); nothing ran", path.display())))?),
         None => None,
     };
+    let site = super::verbs::resolve_site(&super::verbs::SiteArgs::default()).map_err(|e| e.to_string());
     let leaf_days: i64 = super::runenv::var("FED_LEAF_DAYS").ok().and_then(|d| d.parse().ok()).unwrap_or(90);
     let f = Facts {
         partner: o.with.to_string(),
@@ -634,10 +652,9 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
         term_seconds: term_left(&work.join("agreement.json")),
+        term_days: site.as_ref().map_err(|e| e.clone()).and_then(declared_term_days),
         leaf_faults: Vec::new(),
-        profile_ca: super::verbs::resolve_site(&super::verbs::SiteArgs::default())
-            .map_err(|e| e.to_string())
-            .and_then(|site| goat_federation::derive::ca_fingerprint(&site.ca_roots_path, &site.cert_path).outcome),
+        profile_ca: site.and_then(|site| goat_federation::derive::ca_fingerprint(&site.ca_roots_path, &site.cert_path).outcome),
     };
     let Some(stage) = stage else {
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];
@@ -954,6 +971,7 @@ mod tests {
             phase_8_since_stage: false,
             leaves: None,
             min_valid_seconds: 86_400,
+            term_days: Ok(0),
             term_seconds: Ok(0),
             profile_ca: Err("no goat profile in this test".into()),
             leaf_faults: Vec::new(),
@@ -1458,6 +1476,30 @@ mod tests {
         assert!(e.to_string().contains("no agreement at /w/agreement.json"), "{e}");
         f.term_seconds = Ok(200 * 86_400);
         assert_eq!(check(Stage::Announce, &f).unwrap(), Some(fp(&short)));
+    }
+
+    /// The next CA must also outlive the term the next agreement is offered
+    /// for: with 28 days left, term_days 365 and a 90-day leaf, a 120-day next
+    /// CA is refused and a 460-day one taken; a declaration whose term_days
+    /// cannot be read is refused, naming why.
+    #[test]
+    fn the_next_ca_must_outlive_the_declared_term_and_a_leaf() {
+        let short = cert("next", false, 120);
+        let mut f = facts(true, None);
+        f.next_ca = Some(short.into_bytes());
+        f.term_seconds = Ok(28 * 86_400);
+        f.term_days = Ok(365);
+        f.min_valid_seconds = 90 * 86_400;
+        let e = check(Stage::Announce, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("term_days") && e.to_string().contains(&((365 + 90) * 86_400).to_string()), "{e}");
+        f.term_days = Err("no declaration at /c/federation.toml".into());
+        let e = check(Stage::Announce, &f).unwrap_err();
+        assert!(e.to_string().contains("no declaration at /c/federation.toml"), "{e}");
+        let long = cert("next", false, 460);
+        f.next_ca = Some(long.clone().into_bytes());
+        f.term_days = Ok(365);
+        assert_eq!(check(Stage::Announce, &f).unwrap(), Some(fp(&long)));
     }
 
     /// The term is read from the agreement's `expires` (YYYY-MM-DD, the end of
