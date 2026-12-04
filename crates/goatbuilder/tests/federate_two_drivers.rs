@@ -930,7 +930,7 @@ fn the_edge_driver_refuses_a_checkout_or_carried_file_not_the_controllers() {
     assert!(edge_work.join("handoff/1/edge.json").exists());
 }
 
-/// The edge driver's run is built for phases 1 to 3, 11, 13 and 14, one
+/// The edge driver's run is built for phases 1 to 3 and 11 to 14, one
 /// phase at a time, and only on a peering declared with two drivers.
 #[test]
 fn the_edge_driver_runs_phase_1_alone_and_only_for_two_drivers() {
@@ -4308,7 +4308,7 @@ fn an_earlier_stops_edge_result_is_not_imported_for_a_new_stop() {
 // ---------------------------------------------------------------------------
 
 /// The refusal of a later stop that carries other certificates than the ones
-/// a running two-driver edge presents (placeholder until the code is given).
+/// a running two-driver edge presents.
 const CHANGED_ON_A_RUNNING_EDGE: &str = "GB-549";
 
 /// A certificate PEM whose one block's bytes are `der`.
@@ -4354,14 +4354,14 @@ fn phase_12_entry(w: &World, running: bool, presented: &str) -> serde_json::Valu
 
 /// Phase 12's edge result as the edge router play writes it on the driver,
 /// one entry for each edge host.
-fn phase_12_result(w: &World, peering: &str, side: &str, hosts: &[(&str, serde_json::Value)]) -> String {
+fn phase_12_result(peering: &str, side: &str, hosts: &[(&str, serde_json::Value)]) -> String {
     let hosts: serde_json::Map<String, serde_json::Value> = hosts.iter().map(|(h, e)| (h.to_string(), e.clone())).collect();
     serde_json::json!({"schema": "goatbuilder.phase12-edge/v2", "peering": peering, "side": side, "hosts": hosts}).to_string()
 }
 
 /// The result of a healthy edge-1, presenting the outward leaf phase 8 signed.
 fn good_12(w: &World) -> String {
-    phase_12_result(w, "hello-ally", "edge", &[("edge-1", phase_12_entry(w, true, "outward"))])
+    phase_12_result("hello-ally", "edge", &[("edge-1", phase_12_entry(w, true, "outward"))])
 }
 
 /// Stand-in plays that log their arguments; the one given
@@ -4523,16 +4523,16 @@ fn a_phase_12_edge_result_that_does_not_hold_is_not_imported() {
     let mut no_config = phase_12_entry(&w, true, "outward");
     no_config["config_sha256"] = serde_json::json!("");
     for (why, body) in [
-        ("another peering", phase_12_result(&w, "hello-other", "edge", &[("edge-1", phase_12_entry(&w, true, "outward"))])),
-        ("the core side", phase_12_result(&w, "hello-ally", "core", &[("edge-1", phase_12_entry(&w, true, "outward"))])),
-        ("not running", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", phase_12_entry(&w, false, "outward"))])),
-        ("presents another leaf", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "inward"))])),
-        ("presents nothing", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "").as_object().map(|o| { let mut o = o.clone(); o["presented"] = serde_json::json!(""); serde_json::Value::Object(o) }).unwrap())])),
-        ("another inward leaf", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", other_inward)])),
-        ("another partner CA", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", other_ca)])),
-        ("no configuration digest", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", no_config)])),
-        ("edge hosts that disagree", phase_12_result(&w, "hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "outward")), ("edge-2", phase_12_entry(&w, true, "inward"))])),
-        ("no edge host", phase_12_result(&w, "hello-ally", "edge", &[])),
+        ("another peering", phase_12_result("hello-other", "edge", &[("edge-1", phase_12_entry(&w, true, "outward"))])),
+        ("the core side", phase_12_result("hello-ally", "core", &[("edge-1", phase_12_entry(&w, true, "outward"))])),
+        ("not running", phase_12_result("hello-ally", "edge", &[("edge-1", phase_12_entry(&w, false, "outward"))])),
+        ("presents another leaf", phase_12_result("hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "inward"))])),
+        ("presents nothing", phase_12_result("hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "").as_object().map(|o| { let mut o = o.clone(); o["presented"] = serde_json::json!(""); serde_json::Value::Object(o) }).unwrap())])),
+        ("another inward leaf", phase_12_result("hello-ally", "edge", &[("edge-1", other_inward)])),
+        ("another partner CA", phase_12_result("hello-ally", "edge", &[("edge-1", other_ca)])),
+        ("no configuration digest", phase_12_result("hello-ally", "edge", &[("edge-1", no_config)])),
+        ("edge hosts that disagree", phase_12_result("hello-ally", "edge", &[("edge-1", phase_12_entry(&w, true, "outward")), ("edge-2", phase_12_entry(&w, true, "inward"))])),
+        ("no edge host", phase_12_result("hello-ally", "edge", &[])),
         ("a v1 result", good_12(&w).replace("phase12-edge/v2", "phase12-edge/v1")),
         ("phase 11's result", phase_11_result("hello-ally", "edge", &[PARTNER_TRANSPORT_KEY])),
     ] {

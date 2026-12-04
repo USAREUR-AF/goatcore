@@ -1037,11 +1037,12 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         let mut half: Option<HalfWords> = None;
         if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
             let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
-            // Phases 13's and 14's imports are used only for the stop they
-            // were imported for; otherwise a new hand-off is made below, bound
-            // to what is here now.
-            if let (13 | 14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+            // Phases 12's, 13's and 14's imports are used only for the stop
+            // they were imported for; otherwise a new hand-off is made below,
+            // bound to what is here now.
+            if let (12..=14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
                 let why = match handoff::check_imported(Path::new(&work), ph.n, file, bound) {
+                    Ok(doc) if ph.n == 12 => handoff::phase_12_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
                     Ok(doc) if ph.n == 13 => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
                     Ok(_) => handoff::phase_14_current(file, bound, &r.state, Path::new(&work), repo).err(),
                     Err(c) => Some(c.detail),
@@ -1062,6 +1063,25 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         checks.push(row("handoff", format!("phase 3's edge half, imported at {bound}: its core half runs here")));
                         half = Some((env.clone(), words));
                     }
+                    // Phase 12's core half: the republisher on our core alone,
+                    // after the edge router was read to run what is carried
+                    // from here (phase_12_current, above).
+                    Ok(_) if ph.n == 12 => match handoff::phase_12_half(&ph.cmd, handoff::Half12::Core) {
+                        Some(c) => {
+                            checks.push(row("handoff", format!("phase 12's edge router, imported at {bound}: every edge host runs it with the certificates carried from here; its core half (the republisher on our core) runs here")));
+                            core_cmd = Some(c);
+                        }
+                        None => {
+                            let refusal = handoff::phase_12_not_built();
+                            let d = refusal.detail.clone();
+                            checks.push(refusal);
+                            if let Some(r) = run.as_mut() {
+                                r.end(ph, state::Outcome::Failed, &d);
+                            }
+                            exit = EXIT_REFUSED;
+                            break;
+                        }
+                    },
                     // Phase 13's core half: the tasks on our SPIRE server
                     // host alone, told where the edge listens for our server.
                     Ok(edge) if ph.n == 13 => {
@@ -1241,6 +1261,21 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         break;
                     }
                 },
+                // Phase 12: the edge router play alone, told the edge holds its
+                // own keys, writing what each edge host's router runs with.
+                _ if ph.n == 12 => match handoff::phase_12_half(&ph.cmd, handoff::Half12::Edge(&e.result, o.with)) {
+                    Some(c) => edge_cmd = Some(c),
+                    None => {
+                        let refusal = handoff::phase_12_not_built();
+                        let d = refusal.detail.clone();
+                        checks.push(refusal);
+                        if let Some(r) = run.as_mut() {
+                            r.end(ph, state::Outcome::Failed, &d);
+                        }
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                },
                 // Phase 13: the SPIRE play's edge half alone, the forwards on
                 // the edge, writing what they hold.
                 _ if ph.n == 13 => match handoff::phase_13_half(&ph.cmd, handoff::Half13::Edge(&e.result, o.with)) {
@@ -1309,6 +1344,32 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // built for each transport's one play. Phase 13 carries what the SPIRE
             // play's edge half reads, and is built for that one play.
             let mut carry = Vec::new();
+            // Phase 12 carries the edge router's certificates, and is built for
+            // its two plays; a running edge is never handed other ones.
+            if ph.n == 12 {
+                let refusal = if handoff::phase_12_half(&ph.cmd, handoff::Half12::Core).is_none() {
+                    Some(handoff::phase_12_not_built())
+                } else if let Some(refusal) = run.as_ref().and_then(|r| handoff::phase_12_changed_on_a_running_edge(&r.state, Path::new(&work))) {
+                    Some(refusal)
+                } else {
+                    match handoff::phase_12_carry(Path::new(&work), &edge_group) {
+                        Ok(c) => {
+                            carry = c;
+                            None
+                        }
+                        Err(refusal) => Some(refusal),
+                    }
+                };
+                if let Some(refusal) = refusal {
+                    let d = refusal.detail.clone();
+                    checks.push(refusal);
+                    if let Some(r) = run.as_mut() {
+                        r.end(ph, state::Outcome::Failed, &d);
+                    }
+                    exit = EXIT_REFUSED;
+                    break;
+                }
+            }
             if ph.n == 13 {
                 let refusal = if handoff::phase_13_half(&ph.cmd, handoff::Half13::Core(None)).is_none() {
                     Some(handoff::phase_13_not_built())
@@ -1378,8 +1439,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    // Phases 11 and 13: the stop's own value, which the edge's result must carry.
-                    let own = if matches!(ph.n, 11 | 13) {
+                    // Phases 11 to 13: the stop's own value, which the edge's result must carry.
+                    let own = if matches!(ph.n, 11..=13) {
                         match handoff::new_stop_value() {
                             Ok(v) => Some(v),
                             Err(refusal) => {
@@ -1399,7 +1460,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
-                        if matches!(ph.n, 11 | 13) {
+                        if matches!(ph.n, 11..=13) {
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
                         }

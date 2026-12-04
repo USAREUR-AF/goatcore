@@ -573,11 +573,12 @@ impl Run {
             rec.handoff_values.clear();
             rec.handoff_stop.clear();
         }
-        // Phases 13 and 14 run their core half on an import of this stop's
+        // Phases 12 to 14 run their core half on an import of this stop's
         // result only: an earlier stop's import, even at the same commit and
-        // carried set, is not one (13: the edge's address and forwards are
-        // live state; 14: the lines answer the probes that stop fired).
-        if matches!(n, 13 | 14) {
+        // carried set, is not one (12: what the edge router presents is live
+        // state; 13: the edge's address and forwards are; 14: the lines
+        // answer the probes that stop fired).
+        if matches!(n, 12..=14) {
             self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == n));
         }
         self.save();
@@ -592,7 +593,7 @@ impl Run {
         self.save();
     }
 
-    /// Phase 11's or 13's stop: its own value, after [`Self::bind_handoff`].
+    /// Phase 11's, 12's or 13's stop: its own value, after [`Self::bind_handoff`].
     pub(super) fn bind_stop(&mut self, n: u32, stop: &str) {
         if let Some(rec) = self.state.phases.get_mut(&n) {
             rec.handoff_stop = stop.to_string();
