@@ -783,6 +783,10 @@ on_laptop "mkdir -p ~/goatcore/ops/ansible/group_vars/${NET}_hosts && cat > ~/go
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
 EOF
+# --then network-jump: the jump box's SPIRE agent attests to the founder's server (ADR 1164),
+# so the server publishes its attestation port on the box's LAN address, which the jump box
+# shares, from the founder's own setup on; join-node refuses a jump box without a path (GB-490).
+[ "$THEN" != network-jump ] || on_laptop "printf 'spire_server_bind_address: 10.88.0.2\n' >> ~/goatcore/ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml"
 if [ -n "${FOUNDER_HOOK:-}" ]; then FOUNDER_PORT="$PORT" FOUNDER_KEY="$WORK/laptop-key" $FOUNDER_HOOK || die "FOUNDER_HOOK"; fi
 step founder-to-10 "$TO10" || STOPPED="the founder did not reach phase 10"
 [ "$ANSWER11" = 1 ] || NOT_RUN+=("standup phases 11 to 15: phase 11 is a person's step, the declared stop")
