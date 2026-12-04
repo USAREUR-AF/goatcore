@@ -179,7 +179,9 @@ fn close_phase(r: &mut Run) {
         let cmds = &r.commands[r.phase_from..];
         p.ended = Some(now());
         p.commands = cmds.len();
-        p.exit = if cmds.is_empty()
+        p.exit = if matches!(ended, Some(("ok", _))) {
+            Some(0)
+        } else if cmds.is_empty()
             || cmds
                 .iter()
                 .any(|c| c.exit.is_none() && c.log_note.as_deref() == Some("did not start"))
@@ -199,7 +201,8 @@ fn close_phase(r: &mut Run) {
         // (`background_done`), not when the next step opens.
         if let (Some((node, t0)), true) = (open, crate::progress::json()) {
             if let Some((result, why)) = ended {
-                step_finish(Finish { step: &p.id, node: node.as_deref(), name: &p.name, t0, exit: None, commands: 0, result: Some(result), log: None, why: Some(vec![why]), codes: None, fix: None });
+                let why = (result != "ok").then(|| vec![why]);
+                step_finish(Finish { step: &p.id, node: node.as_deref(), name: &p.name, t0, exit: p.exit, commands: 0, result: Some(result), log: None, why, codes: None, fix: None });
             } else if background {
                 pending = Some(Pending { step: p.id.clone(), node, name: p.name.clone(), t0, log: last_log });
             } else {
@@ -335,6 +338,27 @@ fn event(name: &str, fields: serde_json::Value) {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 /// Where the frame goes: stderr, or a file a test reads.
 static SINK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Whether a command outside a run is a probe (`probe_without_a_run`): logged,
+/// and printed on stderr at verbose and debug.
+static PROBES_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROBES_PRINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A read-only verb (`doctor`, `status`, `preflight`, `validate`) starts no run,
+/// and its child processes show as probes at verbose and debug
+/// (goatbuilder-output-levels.md, "Where it applies"). Any other verb that starts
+/// no run, a dry run among them, keeps them off stderr as before: the parity
+/// gates read a JSON dry run's stdout and stderr as one document. With `-o json`
+/// or `-o yaml` (`printed` false) a read-only verb's probes go to its log alone,
+/// for the same reason: its document is the caller's, and stays one.
+pub fn show_probes_outside_a_run(on: bool, printed: bool) {
+    PROBES_SHOWN.store(on, std::sync::atomic::Ordering::Relaxed);
+    PROBES_PRINTED.store(on && printed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn probes_printed() -> bool {
+    PROBES_PRINTED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn lock_run() -> std::sync::MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(|e| e.into_inner())
@@ -519,9 +543,21 @@ pub fn stopped(id: &str, name: &str, why: &str) {
     end_without_command("stopped", why);
 }
 
-/// The open step ends as `result` with `why`, having started no command.
+/// The open step did its work in this process, started no command, and it
+/// holds: `what` says what it did. It prints its heading and `ok: <what>`;
+/// under --progress json it ends with a `step-finish` whose result is `ok`
+/// and exit 0, and the record keeps exit 0.
+pub fn done(what: &str) {
+    end_without_command("ok", what);
+}
+
+/// The open step ends as `result` with `why`, having started no command. An
+/// `ok` step's `why` is what it did: it is printed, and kept out of the record's
+/// verdict and the event's `why`, which say why a step did not run or failed.
 fn end_without_command(result: &'static str, why: &str) {
-    verdict(why);
+    if result != "ok" {
+        verdict(why);
+    }
     let mut guard = lock_run();
     let Some(r) = guard.as_mut() else { return };
     if r.phase.is_none() {
@@ -734,6 +770,7 @@ impl Cmd {
     pub fn status(&mut self) -> std::io::Result<ExitStatus> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(true) else {
+            self.probe_without_a_run();
             return self.inner.status();
         };
         let t0 = Instant::now();
@@ -752,7 +789,22 @@ impl Cmd {
     pub fn output(&mut self) -> std::io::Result<Output> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
-            return self.inner.output();
+            if !self.probe_without_a_run() {
+                return self.inner.output();
+            }
+            // The caller gets the output as it is; the log and the terminal get
+            // it redacted, the terminal at verbose.
+            let out = self.inner.output();
+            if let Ok(o) = &out {
+                let (so, se) = (crate::redact::text(&String::from_utf8_lossy(&o.stdout)), crate::redact::text(&String::from_utf8_lossy(&o.stderr)));
+                for l in so.lines().chain(se.lines()) {
+                    crate::progress::log(&format!("[probe] {l}"));
+                    if probes_printed() && crate::progress::shows(Level::Verbose) {
+                        say(&format!("    {l}"));
+                    }
+                }
+            }
+            return out;
         };
         let t0 = Instant::now();
         // The log exists before the command starts, so a command that cannot
@@ -784,6 +836,7 @@ impl Cmd {
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
+            self.probe_without_a_run();
             return self.inner.spawn();
         };
         let log = entry
@@ -824,6 +877,21 @@ impl Cmd {
                 Err(e)
             }
         }
+    }
+
+    /// A child process of a read-only verb, which starts no run
+    /// (`show_probes_outside_a_run`): its command goes to the verb's log, and to
+    /// stderr at debug. False for any other verb, or when no log is open.
+    fn probe_without_a_run(&self) -> bool {
+        if !PROBES_SHOWN.load(std::sync::atomic::Ordering::Relaxed) || crate::progress::run_dir().is_none() {
+            return false;
+        }
+        let line = crate::redact::line(&self.line());
+        crate::progress::log(&format!("[probe] $ {line}"));
+        if probes_printed() && crate::progress::shows(Level::Debug) {
+            say(&format!("  $ {line}"));
+        }
+        true
     }
 
     /// The entry for this command, and its frame printed; `None` outside a run.
@@ -1777,6 +1845,130 @@ mod tests {
         assert_eq!(finishes[0]["result"], "stopped", "{f}");
         assert_eq!(finishes[0]["why"], serde_json::json!(["run the step above, then resume with --from 12"]), "{f}");
         assert_eq!(failed_step(), None, "a stop on purpose is not a failure");
+    }
+
+    #[test]
+    fn a_step_done_in_process_says_so() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "grow", vec![], None);
+        phase("1", "write the grown configuration", "");
+        done("wrote ops/goatbuilder/goatbuilder.yaml");
+        end();
+        let f = frame();
+        assert!(f.contains("Phase 1 \u{b7} write the grown configuration"), "{f}");
+        assert!(f.contains("  ok: wrote ops/goatbuilder/goatbuilder.yaml"), "{f}");
+    }
+
+    #[test]
+    fn progress_json_a_step_done_in_process_finishes_ok_with_exit_0() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "grow", vec![], None);
+        phase("1", "write the grown configuration", "");
+        done("wrote ops/goatbuilder/goatbuilder.yaml");
+        let run = end().expect("the run");
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 1, "{f}");
+        assert_eq!(finishes[0]["step"], "1", "{f}");
+        assert_eq!(finishes[0]["result"], "ok", "{f}");
+        assert_eq!(finishes[0]["exit"], 0, "{f}");
+        assert_eq!(run.phases[0].exit, Some(0), "{:?}", run.phases);
+    }
+
+    /// A read-only verb starts no run: its child processes are probes outside a
+    /// run (goatbuilder-output-levels.md, "Where it applies"). Its run log keeps
+    /// each one's command and output; verbose shows the output, debug the
+    /// command too, normal neither. The caller gets the output as before.
+    #[test]
+    fn a_probe_without_a_run_shows_its_output_at_verbose_and_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        show_probes_outside_a_run(true, true);
+        for (level, output, command) in [(Level::Normal, false, false), (Level::Verbose, true, false), (Level::Debug, true, true)] {
+            crate::progress::set_level_in_test(Some(level));
+            let f = tempfile::NamedTempFile::new().unwrap();
+            *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
+            let shown = frame();
+            assert_eq!(shown.contains("probe-said"), output, "{level:?}: {shown}");
+            assert_eq!(shown.contains("$ printf"), command, "{level:?}: {shown}");
+        }
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ printf"), "{log}");
+        assert!(log.contains("[probe] probe-said"), "{log}");
+    }
+
+    /// A probe that streams (`status`) keeps its output on the terminal as
+    /// before; debug shows its command first.
+    #[test]
+    fn a_streamed_probe_without_a_run_shows_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        crate::progress::set_level_in_test(Some(Level::Debug));
+        show_probes_outside_a_run(true, true);
+        let st = Cmd::new("true").status().unwrap();
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        assert!(st.success());
+        let shown = frame();
+        assert!(shown.contains("$ true"), "{shown}");
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ true"), "{log}");
+    }
+
+    /// With `-o json` or `-o yaml` a read-only verb's document on stdout is
+    /// the caller's, and callers read stdout and stderr together as one
+    /// document: its probes go to its log alone, at every level.
+    #[test]
+    fn a_probe_of_a_json_verb_goes_to_its_log_alone_at_every_level() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        show_probes_outside_a_run(true, false);
+        for level in [Level::Normal, Level::Verbose, Level::Debug] {
+            crate::progress::set_level_in_test(Some(level));
+            let f = tempfile::NamedTempFile::new().unwrap();
+            *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
+            Cmd::new("true").status().unwrap();
+            let shown = frame();
+            assert!(!shown.contains("probe-said") && !shown.contains("$ "), "{level:?}: {shown}");
+        }
+        show_probes_outside_a_run(false, false);
+        crate::progress::reset();
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ printf") && log.contains("[probe] probe-said") && log.contains("[probe] $ true"), "{log}");
+    }
+
+    #[test]
+    fn the_image_builders_scripts_that_prompt_keep_the_terminal() {
+        // Over ssh -t the Pi's prompts (sudo's password, cryptsetup's passphrase,
+        // read -p) come back on ssh's own output; 00 asks with read -p on stderr.
+        for line in [
+            "bash ops/rpi-base-image/00-prerequisites.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/02-clone-to-nvme.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/03-prepare-encryption.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/03b-headless-dropbear-unlock.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/04-enroll-yubikey.sh",
+            "ssh -t pi@zagros-bg-1 sudo bash /boot/firmware/05-enable-fips.sh",
+        ] {
+            assert!(interactive(line).is_some(), "{line}");
+        }
+        // 01-flash.sh asks for root through sudo, which reads /dev/tty: it streams.
+        assert_eq!(interactive("bash ops/rpi-base-image/01-flash.sh /dev/sdb golden.img.xz"), None);
     }
 
     fn frame_peek() -> String {
