@@ -21,7 +21,10 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
   confirmation records the set, and the checks before each later phase hold the set.
 - Not built:
   - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
-  - carrying the CA set through admission and the edge role, which read the current CA only;
+  - carrying the CA set through admission and the edge role, which read the current CA only.
+    Until then a confirmed next CA is trusted nowhere: admission refuses their CA file while it
+    holds the set (GB-194), and the edge role installs only the current CA, so a certificate the
+    next CA signed is refused at the partner listener;
   - the `rotate … ca` stage;
   - v2 in the Go reference implementation;
   - v2 in the partner bundle.

@@ -258,6 +258,42 @@ W="$(case_work two-certs)"
 cat "$T/theirs-ca.pem" "$T/rogue-ca.pem" > "$W/theirs-ca.pem"
 expect_refusal "partner CA file with two certificates" "$W" "$T/edge/x4/tls" "holds 2 certificates"
 
+# A partner's confirmed next CA (ADR 1242) is trusted nowhere yet: phase 5 now
+# confirms their CA file holding {current, next}, and the agreement names both,
+# but the edge installs and trusts only the current CA until the next is placed
+# on purpose. A certificate the next CA signed is refused at the partner listener.
+ca theirs-next
+NEXT_FP="$(fp "$T/theirs-next-ca.pem")"
+next_agreement() { # $1 work dir: the agreement as v2 composes it, naming their next CA
+  printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s","ca_fingerprint_next":"%s"}]}\n' \
+    "$(fp "$T/ours-ca.pem")" "$(fp "$T/theirs-ca.pem")" "$NEXT_FP" > "$1/agreement.json"
+}
+W="$(case_work next-ca-set)"; next_agreement "$W"
+cat "$T/theirs-ca.pem" "$T/theirs-next-ca.pem" > "$W/theirs-ca.pem"
+expect_refusal "a confirmed {current, next} CA set is not installed at the edge" "$W" "$T/edge/n1/tls" "holds 2 certificates"
+W="$(case_work next-ca-alone)"; next_agreement "$W"
+cp "$T/theirs-next-ca.pem" "$W/theirs-ca.pem"
+expect_refusal "a confirmed next CA alone is not installed at the edge" "$W" "$T/edge/n2/tls" "but the agreement names"
+W="$(case_work next-ca-current)"; next_agreement "$W"
+D="$T/edge/n3/tls"
+mkdir -p "$T/next-leaves"
+leaf "$T/next-leaves" partner-next fed.xab.xaa.01 theirs-next
+leaf "$T/next-leaves" partner-current fed.xab.xaa.01 theirs
+partner_trusts() { # $1 leaf: verifies against exactly the installed partner CA file
+  openssl verify -no-CAfile -no-CApath -partial_chain -trusted "$D/partner-ca.pem" -purpose sslclient "$1" >/dev/null 2>&1
+}
+if ! play "$W" "$D"; then
+  fail "agreement naming a next CA, their CA file the current one: the play failed"; grep -E 'refused|fatal' "$LOG" | head -4
+elif ! cmp -s "$D/partner-ca.pem" "$T/theirs-ca.pem"; then
+  fail "agreement naming a next CA: the installed partner CA is not exactly the current CA"
+elif partner_trusts "$T/next-leaves/partner-next.pem"; then
+  fail "a certificate signed by their confirmed next CA is trusted by the installed partner CA"
+elif ! partner_trusts "$T/next-leaves/partner-current.pem"; then
+  fail "control: a certificate signed by their current CA is not trusted by the installed partner CA"
+else
+  pass "agreement naming a next CA: only the current CA is installed; a certificate the next CA signed is refused"
+fi
+
 W="$(case_work pinned-fingerprint)"
 expect_refusal "pinned fingerprint that differs from the agreement" "$W" "$T/edge/x5/tls" \
   "goat_zenoh_edge_partner_ca_fingerprint is" -e "goat_zenoh_edge_partner_ca_fingerprint=$(fp "$T/rogue-ca.pem")"
