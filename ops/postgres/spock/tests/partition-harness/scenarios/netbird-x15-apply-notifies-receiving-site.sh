@@ -36,11 +36,11 @@ check() {
   touch "$SCRATCH/stop"; wait "$(cat "$SCRATCH/listen.pid")" 2>/dev/null || true
   expect_eq "b: the peer applied from a notifies b's management with its account" "$([[ "$n" -gt 0 ]] && echo yes || echo no)" yes
   expect_eq "b: the peer from a is there" "$(nb b "SELECT count(*) FROM peers WHERE id = '$PA';")" 1
-  # A NetBird writer that is not a superuser still writes: the trigger reads
+  # A NetBird writer that is not a superuser (DML on the schema) still writes: the trigger reads
   # only a setting any role may read. Rolled back, role and all.
   expect_eq "b: a non-superuser NetBird writer writes" "$(nb b "BEGIN;
     CREATE ROLE harness_nb_writer;
-    GRANT SELECT, UPDATE ON peers TO harness_nb_writer;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO harness_nb_writer;
     SET LOCAL ROLE harness_nb_writer;
     UPDATE peers SET name = name WHERE id = '$PB';
     SELECT 'wrote';
