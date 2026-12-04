@@ -184,3 +184,35 @@ fn a_binary_whose_bytes_do_not_have_its_digest_is_named() {
     let (ok, out) = standup(&t, &b, true);
     assert!(!ok && out.contains("GB-548") && out.contains("Add Docker apt signing key") && out.contains("does not have that digest"), "{out}");
 }
+
+/// The package mirror as `goatbuilder bundle --ubuntu` writes it: the declared
+/// set in packages.txt, one manifest item per mirrored .deb, and a set package
+/// the release does not carry under not_in_bundle.
+fn with_packages(b: &Path, pool_has_curl: bool) {
+    std::fs::write(b.join("packages.txt"), "curl\nchrony\nnot-in-noble\n").unwrap();
+    let deb = "apt/pool/main/c/curl/curl_8.5.0_amd64.deb";
+    std::fs::create_dir_all(b.join(deb).parent().unwrap()).unwrap();
+    if pool_has_curl {
+        std::fs::write(b.join(deb), "deb").unwrap();
+    }
+    let mut m = manifest(b);
+    let items = m["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({"kind": "package", "name": "curl", "version": "8.5.0", "arch": "amd64", "digest": "sha256:00", "source": deb}));
+    m["not_in_bundle"] = serde_json::json!([{"kind": "package", "name": "not-in-noble", "why": "the release does not carry it"}]);
+    std::fs::write(b.join("manifest.json"), serde_json::to_string_pretty(&m).unwrap()).unwrap();
+}
+
+#[test]
+fn each_declared_package_is_a_mirrored_item_or_named() {
+    let t = lite_checkout(false);
+    let b = built(&t);
+    complete(&b);
+    with_packages(&b, false);
+    let (ok, out) = standup(&t, &b, true);
+    assert!(!ok && out.contains("GB-548"), "{out}");
+    // Declared and not mirrored; mirrored but its file is not in the pool; left
+    // out by the build, with its reason.
+    assert!(out.contains("package chrony"), "{out}");
+    assert!(out.contains("package curl") && out.contains("curl_8.5.0_amd64.deb"), "{out}");
+    assert!(out.contains("package not-in-noble") && out.contains("the release does not carry it"), "{out}");
+}
