@@ -38,7 +38,10 @@
    partner's step after a transport rotation does. Every file in units/rotation-keys.d/
    is read in name order, none when the directory is empty or absent; a key whose file
    defines rot_partner_step_<key> has that function run as the partner's step, in place
-   of the unit's own step or BLOCKED mark for that key.
+   of the unit's own step or BLOCKED mark for that key. units/rotation-keys.d/signing.sh
+   gives a signing rotation a new seed on the rotating side's host (--new-seed, through
+   rot_rotate_args_signing and $ROT_EXTRA) and runs the partner's phases 5 to 14 with the
+   new key and the new package's digest, then records the partner's keyring (ADR 1289).
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -83,6 +86,7 @@
     --prepare-only's exit path (KEEP unset, its teardown run directly), does record one.
 Exit 0 when all hold; prints one line per failure otherwise.
 """
+import base64
 import pathlib
 import json
 import os
@@ -1015,6 +1019,80 @@ def rotation_key_steps_checks():
           and rest.find("signing) rot_die") > 0,
           "key steps: rot_one does not run rot_partner_step_<key> in place of its own partner step and BLOCKED mark")
 
+
+def rotation_signing_step_checks():
+    """units/rotation-keys.d/signing.sh drives a signing rotation (ADR 1289). Its
+    rot_rotate_args_signing makes a new seed for the rotating side, copies it to that
+    side's host as 0600 and prints `--new-seed <path>` for the rotate command line.
+    rot_partner_step_signing runs the partner's phases 5 to 14 with our new verifying key
+    and our new package's digest (both, as the call gives them), records the partner's
+    keyring holding the new key as rot-partner-keyring-<side>, and only then takes the new
+    key as the side's own in the lab. units/rotation.sh passes the hook's arguments to the
+    rotate command line ($ROT_EXTRA), and reads GB-495 and GB-496 as refusals."""
+    with tempfile.TemporaryDirectory() as d:
+        work = os.path.join(d, "work")
+        for s_ in ("xaa", "xab"):
+            os.makedirs(os.path.join(work, s_, "keys"))
+            write_text(os.path.join(work, s_, "keys", "signing.pub"), f"OLD-{s_}")
+        log = os.path.join(d, "log")
+        keyring = os.path.join(d, "keyring")
+        prelude = ('set -u; WORK="$1"; LOG="$2"; KR="$3"; AVENUE=a; FAILS=0; '
+                   'drv_host() { echo "host-$1"; }; '
+                   'docker() { echo "docker $*" >> "$LOG"; case "$1 $*" in '
+                   '"exec "*sha256sum*) echo "d1gest  f";; '
+                   '"exec "*ca_fingerprint*) echo "fp1";; '
+                   '"exec "*keys.txt*) cat "$KR";; esac; }; '
+                   'drive_x() { echo "drive_x $* EXTRA=$DRIVE_EXTRA" >> "$LOG"; '
+                   '  [ "${FAIL_STEP:-}" = 1 ] && return 1; '
+                   '  printf "xaa=%s\\n" "$(cat "$WORK/xaa/keys/signing-rotated.pub")" > "$KR"; }; '
+                   'export -f docker drive_x drv_host; export LOG KR WORK; '
+                   'rec() { local n="$1"; shift; while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; '
+                   '  if "$@" >> "$LOG" 2>&1; then echo "REC $n pass" >> "$LOG"; else echo "REC $n fail" >> "$LOG"; FAILS=$((FAILS+1)); fi; }; '
+                   'mark() { echo "MARK $*" >> "$LOG"; }; say() { :; }; rot_die() { echo "DIE $*" >> "$LOG"; exit 3; }; '
+                   '. units/rotation-keys.d/signing.sh; ')
+        def run(body, env=None):
+            if os.path.exists(log):
+                os.remove(log)
+            p = subprocess.run(["bash", "-c", prelude + body, "x", work, log, keyring], cwd=ROOT,
+                               capture_output=True, text=True, env={**os.environ, **(env or {})})
+            return p, (open(log).read() if os.path.exists(log) else "")
+        p, out = run('rot_rotate_args_signing xaa xab')
+        seed = os.path.join(work, "xaa", "keys", "signing-rotated.key")
+        pub = os.path.join(work, "xaa", "keys", "signing-rotated.pub")
+        check(p.returncode == 0 and p.stdout.strip() == "--new-seed /etc/fed-e2e/signing-rotated.key",
+              f"signing step: rot_rotate_args_signing does not print --new-seed <path on the host>: {p.returncode} {p.stdout!r} {p.stderr.strip()}")
+        check(os.path.isfile(seed) and re.fullmatch(r"[0-9a-f]{64}", open(seed).read().strip() if os.path.isfile(seed) else "")
+              and os.path.isfile(pub) and len(base64.b64decode(open(pub).read().strip() or "x===")) == 32,
+              "signing step: the new seed is not a 32-byte hex seed with its base64 public key beside it")
+        check("docker cp" in out and "host-xaa:/etc/fed-e2e/signing-rotated.key" in out
+              and re.search(r"docker exec host-xaa chmod 0600 /etc/fed-e2e/signing-rotated.key", out) is not None,
+              f"signing step: the new seed is not copied to the rotating side's host as 0600: {out}")
+        newpub = open(pub).read().strip() if os.path.isfile(pub) else "?"
+        p, out = run('rot_partner_step_signing xaa xab first; echo "FAILS=$FAILS"')
+        check(p.returncode == 0 and re.search(r"drive_x xab xaa a 5 14 EXTRA=.*--accept-partner-package d1gest", out) is not None
+              and f"--partner-key {newpub}" in out and "--partner-ca-fingerprint fp1" in out and "--agreement-digest d1gest" in out,
+              f"signing step: the partner's phases 5 to 14 are not run with our new key and our new package's digest: {out}")
+        check("REC rot-partner-keyring-xaa pass" in out and "FAILS=0" in p.stdout,
+              f"signing step: the partner's keyring holding our new key is not recorded as rot-partner-keyring-<side>: {out} {p.stdout}")
+        check(open(os.path.join(work, "xaa", "keys", "signing.pub")).read().strip() == newpub,
+              "signing step: after the partner binds the new key, the lab does not take it as the side's own")
+        # The partner's step fails: the keyring check fails, and the lab keeps the old key.
+        write_text(os.path.join(work, "xaa", "keys", "signing.pub"), "OLD-xaa")
+        write_text(keyring, "xaa=OLD-xaa\n")
+        p, out = run('rot_partner_step_signing xaa xab first; echo "FAILS=$FAILS"', {"FAIL_STEP": "1"})
+        check("REC rot-partner-keyring-xaa fail" in out and open(os.path.join(work, "xaa", "keys", "signing.pub")).read().strip() == "OLD-xaa",
+              f"signing step: a partner step that fails still passes the keyring check or takes the new key: {out}")
+    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
+    at_args, at_rotate = body.find('rot_rotate_args_$k'), body.find("drive_rotate \"$s\"")
+    check(0 <= at_args < at_rotate and "ROT_EXTRA" in body[at_args:at_rotate + 200],
+          "signing step: rot_one does not take the rotate command's extra arguments from rot_rotate_args_<key> before drive_rotate")
+    check(re.search(r"make_drive_rotate\(\) \{\n  eval .*--as \"\$s\" \$ROT_EXTRA/", src) is not None,
+          "signing step: drive_rotate's command line does not end with $ROT_EXTRA")
+    check("GB-495" in body and "GB-496" in body,
+          "signing step: rot_one does not read GB-495 or GB-496 as a refusal")
+
+
 def refused_changed_nothing_checks():
     """A refused rotation's proof that it changed nothing counts in the verdict: the catalog
     has refused-changed-nothing-<key>-<side> for every key, on the unit's own step, and a
@@ -1479,6 +1557,7 @@ joinsite_checks()
 joinsite_lab_checks()
 refused_marks_checks()
 rotation_key_steps_checks()
+rotation_signing_step_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
 live_images_checks()
