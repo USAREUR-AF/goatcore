@@ -225,7 +225,7 @@ acceptance from both sides. `allocate`'s own render of those paths did not run t
      operator bundle naming our CA as an intermediate under its root), each
      verified as signing a member of our set or another such issuer, and nothing
      else: any other CA in it is refused,
-     named by fingerprint and subject. It never holds a CA of the partner's set, and an
+     named by fingerprint and subject. An issuer that also signs a CA of the partner's set is refused too. It never holds a CA of the partner's set, and an
      agreement naming one CA in both parties' sets is refused;
    - each leaf verifies against one CA of our set, each tried as the only anchor,
      for `sslserver` and `sslclient`, with default trust locations disabled and
