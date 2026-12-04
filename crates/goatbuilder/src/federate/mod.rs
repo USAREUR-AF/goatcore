@@ -1785,7 +1785,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 checks.push(row("warning", w));
             }
             if ph.n == 14 {
-                ca_stages::after_phase_14(&r.paths);
+                for w in ca_stages::after_phase_14(&r.paths) {
+                    checks.push(row("warning", w));
+                }
             }
         }
     }

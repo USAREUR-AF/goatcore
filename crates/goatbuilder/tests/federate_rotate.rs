@@ -1499,6 +1499,12 @@ fn a_fresh_switch_removes_a_kept_set_left_behind_first() {
     std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(kept.join("peering-outward.pem"), "STALE CERT").unwrap();
     std::fs::set_permissions(&pki, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(pki.join("probe"), "").is_ok() {
+        // Running as root: a read-only folder is still writable, so the case cannot be made.
+        std::fs::set_permissions(&pki, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: a read-only folder is writable here (root)");
+        return;
+    }
     let before = std::fs::read(&a.record).unwrap();
     let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
     std::fs::set_permissions(&pki, std::fs::Permissions::from_mode(0o700)).unwrap();

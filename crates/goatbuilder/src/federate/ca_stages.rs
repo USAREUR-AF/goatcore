@@ -51,12 +51,15 @@ pub struct CaArgs {
 /// phase 14 passes (the leaf helper's KEPT_PAIRS).
 pub const KEPT_PAIRS: &str = ".switch-previous";
 
-/// After phase 14 passed: a switch's kept old pairs are removed, only while
-/// the record says switched; a gap rotation is complete (the record says
+/// After phase 14 passed, while the record says switched or gap: the pairs a
+/// switch kept are removed; a gap rotation is complete (the record says
 /// retired, the gap's new CA current, no next). Nothing else is touched.
-pub fn after_phase_14(paths: &super::run::Paths) {
-    let Some(p) = paths.ca_rotation.as_ref() else { return };
-    if let Some(mut r) = ca_rotation::read(p).ok().flatten().filter(|r| r.stage == "gap") {
+/// Returns what could not be removed (GB-254, naming it), for the run's rows.
+pub fn after_phase_14(paths: &super::run::Paths) -> Vec<String> {
+    let Some(p) = paths.ca_rotation.as_ref() else { return Vec::new() };
+    let record = ca_rotation::read(p).ok().flatten();
+    let stage = record.as_ref().map(|r| r.stage.clone()).unwrap_or_default();
+    if let Some(mut r) = record.filter(|r| r.stage == "gap") {
         if let Some(new) = r.next.take() {
             r.current = new;
         }
@@ -64,13 +67,25 @@ pub fn after_phase_14(paths: &super::run::Paths) {
         r.stage = "retired".into();
         r.since = super::state::now();
         let _ = ca_rotation::write(p, &r);
-        return;
     }
-    let switched = ca_rotation::read(p).ok().flatten().is_some_and(|r| r.stage == "switched");
-    let kept = paths.pki.join(KEPT_PAIRS);
-    let is_dir = std::fs::symlink_metadata(&kept).is_ok_and(|m| m.is_dir());
-    if switched && is_dir {
-        let _ = std::fs::remove_dir_all(&kept);
+    if stage != "switched" && stage != "gap" {
+        return Vec::new();
+    }
+    match remove_kept(&paths.pki) {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!("GB-254: {e:#}; the next switch removes it first or is refused")],
+    }
+}
+
+/// Remove the pairs a switch kept at `<pki>/.switch-previous`, if any; GB-254
+/// naming it when they cannot be removed.
+fn remove_kept(pki: &Path) -> Result<()> {
+    let kept = pki.join(KEPT_PAIRS);
+    match std::fs::symlink_metadata(&kept) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(file_error(&kept, "cannot be read", e)),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&kept).map_err(|e| file_error(&kept, "cannot be removed", e)),
+        Ok(_) => std::fs::remove_file(&kept).map_err(|e| file_error(&kept, "cannot be removed", e)),
     }
 }
 
@@ -863,8 +878,11 @@ fn gap(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path, ne
 fn switch(repo: &Path, o: &super::Options, f: &Facts, place: &Path) -> Result<crate::Report> {
     let mut r = f.record.clone().expect("switch's preconditions require a record");
     // A resumed switch (stage switched, phase 8 not passed since) keeps its
-    // record: the same id and time.
+    // record and the pairs its phase 8 kept. A fresh switch starts with none
+    // kept: phase 8 keeps the pairs this switch replaces.
     if r.stage != "switched" {
+        let work = std::path::PathBuf::from(super::work_dir(o));
+        remove_kept(&work.join("pki"))?;
         r.stage = "switched".into();
         r.id = format!("ca-switch-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
         r.since = super::state::now();
@@ -1472,6 +1490,34 @@ mod tests {
         crate::federate::ca_rotation::write(&place, &record("gap", Some("sha256:22"))).unwrap();
         after_phase_14(&paths);
         assert!(!kept.exists(), "the kept pairs are cleared");
+    }
+
+    /// Kept pairs that cannot be removed after phase 14 are named (GB-254),
+    /// never passed over.
+    #[test]
+    fn kept_pairs_that_cannot_be_removed_after_phase_14_are_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        let mut paths = crate::federate::run::Paths::new(&work.display().to_string());
+        let place = d.path().join("state/xab-ca-rotation.json");
+        paths.ca_rotation = Some(place.clone());
+        let kept = paths.pki.join(KEPT_PAIRS);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("peering-outward.pem"), "a kept pair").unwrap();
+        crate::federate::ca_rotation::write(&place, &record("switched", Some("sha256:22"))).unwrap();
+        std::fs::set_permissions(&paths.pki, std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let root = std::fs::write(kept.join("probe"), "").is_ok();
+        let said = after_phase_14(&paths);
+        std::fs::set_permissions(&paths.pki, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if root {
+            // Running as root: a read-only folder is still writable, so the case cannot be made.
+            return;
+        }
+        assert!(said.len() == 1 && said[0].contains("GB-254") && said[0].contains(".switch-previous"), "{said:?}");
+        assert!(kept.exists());
     }
 
     // --- --next-ca outlives the agreement's term and a leaf -------------------------
