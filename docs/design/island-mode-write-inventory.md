@@ -133,7 +133,8 @@ write on a row its range owner holds, not a class 1 insert.
 
 `slot_leaves` (version 2, `internal/registry/leaves.go`) and the five carriage tables
 (versions 3 and 4, `internal/registry/carriage.go`) were made for one site. Their classes
-below are designed, not built; [island-mode-multi-writer.md](island-mode-multi-writer.md)
+below are designed, not built, except P59 and P60, built at registry version 14;
+[island-mode-multi-writer.md](island-mode-multi-writer.md)
 §5.3 gives the schema each needs. Registry paths are under `internal/registry/`, handlers
 under `internal/api/`.
 

@@ -260,6 +260,10 @@ var ReplicatedTables = []string{
 	"slot_collections",
 	"portal_hub_views",
 	"portal_slot_restamps",
+	// schema version 14: a pod's ledger lines, under ids derived from the
+	// line, and one decision per line (design §5.3).
+	"carriage_local_rules",
+	"carriage_local_rule_decisions",
 }
 
 // LocalTables hold one site's own state and are never replicated (design
