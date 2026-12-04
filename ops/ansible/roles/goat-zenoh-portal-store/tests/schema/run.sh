@@ -27,6 +27,9 @@
 #   - a setting on the registry database that names a role does not change
 #     the role the play's sessions run as;
 #   - a new registry database starts from template0;
+#   - a registry database made by the deploy's own step, whose public schema
+#     let every role create, gets the schema when public is empty and is
+#     refused before any schema version when the login added something there;
 #   - the kept database is removed only by its exact name, and naming it once
 #     it is gone is a note, not a failure.
 # Each case's own result is checked.
@@ -315,6 +318,20 @@ running
 ok_play -e portal_db_name=fresh_t
 same_catalog "a table in template1 is not in it" fresh_t
 sql template1 "DROP TABLE public.goat_t_template" >/dev/null
+
+echo "a registry database whose public schema let every role create"
+sql template1 "GRANT CREATE ON SCHEMA public TO PUBLIC" >/dev/null
+sql postgres "CREATE DATABASE open_a OWNER portal_registry_owner" >/dev/null
+sql postgres "CREATE DATABASE open_b OWNER portal_registry_owner" >/dev/null
+sql template1 "REVOKE CREATE ON SCHEMA public FROM PUBLIC" >/dev/null
+check "the login could create in its public schema" "t" "$(sql open_a "SELECT has_schema_privilege('portal', 'public', 'CREATE')" portal)"
+running
+ok_play -e portal_db_name=open_a
+same_catalog "with nothing in public it gets the schema" open_a
+check "the login adds a function in public" "" "$(sql open_b "CREATE FUNCTION public.goat_t_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'" portal)"
+refused "the play fails, naming what public holds" "open_b's public schema holds" -e portal_db_name=open_b
+check "no schema version was installed" "" "$(sql open_b "SELECT to_regclass('public.schema_migrations')")"
+check "the login can no longer create there" "f" "$(sql open_b "SELECT has_schema_privilege('portal', 'public', 'CREATE')" portal)"
 
 echo "removing the kept database"
 refused "the live database is not removed" "is not a kept registry database" -e portal_db_name=legacy -e portal_registry_remove_kept=legacy

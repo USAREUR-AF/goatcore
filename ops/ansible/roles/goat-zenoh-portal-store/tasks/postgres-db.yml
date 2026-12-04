@@ -181,7 +181,7 @@
           \if :missing
           CREATE ROLE :"owner" NOLOGIN;
           \endif
-          CREATE DATABASE {{ portal_db_name }} OWNER :"owner";
+          CREATE DATABASE {{ portal_db_name }} OWNER :"owner" TEMPLATE template0;
       when: gzps_pg_owner.stdout | trim | length == 0
       changed_when: true
 
