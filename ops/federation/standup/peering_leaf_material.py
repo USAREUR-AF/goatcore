@@ -328,7 +328,28 @@ def our_ca_target(out):
     return target
 
 
-def place_our_ca(out, ca):
+def next_ca_bytes(path, fingerprint, current):
+    """Our next CA's certificate (ADR 1242), checked before anything is written:
+    exactly one certificate and no key, a CA, the fingerprint the agreement
+    names for our next CA, and not our current CA."""
+    data = path.read_bytes()
+    if b'PRIVATE KEY' in data:
+        raise ValueError('FED_NEXT_CA_CERT holds a private key; give our next CA\'s certificate alone')
+    if data.count(b'-----BEGIN CERTIFICATE-----') != 1 or data.count(b'-----BEGIN ') != 1:
+        raise ValueError('FED_NEXT_CA_CERT must hold exactly one certificate, our next CA\'s')
+    got = 'sha256:' + hashlib.sha256(openssl('x509', '-in', path, '-outform', 'DER')).hexdigest()
+    if got != fingerprint:
+        raise ValueError('our next CA in FED_NEXT_CA_CERT is ' + got + ', and the agreement names '
+                         + fingerprint + ' as our next CA')
+    if got == current:
+        raise ValueError('our next CA is our current CA; a next CA is a different CA')
+    text = openssl('x509', '-in', path, '-noout', '-text').decode(errors='replace')
+    if 'CA:TRUE' not in text:
+        raise ValueError('our next CA in FED_NEXT_CA_CERT is not a CA certificate (CA:TRUE)')
+    return data if data.endswith(b'\n') else data + b'\n'
+
+
+def place_our_ca(out, ca, next_ca=None):
     """Our CA, the one the agreement names for us, beside the leaves it signs.
 
     The rendered deployment halves name <out>/our-ca.pem as the CA of the
@@ -347,6 +368,9 @@ def place_our_ca(out, ca):
     """
     target = our_ca_target(out)
     data = ca.read_bytes()
+    if next_ca is not None:
+        # Our CA set, current first (ADR 1242 decision 4).
+        data = (data if data.endswith(b'\n') else data + b'\n') + next_ca
     if target.is_file() and target.read_bytes() == data:
         if stat.S_IMODE(target.stat().st_mode) != OUR_CA_MODE:
             os.chmod(target, OUR_CA_MODE)
@@ -358,7 +382,8 @@ def place_our_ca(out, ca):
         handle.write(data)
     os.chmod(stage, OUR_CA_MODE)
     os.replace(stage, target)
-    print('  [placed] ' + OUR_CA + ': our CA, as the agreement names it')
+    print('  [placed] ' + OUR_CA + (': our CA set, current and next, as the agreement names it'
+                                    if next_ca is not None else ': our CA, as the agreement names it'))
 
 
 ROTATION = '.rotation-pending'
@@ -482,6 +507,8 @@ def main():
     parser.add_argument('--days', type=int, default=90)
     parser.add_argument('--min-valid-seconds', type=int, default=86400)
     parser.add_argument('--rotate', action='store_true')
+    parser.add_argument('--next-ca-cert', type=Path)
+    parser.add_argument('--next-ca-fingerprint')
     parser.add_argument('--leaf', action='append', nargs=3, required=True)
     parser.add_argument('--request', action='append', nargs=2, default=[],
                         metavar=('LEAF', 'FILE'),
@@ -519,6 +546,10 @@ def main():
     fingerprint = 'sha256:' + hashlib.sha256(openssl('x509', '-in', ca, '-outform', 'DER')).hexdigest()
     if fingerprint != args.ca_fingerprint:
         raise ValueError('own CA fingerprint differs from the agreement')
+    if (args.next_ca_cert is None) != (args.next_ca_fingerprint is None):
+        parser.error('--next-ca-cert and --next-ca-fingerprint go together')
+    next_ca = (next_ca_bytes(args.next_ca_cert, args.next_ca_fingerprint, fingerprint)
+               if args.next_ca_cert is not None else None)
     if out.is_symlink():
         raise ValueError('output directory must not be a symlink')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -573,7 +604,7 @@ def main():
                     print('  [reused] ' + name + ': existing certificate validated for the edge\'s key')
                 else:
                     print('  [reused] ' + name + ': existing certificate and key validated')
-            place_our_ca(out, ca)
+            place_our_ca(out, ca, next_ca)
             return
         if args.ca_key is None or not args.ca_key.is_file():
             raise ValueError('issuance requires our CA key; set FED_CA_KEY or --ca-key, '
@@ -622,7 +653,7 @@ def main():
                 for name, _, _ in pending:
                     print('  [issued] ' + name)
                 print('  previous pairs removed: the rotation is done')
-                place_our_ca(out, ca)
+                place_our_ca(out, ca, next_ca)
                 return
             # The signed keys are recorded before their certificates are placed,
             # so a key placed here is always one the record refuses again.
@@ -650,7 +681,7 @@ def main():
                 print('  [signed] ' + name + ': from the edge\'s request; its key stays on the edge')
             for name in reused:
                 print('  [reused] ' + name + ': existing certificate validated for the edge\'s key')
-            place_our_ca(out, ca)
+            place_our_ca(out, ca, next_ca)
         finally:
             if stage is not None and stage.exists():
                 shutil.rmtree(stage)

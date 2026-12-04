@@ -52,7 +52,13 @@
 #
 # Environment: FED_CA_CERT, FED_CA_KEY, FED_CA_KEY_FROM_AGE, FED_CA_KEY_AGE,
 #              FED_AGE_IDENTITY, FED_CA_KEY_TMP, FED_CORE_CN, FED_CORE_SAN, FED_LINK_IP,
-#              FED_LEAF_KEY_RECORD
+#              FED_LEAF_KEY_RECORD, FED_NEXT_CA_CERT
+#
+# OUR CA SET (ADR 1242). When the agreement (v2) names our next CA
+# (ca_fingerprint_next), <out>/our-ca.pem holds our current CA and then that
+# next CA, whose certificate FED_NEXT_CA_CERT gives (goatbuilder sets it while
+# our CA's rotation is announced). The next CA's certificate alone is read:
+# never its key, which announcing does not need.
 #
 # THE CA KEY. An explicit key file (--ca-key, FED_CA_KEY) always wins. Opening
 # the deployment's age-encrypted key is opt-in, off by default: only with
@@ -129,7 +135,7 @@ while [ $# -gt 0 ]; do
     --partner-core-cn) PARTNER_CORE_CN="$2"; PROBE_FLAGS=1; shift 2 ;;
     --issued-record) ISSUED_RECORD="$2"; PROBE_FLAGS=1; shift 2 ;;
     --our-leaves) OUR_LEAVES="$2"; PROBE_FLAGS=1; shift 2 ;;
-    -h|--help)  sed -n '2,91p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,97p' "$0"; exit 0 ;;
     -*)         echo "unknown flag $1" >&2; exit 2 ;;
     *)          if [ -z "$AGREEMENT" ]; then AGREEMENT="$1"; else OUT="$1"; fi; shift ;;
   esac
@@ -140,7 +146,7 @@ done
 fail() { echo "[✗] $1" >&2; [ -n "${2:-}" ] && printf '     %s\n' "$2" >&2; exit 1; }
 
 # --- the two derived names, read from the agreement, never typed --------------
-read -r US THEM OURS_CN THEIRS_CN DERIVED_LINK_IP REPUBLISHER_CN CA_FINGERPRINT <<EOF
+read -r US THEM OURS_CN THEIRS_CN DERIVED_LINK_IP REPUBLISHER_CN CA_FINGERPRINT NEXT_FINGERPRINT <<EOF
 $(python3 - "$AGREEMENT" "$AS" <<'PY'
 import json, sys
 ag = json.load(open(sys.argv[1]))
@@ -149,10 +155,10 @@ import re
 parties = [p.get("sovereign_id") for p in ag.get("parties", [])]
 # A party id goes into certificate names: only the ids an agreement can hold.
 if len(parties) != 2 or not all(isinstance(p, str) and re.fullmatch(r"[a-z0-9-]{2,16}", p) for p in parties):
-    print("ERR ERR ERR ERR -"); sys.exit(0)
+    print("ERR ERR ERR ERR - - - -"); sys.exit(0)
 if want:
     if want not in parties:
-        print("ERR ERR ERR ERR -"); sys.exit(0)
+        print("ERR ERR ERR ERR - - - -"); sys.exit(0)
     us = want
 else:
     us = parties[0]
@@ -170,7 +176,10 @@ if subnet:
     if len(hosts) == 2:
         link = str(hosts[parties.index(us)])
 fingerprint = next(p.get("ca_fingerprint", "-") for p in ag["parties"] if p["sovereign_id"] == us)
-print(us, them, cn(us, them), cn(them, us), link, f"fed.{us}.{them}.republisher.01", fingerprint)
+# Our next CA, read only from an agreement v2 (ADR 1242).
+ours = next(p for p in ag["parties"] if p["sovereign_id"] == us)
+nxt = ours.get("ca_fingerprint_next") if ag.get("spec") == "federation-agreement/v2" else None
+print(us, them, cn(us, them), cn(them, us), link, f"fed.{us}.{them}.republisher.01", fingerprint, nxt or "-")
 PY
 )
 EOF
@@ -341,6 +350,11 @@ ARGS=(--out "$OUT" --ca-cert "$CA_CERT" --ca-fingerprint "$CA_FINGERPRINT" --day
 [ -z "$CA_KEY" ] || ARGS+=(--ca-key "$CA_KEY")
 [ "$ROTATE" = 0 ] || ARGS+=(--rotate)
 [ -z "$KEY_RECORD" ] || ARGS+=(--key-record "$KEY_RECORD")
+if [ "${NEXT_FINGERPRINT:--}" != "-" ]; then
+  [ -n "${FED_NEXT_CA_CERT:-}" ] || fail "the agreement names our next CA $NEXT_FINGERPRINT, and FED_NEXT_CA_CERT is not set" \
+    "our-ca.pem holds every CA the agreement names for us. Set FED_NEXT_CA_CERT to our next CA's certificate (goatbuilder sets it while our CA's rotation is announced)."
+  ARGS+=(--next-ca-cert "$FED_NEXT_CA_CERT" --next-ca-fingerprint "$NEXT_FINGERPRINT")
+fi
 python3 "$HELPER" "${ARGS[@]}" "${LEAVES[@]}" ${REQUESTS[@]+"${REQUESTS[@]}"} || exit 1
 
 cat <<DONE
