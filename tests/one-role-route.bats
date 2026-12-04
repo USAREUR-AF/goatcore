@@ -118,14 +118,20 @@ route_repo() {
   mkdir -p "$R/ops/ansible/roles/app" "$R/ops/ansible/roles/other" "$R/ops/ansible/inventory" "$R/ops/scripts/lib"
   cp "$ROOT/ops/scripts/lib/one_role.py" "$R/ops/scripts/lib/"
   printf '# role  its own play  the extra vars it takes\napp app-deploy.yml app_enabled\n' > "$R/ops/ansible/one-role-roles.txt"
-  : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"; : > "$R/ops/ansible/inventory/hosts.ini"
+  : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"; : > "$R/ops/ansible/inventory/mgmt-hosts.ini"
+  printf 'ops/ansible/inventory/hosts.ini\n' > "$R/.gitignore"
+  [ -d "$R/.git" ] || { git -C "$R" init -q && git -C "$R" add -A && git -C "$R" commit -qm fixture; }
+  : > "$R/ops/ansible/inventory/hosts.ini"
 }
 
-# The route check as ansible-preflight.sh runs it: from ops/ansible, with no
-# ANSIBLE_* in the environment unless the test sets one (ROUTE_ENV).
+# The route check as ansible-preflight.sh runs it: from ops/ansible, with the
+# tree's tracked inventory (unless ROUTE_NO_INV=1) and no ANSIBLE_* in the
+# environment unless the test sets one (ROUTE_ENV).
 route() {
   route_repo
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "$@"
+  local inv=(-i inventory/mgmt-hosts.ini)
+  [ "${ROUTE_NO_INV:-0}" = 1 ] && inv=()
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "${inv[@]}" "$@"
 }
 
 @test "a play other than one-role.yml is not the route's concern" {
@@ -135,7 +141,7 @@ route() {
 }
 
 @test "a listed role on named hosts passes, and says it took the route" {
-  route -i inventory/hosts.ini ../ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  route ./one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
   [ "$output" = one-role ]
 }
@@ -174,7 +180,7 @@ route() {
 }
 
 @test "the route is found whatever comes before the playbook" {
-  route --inventory=inventory/hosts.ini one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  route --inventory=inventory/mgmt-hosts.ini one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
   [ "$output" = one-role ]
   route -e@vars.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
@@ -203,7 +209,7 @@ route() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"GB-537"* ]]
   done
-  for opt in '-vvv' '--limit=zagros-core-a' '-l zagros-core-a' '--check' '--diff' '-K' '--forks=5' '-i inventory/hosts.ini' '--inventory=inventory/hosts.ini'; do
+  for opt in '-vvv' '--limit=zagros-core-a' '-l zagros-core-a' '--check' '--diff' '-K' '--forks=5' '-i inventory/mgmt-hosts.ini' '--inventory=inventory/mgmt-hosts.ini'; do
     # shellcheck disable=SC2086
     route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts $opt
     [ "$status" -eq 0 ]
@@ -233,6 +239,39 @@ route() {
   done
   ROUTE_ENV="ANSIBLE_ROLES_PATH=$BATS_TEST_TMPDIR/routerepo/ops/ansible/roles" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
+}
+
+@test "on the route, the inventory is named, a file of this tree, and not an ignored local file" {
+  ROUTE_NO_INV=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  for inv in inventory inventory/hosts.ini; do
+    ROUTE_NO_INV=1 route -i "$inv" one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
+@test "on the route, a symlinked play or a working folder outside ops/ansible is refused" {
+  T2="$BATS_TEST_TMPDIR/elsewhere"; mkdir -p "$T2/ans"
+  route_repo
+  ln -s "$R/ops/ansible/one-role.yml" "$T2/ans/one-role.yml"
+  ln -s "$R/ops/ansible/ansible.cfg" "$T2/ans/ansible.cfg"
+  route "$T2/ans/one-role.yml" -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'r=$1; d=$2; shift 2; cd "$d" && exec python3 "$r/ops/scripts/lib/one_role.py" check --repo "$r" -- "$@"' _ "$R" "$T2/ans" \
+    -i "$R/ops/ansible/inventory/mgmt-hosts.ini" "$R/ops/ansible/one-role.yml" -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+}
+
+@test "on the route, a variable in an Ansible path, or tags set in the environment, is refused" {
+  for e in 'ANSIBLE_ROLES_PATH=$HOME/evil' 'ANSIBLE_LIBRARY=$HOME/lib' 'ANSIBLE_SKIP_TAGS=config' 'ANSIBLE_RUN_TAGS=install'; do
+    ROUTE_ENV="$e" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
 }
 
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
@@ -395,6 +434,16 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   [ "$status" -eq 0 ]
 }
 
+@test "clone: an ignored file anywhere under ops/ is refused under --reviewed" {
+  clone_fixture
+  printf 'ops/netbird/bin/\n' >> "$C/.git/info/exclude"
+  mkdir -p "$C/ops/netbird/bin"; echo built > "$C/ops/netbird/bin/agent"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"ops/netbird/bin/agent"* ]]
+}
+
 @test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
   clone_fixture
   echo '- debug: msg=local' > "$C/ops/ansible/roles/app/tasks/main.yml"
@@ -472,6 +521,16 @@ sor() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 G
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
   [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
+}
+
+@test "assembled: an ignored file anywhere under ops/ the overlay did not supply is refused under --reviewed" {
+  assembled_fixture; assemble
+  printf 'ops/netbird/bin/\n' > "$T/.git/info/exclude"
+  mkdir -p "$T/ops/netbird/bin"; echo built > "$T/ops/netbird/bin/agent"
+  sor --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"ops/netbird/bin/agent"* ]]
 }
 
 @test "assembled: a play file written into the tree is still refused (GB-064), with or without --reviewed" {
