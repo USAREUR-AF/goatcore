@@ -1030,13 +1030,22 @@ fn leaf_signed_by(cn: &str, ca_key: &str) -> String {
     p.signed_by(&leaf_key, &issuer, &key).unwrap().pem()
 }
 
-/// The switched world with the profile deriving our next CA, and a stand-in
-/// read-back play that writes our three leaves, each signed by our next CA,
-/// into the folder goatbuilder names with fed_readback_dir; `inward` marks the
-/// edge's inward leaf: (its host file differs, its read fails).
+/// The switched world with the profile deriving our next CA, phase 14 passed
+/// since the switch, and a stand-in read-back play that writes our three
+/// leaves, each signed by our next CA, its container started after the leaf
+/// was written and no restart pending, into the folder goatbuilder names with
+/// fed_readback_dir; `inward` marks the edge's inward leaf: (its host file
+/// differs, its read fails).
 fn retire_world(inward: (bool, bool)) -> Announce {
+    retire_world_with(inward, &|_, _| {})
+}
+
+/// retire_world, with each read-back row passed through `edit` (its `which`,
+/// the row).
+fn retire_world_with(inward: (bool, bool), edit: &dyn Fn(&str, &mut serde_json::Value)) -> Announce {
     use base64::Engine;
     let a = switched_world();
+    set_phase(&a, 14, "passed", "2999-01-01T00:00:00Z");
     let next_cert = std::fs::read_to_string(&a.next).unwrap();
     profile_deriving(&a, "our next CA", &next_cert, &a.next_key);
     let leaf = leaf_signed_by("our next CA", &a.next_key);
@@ -1047,14 +1056,21 @@ fn retire_world(inward: (bool, bool)) -> Announce {
         .iter()
         .map(|which| {
             let (differs, fails) = if *which == "edge inward" { inward } else { (false, false) };
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "which": which, "host": "edge-1", "container": "goat-zenoh-edge-xab", "path": "/etc/x.pem",
                 "read_rc": if fails { 1 } else { 0 },
                 "read_error": if fails { "Error response from daemon: No such container: goat-zenoh-edge-xab" } else { "" },
                 "inside_sha256": if fails { String::new() } else { digest.clone() },
                 "inside_b64": if fails { String::new() } else { base64::engine::general_purpose::STANDARD.encode(leaf.as_bytes()) },
                 "host_sha256": if differs { "0".repeat(64) } else { digest.clone() },
-            })
+                // The leaf written at 2001-09-09T01:46:40Z, the container started after it.
+                "host_mtime": 1_000_000_000.25,
+                "started_at": "2026-01-01T00:00:00.123456789Z",
+                "started_error": "",
+                "restart_pending": false,
+            });
+            edit(which, &mut row);
+            row
         })
         .collect();
     std::fs::write(fixture.join("edge-edge-1.json"), serde_json::to_vec(&json).unwrap()).unwrap();
@@ -1356,6 +1372,47 @@ fn a_switch_resumes_under_the_same_id_until_its_phase_8_passes() {
     let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
     let t = text(&out);
     assert!(!out.status.success() && t.contains("GB-318"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+}
+
+/// retire requires each container started after its leaf was written, no
+/// pending restart, and phase 14 passed since the switch. A read-back showing
+/// a pending restart, a container started before its leaf was written, or a
+/// start time not read, is refused (GB-318) naming the leaf, after the
+/// read-back alone; retire before phase 14 has passed since the switch is
+/// refused (GB-318) before anything runs. The record is unchanged.
+#[test]
+fn retiring_requires_containers_started_after_their_leaves_no_pending_restart_and_phase_14() {
+    type Edit = fn(&str, &mut serde_json::Value);
+    let cases: [(Edit, &str, &str); 4] = [
+        (|w, r| if w == "edge inward" { r["restart_pending"] = true.into() }, "edge inward", "restart"),
+        (|w, r| if w == "edge outward" { r["started_at"] = "2001-09-09T01:46:40Z".into() }, "edge outward", "started at"),
+        (|w, r| if w == "core republisher" { r["started_at"] = "2000-01-01T00:00:00Z".into() }, "core republisher", "started at"),
+        (
+            |w, r| if w == "edge inward" {
+                r["started_at"] = "".into();
+                r["started_error"] = "Error: No such object: goat-zenoh-edge-xab".into();
+            },
+            "edge inward",
+            "No such object",
+        ),
+    ];
+    for (edit, which, want) in cases {
+        let a = retire_world_with((false, false), &edit);
+        let before = std::fs::read(&a.record).unwrap();
+        let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("GB-318") && t.contains(which) && t.contains(want), "{which}: {t}");
+        assert_eq!(std::fs::read(&a.record).unwrap(), before);
+        assert_eq!(a.w.log().trim(), "play peering-leaf-readback.yml", "only the read-back ran: {}", a.w.log());
+    }
+    let a = retire_world((false, false));
+    set_phase(&a, 14, "passed", "2000-01-01T00:00:00Z");
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("phase 14"), "{t}");
     assert_eq!(std::fs::read(&a.record).unwrap(), before);
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
