@@ -2,12 +2,14 @@ name: change-journal
 
 # The component's own tests (ops/postgres/change-journal/tests/run.sh): two
 # PostgreSQL + Spock nodes in containers, the three behaviours the journal
-# depends on. Runs when the component or this file changes.
+# depends on. Runs when the component or this file changes, and on dispatch
+# (the weekly sweep of path-filtered workflows).
 on:
   pull_request:
     paths:
       - ops/postgres/change-journal/**
       - .github/workflows/change-journal.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
