@@ -207,12 +207,12 @@ def _playbook(args):
 
 
 def _own_play(repo, role):
-    """The role's own play from ops/ansible/one-role-roles.txt (<role> <play> lines), or None."""
+    """The role's own play from ops/ansible/one-role-roles.txt (<role> <play> [extra vars] lines), or None."""
     try:
         with open(os.path.join(repo, "ops/ansible/one-role-roles.txt")) as f:
             for line in f:
                 parts = line.split("#", 1)[0].split()
-                if len(parts) == 2 and parts[0] == role:
+                if len(parts) >= 2 and parts[0] == role:
                     return parts[1]
     except FileNotFoundError:
         return None

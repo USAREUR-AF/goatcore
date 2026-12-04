@@ -9,18 +9,27 @@ one-role.yml runs one role on the hosts the command names:
         -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>
 
 Only a role listed in ops/ansible/one-role-roles.txt may run this way. Each line
-names a role and its own play, a play that is that role and nothing more (no
+names a role, its own play, a play that is that role and nothing more (no
 pre_tasks, tasks, post_tasks or vars), so running the role alone is running its
-own play on the hosts named (tests/one-role-route.bats checks every line).
+own play on the hosts named (tests/one-role-route.bats checks every line), and
+the extra vars the role takes on the route, the ones its own play documents.
 
     one_role.py check --repo DIR -- <ansible-playbook arguments>
 
-The route is taken when any argument names one-role.yml. On it, one-role.yml is
-the only playbook, extra vars are given only as -e key=value with plain values
-(no @file, JSON, quotes, or attached or abbreviated options, any of which could
-set a value other than the one checked), the hosts are plain group or host
-names (no pattern, range, exclusion or `all`), and GOAT_SKIP_ANSIBLE_PREFLIGHT
-is refused: the route exists so that a one-role fix runs with every check.
+The route is taken when any argument names one-role.yml. On it:
+  - GOAT_SKIP_ANSIBLE_PREFLIGHT is refused: the route exists so that a one-role
+    fix runs with every check;
+  - only the options in VALUE_OPTS and FLAG_OPTS, written in full, and -v…;
+    nothing that sets extra vars another way, skips or starts part way through
+    the role's tasks, or loads code from elsewhere;
+  - extra vars only as -e key=value with plain values, and only the route's two
+    and the keys listed for the role;
+  - this tree's ops/ansible/one-role.yml as the only playbook, inventories that
+    are files of this tree, an ansible.cfg of this tree in force (run from
+    ops/ansible), and every path in Ansible's config, inventory, roles,
+    collections, module and plugin variables inside this tree;
+  - hosts that are plain group or host names, never `all`, a pattern, a range
+    or an exclusion.
 
 Exit 0 with nothing on stdout when the play is not one-role.yml; exit 0 printing
 `one-role` when the route's checks pass (ansible-preflight.sh then asks
@@ -34,13 +43,26 @@ import sys
 CODE = "GB-537"
 PLAY = "one-role.yml"
 LIST = "ops/ansible/one-role-roles.txt"
-# ansible-playbook options that take a value: the value is not the playbook.
-VALUE_FLAGS = {"-i", "--inventory", "-e", "--extra-vars", "-l", "--limit", "-t", "--tags",
-               "--skip-tags", "-u", "--user", "-f", "--forks", "--vault-id",
-               "--vault-password-file", "-M", "--module-path", "--become-user", "-c",
-               "--connection", "-T", "--timeout", "--private-key", "--ssh-common-args",
-               "--start-at-task", "--become-method"}
+ROUTE_VARS = ("goat_one_role", "goat_one_role_hosts")
+# The ansible-playbook options a route command may carry, exactly as written here
+# (no attached short values, no abbreviations, -v repeated): nothing that sets
+# extra vars another way, skips or starts part way through the role's tasks, or
+# loads modules, plugins or a connection from elsewhere.
+VALUE_OPTS = {"-i", "--inventory", "-e", "--extra-vars", "-l", "--limit", "-u", "--user", "-f", "--forks",
+              "-T", "--timeout", "--private-key", "--key-file", "--ssh-common-args", "--ssh-extra-args",
+              "--scp-extra-args", "--sftp-extra-args", "--vault-id", "--vault-password-file", "--vault-pass-file",
+              "--become-user"}
+FLAG_OPTS = {"-b", "--become", "-C", "--check", "-D", "--diff", "-K", "--ask-become-pass", "-k", "--ask-pass",
+             "-J", "--ask-vault-pass", "--ask-vault-password", "--list-hosts", "--list-tasks", "--list-tags",
+             "--syntax-check", "--verbose", "--flush-cache", "--force-handlers"}
+VERBOSE = re.compile(r"-v+")
+# Environment that points Ansible at a config, inventory, roles, collections,
+# modules or plugins: each path in it must be inside this tree.
+PATH_ENV = {"ANSIBLE_CONFIG", "ANSIBLE_INVENTORY", "ANSIBLE_ROLES_PATH", "ANSIBLE_COLLECTIONS_PATH",
+            "ANSIBLE_COLLECTIONS_PATHS", "ANSIBLE_LIBRARY", "ANSIBLE_MODULE_UTILS", "ANSIBLE_PLAYBOOK_DIR"}
+PLUGIN_ENV = re.compile(r"ANSIBLE_[A-Z_]*PLUGINS")
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Plain group or host names, joined by ":" or ",": no pattern, range, exclusion or intersection.
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 HOSTS = re.compile(rf"{NAME}(?:[:,]{NAME})*")
@@ -49,7 +71,7 @@ VAR_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\s'\"{}\[\]]*(?:\s+[A-Za-z_][A-
 
 
 def listed(repo):
-    """{role: its own play} from the list; None when the list is missing."""
+    """{role: (its own play, the extra vars it takes)} from the list; None when the list is missing."""
     try:
         with open(os.path.join(repo, LIST)) as f:
             lines = f.read().splitlines()
@@ -58,21 +80,9 @@ def listed(repo):
     out = {}
     for line in lines:
         parts = line.split("#", 1)[0].split()
-        if len(parts) == 2:
-            out[parts[0]] = parts[1]
+        if len(parts) >= 2:
+            out[parts[0]] = (parts[1], set(parts[2:]))
     return out
-
-
-def playbooks(args):
-    """Positional arguments that name a playbook (not an option's value)."""
-    return [a for i, a in enumerate(args)
-            if a.endswith((".yml", ".yaml")) and not a.startswith(("-", "@"))
-            and (i == 0 or args[i - 1] not in VALUE_FLAGS)]
-
-
-def on_route(args):
-    """Whether any argument names one-role.yml, wherever it sits."""
-    return any(os.path.basename(a) == PLAY for a in args if not a.startswith("-"))
 
 
 def refuse(what, fixes):
@@ -82,39 +92,88 @@ def refuse(what, fixes):
     sys.exit(1)
 
 
-def route_vars(args, usage):
-    """The extra vars of a route command. Only `-e key=value` (or --extra-vars key=value)
-    with plain values: an @file, JSON, a quoted value or an attached or abbreviated
-    option could set a value other than the one judged here, and is refused."""
-    out = {}
+def inside(repo, path):
+    real = os.path.realpath(os.path.expanduser(path))
+    return real == repo or real.startswith(repo + os.sep)
+
+
+def on_route(args):
+    """Whether any argument that is not an option names one-role.yml, wherever it sits."""
+    return any(os.path.basename(a) == PLAY for a in args if not a.startswith("-"))
+
+
+def parse(args, usage):
+    """(playbooks, extra vars, inventories) of a route command; refuses what the route does not take."""
+    books, ev, invs = [], {}, []
     plain = f"on {PLAY}, give every extra var as -e key=value, one plain value each, so the values judged are the ones the play gets"
-    for i, a in enumerate(args):
-        if (a.startswith("-e") and a != "-e") or (a.startswith("--ex") and a != "--extra-vars"):
-            refuse(f"{a!r} sets extra vars in a form the route does not read", [plain, usage])
-        if a in ("-e", "--extra-vars"):
-            val = args[i + 1] if i + 1 < len(args) else ""
-            if not VAR_LIST.fullmatch(val):
-                refuse(f"the extra vars {val!r} are not plain key=value pairs", [plain, usage])
-            for tok in val.split():
-                k, v = tok.split("=", 1)
-                out[k] = v
-    return out
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-") or a == "-":
+            books.append(a)
+            i += 1
+            continue
+        opt, val = a, None
+        if a.startswith("--") and "=" in a:
+            opt, val = a.split("=", 1)
+        if opt in VALUE_OPTS:
+            if val is None:
+                if i + 1 >= len(args):
+                    refuse(f"{opt} needs a value", [usage])
+                val = args[i + 1]
+                i += 1
+            if opt in ("-e", "--extra-vars"):
+                if not VAR_LIST.fullmatch(val):
+                    refuse(f"the extra vars {val!r} are not plain key=value pairs", [plain, usage])
+                for tok in val.split():
+                    k, v = tok.split("=", 1)
+                    ev[k] = v
+            elif opt in ("-i", "--inventory"):
+                invs.append(val)
+        elif val is not None or not (opt in FLAG_OPTS or VERBOSE.fullmatch(opt)):
+            refuse(f"{a!r} is not an option {PLAY} takes: it could set extra vars another way, skip or start part way "
+                   "through the role's tasks, or load code from elsewhere",
+                   [plain, "options it takes: " + " ".join(sorted(VALUE_OPTS | FLAG_OPTS)) + " -v…", usage])
+        i += 1
+    return books, ev, invs
+
+
+def same_tree(repo, books, invs, usage):
+    """The play, the inventories, the config and Ansible's search paths are this tree's."""
+    play = os.path.join(repo, "ops/ansible", PLAY)
+    for b in books:
+        if os.path.realpath(b) != os.path.realpath(play):
+            refuse(f"{b} is not this tree's ops/ansible/{PLAY}", [usage])
+    for inv in invs:
+        if not os.path.exists(inv) or not inside(repo, inv):
+            refuse(f"the inventory {inv} is not a file of this tree", ["give the inventory files under ops/ansible/inventory", usage])
+    for name, value in sorted(os.environ.items()):
+        if name in PATH_ENV or PLUGIN_ENV.fullmatch(name):
+            for part in re.split(r"[:,]", value):
+                if part and not inside(repo, part):
+                    refuse(f"{name} points Ansible at {part}, outside this tree, so what runs would not be this tree's",
+                           [f"unset {name}, or point it inside this tree, and re-run"])
+    cfg = os.environ.get("ANSIBLE_CONFIG") or "ansible.cfg"
+    if not os.path.isfile(cfg) or not inside(repo, cfg):
+        refuse(f"no ansible.cfg of this tree is in force (ANSIBLE_CONFIG unset and none in {os.getcwd()}), so Ansible would "
+               "read a config from outside it", ["run from ops/ansible: cd ops/ansible && ../scripts/ansible-preflight.sh …", usage])
 
 
 def check(repo, args):
     if not on_route(args):
         return
-    usage = f"run: ansible-preflight.sh -i <inventory> {PLAY} -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>"
+    repo = os.path.realpath(repo)
+    usage = f"run from ops/ansible: ../scripts/ansible-preflight.sh -i <inventory> {PLAY} -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>"
     if os.environ.get("GOAT_SKIP_ANSIBLE_PREFLIGHT") == "1":
         refuse(f"{PLAY} does not run with GOAT_SKIP_ANSIBLE_PREFLIGHT=1: the route exists so that a one-role fix runs with every check",
                ["unset GOAT_SKIP_ANSIBLE_PREFLIGHT and re-run; a refusal names what to fix"])
-    books = playbooks(args)
+    books, ev, invs = parse(args, usage)
     if [os.path.basename(b) for b in books] != [PLAY]:
         refuse(f"{PLAY} runs alone; this command names the playbooks {books}", [usage])
+    same_tree(repo, books, invs, usage)
     roles = listed(repo)
     if roles is None:
         refuse(f"{LIST} is missing, so no role may run through {PLAY}", [usage])
-    ev = route_vars(args, usage)
     role = ev.get("goat_one_role", "")
     if not role:
         refuse(f"{PLAY} needs the role on the command line, -e goat_one_role=<role>", [usage, f"the roles it may run are listed in {LIST}"])
@@ -124,6 +183,12 @@ def check(repo, args):
                 "a role is listed only when its own play is that role and nothing more; run any other role through its own play"])
     if not os.path.isdir(os.path.join(repo, "ops/ansible/roles", role)):
         refuse(f"the role {role!r} is listed but this tree has no ops/ansible/roles/{role}", [usage])
+    allowed = set(ROUTE_VARS) | roles[role][1]
+    extra = sorted(k for k in ev if k not in allowed)
+    if extra:
+        refuse(f"the extra vars {', '.join(extra)} are not listed for {role} in {LIST}, so they do not run through {PLAY}",
+               [f"{role} takes: {', '.join(sorted(roles[role][1])) or '(none)'}",
+                "a key is listed for a role only when the role's own play documents it; run anything else through the role's own play"])
     hosts = ev.get("goat_one_role_hosts", "")
     if not hosts:
         refuse(f"{PLAY} needs the hosts on the command line, -e goat_one_role_hosts=<group or host>", [usage])

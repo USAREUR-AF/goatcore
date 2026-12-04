@@ -306,7 +306,7 @@ def stray_core_edits(repo, overlay_paths):
 # Under --reviewed: ignored files in these paths that no layer supplied are refused,
 # except the local inventory and caches, which are not part of a deploy's source.
 REVIEWED_IGNORED = ["ops/ansible", "ops/pins"]
-IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)__pycache__/|\.pyc$|\.retry$")
+IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.pyc$|\.retry$|\.sw[po]$")
 
 
 def ignored_files(repo, supplied):

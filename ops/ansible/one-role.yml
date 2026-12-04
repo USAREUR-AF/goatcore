@@ -12,7 +12,9 @@
 # own play is that role and nothing more, so this play does what the role's own
 # play does, on the hosts named. ansible-preflight.sh refuses (GB-537) a role
 # not on the list, hosts that are missing, `all` or a pattern, extra vars in any
-# form but -e key=value, the bypass switch, and a source that is not reviewed:
+# form but -e key=value or not listed for the role, options that could skip part
+# of the role or load code from elsewhere, paths outside this tree, the bypass
+# switch, and a source that is not reviewed:
 # uncommitted, untracked or ignored files, or commits not on the trunk, in what
 # the role deploys from (ops/scripts/lib/one_role.py, fresh-source.sh
 # --reviewed). Every other preflight check runs as for any play, the release

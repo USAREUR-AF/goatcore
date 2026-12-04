@@ -39,17 +39,21 @@ for line in open(os.path.join(root, "ops/ansible/one-role-roles.txt")):
         continue
     seen += 1
     parts = line.split()
-    if len(parts) != 2:
-        bad.append(f"{line!r}: want '<role> <its own play>'")
+    if len(parts) < 2:
+        bad.append(f"{line!r}: want '<role> <its own play> [<extra var> ...]'")
         continue
-    role, play = parts
+    role, play, keys = parts[0], parts[1], parts[2:]
     if not os.path.isdir(os.path.join(root, "ops/ansible/roles", role)):
         bad.append(f"{role}: no ops/ansible/roles/{role}")
     path = os.path.join(root, "ops/ansible", play)
     if not os.path.isfile(path):
         bad.append(f"{role}: no ops/ansible/{play}")
         continue
-    plays = yaml.load(open(path), Loader=Loader)
+    text = open(path).read()
+    for k in keys:
+        if f"{k}=" not in text.split("\n- ", 1)[0]:
+            bad.append(f"{role}: {play}'s header does not document -e {k}=")
+    plays = yaml.load(text, Loader=Loader)
     if not isinstance(plays, list) or len(plays) != 1 or not isinstance(plays[0], dict):
         bad.append(f"{role}: {play} is not one play")
         continue
@@ -121,7 +125,7 @@ route_repo() {
 # ANSIBLE_* in the environment unless the test sets one (ROUTE_ENV).
 route() {
   route_repo
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'cd "$1/ops/ansible" && shift && exec python3 ../scripts/lib/one_role.py check --repo "$OLDPWD" -- "$@"' _ "$R" "$@"
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'r=$1; shift; cd "$r/ops/ansible" && exec python3 ../scripts/lib/one_role.py check --repo "$r" -- "$@"' _ "$R" "$@"
 }
 
 @test "a play other than one-role.yml is not the route's concern" {
@@ -170,7 +174,7 @@ route() {
 }
 
 @test "the route is found whatever comes before the playbook" {
-  route --inventory=hosts.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  route --inventory=inventory/hosts.ini one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
   [ "$output" = one-role ]
   route -e@vars.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
