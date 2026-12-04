@@ -576,7 +576,32 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
     the registry's schema and then `pg_temp`, fixed when the migration runs. The triggers
     fire on this site's own writes and not inside Spock's apply, so the owner's change
     reaches every site.
-- **Version 14, every registry function reads the registry's own tables.** Each function
+- **Version 13, this site's name from the installer.** The goat-zenoh-portal-store role
+  records this site's name (`goatnet_site`) at each site in `goat_installer.site`, beside
+  the hub's record (`installer/hub.sql`; only the portal's login calls its reader,
+  `goat_installer.site_name()`). Where the installer records a name, `portal_site()`
+  returns it, so every owner, range and hub check reads it, and a write of another name to
+  the portal's own site row changes none of them. A start whose `GOAT_SITE` is not that
+  name is refused. Where the installer records the hub but no name for this site,
+  `portal_site()` refuses, and with it every write that reads the site, and a start is
+  refused; the store role fails a run that names a hub and no site, and records
+  `portal_site` (default `goatnet_site`), trimmed, the value the portal is given as
+  `GOAT_SITE`. A start is refused too where the installer records the hub without its
+  site reader (a record from before version 13, or a reader the installer did not make).
+  A database where the installer records no hub reads its own row, as before.
+  The enrolment writers' marker is the installer's too: `goat_installer.enrolment_mark()`
+  and `enrolment_unmark()` run as `goat_installer_mark`, a role `installer/hub.sql` makes
+  and keeps without login, members or attributes, and write a row naming the session and
+  its transaction; only the portal's login calls them, or the reader
+  `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
+  guard reads only that marker, and a temporary table counts for nothing. A database
+  without them keeps version 12's temporary table.
+- **Version 14, more values in the resolution queue.** `value_collisions` also lists an
+  alias held by more than one live slot, and a custodian whose machines exceed the grant's
+  quota (counted as `MachineQuotaFor` counts them: live enrolled machines and quarantined
+  slots). Each is a value two sites can each take once while
+  cut off; the queue shows it, and nothing is undone. A view only: the `spock-mesh-peering` floor does not change.
+- **Version 15, every registry function reads the registry's own tables.** Each function
   in the registry's schema whose `search_path` did not already end in `pg_temp` gets
   `pg_catalog`, the registry's schema, then `pg_temp`, as versions 12 and 13 give their
   own. The portal's login may make temporary tables (the start fills and the enrolment
@@ -598,7 +623,7 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   `CONNECT` and `TEMPORARY`, `USAGE` on `public`, row access to the tables (`SELECT` only on
   `schema_migrations`), the sequences and the functions that are not trigger functions,
   and no `CREATE` anywhere. Every registry function ends its `search_path` in `pg_temp`
-  (version 14), so it reads the registry's own tables whatever temporary table a session
+  (version 15), so it reads the registry's own tables whatever temporary table a session
   has, and none runs with its owner's rights; the install's check refuses either.
 - **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
   <login>` prints the build's install script (no database, no secret). The
@@ -635,31 +660,6 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   committed says the registry moved. The role's test
   (`tests/schema/run.sh`) runs each case against a throwaway `postgres:16`.
 
-- **Version 13, this site's name from the installer.** The goat-zenoh-portal-store role
-  records this site's name (`goatnet_site`) at each site in `goat_installer.site`, beside
-  the hub's record (`installer/hub.sql`; only the portal's login calls its reader,
-  `goat_installer.site_name()`). Where the installer records a name, `portal_site()`
-  returns it, so every owner, range and hub check reads it, and a write of another name to
-  the portal's own site row changes none of them. A start whose `GOAT_SITE` is not that
-  name is refused. Where the installer records the hub but no name for this site,
-  `portal_site()` refuses, and with it every write that reads the site, and a start is
-  refused; the store role fails a run that names a hub and no site, and records
-  `portal_site` (default `goatnet_site`), trimmed, the value the portal is given as
-  `GOAT_SITE`. A start is refused too where the installer records the hub without its
-  site reader (a record from before version 13, or a reader the installer did not make).
-  A database where the installer records no hub reads its own row, as before.
-  The enrolment writers' marker is the installer's too: `goat_installer.enrolment_mark()`
-  and `enrolment_unmark()` run as `goat_installer_mark`, a role `installer/hub.sql` makes
-  and keeps without login, members or attributes, and write a row naming the session and
-  its transaction; only the portal's login calls them, or the reader
-  `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
-  guard reads only that marker, and a temporary table counts for nothing. A database
-  without them keeps version 12's temporary table.
-- **Version 14, more values in the resolution queue.** `value_collisions` also lists an
-  alias held by more than one live slot, and a custodian whose machines exceed the grant's
-  quota (counted as `MachineQuotaFor` counts them: live enrolled machines and quarantined
-  slots). Each is a value two sites can each take once while
-  cut off; the queue shows it, and nothing is undone. A view only: the `spock-mesh-peering` floor does not change.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 

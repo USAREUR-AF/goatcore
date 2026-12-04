@@ -361,7 +361,7 @@ case $mode in
     # cannot log in and has no member and no membership; the login can create
     # nothing in the database or the schema; and every function in public ends
     # its search_path in pg_temp, so it reads the registry's own tables whatever
-    # temporary table a session has (schema version 14).
+    # temporary table a session has (schema version 15).
     bad=$(q "$db" "SELECT x FROM (
         SELECT 'relation public.' || relname AS x FROM pg_catalog.pg_class
          WHERE relnamespace = 'public'::regnamespace AND pg_catalog.pg_get_userbyid(relowner) <> '$owner'

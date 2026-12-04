@@ -1,6 +1,6 @@
 package registry_test
 
-// Schema version 14: the portal's login may make temporary tables, and every
+// Schema version 15: the portal's login may make temporary tables, and every
 // registry function still reads the registry's own tables.
 
 import (
