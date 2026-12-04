@@ -93,7 +93,7 @@ goat_zenoh_edge_partner_ca_fingerprint: ""
 # Where tasks/leaf-readback.yml (peering-leaf-readback.yml) writes, on the
 # controller, the leaves the running edge presents: one JSON file per host, read
 # by goatbuilder federate rotate <partner> ca retire.
-goat_zenoh_edge_leaf_readback_out: "{{ fed_work | default('') }}/readback/edge-{{ inventory_hostname }}.json"
+goat_zenoh_edge_leaf_readback_out: "{{ fed_readback_dir | default((fed_work | default('')) ~ '/readback') }}/edge-{{ inventory_hostname }}.json"
 # Refuse a leaf or the partner CA with less remaining lifetime than this, in
 # seconds (0: refuse only an expired one).
 goat_zenoh_edge_cert_min_valid_seconds: 0
