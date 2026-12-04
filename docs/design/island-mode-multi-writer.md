@@ -548,10 +548,9 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   guard reads only that marker, and a temporary table counts for nothing. A database
   without them keeps version 12's temporary table.
 - **Version 15, more values in the resolution queue.** `value_collisions` also lists an
-  alias held by more than one live slot, a custodian whose machines exceed the grant's
+  alias held by more than one live slot, and a custodian whose machines exceed the grant's
   quota (counted as `MachineQuotaFor` counts them: live enrolled machines and quarantined
-  slots), and an org prefix both sites registered, which Spock resolved as `insert_exists`
-  and recorded in `spock.resolutions`. Each is a value two sites can each take once while
+  slots). Each is a value two sites can each take once while
   cut off; the queue shows it, and nothing is undone. A view only: the `spock-mesh-peering` floor does not change.
 
 ### 5.3 The tables versions 2 to 4 added: their classes

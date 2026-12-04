@@ -4,10 +4,7 @@
 -- value_collisions (version 9) also lists, one row each:
 --   - an alias held by more than one live slot (inventory row P1);
 --   - a custodian whose machines exceed the grant's quota (rule X3,
---     inventory row P9);
---   - an org prefix both sites registered while cut off, which Spock
---     resolved as insert_exists and recorded in spock.resolutions
---     (inventory row P2).
+--     inventory row P9).
 -- Each is a value two sites can each take once while cut off; the queue
 -- shows it to the operator, and nothing is undone.
 
@@ -60,18 +57,6 @@ BEGIN
                WHERE l.issued_for_custodian = g.custodian
                  AND l.not_after > extract(epoch FROM now())::bigint AND s.assigned_to IS NULL) AS n) u
    WHERE u.n > g.quota;
-  -- An org prefix both sites registered: the prefix is the vendors primary
-  -- key, so Spock keeps one row and records the other in spock.resolutions
-  -- as insert_exists.
-  IF to_regclass('spock.resolutions') IS NOT NULL THEN
-    RETURN QUERY EXECUTE $q$
-      SELECT 'collision'::text, 'vendors'::text,
-             CASE WHEN r.remote_tuple IS JSON OBJECT THEN r.remote_tuple::jsonb ->> 'prefix' END,
-             r.conflict_type::text, r.remote_origin::text, r.log_time
-        FROM spock.resolutions r
-       WHERE regexp_replace(r.relname, '^.*\.', '') = 'vendors' AND r.conflict_type = 'insert_exists'
-    $q$;
-  END IF;
   IF to_regclass('spock.exception_log') IS NULL THEN
     RETURN;
   END IF;

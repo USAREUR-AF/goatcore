@@ -2,13 +2,10 @@ package registry_test
 
 // The resolution queue (value_collisions, design island-mode-multi-writer.md
 // §3.1 class 4) lists the values two sites can each take once while cut off
-// (registry schema version 15): an alias with more than one live slot, a
-// custodian whose machines exceed the grant's quota, and an org prefix both
-// sites registered, which Spock resolved as insert_exists.
+// (registry schema version 15): an alias with more than one live slot, and a
+// custodian whose machines exceed the grant's quota.
 
 import (
-	"context"
-	"fmt"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -93,34 +90,5 @@ func TestQueueListsACustodianOverTheMachineQuota(t *testing.T) {
 	enrol(machines[1])
 	if got := queue(t, r, "machine_grants", "hq-cust"); len(got) != 1 || got[0] != "invariant 2 machines on a quota of 1" {
 		t.Fatalf("queue for a custodian over the quota = %v, want one 'invariant 2 machines on a quota of 1'", got)
-	}
-}
-
-func TestQueueListsAPrefixSpockResolvedAsInsertExists(t *testing.T) {
-	r := openQueue(t)
-	ctx := t.Context()
-	for _, q := range []string{
-		`CREATE SCHEMA IF NOT EXISTS spock`,
-		`CREATE TABLE IF NOT EXISTS spock.resolutions (relname text, conflict_type text, remote_tuple text, remote_origin integer, log_time timestamptz)`,
-	} {
-		if _, err := r.DB().ExecContext(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	t.Cleanup(func() { _, _ = r.DB().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS spock CASCADE`) })
-	tuple := func(prefix string) string { return fmt.Sprintf(`{"prefix":%q,"display_name":"at b"}`, prefix) }
-	if _, err := r.DB().ExecContext(ctx, `INSERT INTO spock.resolutions (relname, conflict_type, remote_tuple, remote_origin, log_time)
-		VALUES ('public.vendors', 'insert_exists', $1, 1, now()), ('public.vendors', 'update_differs', $2, 1, now()),
-		       ('public.topics', 'insert_exists', $3, 1, now())`,
-		tuple("hp-both"), tuple("hp-updated"), tuple("hp-other-table")); err != nil {
-		t.Fatal(err)
-	}
-	if got := queue(t, r, "vendors", "hp-both"); len(got) != 1 || got[0] != "collision insert_exists" {
-		t.Fatalf("queue for a prefix both sites registered = %v, want one 'collision insert_exists'", got)
-	}
-	for _, v := range []string{"hp-updated", "hp-other-table"} {
-		if got := queue(t, r, "vendors", v); len(got) != 0 {
-			t.Fatalf("queue for %s = %v, want none", v, got)
-		}
 	}
 }
