@@ -66,5 +66,15 @@ class Preset(unittest.TestCase):
         self.assertIn("echo 'luks_volumes_mgmt_host: []' >> group_vars/${NET}_hosts/zz-vm-founder.yml", self.text)
 
 
+    def test_the_record_names_what_declares_the_founders_values_under_either_preset(self):
+        # The break-glass, network-jump and lab-disk declarations say where the founder's
+        # value comes from: the goatlite's render, or under full the render grow handed over.
+        self.assertIn('lite) SITEARG=""; ORIGIN="the goatlite"', self.text)
+        self.assertIn('full) SITEARG=" --site $NET"; ORIGIN="the founder\'s render, handed over by goatbuilder grow"', self.text)
+        decls = [l for l in self.code if "DECLS+=(" in l]
+        fixed = [l.strip()[:100] for l in decls if "the goatlite declares" in l]
+        self.assertEqual(fixed, [], "no declaration names the goatlite where the preset decides")
+        self.assertGreaterEqual(sum("$ORIGIN declares" in l for l in decls), 3)
+
 if __name__ == "__main__":
     unittest.main()
