@@ -334,7 +334,7 @@ rot_drop_old_leaf() { # $1 side
 # --keep, so a kept environment would hold the old key without this.
 if declare -F final >/dev/null; then eval "$(declare -f final | sed '1s/^final /rot_final_before /')"; else rot_final_before() { :; }; fi
 final() {
-  local s; for s in ${NATED:-} ${PARTNER:-}; do rot_drop_old_leaf "$s"; done
+  local s; for s in ${NATED-} ${PARTNER-}; do rot_drop_old_leaf "$s"; done
   rot_final_before
 }
 
