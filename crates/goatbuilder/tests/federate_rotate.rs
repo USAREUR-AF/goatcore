@@ -1416,3 +1416,39 @@ fn retiring_requires_containers_started_after_their_leaves_no_pending_restart_an
     assert_eq!(std::fs::read(&a.record).unwrap(), before);
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
+
+/// announce measures --next-ca against the longer of the agreement's term
+/// left and the term the next agreement is offered for (the declaration's
+/// term_days), plus a leaf's lifetime: with 28 days left, term_days 365 and
+/// FED_LEAF_DAYS 90, a next CA valid for 120 days is refused (GB-318), and
+/// nothing is written or run.
+#[test]
+fn announcing_measures_the_next_ca_against_the_declared_term_too() {
+    let a = announce_world();
+    let now = time::OffsetDateTime::now_utc();
+    let agreement = a.w.work.join("agreement.json");
+    let text_now = std::fs::read_to_string(&agreement).unwrap();
+    std::fs::write(&agreement, text_now.replace("2099-12-31", &(now.date() + time::Duration::days(28)).to_string())).unwrap();
+    let ctx = a.w.profile.join("contexts/default");
+    std::fs::create_dir_all(&ctx).unwrap();
+    std::fs::write(ctx.join("federation.toml"), "sovereign_id = \"xaa\"\nterm_days = 365\ncut_contact = \"ops@example.org\"\n").unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, "a 120-day next CA");
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    p.not_before = now - time::Duration::days(1);
+    p.not_after = now + time::Duration::days(120);
+    let short = a.w.root.path().join("operator/120-day-ca.pem");
+    std::fs::write(&short, p.self_signed(&key).unwrap().pem()).unwrap();
+    let out = a
+        .w
+        .command_with(&[], &["rotate", "hello-ally", "ca", "announce", "--next-ca", &short.display().to_string()])
+        .env("FED_CA_ROTATION_RECORD", &a.record)
+        .env("FED_LEAF_DAYS", "90")
+        .output()
+        .unwrap();
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("term"), "{t}");
+    assert!(!a.record.exists(), "a record was written");
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+}
