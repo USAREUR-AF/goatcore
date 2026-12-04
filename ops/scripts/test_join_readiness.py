@@ -269,7 +269,7 @@ class LockTest(unittest.TestCase):
     def test_a_free_lock_passes_and_names_the_sites_group(self):
         res, seen = self.run_with(0, "goatnet zagros_net: not locked")
         self.assertEqual(seen, ["gamma_x_hosts"])
-        self.assertFalse([f for f in res.findings if f.code in ("GB-510", "GB-511")])
+        self.assertFalse([f for f in res.findings if f.code in ("GB-510", "GB-517")])
         self.assertTrue(any("goatnet lock" in o for o in res.ok))
 
     def test_a_held_lock_is_gb_510(self):
@@ -277,8 +277,8 @@ class LockTest(unittest.TestCase):
         self.assertEqual([f.code for f in res.findings if f.code.startswith("GB-51")], ["GB-510"])
 
     def test_an_unreadable_lock_is_gb_511(self):
-        res, _ = self.run_with(4, "GB-511: the lock for goatnet zagros_net could not be read")
-        self.assertEqual([f.code for f in res.findings if f.code.startswith("GB-51")], ["GB-511"])
+        res, _ = self.run_with(4, "GB-517: the lock for goatnet zagros_net could not be read")
+        self.assertEqual([f.code for f in res.findings if f.code.startswith("GB-51")], ["GB-517"])
 
     def test_no_runner_means_no_lock_check(self):
         res = jr.evaluate(self.repo, "gamma-x", "node-x", "obs", {}, self.repo, None, "", usage=PLENTY)

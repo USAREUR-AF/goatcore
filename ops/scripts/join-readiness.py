@@ -289,7 +289,7 @@ def check_lock(res: Result, site: str, lock) -> None:
     elif code == 3:
         res.fail("GB-510", text.strip().removeprefix("GB-510: "))
     else:
-        res.fail("GB-511", text.strip().removeprefix("GB-511: ") or f"goatnet-lock.py exited {code}")
+        res.fail("GB-517", text.strip().removeprefix("GB-517: ") or f"goatnet-lock.py exited {code}")
 
 
 def run_lock(repo: Path):

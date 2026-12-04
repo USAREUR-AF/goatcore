@@ -54,13 +54,13 @@ goatnet, and the record has to be visible from every machine that deploys.
   head, and pushes it without force. The remote accepts it only as a fast
   forward, so when two writers read the same head exactly one push lands. The
   other is refused, reads again, and finds the lock held (GB-510). A writer
-  that loses four times in a row stops with GB-511 rather than looping.
+  that loses four times in a row stops with GB-517 rather than looping.
 
 - **D4. Checks refuse a held lock and an unreadable one.** `join-node` phase 0
   (`join-readiness.py`), the first gate of `standup` phase 1, `deploy`'s
   preflight and `ansible-preflight.sh` each check the lock before anything
   changes. Another holder's unexpired lock refuses the run (GB-510). A lock that
-  cannot be read or written refuses it too (GB-511): the check never passes
+  cannot be read or written refuses it too (GB-517): the check never passes
   because it could not look. `ansible-preflight.sh` reads the play's inventory
   (`ansible-inventory --list` with the play's own `-i` and `--limit`) only when
   another holder's lock exists, and passes at once where `goatbuilder.yaml`
@@ -86,7 +86,7 @@ goatnet, and the record has to be visible from every machine that deploys.
   4h`, `lock release`, `lock status [<environment>]`, `lock break <environment>
   --reason TEXT` and `lock check <environment>` run `ops/scripts/goatnet-lock.py`
   from the tree goatbuilder is pointed at. Exit codes: 0 done or free, 1 usage,
-  3 held (GB-510), 4 unreadable (GB-511).
+  3 held (GB-510), 4 unreadable (GB-517).
 
 ## What remains open
 

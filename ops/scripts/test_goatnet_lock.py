@@ -154,7 +154,7 @@ class LockTest(unittest.TestCase):
         git(self.b, "remote", "set-url", "origin", str(Path(self.o.tmp.name) / "no-such-origin.git"))
         r = gl.check(store(self.b), "alpha_net", who("bob"))
         self.assertEqual(r.code, gl.UNREADABLE)
-        self.assertIn("GB-511", r.text)
+        self.assertIn("GB-517", r.text)
         self.assertEqual(gl.take(store(self.b), "alpha_net", who("bob"), "p", timedelta(hours=1)).code, gl.UNREADABLE)
 
     def test_a_corrupt_record_fails_closed(self):

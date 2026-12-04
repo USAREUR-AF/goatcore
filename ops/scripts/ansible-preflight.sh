@@ -196,7 +196,7 @@ for l in sys.stdin:
 # ---------------------------------------------------------------------------
 # Goatnet mutation lock (ADR 1294): a play whose hosts belong to a goatnet that
 # another holder has locked, unexpired, is refused (GB-510), and so is a play
-# when the lock cannot be read (GB-511). ops/scripts/goatnet-lock.py decides; it
+# when the lock cannot be read (GB-517). ops/scripts/goatnet-lock.py decides; it
 # reads the play's inventory only when such a lock exists, and passes at once
 # where goatbuilder.yaml declares no environments. Listing and check-only runs
 # are not gated. GOAT_SKIP_ANSIBLE_PREFLIGHT does not skip this; the one way past
@@ -213,7 +213,7 @@ goat_lock_gate() {
   fi
   python3 "$lock" --repo "$REPO_ROOT" check-play -- "$@" >&2 && rc=0 || rc=$?
   if [ "$rc" != 0 ]; then
-    echo "ansible-preflight: REFUSE — goatnet lock (GB-510/GB-511), above. Nothing was run. Past it only with a reason: GOAT_LOCK_SKIP_REASON='...' <your command>" >&2
+    echo "ansible-preflight: REFUSE — goatnet lock (GB-510/GB-517), above. Nothing was run. Past it only with a reason: GOAT_LOCK_SKIP_REASON='...' <your command>" >&2
     exit 1
   fi
 }

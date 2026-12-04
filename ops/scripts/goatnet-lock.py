@@ -7,7 +7,7 @@ ops/goatbuilder/goatbuilder.yaml), its holder (person and session), a purpose,
 when it was taken and when it expires. join-node, standup and deploy check it
 in their phase 0, and ansible-preflight checks it before a play: a change to a
 goatnet whose lock another holder holds, unexpired, is refused (GB-510). A lock
-that cannot be read refuses the same way (GB-511): the check never passes
+that cannot be read refuses the same way (GB-517): the check never passes
 because it could not look.
 
 Where it lives. One file per environment, ``locks/<environment>.json``, on the
@@ -39,7 +39,7 @@ user@host. The session is --session, else GOAT_LOCK_SESSION, else empty. A lock 
 where the lock names a session, the session matches too.
 
 Exit codes: 0 done or free; 1 usage; 3 held by another holder (GB-510);
-4 the lock store could not be read or written (GB-511).
+4 the lock store could not be read or written (GB-517).
 
 An islanded site's run (GOAT_DEPLOY_OFFLINE=1, the drivers' --offline) cannot
 reach the overlay's origin: the checks then pass with a line saying the lock
@@ -285,7 +285,7 @@ def held_text(env_name: str, rec: dict) -> str:
 
 
 def unreadable_text(env_name: str, err: Exception) -> str:
-    return (f"GB-511: the lock for goatnet {env_name} could not be read or written ({err}). Nothing was changed. "
+    return (f"GB-517: the lock for goatnet {env_name} could not be read or written ({err}). Nothing was changed. "
             f"Check that the overlay checkout's origin is reachable (git ls-remote origin {REF}), then run again.")
 
 

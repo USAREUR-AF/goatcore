@@ -821,7 +821,7 @@ pub enum Cmd {
     /// `lock break <env> --reason TEXT`, `lock check <env>`. The record is on the
     /// overlay's `goatnet-locks` branch; join-node, standup, deploy and
     /// ansible-preflight refuse a goatnet another holder has locked (GB-510), and
-    /// refuse when the lock cannot be read (GB-511).
+    /// refuse when the lock cannot be read (GB-517).
     Lock(LockArgs),
     /// Interpret an error: a code (`GB-007`, `X-SSH-001`, `E_OFF_MESH`), or any
     /// error text — this binary's own, or a tool's words it carried (ansible,

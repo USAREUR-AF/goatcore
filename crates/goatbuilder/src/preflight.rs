@@ -430,7 +430,7 @@ fn lock_check(repo: &Path, goatnet: &str) -> Check {
                 _ => fail("preflight/goatnet-lock", text, Some(format!("git ls-remote origin refs/heads/goatnet-locks; goatbuilder lock status {goatnet}"))),
             }
         }
-        Err(e) => fail("preflight/goatnet-lock", format!("GB-511: could not run {}: {e}", crate::lock::SCRIPT), None),
+        Err(e) => fail("preflight/goatnet-lock", format!("GB-517: could not run {}: {e}", crate::lock::SCRIPT), None),
     }
 }
 

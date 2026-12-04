@@ -8,7 +8,7 @@
 //! ansible-preflight and a person at a terminal all read the same record the
 //! same way. The script's exit code is the verb's: 0 done or free, 1 usage,
 //! 3 held by another holder (GB-510), 4 the lock could not be read or written
-//! (GB-511).
+//! (GB-517).
 
 use std::path::Path;
 use std::process::Command;
@@ -18,7 +18,7 @@ pub const SCRIPT: &str = "ops/scripts/goatnet-lock.py";
 
 /// Exit code: the lock is held by another holder (GB-510).
 pub const HELD: i32 = 3;
-/// Exit code: the lock could not be read or written (GB-511).
+/// Exit code: the lock could not be read or written (GB-517).
 pub const UNREADABLE: i32 = 4;
 
 /// The command that runs the script against `repo` with `args`.
@@ -32,14 +32,14 @@ pub fn command(repo: &Path, args: &[String]) -> Command {
 pub fn run(repo: &Path, args: &[String]) -> i32 {
     if !repo.join(SCRIPT).is_file() {
         eprintln!(
-            "GB-511: this tree has no {SCRIPT}, so the goatnet lock cannot be read; run goatbuilder from a checkout or assembled tree at a goatcore that has it"
+            "GB-517: this tree has no {SCRIPT}, so the goatnet lock cannot be read; run goatbuilder from a checkout or assembled tree at a goatcore that has it"
         );
         return UNREADABLE;
     }
     match command(repo, args).status() {
         Ok(s) => s.code().unwrap_or(UNREADABLE),
         Err(e) => {
-            eprintln!("GB-511: could not run {SCRIPT}: {e}");
+            eprintln!("GB-517: could not run {SCRIPT}: {e}");
             UNREADABLE
         }
     }
