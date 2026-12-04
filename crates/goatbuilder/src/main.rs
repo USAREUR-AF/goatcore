@@ -817,11 +817,7 @@ pub enum Cmd {
     /// overlay's `goatnet-locks` branch; join-node, standup, deploy and
     /// ansible-preflight refuse a goatnet another holder has locked (GB-510), and
     /// refuse when the lock cannot be read (GB-511).
-    Lock {
-        /// The lock verb and its arguments, passed to ops/scripts/goatnet-lock.py.
-        #[arg(value_name = "ARGS", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
-        args: Vec<String>,
-    },
+    Lock(LockArgs),
     /// Interpret an error: a code (`GB-007`, `X-SSH-001`, `E_OFF_MESH`), or any
     /// error text — this binary's own, or a tool's words it carried (ansible,
     /// ssh, op, aws, git, gh, cosign, docker, netbird). Prints what happened,
@@ -1447,6 +1443,15 @@ fn takes_fixture(cmd: &Cmd) -> bool {
     )
 }
 
+/// `goatbuilder lock`'s arguments, built by their own function so the verb
+/// adds nothing to the frame of the command tree's builder.
+#[derive(clap::Args, Debug)]
+pub struct LockArgs {
+    /// The lock verb and its arguments, passed to ops/scripts/goatnet-lock.py.
+    #[arg(value_name = "ARGS", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+    pub args: Vec<String>,
+}
+
 /// `goatbuilder labels`' arguments, built by their own function so the verb
 /// adds nothing to the frame of the command tree's builder.
 #[derive(clap::Args, Debug)]
@@ -1532,7 +1537,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Grow { .. } => "grow",
         Cmd::Bundle { .. } => "bundle",
         Cmd::Explain { .. } => "explain",
-        Cmd::Lock { .. } => "lock",
+        Cmd::Lock(_) => "lock",
         _ => "this verb",
     }
 }
@@ -1941,7 +1946,7 @@ fn main() {
         Cmd::Make { .. } | Cmd::Argan | Cmd::Bound | Cmd::AcceptanceResult { .. } => unreachable!("the hidden verbs exit above"),
         Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. } => unreachable!("the machine surfaces exit above"),
         Cmd::SourcePlay { component, record } => std::process::exit(source::run(&repo, component, *record)),
-        Cmd::Lock { args } => std::process::exit(lock::run(&repo, args)),
+        Cmd::Lock(LockArgs { args }) => std::process::exit(lock::run(&repo, args)),
         Cmd::TypeSource { type_name, play, commit, pin } => std::process::exit(targets::source_check(&repo, type_name, play, commit.as_deref(), pin.as_deref())),
         Cmd::ReleaseFile { cmd } => std::process::exit(release_deploy::run(&repo, cmd)),
         Cmd::Validate { config: path } => {
