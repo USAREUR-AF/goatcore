@@ -89,6 +89,42 @@ pub struct Facts {
     /// Our CA as the goat profile derives it (`identity.ca_fingerprint`, what
     /// phase 3 puts in our package), or why it could not be derived.
     pub profile_ca: std::result::Result<String, String>,
+    /// What the read-back of our leaves could not show (a failed read, bytes
+    /// that differ from the host's file, a leaf no host answered for): retire
+    /// refuses on any, never falling back to the host's file.
+    pub leaf_faults: Vec<String>,
+}
+
+/// One leaf as `peering-leaf-readback.yml` read it from a running container.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ReadBack {
+    pub which: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub container: String,
+    #[serde(default)]
+    pub path: String,
+    pub read_rc: i64,
+    #[serde(default)]
+    pub read_error: String,
+    #[serde(default)]
+    pub inside_sha256: String,
+    #[serde(default)]
+    pub inside_b64: String,
+    #[serde(default)]
+    pub host_sha256: String,
+}
+
+/// The leaves our hosts present for a peering: the edge's two and the
+/// republisher's.
+pub const LEAVES: &[&str] = &["edge outward", "edge inward", "core republisher"];
+
+/// The leaves read back, judged: (`<which> on <host>`, the CA that issued it:
+/// `next_fp` when `next_ca_pem`'s key signed it), and the faults retire refuses
+/// on.
+pub fn judge_readback(_rows: &[ReadBack], _next_ca_pem: &[u8], _next_fp: &str) -> (Vec<(String, String)>, Vec<String>) {
+    (Vec::new(), Vec::new())
 }
 
 fn refuse(code: &str, msg: String) -> anyhow::Error {
@@ -350,6 +386,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         // The read-back of the leaves our hosts present is not built.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
+        leaf_faults: Vec::new(),
         profile_ca: super::verbs::resolve_site(&super::verbs::SiteArgs::default())
             .map_err(|e| e.to_string())
             .and_then(|site| goat_federation::derive::ca_fingerprint(&site.ca_roots_path, &site.cert_path).outcome),
@@ -529,6 +566,7 @@ mod tests {
             leaves: None,
             min_valid_seconds: 86_400,
             profile_ca: Err("no goat profile in this test".into()),
+            leaf_faults: Vec::new(),
         }
     }
 
@@ -814,5 +852,99 @@ mod tests {
         assert!(e.to_string().contains(OURS) && e.to_string().contains(&fp(&next)), "{e}");
         f.profile_ca = Ok(fp(&next));
         assert_eq!(check(Stage::Gap, &f).unwrap(), Some(fp(&next)));
+    }
+
+    // --- retire's read-back of our leaves -------------------------------------------
+
+    /// A CA (certificate PEM, key) and a leaf it signs, PEM.
+    fn ca_and_leaf(cn: &str) -> (String, String) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+        p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = p.self_signed(&key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut lp = rcgen::CertificateParams::new(vec!["fed.xaa.xab.01".into()]).unwrap();
+        lp.distinguished_name.push(rcgen::DnType::CommonName, "fed.xaa.xab.01");
+        let leaf = lp.signed_by(&leaf_key, &ca, &key).unwrap();
+        (ca.pem(), leaf.pem())
+    }
+
+    fn row(which: &str, leaf: &str) -> ReadBack {
+        use base64::Engine;
+        let digest = sha256_of(leaf.as_bytes()).trim_start_matches("sha256:").to_string();
+        ReadBack {
+            which: which.into(),
+            host: "edge-1".into(),
+            container: "goat-zenoh-edge-xab".into(),
+            path: "/etc/goat-zenoh-edge-xab/tls/peering-outward.pem".into(),
+            read_rc: 0,
+            read_error: String::new(),
+            inside_sha256: digest.clone(),
+            inside_b64: base64::engine::general_purpose::STANDARD.encode(leaf.as_bytes()),
+            host_sha256: digest,
+        }
+    }
+
+    /// Every leaf read back from its running container, equal to the host's
+    /// file and signed by our next CA: no fault, each issued by the next CA.
+    #[test]
+    fn leaves_read_back_under_the_next_ca_are_judged_issued_by_it() {
+        let (next, leaf) = ca_and_leaf("our next CA");
+        let next_fp = fp(&next);
+        let rows: Vec<ReadBack> = LEAVES.iter().map(|w| row(w, &leaf)).collect();
+        let (leaves, faults) = judge_readback(&rows, next.as_bytes(), &next_fp);
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(leaves.len(), 3);
+        assert!(leaves.iter().all(|(_, by)| *by == next_fp), "{leaves:?}");
+        assert!(leaves[0].0.contains("edge outward") && leaves[0].0.contains("edge-1"), "{leaves:?}");
+    }
+
+    /// A leaf another CA signed is judged issued by another CA, named.
+    #[test]
+    fn a_leaf_another_ca_signed_is_not_judged_issued_by_the_next_ca() {
+        let (next, leaf) = ca_and_leaf("our next CA");
+        let (_, old_leaf) = ca_and_leaf("our current CA");
+        let rows = vec![row("edge outward", &leaf), row("edge inward", &old_leaf), row("core republisher", &leaf)];
+        let (leaves, faults) = judge_readback(&rows, next.as_bytes(), &fp(&next));
+        assert!(faults.is_empty(), "{faults:?}");
+        let inward = leaves.iter().find(|(w, _)| w.contains("edge inward")).unwrap();
+        assert_ne!(inward.1, fp(&next));
+        assert!(inward.1.contains("our current CA"), "{inward:?}");
+    }
+
+    /// A failed read, bytes that differ from the host's file, a damaged
+    /// read-back, or a leaf no host answered for are faults, each named; retire
+    /// refuses on any (GB-318) and never falls back to the host's file.
+    #[test]
+    fn a_failed_read_a_differing_file_or_a_missing_leaf_refuses_retire() {
+        let (next, leaf) = ca_and_leaf("our next CA");
+        let next_fp = fp(&next);
+        let mut failed = row("edge outward", &leaf);
+        failed.read_rc = 1;
+        failed.read_error = "Error response from daemon: No such container: goat-zenoh-edge-xab".into();
+        failed.inside_b64.clear();
+        failed.inside_sha256.clear();
+        let mut differs = row("edge inward", &leaf);
+        differs.host_sha256 = "0".repeat(64);
+        let mut damaged = row("core republisher", &leaf);
+        damaged.inside_sha256 = "1".repeat(64);
+        let (_, faults) = judge_readback(&[failed, differs, damaged], next.as_bytes(), &next_fp);
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert!(faults[0].contains("edge outward") && faults[0].contains("No such container"), "{faults:?}");
+        assert!(faults[1].contains("edge inward") && faults[1].contains("differs from the host"), "{faults:?}");
+        assert!(faults[2].contains("core republisher"), "{faults:?}");
+        let (_, faults) = judge_readback(&[row("edge outward", &leaf), row("edge inward", &leaf)], next.as_bytes(), &next_fp);
+        assert!(faults.len() == 1 && faults[0].contains("core republisher") && faults[0].contains("not read back"), "{faults:?}");
+
+        let mut f = facts(true, Some(record("switched", Some(&next_fp))));
+        f.profile_ca = Ok(next_fp.clone());
+        f.leaves = Some(LEAVES.iter().map(|w| (w.to_string(), next_fp.clone())).collect());
+        f.leaf_faults = vec!["edge inward on edge-1: differs from the host's file".into()];
+        let e = check(Stage::Retire, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("differs from the host") && e.to_string().contains("Nothing ran"), "{e}");
+        f.leaf_faults.clear();
+        assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next_fp));
     }
 }

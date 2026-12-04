@@ -1006,3 +1006,80 @@ fn retiring_waits_until_the_goat_profile_derives_our_next_ca() {
     assert!(!t.contains("profile derives"), "the profile's precondition holds: {t}");
     assert_eq!(std::fs::read(&a.record).unwrap(), before);
 }
+
+/// A leaf signed by the CA named `cn` with key `ca_key`, PEM.
+fn leaf_signed_by(cn: &str, ca_key: &str) -> String {
+    let key = rcgen::KeyPair::from_pem(ca_key).unwrap();
+    let mut ip = rcgen::CertificateParams::new(vec![]).unwrap();
+    ip.distinguished_name.push(rcgen::DnType::CommonName, cn);
+    ip.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let issuer = ip.self_signed(&key).unwrap();
+    let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec!["fed.xaa.xab.01".into()]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, "fed.xaa.xab.01");
+    p.signed_by(&leaf_key, &issuer, &key).unwrap().pem()
+}
+
+/// The switched world with the profile deriving our next CA, and a stand-in
+/// read-back play that writes our three leaves, each signed by our next CA,
+/// into the folder goatbuilder names with fed_readback_dir; `inward` marks the
+/// edge's inward leaf: (its host file differs, its read fails).
+fn retire_world(inward: (bool, bool)) -> Announce {
+    use base64::Engine;
+    let a = switched_world();
+    let next_cert = std::fs::read_to_string(&a.next).unwrap();
+    profile_deriving(&a, "our next CA", &next_cert, &a.next_key);
+    let leaf = leaf_signed_by("our next CA", &a.next_key);
+    let fixture = a.w.root.path().join("readback-fixture");
+    std::fs::create_dir_all(&fixture).unwrap();
+    let digest = federate_world::sha256_hex(leaf.as_bytes()).trim_start_matches("sha256:").to_string();
+    let json: Vec<serde_json::Value> = ["edge outward", "edge inward", "core republisher"]
+        .iter()
+        .map(|which| {
+            let (differs, fails) = if *which == "edge inward" { inward } else { (false, false) };
+            serde_json::json!({
+                "which": which, "host": "edge-1", "container": "goat-zenoh-edge-xab", "path": "/etc/x.pem",
+                "read_rc": if fails { 1 } else { 0 },
+                "read_error": if fails { "Error response from daemon: No such container: goat-zenoh-edge-xab" } else { "" },
+                "inside_sha256": if fails { String::new() } else { digest.clone() },
+                "inside_b64": if fails { String::new() } else { base64::engine::general_purpose::STANDARD.encode(leaf.as_bytes()) },
+                "host_sha256": if differs { "0".repeat(64) } else { digest.clone() },
+            })
+        })
+        .collect();
+    std::fs::write(fixture.join("edge-edge-1.json"), serde_json::to_vec(&json).unwrap()).unwrap();
+    let log = a.w.root.path().join("log");
+    exe(
+        &a.w.repo.join("ops/scripts/ansible-preflight.sh"),
+        &format!(
+            "#!/bin/sh\nfor a; do last=$a; case $a in fed_readback_dir=*) dir=${{a#fed_readback_dir=}};; esac; done\necho \"play $last\" >> '{}'\nif [ \"$last\" = peering-leaf-readback.yml ]; then cp '{}'/*.json \"$dir\"/; fi\nexit 0\n",
+            log.display(),
+            fixture.display()
+        ),
+    );
+    a.w.clear_log();
+    a
+}
+
+/// retire reads our leaves back from the running containers with the
+/// read-back play, after the record and profile preconditions hold. Every leaf
+/// issued by our next CA, equal to the host's file: the read-back refuses
+/// nothing. A failed read, or a leaf whose bytes differ from the host's file,
+/// is refused (GB-318), naming it, and nothing else runs.
+#[test]
+fn retiring_reads_our_leaves_back_from_the_running_containers() {
+    let a = retire_world((false, false));
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    assert!(a.w.log().contains("play peering-leaf-readback.yml"), "{}\n{t}", a.w.log());
+    assert!(!t.contains("GB-318"), "every leaf is issued by our next CA: {t}");
+    for (bad, want) in [((true, false), "differs from the host"), ((false, true), "No such container")] {
+        let a = retire_world(bad);
+        let before = std::fs::read(&a.record).unwrap();
+        let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+        let t = text(&out);
+        assert!(!out.status.success() && t.contains("GB-318") && t.contains(want) && t.contains("edge inward"), "{t}");
+        assert_eq!(std::fs::read(&a.record).unwrap(), before);
+        assert_eq!(a.w.log().trim(), "play peering-leaf-readback.yml", "only the read-back ran: {}", a.w.log());
+    }
+}
