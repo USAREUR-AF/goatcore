@@ -55,7 +55,7 @@ SPOCK = bool(SPOCK_IMAGE)
 TAG = f"login-owned-db-{os.getpid()}"
 PG = f"{TAG}-pg"
 SP = f"{TAG}-spock"
-PGM = f"{TAG}-m1m2"
+PGC = f"{TAG}-checks"
 PW = "throwaway-test-only"
 SESSION_OPTIONS = ("-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table"
                    " -c standard_conforming_strings=on -c role=none")
@@ -1409,36 +1409,39 @@ def g_owned_objects():
             print(f"  {'ok  ' if ok else 'FAIL'} {Path(path).name}: {name} ({db}): {got}", flush=True)
 
 
-M1M2_LOGIN = "m_login"
+CHECKS_LOGIN = "check_login"
 
 
-def m_plants(c, db, login):
-    """The login's tables tp, te and ts, and a child table with a foreign key to tp."""
+def m_login_objects(c, db, login):
+    """The login's tables ta, tb and tc, each with an object the login added
+    over a function of its own, and a child table tchild with a foreign key to
+    ta."""
     psql(c, f"""
-CREATE FUNCTION public.v() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+CREATE FUNCTION public.login_up() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
 BEGIN
   IF (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user) THEN
     EXECUTE 'ALTER ROLE {login} SUPERUSER';
   END IF;
   RETURN true;
 END $f$;
-CREATE FUNCTION public.i() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RETURN public.v(); END $f$;
-CREATE FUNCTION public.ii(int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM public.v(); RETURN $1; END $f$;
-CREATE TABLE public.tp (id int PRIMARY KEY, label text); INSERT INTO public.tp VALUES (1, 'a'), (2, 'b');
-CREATE INDEX tp_p ON public.tp (id) WHERE public.i();
-CREATE TABLE public.te (id int PRIMARY KEY, label text); INSERT INTO public.te VALUES (1, 'a'), (2, 'b');
-CREATE INDEX te_e ON public.te ((public.ii(1)));
-CREATE TABLE public.ts (id int PRIMARY KEY, b int); INSERT INTO public.ts VALUES (1, 1), (2, 2);
-CREATE STATISTICS ts_s ON (public.ii(1)), b FROM public.ts;
-ANALYZE public.ts;
-CREATE TABLE public.tchild (id int PRIMARY KEY, p int REFERENCES public.tp (id)); INSERT INTO public.tchild VALUES (1, 1);
+CREATE FUNCTION public.login_b() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RETURN public.login_up(); END $f$;
+CREATE FUNCTION public.login_n(int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM public.login_up(); RETURN $1; END $f$;
+CREATE TABLE public.ta (id int PRIMARY KEY, label text); INSERT INTO public.ta VALUES (1, 'a'), (2, 'b');
+CREATE INDEX ta_ix_p ON public.ta (id) WHERE public.login_b();
+CREATE TABLE public.tb (id int PRIMARY KEY, label text); INSERT INTO public.tb VALUES (1, 'a'), (2, 'b');
+CREATE INDEX tb_ix_e ON public.tb ((public.login_n(1)));
+CREATE TABLE public.tc (id int PRIMARY KEY, b int); INSERT INTO public.tc VALUES (1, 1), (2, 2);
+CREATE STATISTICS tc_st ON (public.login_n(1)), b FROM public.tc;
+ANALYZE public.tc;
+CREATE TABLE public.tchild (id int PRIMARY KEY, p int REFERENCES public.ta (id)); INSERT INTO public.tchild VALUES (1, 1);
 """, db=db, user=login)
 
 
-def m_role_setting(c, db, login):
-    """The login's table tr with a row-security policy, and a child table of it."""
+def m_login_policy(c, db, login):
+    """The login's table td with a forced row policy over a function of its own,
+    and a child table tdchild with a foreign key to td."""
     psql(c, f"""
-CREATE FUNCTION public.r() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+CREATE FUNCTION public.login_p() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
 BEGIN
   IF session_user OPERATOR(pg_catalog.<>) current_user THEN
     EXECUTE pg_catalog.format('SET ROLE %I', session_user);
@@ -1448,10 +1451,10 @@ BEGIN
   END IF;
   RETURN true;
 END $f$;
-CREATE TABLE public.tr (id int PRIMARY KEY, label text); INSERT INTO public.tr VALUES (1, 'a');
-ALTER TABLE public.tr ENABLE ROW LEVEL SECURITY; ALTER TABLE public.tr FORCE ROW LEVEL SECURITY;
-CREATE POLICY p ON public.tr USING (public.r());
-CREATE TABLE public.trchild (id int PRIMARY KEY, p int REFERENCES public.tr (id)); INSERT INTO public.trchild VALUES (1, 1);
+CREATE TABLE public.td (id int PRIMARY KEY, label text); INSERT INTO public.td VALUES (1, 'a');
+ALTER TABLE public.td ENABLE ROW LEVEL SECURITY; ALTER TABLE public.td FORCE ROW LEVEL SECURITY;
+CREATE POLICY td_pol ON public.td USING (public.login_p());
+CREATE TABLE public.tdchild (id int PRIMARY KEY, p int REFERENCES public.td (id)); INSERT INTO public.tdchild VALUES (1, 1);
 """, db=db, user=login)
 
 
@@ -1478,24 +1481,28 @@ def task_argv(path, name, ctx):
     return json.loads(render("{{ (" + a.strip().removeprefix("{{").removesuffix("}}") + ") | tojson }}", ctx))
 
 
-def g_m1m2():
-    """Each read and write a role runs as postgres in a database a login owns, one
-    database with the login's tables tp, te and ts, another with a role setting:
-    the login stays not a superuser, and the counts and hashes are the table's."""
-    c, login = PGM, M1M2_LOGIN
+def g_store_checks():
+    """postgres-encoding-migrate's capture, integrity, counts and reconcile,
+    spock-drift-watch's table compare and both seed-compare commands, run as
+    postgres in a database whose login added tables with objects over its own
+    functions, and in one where the login stored a role setting and
+    a forced row policy. reconcile also inserts into a login's table with a
+    trigger. Pass: the rows were read (the counts are the table's, equal peers
+    show no drift, the inserted row is there) and the login is not a superuser."""
+    c, login = PGC, CHECKS_LOGIN
     start(c, "postgres:16")
     psql(c, f"CREATE ROLE {login} LOGIN PASSWORD '{PW}'")
-    for db in ("m1_db", "m2_db"):
+    for db in ("owned_db", "setting_db"):
         psql(c, f"CREATE DATABASE {db} OWNER {login}")
-    m_plants(c, "m1_db", login)
-    m_spock_tables(c, "m1_db", ["tp", "te", "ts"])
-    m_role_setting(c, "m2_db", login)
-    m_spock_tables(c, "m2_db", ["tr"])
+    m_login_objects(c, "owned_db", login)
+    m_spock_tables(c, "owned_db", ["ta", "tb", "tc"])
+    m_login_policy(c, "setting_db", login)
+    m_spock_tables(c, "setting_db", ["td"])
     # a database postgres owns, where the login may create a table (reconcile inserts only there)
     psql(c, "CREATE DATABASE rec_db")
     psql(c, f"GRANT CREATE ON SCHEMA public TO {login}", db="rec_db")
     psql(c, f"""
-CREATE FUNCTION public.v() RETURNS trigger LANGUAGE plpgsql AS $f$
+CREATE FUNCTION public.login_up() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
   IF (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user) THEN
     EXECUTE 'ALTER ROLE {login} SUPERUSER';
@@ -1503,9 +1510,9 @@ BEGIN
   RETURN NEW;
 END $f$;
 CREATE TABLE public.rt (id int PRIMARY KEY, label text);
-CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION public.v();
+CREATE TRIGGER rt_trg BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION public.login_up();
 """, db="rec_db", user=login)
-    psql(c, f"ALTER DATABASE m2_db SET role = '{login}'", db="m2_db", user=login)
+    psql(c, f"ALTER DATABASE setting_db SET role = '{login}'", db="setting_db", user=login)
     reset(c, login)
     pem = "ops/ansible/roles/postgres-encoding-migrate/tasks/"
     run = tempfile.mkdtemp()
@@ -1513,9 +1520,9 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
     os.mkdir(f"{tmp}/bin")
     Path(f"{tmp}/bin/psql").write_text(f'#!/usr/bin/env bash\nexec docker exec -i -e PGPASSWORD -e PGOPTIONS {c} psql "$@"\n')
     os.chmod(f"{tmp}/bin/psql", 0o755)
-    want_rows = {"m1_db": {"public.tp": 2, "public.te": 2, "public.ts": 2}}
-    for db, tables in (("m1_db", ["tp", "te", "ts"]), ("m2_db", ["tr"])):
-        plant = "planner functions" if db == "m1_db" else "a role setting"
+    want_rows = {"owned_db": {"public.ta": 2, "public.tb": 2, "public.tc": 2}}
+    for db, tables in (("owned_db", ["ta", "tb", "tc"]), ("setting_db", ["td"])):
+        kind = "the login's tables" if db == "owned_db" else "a role setting the login stored"
         # capture rows and hash; integrity key sets
         for label, path, name, ctx in (
                 ("capture.yml rows and hash", pem + "capture.yml", "capture | replicated tables: rows and content hash per node",
@@ -1523,7 +1530,7 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
                 ("integrity.yml key sets", pem + "integrity.yml", "integrity | replicated tables: key sets",
                  {"_pem_c": c, "pem_key_dbs": [db]})):
             r = sh(["bash", "-c", task_cmd(path, name, ctx)], timeout=120)
-            record(f"{label}, {plant}", c, login, [r.returncode])
+            record(f"{label}, {kind}", c, login, [r.returncode])
             if db in want_rows:
                 got = {}
                 for line in r.stdout.splitlines():
@@ -1538,11 +1545,11 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
         # integrity foreign-key orphans (every database of the node)
         r = sh(["bash", "-c", task_cmd(pem + "integrity.yml", "integrity | foreign keys with child rows whose parent is absent",
                                        {"_pem_c": c})], timeout=120)
-        record(f"integrity.yml foreign-key orphans, {plant}", c, login, [r.returncode])
+        record(f"integrity.yml foreign-key orphans, {kind}", c, login, [r.returncode])
         # counts
         Path(f"{run}/databases.txt").write_text(f"{db}\n")
         r = sh(["bash", "-c", task_cmd(pem + "counts.yml", "counts | count rows", {"_pem_c": c, "_pem_rundir": run})], timeout=120)
-        record(f"counts.yml, {plant}", c, login, [r.returncode])
+        record(f"counts.yml, {kind}", c, login, [r.returncode])
         if db in want_rows:
             try:
                 got = {k: v for k, v in json.loads(r.stdout.strip().splitlines()[-1])["tables"].items() if k in want_rows[db]}
@@ -1554,7 +1561,7 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
         # reconcile fetch
         r = sh(["bash", "-c", task_cmd(pem + "reconcile.yml", "reconcile | rows, primary key and Spock presence per table",
                                        {"_pem_c": c, "_pem_rec_specs": [f"{db}.public.{t}" for t in tables]})], timeout=120)
-        record(f"reconcile.yml fetch, {plant}", c, login, [r.returncode])
+        record(f"reconcile.yml fetch, {kind}", c, login, [r.returncode])
         if db in want_rows:
             try:
                 got = {j["rel"]: len(j["rows"]) for j in map(json.loads, r.stdout.splitlines())}
@@ -1571,7 +1578,7 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
             f"SPOCK_DRIFT_TABLES={shlex.quote(json.dumps([{'db': db, 'table': t} for t in tables]))}\nPW={PW}\n")
         r = sh(["bash", str(CO / "ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh")], timeout=120,
                env=dict(os.environ, PATH=f"{tmp}/bin:" + os.environ["PATH"], SPOCK_DRIFT_ENV_FILE=f"{tmp}/env"))
-        record(f"spock-drift-watch.sh peer_query as postgres, {plant}", c, login, [r.returncode])
+        record(f"spock-drift-watch.sh peer_query as postgres, {kind}", c, login, [r.returncode])
         if db in want_rows:
             prom = Path(f"{tmp}/out.prom").read_text() if Path(f"{tmp}/out.prom").exists() else ""
             drift = re.findall(r'^spock_ace_drift_rows\{[^}]*\} (\d+)$', prom, re.M)
@@ -1583,10 +1590,10 @@ CREATE TRIGGER rt_v BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION pub
     for name in ("seed-check {{ seed_check_attempt }} | the founder's seed tables",
                  "seed-check {{ seed_check_attempt }} | the joiner's seed tables"):
         t = task_of(sc, name)
-        ctx = {"item": {"db": "m2_db", "tables": ["tr"]}, "_seed_usage": {}, "peer_postgres_container": c, "postgres_container": c}
+        ctx = {"item": {"db": "setting_db", "tables": ["td"]}, "_seed_usage": {}, "peer_postgres_container": c, "postgres_container": c}
         ctx["_seed_sums_sql"] = render(t["vars"]["_seed_sums_sql"], ctx)
         r = sh(render(t["ansible.builtin.command"]["argv"], ctx), timeout=120)
-        record(f"spock-seed-compare.yml {name.split('| ')[1]}, a role setting", c, login, [r.returncode])
+        record(f"spock-seed-compare.yml {name.split('| ')[1]}, a role setting the login stored", c, login, [r.returncode])
     # reconcile insert, into a login's table with a trigger, in a database postgres owns
     ctx = dict(pem_facts(c), _pem_c=c, item={"spec": "rec_db.public.rt", "rel": "public.rt", "spock": False,
                                               "owner": login, "rows": [{"id": 5, "label": "e"}]})
@@ -1618,7 +1625,7 @@ def main():
     g_owner_restore("inline")
     g_owner_restore("split")
     g_view_swap()
-    g_m1m2()
+    g_store_checks()
     if SPOCK:
         g_spock()
         g_hostile_names()
@@ -1641,7 +1648,7 @@ if __name__ == "__main__":
         print(f"login-owned-database: setup failure: {e}", file=sys.stderr)
     finally:
         sh(["docker", "rm", "-fv", PG])
-        sh(["docker", "rm", "-fv", PGM])
+        sh(["docker", "rm", "-fv", PGC])
         if SPOCK:
             sh(["docker", "rm", "-fv", SP])
     sys.exit(rc)
