@@ -247,6 +247,13 @@ fn site_with(password_only: bool, node_pass: &str) -> Site {
         &checkout.join("ops/scripts/join-site-secrets.py"),
         &format!("import sys\nopen('{l}', 'a').write('secrets ' + ' '.join(sys.argv[1:]) + '\\n')\n"),
     );
+    // join-readiness.py is phase 0's read of the goatnet (secrets, the core
+    // pair's declarations, every existing Spock site's room and dead state);
+    // the stand-in records it and finds the goatnet ready.
+    executable(
+        &checkout.join("ops/scripts/join-readiness.py"),
+        &format!("import sys\nopen('{l}', 'a').write('readiness ' + ' '.join(sys.argv[1:]) + '\\n')\nprint('join-readiness: the goatnet is ready to take ' + sys.argv[sys.argv.index('--node') + 1])\n"),
+    );
     executable(
         &checkout.join("ops/scripts/ansible-preflight.sh"),
         "#!/bin/sh\nexit 0\n",
@@ -420,7 +427,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)).chain(SITE_SERVICE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
@@ -478,7 +485,8 @@ fn resume_at(v: &serde_json::Value) -> Option<String> {
 #[test]
 fn a_third_site_that_declares_federation_off_joins_from_phase_1_to_15() {
     let s = site();
-    // One run, with no --from: phase 1 checks the node answers and goes on.
+    // One run, with no --from: phase 0 reads the goatnet (read-only), phase 1
+    // checks the node answers, and the run goes on.
     let (out, v) = join_node(&s, None);
     assert!(
         out.status.success(),
@@ -493,7 +501,7 @@ fn a_third_site_that_declares_federation_off_joins_from_phase_1_to_15() {
     seen.dedup();
     assert_eq!(
         seen,
-        (1..=15).collect::<Vec<u64>>(),
+        (0..=15).collect::<Vec<u64>>(),
         "every phase, once each, in order"
     );
     let log = std::fs::read_to_string(&s.log).unwrap();
@@ -674,7 +682,7 @@ fn from_phase_1_a_node_joins_with_no_operator_step_and_no_secret_in_any_argv() {
     );
     let mut seen = phases(&v);
     seen.dedup();
-    assert_eq!(seen, (1..=15).collect::<Vec<u64>>(), "{}", says(&out));
+    assert_eq!(seen, (0..=15).collect::<Vec<u64>>(), "{}", says(&out));
     // The node's mesh address is in the checkout, and the run says which files it wrote.
     let gv = std::fs::read_to_string(
         s.checkout
@@ -759,6 +767,22 @@ fn an_unresolved_reference_is_refused_before_it_reaches_the_node() {
         "nothing was sent with it:\n{argv}"
     );
     assert!(!argv.contains("op://"), "{argv}");
+}
+
+/// Gate row C5: a first-login password variable that is empty is refused with
+/// its code (GB-535), naming the variable, before anything is sent to the node.
+#[test]
+fn an_empty_first_login_password_is_refused_with_its_code() {
+    let s = site_with(true, "");
+    let (out, _) = join_node(&s, Some("2"));
+    let all = says(&out);
+    let argv = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(!out.status.success(), "{all}");
+    assert!(
+        all.contains("GB-535: env var 'GAMMA_NODE_PASS' is empty or unset"),
+        "{all}"
+    );
+    assert!(!argv.contains("sshpass"), "nothing was sent:\n{argv}");
 }
 
 /// Gate row I3, ADR 1164: a joining site's core node runs its own SPIRE
@@ -1036,6 +1060,111 @@ fn a_joiners_core_node_runs_its_declared_minio_and_audit_subscriber() {
     assert!(!log.contains("mgmt-host-baseline") && !log.contains("minio-bootstrap.yml"), "nothing after phase 3 ran:\n{log}");
 }
 
+/// Gate row I3: gamma declares the site services that write no identity
+/// client (its LAN DNS, the docs surface, the log shipper), with the real
+/// plays and roles copied, so the credentials the run requires are the ones
+/// they read. `more` is added to gamma's group_vars as is. This test's copy
+/// only.
+fn declare_site_services_at_gamma(checkout: &Path, more: &str) {
+    let gv = checkout.join("ops/ansible/group_vars/gamma_hosts/vars.yml");
+    let mut text = std::fs::read_to_string(&gv).unwrap();
+    for on in SITE_SERVICE_SWITCHES {
+        text.push_str(&format!("{on}: true\n"));
+    }
+    text.push_str(more);
+    std::fs::write(&gv, text).unwrap();
+    let r = repo_root();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        std::fs::copy(r.join("ops/ansible").join(play), checkout.join("ops/ansible").join(play)).unwrap();
+    }
+    for role in ["lan-coredns", "goat-docs", "goat-logship"] {
+        copy_tree(&r.join("ops/ansible/roles").join(role), &checkout.join("ops/ansible/roles").join(role));
+    }
+}
+
+/// The switches gamma turns on for its site services, and each service's
+/// play, in the order join-node runs them.
+const SITE_SERVICE_SWITCHES: [&str; 3] = ["lan_coredns_enabled", "goat_docs_enabled", "goat_logship_enabled"];
+/// What gamma declares when its docs come from a private release and its log
+/// shipper writes to S3; the credentials the roles then read, with the
+/// stand-in value each run holds; and the phase 3 gate each one is (one name,
+/// or the alternatives a role accepts, the first that holds a value).
+const PRIVATE_AND_S3: &str = "goat_docs_release_private: true\nlogship_durable_sink_mode: s3\n";
+const SITE_SERVICE_SECRETS: [(&str, &str); 3] = [
+    ("GOAT_CLI_RELEASE_TOKEN", "CLITOKEN-SENTINEL-0011"),
+    ("LOGSHIP_S3_ACCESS_KEY_ID", "LOGSHIPKEY-SENTINEL-0012"),
+    ("LOGSHIP_S3_SECRET_ACCESS_KEY", "LOGSHIPSECRET-SENTINEL-0013"),
+];
+const SITE_SERVICE_GATES: [&str; 3] = ["GOAT_CLI_RELEASE_TOKEN|GH_TOKEN|GHCR_READ_TOKEN", "LOGSHIP_S3_ACCESS_KEY_ID", "LOGSHIP_S3_SECRET_ACCESS_KEY"];
+const SITE_SERVICE_PLAYS: [(&str, &str); 3] = [("lan-coredns", "lan-coredns-deploy.yml"), ("goat-docs", "goat-docs-deploy.yml"), ("goat-logship", "goat-logship-deploy.yml")];
+
+/// Gate row I3, the site services: each one gamma declares runs its own play
+/// on gamma's core node after the site's storage, the LAN DNS first, and each
+/// is named built, none as a gap; one gamma does not declare runs nothing.
+#[test]
+fn a_joiners_core_node_runs_the_site_services_it_declares() {
+    // A public docs release and the mock log sink: no credential is read, so
+    // none is required.
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout, "");
+    let (out, v) = join_node(&s, Some("2"));
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let at = |p: &str| {
+        plays
+            .iter()
+            .position(|l| l.contains(&format!("{p} -e target=gamma_hosts -l gamma-core-1")))
+            .unwrap_or_else(|| panic!("{p} did not run for the joiner: {plays:#?}"))
+    };
+    let order: Vec<usize> = SITE_SERVICE_PLAYS.iter().map(|(_, p)| at(p)).collect();
+    assert!(at("audit-subscriber-deploy.yml") < order[0], "{plays:#?}");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{plays:#?}");
+    let named: Vec<&str> = v["checks"].as_array().unwrap().iter().filter(|c| c["name"] == "not-run").filter_map(|c| c["detail"].as_str()).collect();
+    for (svc, _) in SITE_SERVICE_PLAYS {
+        assert!(!named.iter().any(|d| d.starts_with(&format!("{svc} \u{2014} "))), "{svc} is built and named: {named:#?}");
+    }
+    let gates = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["detail"].as_str())
+            .filter_map(|d| d.strip_prefix("=== Phase 3 [GATE] [site services] "))
+            .map(|d| d.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    assert!(gates(&v).is_empty(), "{v:#}");
+    // A private docs release and an S3 log sink: exactly the credentials the
+    // roles then read, each a phase 3 gate.
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout, PRIVATE_AND_S3);
+    let (out, v) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(gates(&v), SITE_SERVICE_GATES.iter().map(|g| g.to_string()).collect(), "{v:#}");
+    assert_no_secret_in_any_record(&s, &says(&out));
+    // One credential missing: phase 3 stops the run with GB-512, naming it,
+    // and no site service's play runs.
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout, PRIVATE_AND_S3);
+    let (out, _) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS[..2]);
+    assert!(!out.status.success(), "{}", says(&out));
+    let text = says(&out);
+    assert!(text.contains("GB-512: LOGSHIP_S3_SECRET_ACCESS_KEY is not set"), "{text}");
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        assert!(!log.contains(play), "{play} ran after phase 3 refused:\n{log}");
+    }
+    // Not declared: no step runs it.
+    let s = site();
+    let (out, _) = join_node(&s, Some("2"));
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    for (_, play) in SITE_SERVICE_PLAYS {
+        assert!(!log.contains(play), "{play} ran for a site that does not declare it:\n{log}");
+    }
+}
+
 /// Gate row I3, the front door: gamma declares signal federation off and no
 /// ACME delivery, so it is a LAN site, and its core node gets the LAN routes
 /// (lan-traefik-routes.yml) for the site's core group, limited to the node,
@@ -1258,7 +1387,7 @@ fn a_node_that_does_not_answer_stops_the_run_at_phase_1() {
     let (out, v) = join_node(&s, None);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
-    assert_eq!(phases(&v), vec![1], "{all}");
+    assert_eq!(phases(&v), vec![0, 1], "{all}");
     assert!(all.contains("GB-314") && all.contains("Connection timed out"), "{all}");
     assert!(all.contains("--address"), "the instruction names --address: {all}");
     assert!(all.contains("--from 1"), "{all}");
@@ -1280,7 +1409,7 @@ fn an_ssh_failure_with_no_words_names_its_case_at_phase_1() {
         let (out, v) = join_node(&s, None);
         let all = says(&out);
         assert!(!out.status.success(), "{flag}: {all}");
-        assert_eq!(phases(&v), vec![1], "{flag}: {all}");
+        assert_eq!(phases(&v), vec![0, 1], "{flag}: {all}");
         assert!(all.contains("GB-314") && all.contains(words), "{flag}: {all}");
         let log = std::fs::read_to_string(&s.log).unwrap_or_default();
         assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "{flag}: something ran past phase 1:\n{log}");
@@ -1297,7 +1426,7 @@ fn a_jump_host_that_refuses_is_not_the_node_answering() {
     let (out, v) = join_node(&s, None);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
-    assert_eq!(phases(&v), vec![1], "{all}");
+    assert_eq!(phases(&v), vec![0, 1], "{all}");
     assert!(all.contains("GB-314"), "{all}");
     let log = std::fs::read_to_string(&s.log).unwrap_or_default();
     assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "something ran past phase 1:\n{log}");
@@ -1314,7 +1443,7 @@ fn the_jetson_usb_bridge_address_is_refused_at_phase_1() {
         let (out, v) = join_node_with(&s, None, &["--address", address]);
         let all = says(&out);
         assert!(!out.status.success(), "{address}: {all}");
-        assert_eq!(phases(&v), vec![1], "{address}: {all}");
+        assert_eq!(phases(&v), vec![0, 1], "{address}: {all}");
         assert!(all.contains("GB-314") && all.contains("l4tbr0") && all.contains("--address"), "{address}: {all}");
         let log = std::fs::read_to_string(&s.log).unwrap_or_default();
         assert!(!log.lines().any(|l| l.starts_with("ssh ") && !l.starts_with("ssh -G")), "{address}: phase 1 connected:\n{log}");
@@ -1570,7 +1699,7 @@ fn gamma_declares_everything_and_the_run_builds_all_of_it() {
     assert_eq!(resume_at(&v), None, "an operator step: {}", says(&out));
     let mut seen = phases(&v);
     seen.dedup();
-    assert_eq!(seen, (1..=15).collect::<Vec<u64>>(), "{}", says(&out));
+    assert_eq!(seen, (0..=15).collect::<Vec<u64>>(), "{}", says(&out));
     let model = Command::new("python3")
         .arg(s.checkout.join("ops/goatbuilder/endstate/endstate.py"))
         .args(["model", "gamma", "--root"])

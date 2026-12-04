@@ -65,7 +65,7 @@ export CLOUDFLARE_API_TOKEN=""  # SECRET
 # docs/operations/rapid-bringup-drill-runbook.md, ops/bootstrap/publish-containers.sh …
 export CLOUDFLARE_API_TOKEN_PROD=""  # SECRET
 
-# ops/scripts/test_standup_required_inputs.py
+# ops/scripts/test_join_readiness.py, ops/scripts/test_standup_required_inputs.py
 export CLOUDFLARE_API_TOKEN_X=""  # SECRET
 
 # ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2, ops/compose/relay-health-standalone/docker-compose.public.yml
@@ -1806,6 +1806,9 @@ export GOAT_SOURCE_REPO=""
 # ops/e2e/suites/goat/stack.sh
 export GOAT_STACK_PG=""
 
+# ops/scripts/goat-standup.sh
+export GOAT_STANDUP_NO_DRAWING=""
+
 # ops/scripts/standup-phase-run
 export GOAT_STANDUP_PHASE_LOADED=""
 
@@ -2739,6 +2742,9 @@ export PROCESS_EXPORTER_MEMORY=""
 # ops/compose/goat-obs/docker-compose.yml
 export PROCESS_EXPORTER_MEMORY_RESERVATION=""
 
+# ops/compose/goat-obs/textfile-cron/goat-obs-textfile.sh
+export PROC_ROOT=""
+
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export PROMETHEUS_MEMORY=""
 
@@ -2777,6 +2783,9 @@ export PUTHIST=""
 
 # ops/identity/cac-test-pki/gen-test-card.sh, ops/identity/mtls-proxy-proof/run.sh
 export PYTHON=""
+
+# ops/tutorials/check.sh
+export PYTHONUSERBASE=""
 
 # ops/federation-e2e/lib/engine.sh, ops/federation-e2e/lib/unit.sh
 export RECORD=""
