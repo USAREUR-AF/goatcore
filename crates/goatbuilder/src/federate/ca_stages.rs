@@ -356,9 +356,21 @@ fn profile_derives(f: &Facts, w: &str, want: &str) -> Result<()> {
     }
 }
 
-/// A stage's preconditions (design §2.2): `Ok` with the CA the stage moves
-/// to, or the refusal. Nothing is written.
-pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
+/// A stage's checks (design §2.2), its preconditions and, for retire, the
+/// leaves read back: `Ok` with the CA the stage moves to, or the refusal.
+/// Nothing is written.
+#[cfg(test)]
+fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
+    let to = preconditions(stage, f)?;
+    if stage == Stage::Retire {
+        retire_leaves(f, to.as_deref().unwrap_or_default())?;
+    }
+    Ok(to)
+}
+
+/// A stage's preconditions, all but retire's read-back of our leaves (which
+/// `retire_leaves` decides once they are read).
+fn preconditions(stage: Stage, f: &Facts) -> Result<Option<String>> {
     let p = &f.partner;
     let w = stage.word();
     match stage {
@@ -411,16 +423,6 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
             }
             let next = r.next.clone().unwrap_or_default();
             profile_derives(f, w, &next)?;
-            if !f.leaf_faults.is_empty() {
-                return Err(not_yet(p, w, format!("retire is decided on the leaves read back from the running containers, and the read-back shows: {}. Nothing ran", f.leaf_faults.join("; "))));
-            }
-            let Some(leaves) = f.leaves.as_ref() else {
-                return Err(not_yet(p, w, format!("the leaves our hosts present for {p} were not read back; retire is decided on the leaves read back from the hosts, never on the controller's copy. Nothing ran")));
-            };
-            let old: Vec<String> = leaves.iter().filter(|(_, by)| *by != next).map(|(w, by)| format!("{w} (issued by {by})")).collect();
-            if !old.is_empty() || leaves.is_empty() {
-                return Err(not_yet(p, w, format!("retire waits until every leaf our hosts present for {p} is issued by our next CA {next}; read back still under another CA: {}. Nothing ran", if old.is_empty() { "no leaf read back".into() } else { old.join(", ") })));
-            }
             Ok(Some(next))
         }
         Stage::Gap => {
@@ -444,7 +446,71 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
 }
 
 
-/// Seconds from now to the end of the agreement's term, the day its
+/// retire's decision on the leaves read back from the running containers:
+/// GB-318 on any fault the read-back shows, on no read-back, and on a leaf
+/// issued by another CA than `next`.
+fn retire_leaves(f: &Facts, next: &str) -> Result<()> {
+    let (p, w) = (&f.partner, Stage::Retire.word());
+    if !f.leaf_faults.is_empty() {
+        return Err(not_yet(p, w, format!("retire is decided on the leaves read back from the running containers, and the read-back shows: {}. Nothing ran", f.leaf_faults.join("; "))));
+    }
+    let Some(leaves) = f.leaves.as_ref() else {
+        return Err(not_yet(p, w, format!("the leaves our hosts present for {p} were not read back; retire is decided on the leaves read back from the hosts, never on the controller's copy. Nothing ran")));
+    };
+    let old: Vec<String> = leaves.iter().filter(|(_, by)| by.as_str() != next).map(|(w, by)| format!("{w} (issued by {by})")).collect();
+    if !old.is_empty() || leaves.is_empty() {
+        return Err(not_yet(p, w, format!("retire waits until every leaf our hosts present for {p} is issued by our next CA {next}; read back still under another CA: {}. Nothing ran", if old.is_empty() { "no leaf read back".into() } else { old.join(", ") })));
+    }
+    Ok(())
+}
+
+/// What a stage would do, for --dry-run and --mock. Its preconditions have
+/// held; nothing is read from a host, no key is checked and nothing is written.
+fn plan(stage: Stage, o: &super::Options, f: &Facts, place: &Path, work: &Path, next: &str) -> crate::Report {
+    let p = &f.partner;
+    let rot = work.join(super::rotation::RECORD_FILE);
+    let edge_group = o.edge_group.map(String::from).unwrap_or_else(|| format!("{p}_edge"));
+    let what = match stage {
+        Stage::Announce => format!(
+            "check that the CA key phase 8 reaches signs under our next CA {next}; write the CA rotation record {} (stage announced) and a copy of --next-ca beside it; name the rotation in {}; run phases {} to 14, phase 3 announcing {next}",
+            place.display(),
+            rot.display(),
+            o.from.max(3)
+        ),
+        Stage::Switch => format!(
+            "write the CA rotation record {} (stage switched); run phases {} to 14, phase 8 re-issuing our leaves under our next CA {next}",
+            place.display(),
+            o.from.max(8)
+        ),
+        Stage::Retire => format!(
+            "read back the leaves our hosts present with peering-leaf-readback.yml on {edge_group},{p}_core; when every leaf is issued by our next CA {next}, write the CA rotation record {} (stage retired, {next} current, our old CA retired), name the rotation in {} and run phases {} to 14",
+            place.display(),
+            rot.display(),
+            o.from.max(3)
+        ),
+        Stage::Gap => format!(
+            "write the CA rotation record {} (stage gap, {next} next, our old CA retired) and a copy of --next-ca beside it; name the rotation in {}; run phases {} to 14, phase 8 re-issuing our leaves under {next}",
+            place.display(),
+            rot.display(),
+            o.from.max(3)
+        ),
+        Stage::Distrust => "nothing: distrust is designed, not built".to_string(),
+    };
+    plan_report(format!("`goatbuilder federate rotate {p} ca {}` would: {what}", stage.word()))
+}
+
+fn plan_report(detail: String) -> crate::Report {
+    let checks = vec![
+        crate::Check { name: "plan".into(), ok: true, detail, fix: None },
+        crate::Check {
+            name: "footer".into(),
+            ok: true,
+            detail: "PLAN ONLY (--dry-run or --mock): nothing above executed. No record or file was written, no key was checked and no play ran".into(),
+            fix: None,
+        },
+    ];
+    crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED)
+}, the day its
 /// `expires` names (UTC); 0 when that is past.
 pub(crate) fn term_left(agreement: &Path) -> std::result::Result<i64, String> {
     let bytes = std::fs::read(agreement).map_err(|e| format!("no agreement at {} ({e})", agreement.display()))?;
@@ -532,25 +598,28 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];
         return Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED));
     };
-    // retire reads our leaves back from the running containers, once the
-    // record and the profile allow it (nothing is read for a retire refused
-    // on those).
     let mut f = f;
-    if stage == Stage::Retire {
-        let ready = f.record.as_ref().filter(|r| r.stage == "switched").and_then(|r| r.next.clone()).filter(|next| profile_derives(&f, "retire", next).is_ok());
-        if let Some(next) = ready {
-            let (rows, mut faults) = read_back(repo, o, &work);
-            let next_pem = std::fs::read(ca_rotation::next_cert_path(&place)).unwrap_or_default();
-            let (leaves, more) = judge_readback(&rows, &next_pem, &next);
-            faults.extend(more);
-            f.leaves = Some(leaves);
-            f.leaf_faults = faults;
-        }
-    }
     if stage == Stage::Switch && ca.back {
         return switch_back(repo, o, &f, &place, &work);
     }
-    let to = check(stage, &f)?;
+    let to = preconditions(stage, &f)?;
+    // --dry-run and --mock print the plan: nothing is read from a host, no key
+    // is checked and nothing is written.
+    if o.dry_run || o.mock.is_some() {
+        return Ok(plan(stage, o, &f, &place, &work, to.as_deref().unwrap_or_default()));
+    }
+    // retire reads our leaves back from the running containers once its other
+    // preconditions hold, and decides on them.
+    if stage == Stage::Retire {
+        let next = to.clone().unwrap_or_default();
+        let (rows, mut faults) = read_back(repo, o, &work);
+        let next_pem = std::fs::read(ca_rotation::next_cert_path(&place)).unwrap_or_default();
+        let (leaves, more) = judge_readback(&rows, &next_pem, &next);
+        faults.extend(more);
+        f.leaves = Some(leaves);
+        f.leaf_faults = faults;
+        retire_leaves(&f, &next)?;
+    }
     if stage == Stage::Announce {
         let edge_group = o.edge_group.map(String::from).unwrap_or_else(|| format!("{}_edge", o.with));
         let inputs = super::preflight::derive_inputs(repo, &cfg, peering, &work.display().to_string(), &edge_group, None);
@@ -767,6 +836,15 @@ fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &
     };
     if files.is_empty() {
         return Err(not_yet(p, "switch", format!("--back puts back the old leaves kept at {}, and none are kept there (phase 14 passed after the switch, or they were never kept). Nothing ran", kept.display())));
+    }
+    if o.dry_run || o.mock.is_some() {
+        return Ok(plan_report(format!(
+            "`goatbuilder federate rotate {p} ca switch --back` would: write the CA rotation record {} (stage switched-back); put back the {} files kept at {} by rename; run phases {} to 14, phase 8 validating our leaves under our current CA",
+            place.display(),
+            files.len(),
+            kept.display(),
+            o.from.max(8)
+        )));
     }
     r.stage = "switched-back".into();
     r.id = format!("ca-back-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
