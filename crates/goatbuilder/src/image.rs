@@ -143,7 +143,11 @@ pub struct Options<'a> {
 }
 
 /// The rpi5 builder's steps, in order, for this unlock and console.
-fn steps(o: &Options) -> Vec<Step> {
+fn steps(o: &Options, release: &str) -> Vec<Step> {
+    // 26.04 boots through dracut and systemd-cryptsetup: its encryption and
+    // FIPS steps are the second set under dracut/ (the steps before them
+    // touch no initramfs, so both releases share them).
+    let dracut = release == "26.04";
     let mut s = vec![
         Step { number: "00", name: "prerequisites", place: Place::Workstation, script: Some("00-prerequisites.sh"), directions: "", reboot: None, proof: Proof::Image },
         Step { number: "01", name: "flash", place: Place::Workstation, script: Some("01-flash.sh"), directions: "", reboot: None, proof: Proof::Card },
@@ -159,9 +163,20 @@ fn steps(o: &Options) -> Vec<Step> {
             proof: Proof::Reached,
         },
         Step { number: "02", name: "clone", place: Place::Machine, script: Some("02-clone-to-nvme.sh"), directions: "", reboot: Some("on its first pass 02 applies the NVMe power fix and reboots the Pi itself: once it is back, run this step again. After the pass that clones, shut the Pi down, take the SD card out, and power it on: it boots from NVMe"), proof: Proof::Cloned },
-        Step { number: "03", name: "prepare-encryption", place: Place::Machine, script: Some("03-prepare-encryption.sh"), directions: "", reboot: None, proof: Proof::Prepared },
+        Step {
+            number: "03",
+            name: "prepare-encryption",
+            place: Place::Machine,
+            script: Some(if dracut { "dracut/03-prepare-encryption.sh" } else { "03-prepare-encryption.sh" }),
+            directions: "",
+            reboot: None,
+            proof: Proof::Prepared,
+        },
     ];
-    if o.headless {
+    // On 26.04 the SSH unlock, the YubiKey and Tang are built by later
+    // changes; until they are, the model's entry marks 26.04 not built and
+    // goatbuilder refuses it (GB-536), so no 24.04 script runs on 26.04.
+    if o.headless && !dracut {
         s.push(Step {
             number: "03b",
             name: "headless-unlock",
@@ -176,8 +191,11 @@ fn steps(o: &Options) -> Vec<Step> {
         number: "03",
         name: "encrypt",
         place: Place::Person,
-        script: None,
-        directions: if o.headless {
+        // The 26.04 helper, named so its card copy is checked; 24.04's two copies are in copies().
+        script: if dracut { Some("dracut/helper-scripts/encrypt-rootfs.sh") } else { None },
+        directions: if dracut {
+            "sudo reboot; at the HDMI console and USB keyboard, the Pi stops in dracut's shell: mkdir -p /mnt/boot && mount -t vfat /dev/nvme0n1p1 /mnt/boot, bash /mnt/boot/dracut/helper-scripts/encrypt-rootfs.sh, set the passphrase (it stays as the recovery slot), wait (about 40 minutes for a small drive: do not power off); it reboots itself, and the next boot asks for the passphrase"
+        } else if o.headless {
             "sudo reboot; once the Pi waits in its initramfs: ssh root@<its address>, mount -t vfat /dev/nvme0n1p1 /mnt/boot, sh /mnt/boot/helper-scripts/encrypt-rootfs.sh (passphrase mode; it takes about 40 minutes for a small drive, hours for a large one: do not power off), then unlock with the passphrase after its reboot"
         } else {
             "sudo reboot; at the HDMI console and USB keyboard, in busybox: mkdir -p /mnt/boot && mount -t vfat /dev/nvme0n1p1 /mnt/boot, sh /mnt/boot/encrypt-rootfs.sh, set the passphrase (it stays as the recovery slot), wait (about 40 minutes for a small drive: do not power off), and after its reboot: cryptsetup luksOpen /dev/nvme0n1p2 rootfs, exit"
@@ -185,7 +203,7 @@ fn steps(o: &Options) -> Vec<Step> {
         reboot: None,
         proof: Proof::Rows(&["root", "primitives"]),
     });
-    if o.unlock == Unlock::Yubikey {
+    if o.unlock == Unlock::Yubikey && !dracut {
         s.push(Step {
             number: "04",
             name: "yubikey",
@@ -196,7 +214,7 @@ fn steps(o: &Options) -> Vec<Step> {
             proof: Proof::Yubikey,
         });
     }
-    if o.unlock == Unlock::Tang {
+    if o.unlock == Unlock::Tang && !dracut {
         s.push(Step {
             number: "04",
             name: "tang",
@@ -207,7 +225,7 @@ fn steps(o: &Options) -> Vec<Step> {
             proof: Proof::Tang,
         });
     }
-    s.push(Step { number: "05", name: "fips", place: Place::Machine, script: Some("05-enable-fips.sh"), directions: "", reboot: Some("reboot the Pi and unlock it"), proof: Proof::Rows(&["fips", "ssh"]) });
+    s.push(Step { number: "05", name: "fips", place: Place::Machine, script: Some(if dracut { "dracut/05-enable-fips.sh" } else { "05-enable-fips.sh" }), directions: "", reboot: Some("reboot the Pi and unlock it"), proof: Proof::Rows(&["fips", "ssh"]) });
     s.push(Step { number: "06", name: "verify-box", place: Place::Reads, script: None, directions: "", reboot: None, proof: Proof::All });
     s
 }
@@ -618,7 +636,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     checked(step, "ubuntu", o.ubuntu, |c| c.is_ascii_digit() || c == '.')?;
     let (family, g) = golden(repo, o.model, o.ubuntu)?;
     let (model, d) = small_computer::model(crate::targets::load(repo)?.models(&family))?;
-    let all = steps(o);
+    let all = steps(o, &g.ubuntu);
     let mut read = Read::default();
     if o.dry_run && o.step.is_none() {
         return Ok(Report::new("image", plan(repo, o, &g, &all), crate::EXIT_REFUSED));
@@ -824,7 +842,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
 fn copies(step: &Step) -> Vec<(&'static str, &'static str)> {
     match (step.place, step.name, step.script) {
         (Place::Machine, _, Some(s)) => vec![(s, s)],
-        (_, "headless-unlock" | "tang", Some(s)) => vec![(s, s)],
+        (_, "headless-unlock" | "tang" | "encrypt", Some(s)) => vec![(s, s)],
         // The initramfs runs these from the boot partition: the top-level copy
         // at the console, helper-scripts/ over SSH (01-flash.sh puts both).
         (_, "encrypt", _) => vec![
