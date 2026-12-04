@@ -475,9 +475,11 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
   truncated only at the hub. The portal answers 409 `not_owner_site` on
   `PUT /api/slots/{anchor}/identity` and `PUT /api/slots/{anchor}/lifecycle`.
   - The enrolment guard reads the slot's owner from the stored row. Version 10's enrolment
-    and re-stamp functions write the record; the guard takes their write only at the
-    slot's stored owner (refused, `GP004`, once the hub has re-stamped the assignment), at
-    the hub for a re-stamp, and at any site for an end of custody.
+    and re-stamp functions write the record, each holding a marker for its one write (a
+    temporary table, so the portal's login keeps the database's `TEMPORARY` privilege,
+    which PostgreSQL grants by default). The guard takes such a write only at the slot's
+    stored owner (refused, `GP004`, once the hub has re-stamped the assignment), at the hub
+    for a re-stamp or a slot with no live assignment, and at any site for an end of custody.
   - A slot's stored owner is the site whose stored range holds it, or, for a slot in no
     single range, the hub the installer records while every site names that hub. The site
     is this site's stored row; once a name is set it is not emptied, and the row is not
@@ -485,7 +487,7 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
   - The grant half of `POST /api/machines/affiliation/repair` runs only at the hub
     (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
     version 10's re-stamp).
-  - Each new function runs with a search_path of `pg_catalog`, the registry's schema and
+  - Each function this version creates or replaces runs with a search_path of `pg_catalog`, the registry's schema and
     then `pg_temp`, fixed when the migration runs. The triggers fire on this site's own
     writes and not inside Spock's apply, so the owner's change reaches every site.
 

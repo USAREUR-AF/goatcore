@@ -3,8 +3,9 @@ package registry_test
 // The store refuses a write for a slot whose stored owner is another site
 // (gate row I6; design island-mode-write-inventory.md §3): a claim of a slot in
 // another site's range (inventory row P1), a slot's identity (inventory row
-// P14), its enrolment record (inventory row P15) and its lifecycle class
-// (inventory row P16) change only at the slot's owner site, and the grant half of a machine affiliation repair runs only at
+// P14) and its lifecycle class (inventory row P16) change only at the slot's
+// owner site, its enrolment record (inventory row P15) at the owner, by the
+// hub's re-stamp or by an end of custody, and the grant half of a machine affiliation repair runs only at
 // the hub (inventory row P13). The site is the stored row, a slot's owner the
 // stored ranges, and the hub the installer's record: no session, database or
 // role setting changes any of them. One database stands for both sites, its
@@ -234,7 +235,7 @@ func TestSlotOwnerRefusalsTakeNoSetting(t *testing.T) {
 		// site_c owns no slot and is not the hub.
 		atSite(t, r, "site_c")
 		if err := exec(ctx, `UPDATE slots SET node_class = 'rogue', affiliation = 'rogue' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
-			t.Errorf("%s: enrolment record at site_c for site_b's slot: %v, want the owner-site refusal", how, err)
+			t.Errorf("%s: enrolment record at site_c for site_b's slot: %v, want the refusal of a write outside the writer functions", how, err)
 		}
 	}
 
@@ -529,11 +530,11 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 }
 
 // The enrolment guard reads the slot's owner from the stored row: a write of
-// the record outside the functions that write it is refused, and a write that
-// carries the marker at a site that is not the slot's stored owner is refused
-// too; an end of custody runs at any site; once the hub has
-// re-stamped an assignment, the owner's write of that assignment's record is
-// refused.
+// the record without the writer functions' marker is refused, and so is one
+// that carries the marker at a site that is neither the slot's stored owner
+// nor, for a re-stamp, the hub; an end of custody runs at any site; once the
+// hub has re-stamped an assignment, the owner's write of that assignment's
+// record is refused.
 func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
 	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
@@ -571,7 +572,26 @@ func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
 		t.Fatalf("custody after its end = %q, want none", got)
 	}
 
+	// In one transaction at the owner: the writer, then a raw write.
+	func() {
+		atSite(t, r, "site_b")
+		tx, err := r.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `SELECT portal_slot_enrolment_put($1, 'cust-owner', 'PUT', 'supervised', 'unit-x', '', 2)`, s.SlotID); err != nil {
+			t.Fatalf("the owner's writer: %v", err)
+		}
+		if _, err := tx.ExecContext(ctx, raw, s.SlotID, "AFTER-PUT"); !refusedHere(err) {
+			t.Fatalf("a raw write after the writer in the same transaction: %v, want the refusal", err)
+		}
+	}()
+
 	atSite(t, r, "site_a")
+	if _, err := r.DB().ExecContext(ctx, `SELECT portal_slot_enrolment_put($1, 'cust-hub', 'HUBPUT', 'supervised', 'unit-x', '', 3)`, s.SlotID); !refusedHere(err) {
+		t.Fatalf("the hub writes site_b's live record with no re-stamp: %v, want the owner-site refusal", err)
+	}
 	if _, err := r.DB().ExecContext(ctx, `SELECT portal_restamp_slot($1, 'cust-hub', 'SERVICES', 'supervised', 'unit-x', '', 'operator')`, s.SlotID); err != nil {
 		t.Fatalf("the hub re-stamps: %v", err)
 	}

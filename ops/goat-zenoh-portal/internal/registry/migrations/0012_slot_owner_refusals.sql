@@ -136,14 +136,14 @@ CREATE TRIGGER portal_site_truncate_refuse BEFORE TRUNCATE ON portal_site
 
 -- The enrolment guard (version 10, inventory row P15) reads the slot's owner
 -- from the stored row. At a portal with a site name, a change of a slot's
--- enrolment record within one assignment goes through only from the functions
--- below that write it, each while it holds its marker (a temporary table it
--- creates for its one write and drops), and only:
---   at any site, an end of custody: enrolled_by cleared, the rest unchanged;
---   at the hub: a re-stamp;
---   at the site that owns the slot: an enrolment, unless the hub has
+-- enrolment record within one assignment is refused (GP001) unless the write
+-- holds the marker the functions below take for their one write (a temporary
+-- table each creates and drops), and is then taken only:
+--   at any site, for an end of custody: enrolled_by cleared, the rest unchanged;
+--   at the hub, for a re-stamp of the assignment, or for a slot with no live
+--   assignment;
+--   at the site that is the slot's stored owner, unless the hub has
 --   re-stamped this assignment (GP004).
--- Anything else is refused (GP001).
 CREATE FUNCTION portal_enrolment_write_begin() RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -180,8 +180,11 @@ BEGIN
          IS NOT DISTINCT FROM (OLD.node_class, OLD.autonomy, OLD.affiliation, OLD.workloads, OLD.enrolled_at) THEN
     RETURN NEW;  -- an end of custody only removes authority
   END IF;
-  IF portal_at_hub() THEN
-    RETURN NEW;
+  IF portal_at_hub()
+     AND (OLD.assigned_to IS NULL OR OLD.revoked_at IS NOT NULL
+          OR EXISTS (SELECT 1 FROM portal_slot_restamps
+                      WHERE slot_id = OLD.slot_id AND assignment_id IS NOT DISTINCT FROM OLD.assignment_id)) THEN
+    RETURN NEW;  -- a re-stamp, or a slot with no live assignment
   END IF;
   IF portal_slot_owner_site(OLD.idx) IS DISTINCT FROM portal_site() THEN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
