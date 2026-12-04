@@ -990,6 +990,7 @@ def owner_copy_script_head(fsub, origin, marker):
     and replica role (no foreign-key triggers)."""
     app = (fsub + "_copy")[:63]
     lines = ["\\set ON_ERROR_STOP on",
+             "SET search_path = pg_catalog, pg_temp;",
              f"SET application_name = {lit(app)};",
              f"SELECT pg_replication_origin_session_setup({lit(origin)});",
              "BEGIN;",
@@ -1943,7 +1944,7 @@ def self_test():
     finally:
         globals().update(saved)
     head = owner_copy_script_head("sub_a_to_b", "spk_origin", True)
-    assert head.startswith("\\set ON_ERROR_STOP on\n"), head
+    assert head.startswith("\\set ON_ERROR_STOP on\nSET search_path = pg_catalog, pg_temp;\n"), head
     assert "SET application_name = 'sub_a_to_b_copy';" in head, head
     assert "pg_replication_origin_session_setup('spk_origin')" in head, head
     assert head.index("BEGIN;") < head.index("spock.repair_mode(true)") < head.index("session_replication_role = replica"), head

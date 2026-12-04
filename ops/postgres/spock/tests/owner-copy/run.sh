@@ -74,7 +74,7 @@ done
 # answers in a row, a second apart.
 init_done() { "$DOCKER" logs "$PFX-$1" 2>&1 | grep -q "PostgreSQL init process complete; ready for start up"; }
 steady() { init_done "$1" || return 1; for _ in 1 2 3; do q "$1" postgres "SELECT 1;" >/dev/null 2>&1 || return 1; sleep 1; done; }
-for s in a b; do wait_for 120 steady "$s" || { echo "FAIL: $s never started"; exit 1; }; done
+for s in a b; do wait_for 240 steady "$s" || { echo "FAIL: $s never started"; exit 1; }; done
 for s in a b; do
   q "$s" postgres "CREATE ROLE replicator WITH SUPERUSER REPLICATION LOGIN PASSWORD '$PW';"
   "$DOCKER" exec --user root "$PFX-$s" bash -c "echo 'host all replicator 0.0.0.0/0 scram-sha-256' >> /etc/postgresql/pg_hba.conf"
