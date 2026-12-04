@@ -164,6 +164,25 @@ cat "$T/ours-ca.pem" "$T/rogue-ca.pem" > "$T/edge/ours-rogue.pem"
 expect_refusal "a hand-placed file holding our CA and an unrelated CA" "$(case_work ours-rogue)" "$T/edge/ours-rogue/tls" \
   "$(fp "$T/rogue-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/ours-rogue.pem"
 
+# A root that also signs the partner's CA is refused in a hand-placed file.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=test-theirs-mid-ca \
+  -keyout "$T/theirs-mid-ca-key.pem" -out "$T/theirs-mid.csr" 2>/dev/null
+openssl x509 -req -in "$T/theirs-mid.csr" -CA "$T/root-ca.pem" -CAkey "$T/root-ca-key.pem" -set_serial 0x1002 \
+  -days 30 -sha256 -extfile "$T/mid.ext" -out "$T/theirs-mid-ca.pem" 2>/dev/null
+W="$(case_work shared-root)"
+leaf "$W/pki" peering-outward fed.xaa.xab.01 mid
+leaf "$W/pki" peering-inward fed.xab.xaa.01 mid
+cp "$T/theirs-mid-ca.pem" "$W/theirs-ca.pem"
+printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s"}]}\n' \
+  "$(fp "$T/mid-ca.pem")" "$(fp "$T/theirs-mid-ca.pem")" > "$W/agreement.json"
+expect_refusal "a hand-placed bundle holding a root that also signs the partner's CA" "$W" "$T/edge/shared-root/tls" \
+  "$(fp "$T/root-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle.pem"
+if grep -qF "also signs the partner's CA $(fp "$T/theirs-mid-ca.pem")" "$LOG"; then
+  pass "the refusal names the partner's CA the root signs"
+else
+  fail "the shared root's refusal does not name the partner's CA"; grep -E 'refused' "$LOG" | head -4 || true
+fi
+
 # --- our CA, from the working directory -------------------------------------------
 # When goat_zenoh_edge_our_ca_path is the role's own <cert_dir>/our-ca.pem (its
 # default with the switch on), the role installs our CA itself, from
