@@ -163,7 +163,8 @@ plain table first looked up, with the same owner, and that every column type is
 defined in pg_catalog; otherwise the step stops before reading it (GB-499). A
 table's row count and digest are read with `COPY <table> TO STDOUT`: the count is
 the number of lines, and the digest an md5 over each line's md5, sorted, both
-taken by the script. The rows compared by key (in `export`, and in `replay`'s check
+taken by the script; the node and the founder are compared by the same
+script, so both peers run the same release. The rows compared by key (in `export`, and in `replay`'s check
 of what is present) are read over the table owner's own connection, as `replay`
 writes them. Before
 it reads a database's tables, it checks in the catalog that the database carries
