@@ -67,7 +67,7 @@
       no_log: true
 
     - name: id-admin-console-store | postgres — the server takes the session options its queries start with
-      ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-session-options-floor.yml"
+      ansible.builtin.include_tasks: "../../../tasks/postgres-session-options-floor.yml"
       vars:
         pgso_server: "{{ id_admin_console_db_container }}"
         pgso_psql: [docker, exec, --env-file, "{{ idac_pg_env.path }}", "{{ id_admin_console_db_container }}", psql, -X, -U, postgres, -d, postgres]

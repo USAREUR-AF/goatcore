@@ -28,7 +28,7 @@
       no_log: true
 
     - name: The Postgres server takes the session options the grant starts with
-      ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-session-options-floor.yml"
+      ansible.builtin.include_tasks: "../../../tasks/postgres-session-options-floor.yml"
       vars:
         pgso_server: postgres-a
         pgso_psql: [docker, exec, --env-file, "{{ admit_audit_pg_env.path }}", postgres-a, psql, -X, -U, postgres, -d, postgres]
