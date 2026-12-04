@@ -669,6 +669,33 @@ fn role_leaf_check(
     Ok(())
 }
 
+/// Refuse a core whose inventory sets the variable only admission's restart
+/// run passes, and one whose machine's variables cannot be read, so that
+/// whether it is set is not known. Run first, before anything else reads
+/// those variables.
+fn role_restart_var_check(repo: &Path, r: &super::admit_role::RoleCore) -> Result<(), Step> {
+    // Only admission's restart run asks for the restart: an inventory that
+    // sets the variable would restart the router on every run of the play.
+    let var = super::admit_role::ADMIT_RESTART_VAR;
+    let vars = r
+        .host(repo)
+        .ok_or_else(|| format!("the core router's group [{}] does not hold one machine", r.group))
+        .and_then(|h| r.host_vars(repo, &h));
+    match vars {
+        Err(e) => Err(fail(
+            "GB-236",
+            format!("whether our core router's inventory sets {var} is not known: its machine's variables cannot be read ({e}); nothing on the core changed"),
+            format!("make ansible-inventory --host read the core machine's variables, check {var} is not set in them, then run this admission again"),
+        )),
+        Ok(vars) if vars.contains_key(var) => Err(fail(
+            "GB-236",
+            format!("our core router's inventory sets {var} for [{}], which only admission's restart run passes; nothing on the core changed", r.group),
+            format!("remove {var} from the inventory's group_vars and host_vars, then run this admission again"),
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// Read the CA bundle the router loads at the restart, and refuse a trust
 /// root that `goat_zenoh_extra_ca_paths` names on the core but the bundle
 /// does not hold yet: admission never delivers trust roots, and the role's
@@ -680,18 +707,6 @@ fn role_trust(
     rendered: &str,
     cfg: &str,
 ) -> Result<Trust, Step> {
-    // Only admission's restart run asks for the restart: an inventory that
-    // sets the variable would restart the router on every run of the play.
-    let var = super::admit_role::ADMIT_RESTART_VAR;
-    if let Some(Ok(vars)) = r.host(repo).map(|h| r.host_vars(repo, &h)) {
-        if vars.contains_key(var) {
-            return Err(fail(
-                "GB-236",
-                format!("our core router's inventory sets {var} for [{}], which only admission's restart run passes; nothing on the core changed", r.group),
-                format!("remove {var} from the inventory's group_vars and host_vars, then run this admission again"),
-            ));
-        }
-    }
     let tls = r.resolved(repo, "goat_zenoh_tls_dir").map_err(|e| {
         fail("GB-236", e, "declare goat_zenoh_tls_dir as a plain value for the core router")
     })?;
@@ -739,7 +754,12 @@ fn role_trust(
             format!("deploy the core router with its play ({}) first, then run this admission again", r.play),
         )
     })?;
-    let src = |target: &str| mounts.iter().find(|(_, t)| t == target).map(|(s, _)| s.clone());
+    // compose_mounts refuses paths Compose would clean, duplicate targets and
+    // nested mounts, so a target names at most one mount; one is required.
+    let src = |target: &str| match mounts.iter().filter(|(_, t)| t == target).collect::<Vec<_>>()[..] {
+        [(s, _)] => Some(s.clone()),
+        _ => None,
+    };
     for (what, target, want) in [
         ("configuration", "/etc/zenoh/config.json5", cfg.to_string()),
         ("TLS folder", tls.as_str(), tls.clone()),
@@ -1382,6 +1402,9 @@ pub fn admit(
     // shown and approved, and the dry run after placing must show the same.
     let rules: Option<Rules> = match (&core.role, slot_pool) {
         (Some(r), true) => {
+            if let Err(f) = role_restart_var_check(repo, r) {
+                return f;
+            }
             if let Err(f) = role_leaf_check(repo, r, core.cert.as_deref(), core.key.as_deref()) {
                 return f;
             }
@@ -1473,7 +1496,7 @@ pub fn admit(
             sum.push_str(&format!("    {f}  {s}\n"));
         }
         sum.push_str(&format!(
-            "\n  The compose file the restart uses, {} on [{}] (bound by the approval; its\n  configuration and TLS mounts are the files above; the same just before and after\n  the restart): {}\n",
+            "\n  The compose file the restart uses, {} on [{}] (bound by the approval; it mounts\n  the configuration admission places at /etc/zenoh/config.json5 and the TLS folder\n  of the CA bundle above, with no other mount inside either; the same just before\n  and after the restart): {}\n",
             t.compose, r.group, t.compose_sha
         ));
         for l in t.compose_text.lines() {

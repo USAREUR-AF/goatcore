@@ -505,10 +505,23 @@ pub fn rendered_root_ca(text: &str) -> Result<String, String> {
                 }
             }
             Kind::Scalar(serde_json::Value::String(s)) => {
-                if let Some(i) = s.find("enable_mtls=") {
-                    if !s[i + "enable_mtls=".len()..].starts_with("true") {
+                if s.contains("enable_mtls") {
+                    // An endpoint's options follow its '#', ';'-separated
+                    // key=value pairs: enable_mtls must be one of them, once,
+                    // and exactly true.
+                    let opts: Vec<&str> = s
+                        .split_once('#')
+                        .map(|(_, o)| o.split(';').collect())
+                        .unwrap_or_default();
+                    let vals: Vec<&str> = opts
+                        .iter()
+                        .filter_map(|o| o.split_once('='))
+                        .filter(|(k, _)| *k == "enable_mtls")
+                        .map(|(_, v)| v)
+                        .collect();
+                    if s.matches("enable_mtls").count() != 1 || vals != ["true"] {
                         return Err(format!(
-                            "the render's {} holds '{s}', which turns mTLS off on that endpoint: its peers present no certificate, so no subject's CN matches",
+                            "the render's {} holds '{s}', whose enable_mtls option is not exactly one enable_mtls=true: mTLS off on that endpoint means its peers present no certificate, so no subject's CN matches",
                             &path[1..]
                         ));
                     }
@@ -589,6 +602,24 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
     }
     let d: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("it is not YAML ({e})"))?;
+    // A YAML escape (`\x24`, `\u0024`) gives a '$' the text does not show:
+    // every parsed key and value is read for one too.
+    fn dollar(v: &serde_yaml::Value) -> Option<String> {
+        match v {
+            serde_yaml::Value::String(s) if s.contains('$') => Some(s.clone()),
+            serde_yaml::Value::Sequence(s) => s.iter().find_map(dollar),
+            serde_yaml::Value::Mapping(m) => {
+                m.iter().find_map(|(k, v)| dollar(k).or_else(|| dollar(v)))
+            }
+            serde_yaml::Value::Tagged(t) => dollar(&t.value),
+            _ => None,
+        }
+    }
+    if let Some(s) = dollar(&d) {
+        return Err(format!(
+            "it holds '{s}', whose '$' (written as a YAML escape) Compose interpolates"
+        ));
+    }
     // serde_yaml resolves anchors, aliases and merge keys silently, so the
     // text is read for them: an anchor or alias is '&' or '*' starting a
     // value, a merge key is '<<'.
@@ -677,6 +708,15 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
         let mut f = s.split(':');
         match (f.next(), f.next()) {
             (Some(a), Some(b)) if a.starts_with('/') && b.starts_with('/') => {
+                // Compose cleans a path before it mounts it, so only a path
+                // already in clean form is compared as written.
+                for p in [a, b] {
+                    if !clean_path(p) {
+                        return Err(format!(
+                            "the volume '{s}' names {p}, which is not in clean form (a '.' or '..' segment, '//', or a trailing '/'); Compose cleans it before mounting"
+                        ));
+                    }
+                }
                 if out.iter().any(|(_, t)| t == b) {
                     return Err(format!("two volumes target {b}; Compose mounts the last"));
                 }
@@ -690,12 +730,32 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
             _ => return Err(format!("the volume '{s}' is not written source:target")),
         }
     }
+    // A mount inside another's target replaces what the router reads there
+    // (a file over the TLS folder's CA bundle).
+    for (_, t) in &out {
+        if let Some((_, o)) = out.iter().find(|(_, o)| t.starts_with(&format!("{o}/"))) {
+            return Err(format!(
+                "the volume at {t} is inside the volume at {o}, and replaces what the router reads there"
+            ));
+        }
+    }
     Ok(out)
+}
+
+/// Whether an absolute path is already in the form Compose cleans it to:
+/// no '.' or '..' segment, no '//', and no trailing '/'.
+fn clean_path(p: &str) -> bool {
+    p.len() > 1
+        && p.starts_with('/')
+        && !p.ends_with('/')
+        && p[1..]
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
 /// Whether the role's wait for the router passed in a run's output: after
 /// the handler's banner, past any `FAILED - RETRYING:` lines its polling
-/// prints, the result is `ok: [<host>]`.
+/// prints and any `[WARNING]:` line, the result is `ok: [<host>]`.
 pub fn wait_passed(out: &str, host: &str) -> Result<(), String> {
     let banner = format!("RUNNING HANDLER [goat-zenoh : {}]", RESTART_HANDLERS[1]);
     let lines: Vec<&str> = out.lines().collect();
@@ -708,10 +768,9 @@ pub fn wait_passed(out: &str, host: &str) -> Result<(), String> {
                 RESTART_HANDLERS[1]
             )
         })?;
-    let result = lines[i + 1..]
-        .iter()
-        .map(|l| l.trim())
-        .find(|l| !l.is_empty() && !l.starts_with("FAILED - RETRYING:"));
+    let result = lines[i + 1..].iter().map(|l| l.trim()).find(|l| {
+        !l.is_empty() && !l.starts_with("FAILED - RETRYING:") && !l.starts_with("[WARNING]:")
+    });
     match result {
         Some(l) if *l == format!("ok: [{host}]") => Ok(()),
         Some(l) => Err(format!(
@@ -2917,34 +2976,55 @@ mod tests {
     /// roles (which inherit the tags) and included ones (which do not).
     fn play_tasks() -> Vec<(String, serde_yaml::Value, BTreeSet<String>)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/ansible");
+        play_tasks_in(&root, ADMIT_PLAY)
+    }
+
+    /// The tags of a task, play or role entry as Ansible reads them: a list,
+    /// or a string Ansible splits at commas (each part trimmed). A templated
+    /// tag fails the walk.
+    fn tags_of(v: &serde_yaml::Value) -> BTreeSet<String> {
+        let t: BTreeSet<String> = match v.get("tags") {
+            Some(serde_yaml::Value::String(s)) => s
+                .split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect(),
+            Some(serde_yaml::Value::Sequence(s)) => s
+                .iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(String::from)
+                        .expect("a tag that is not a string")
+                })
+                .collect(),
+            None => BTreeSet::new(),
+            Some(o) => panic!("tags that are not a list of strings: {o:?}"),
+        };
+        for x in &t {
+            assert!(
+                !x.contains("{{") && !x.contains("{%"),
+                "a templated tag: {x}"
+            );
+        }
+        t
+    }
+
+    /// Every task `play` (under `root`) runs, with its role and the tags it
+    /// carries, directly or inherited: the play's own tasks, its roles', and
+    /// each role's meta dependencies (Ansible runs a dependency's main.yml
+    /// whatever `tasks_from` its entry names, and runs a role's dependencies
+    /// whichever of its task files is included), blocks, and imported or
+    /// included task files and roles.
+    fn play_tasks_in(
+        root: &Path,
+        play: &str,
+    ) -> Vec<(String, serde_yaml::Value, BTreeSet<String>)> {
         let load = |p: &Path| -> serde_yaml::Value {
             serde_yaml::from_str(
                 &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
             .unwrap()
         };
-        fn tags_of(v: &serde_yaml::Value) -> BTreeSet<String> {
-            let t: BTreeSet<String> = match v.get("tags") {
-                Some(serde_yaml::Value::String(s)) => [s.clone()].into(),
-                Some(serde_yaml::Value::Sequence(s)) => s
-                    .iter()
-                    .map(|x| {
-                        x.as_str()
-                            .map(String::from)
-                            .expect("a tag that is not a string")
-                    })
-                    .collect(),
-                None => BTreeSet::new(),
-                Some(o) => panic!("tags that are not a list of strings: {o:?}"),
-            };
-            for x in &t {
-                assert!(
-                    !x.contains("{{") && !x.contains("{%"),
-                    "a templated tag: {x}"
-                );
-            }
-            t
-        }
         fn module<'a>(t: &'a serde_yaml::Value, m: &str) -> Option<&'a serde_yaml::Value> {
             t.get(format!("ansible.builtin.{m}").as_str())
                 .or_else(|| t.get(m))
@@ -2957,7 +3037,7 @@ mod tests {
         impl W<'_> {
             fn role(&self, name: &str, file: &str, inherited: &BTreeSet<String>, out: &mut Out) {
                 let dir = self.root.join("roles").join(name);
-                if file == "main" {
+                {
                     let meta = dir.join("meta/main.yml");
                     if meta.is_file() {
                         let m = (self.load)(&meta);
@@ -2975,11 +3055,7 @@ mod tests {
                                 .to_string();
                             let mut tags = inherited.clone();
                             tags.extend(tags_of(&d));
-                            let f = d
-                                .get("tasks_from")
-                                .and_then(|f| f.as_str())
-                                .unwrap_or("main");
-                            self.role(&dn, f.trim_end_matches(".yml"), &tags, out);
+                            self.role(&dn, "main", &tags, out);
                         }
                     }
                 }
@@ -3049,12 +3125,9 @@ mod tests {
                 }
             }
         }
-        let w = W {
-            root: &root,
-            load: &load,
-        };
+        let w = W { root, load: &load };
         let mut out = Vec::new();
-        for play in load(&root.join(ADMIT_PLAY)).as_sequence().unwrap() {
+        for play in load(&root.join(play)).as_sequence().unwrap() {
             let ptags = tags_of(play);
             for k in ["pre_tasks", "tasks", "post_tasks"] {
                 if let Some(ts) = play.get(k) {
@@ -3079,6 +3152,63 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The walk reads tags and meta dependencies as Ansible does: a string
+    /// of tags split at its commas; a meta dependency's main.yml, whatever
+    /// `tasks_from` its entry names; and a role's meta dependencies when one
+    /// of its other task files is included.
+    #[test]
+    fn the_tag_walk_reads_tags_and_meta_dependencies_as_ansible_does() {
+        let d = tempfile::tempdir().unwrap();
+        let files: &[(&str, &str)] = &[
+            ("play.yml", "- hosts: all\n  roles: [a]\n"),
+            ("roles/a/meta/main.yml", "dependencies:\n  - role: b\n    tasks_from: other\n"),
+            ("roles/a/tasks/main.yml", "- name: A comma\n  tags: \"zenoh-admit, probe\"\n  ansible.builtin.debug: {}\n- name: A include\n  ansible.builtin.include_role:\n    name: c\n    tasks_from: sub\n"),
+            ("roles/b/tasks/main.yml", "- name: B main\n  tags: [zenoh-admit]\n  ansible.builtin.debug: {}\n"),
+            ("roles/b/tasks/other.yml", "- name: B other\n  ansible.builtin.debug: {}\n"),
+            ("roles/c/meta/main.yml", "dependencies: [d]\n"),
+            ("roles/c/tasks/main.yml", "- name: C main\n  ansible.builtin.debug: {}\n"),
+            ("roles/c/tasks/sub.yml", "- name: C sub\n  ansible.builtin.debug: {}\n"),
+            ("roles/d/tasks/main.yml", "- name: D main\n  tags: [zenoh-admit]\n  ansible.builtin.debug: {}\n"),
+        ];
+        for (rel, text) in files {
+            let f = d.path().join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        let got: Vec<(String, String, BTreeSet<String>)> = play_tasks_in(d.path(), "play.yml")
+            .into_iter()
+            .map(|(r, t, tags)| {
+                (
+                    r,
+                    t.get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    tags,
+                )
+            })
+            .collect();
+        let names: Vec<&str> = got.iter().map(|(_, n, _)| n.as_str()).collect();
+        let tags = |n: &str| {
+            got.iter()
+                .find(|(_, x, _)| x == n)
+                .map(|(_, _, t)| t.clone())
+        };
+        assert_eq!(
+            tags("A comma"),
+            Some(["probe".to_string(), "zenoh-admit".to_string()].into()),
+            "{got:?}"
+        );
+        assert!(
+            names.contains(&"B main") && !names.contains(&"B other"),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&"C sub") && names.contains(&"D main"),
+            "{names:?}"
+        );
     }
 
     /// Admission runs the role's `zenoh-admit` subset only, and every task in
@@ -3420,6 +3550,104 @@ mod tests {
         assert!(restart_changes(&bad)
             .unwrap_err()
             .contains("goat-zenoh : Render zenoh docker-compose.yml"));
+    }
+
+    /// Compose cleans a mount path (`/./`, `//`, a trailing `/`) and keeps
+    /// the last mount for a target: a source or target not already in clean
+    /// form is refused, so two spellings of one target cannot both pass.
+    #[test]
+    fn a_compose_mount_path_not_in_clean_form_is_refused() {
+        let c = RENDERED_COMPOSE;
+        let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
+        let add = |v: &str| c.replace(vol, &format!("{vol}      - \"{v}\"\n"));
+        let cases = [
+            add("/tmp/other.json5:/etc/zenoh/./config.json5:ro"),
+            add("/tmp/other.json5:/etc/zenoh//config.json5:ro"),
+            add("/tmp/evtls:/etc/zagros-zenoh/tls/:ro"),
+            add("/tmp/x:/etc/zenoh/../zenoh/config.json5:ro"),
+            c.replace(
+                "\"/etc/zagros-zenoh/config.json5:/etc/zenoh/config.json5:ro\"",
+                "\"/etc/zagros-zenoh/./config.json5:/etc/zenoh/config.json5:ro\"",
+            ),
+            c.replace(
+                "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:ro\"",
+                "\"/etc/zagros-zenoh/tls/:/etc/zagros-zenoh/tls:ro\"",
+            ),
+        ];
+        for text in cases {
+            let e = compose_mounts(&text).expect_err(&text);
+            assert!(e.contains("clean"), "{e}");
+        }
+    }
+
+    /// A mount whose target lies inside another mount's target (a file over
+    /// the TLS folder's CA bundle) replaces what the router reads there:
+    /// refused.
+    #[test]
+    fn a_mount_inside_another_mounts_target_is_refused() {
+        let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
+        let text = RENDERED_COMPOSE.replace(
+            vol,
+            &format!("{vol}      - \"/tmp/evil.pem:/etc/zagros-zenoh/tls/ca-root-cert.pem:ro\"\n"),
+        );
+        let e = compose_mounts(&text).unwrap_err();
+        assert!(
+            e.contains("/etc/zagros-zenoh/tls/ca-root-cert.pem") && e.contains("inside"),
+            "{e}"
+        );
+    }
+
+    /// A `$` written as a YAML escape is a `$` once parsed, which Compose
+    /// interpolates at the restart: refused in any value or key.
+    #[test]
+    fn a_dollar_written_as_a_yaml_escape_is_refused() {
+        let c = RENDERED_COMPOSE;
+        for text in [
+            c.replace(
+                "image: example/zenoh:x",
+                "image: \"example/zenoh:\\x24{TAG:-x}\"",
+            ),
+            c.replace(
+                "ZENOH_RUNTIME: \"(rx: (worker_threads: 8))\"",
+                "ZENOH_RUNTIME: \"\\u0024{R:-x}\"",
+            ),
+            c.replace(
+                "    restart: unless-stopped\n",
+                "    restart: \"\\x24{R:-no}\"\n",
+            ),
+        ] {
+            assert!(!text.contains('$'));
+            let e = compose_mounts(&text).expect_err(&text);
+            assert!(e.contains('$'), "{e}");
+        }
+    }
+
+    /// A warning Ansible prints between the wait's banner and its result is
+    /// not the result.
+    #[test]
+    fn a_warning_before_the_waits_result_is_skipped() {
+        let out = "RUNNING HANDLER [goat-zenoh : Wait for zenoh router after restart] ****\nFAILED - RETRYING: [xaa-core]: Wait for zenoh router after restart (60 retries left).\n[WARNING]: something\nok: [xaa-core]\n";
+        assert_eq!(wait_passed(out, "xaa-core"), Ok(()));
+    }
+
+    /// An endpoint's `enable_mtls=` option is read whole: only `true`, and
+    /// once.
+    #[test]
+    fn an_endpoints_mtls_option_is_read_exactly_and_once() {
+        let r = |ep: &str| {
+            rendered_root_ca(&format!(
+                r#"{{ transport: {{ link: {{ tls: {{ root_ca_certificate: "/etc/x/tls/ca-root-cert.pem", enable_mtls: true }} }} }},
+                  listen: {{ endpoints: ["{ep}"] }} }}"#
+            ))
+        };
+        assert!(r("tls/0.0.0.0:7447#enable_mtls=true").is_ok());
+        for bad in [
+            "tls/0.0.0.0:7447#enable_mtls=truex",
+            "tls/0.0.0.0:7447#enable_mtls=true;enable_mtls=false",
+            "tls/0.0.0.0:7447#enable_mtls=false",
+        ] {
+            assert!(r(bad).unwrap_err().contains("enable_mtls"), "{bad}");
+        }
     }
 
     /// With mTLS off, globally or on an endpoint, a peer presents no

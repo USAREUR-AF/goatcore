@@ -1316,7 +1316,8 @@ elif "zenoh-deploy.yml" in a:
 "##;
 
 /// `ansible-inventory`, standing in on PATH: logs how it was called, fails
-/// when `<root>/inventory-fails` exists. `--list` prints each group's hosts
+/// when `<root>/inventory-fails` exists, and fails `--host` alone when
+/// `<root>/host-fails` exists. `--list` prints each group's hosts
 /// (host ranges such as `core[1:2]` expanded) and children; `--host` prints
 /// the machine's plain variables from `group_vars/all`, the group_vars of
 /// each group it is in (directly or through a child group), and
@@ -1326,6 +1327,8 @@ import glob, json, os, re, sys
 with open("{log}", "a") as f:
     f.write("ansible-inventory " + " ".join(sys.argv[1:]) + " in " + os.getcwd() + "\n")
 if os.path.exists("{root}/inventory-fails"):
+    sys.exit(1)
+if "--host" in sys.argv and os.path.exists("{root}/host-fails"):
     sys.exit(1)
 a = sys.argv[1:]
 inv = a[a.index("-i") + 1]
@@ -2312,6 +2315,45 @@ fn an_inventory_that_asks_for_the_restart_is_refused() {
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-236") && says(&out).contains("goat_zenoh_admit_restart"), "{}", says(&out));
     assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+}
+
+/// When the core machine's variables cannot be read, whether the inventory
+/// asks for the restart is not known: refused, naming the variable.
+#[test]
+fn an_inventory_whose_host_variables_cannot_be_read_is_refused() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    std::fs::write(w.root.path().join("host-fails"), "").unwrap();
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-236") && says(&out).contains("goat_zenoh_admit_restart"), "{}", says(&out));
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+}
+
+/// Compose cleans mount paths and keeps the last mount for a target, and a
+/// mount inside another's target replaces what the router reads there, and
+/// a `$` written as a YAML escape is interpolated at the restart: each is
+/// refused before anything is placed.
+#[test]
+fn a_compose_file_that_mounts_other_files_than_it_shows_is_refused() {
+    let tls = "      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
+    for (compose, what) in [
+        (format!("{COMPOSE}      - \"/tmp/other.json5:/etc/zenoh/./config.json5:ro\"\n"), "/etc/zenoh/./config.json5"),
+        (format!("{COMPOSE}      - \"/tmp/evtls:/etc/xaa-zenoh/tls/:ro\"\n"), "/etc/xaa-zenoh/tls/"),
+        (format!("{COMPOSE}      - \"/tmp/evil.pem:/etc/xaa-zenoh/tls/ca-root-cert.pem:ro\"\n"), "inside"),
+        (COMPOSE.replace("image: ghcr.io/example-org/zenoh@sha256:00", "image: \"ghcr.io/example-org/zenoh:\\x24{TAG:-x}\""), "$"),
+    ] {
+        assert!(compose.contains(tls));
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("remote/opt/xaa-zenoh/docker-compose.yml"), &compose).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{what}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{what}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
 }
 
 /// With mTLS off, globally or on an endpoint, the router's peers present no
