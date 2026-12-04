@@ -69,6 +69,7 @@ class RevokerLogin(unittest.TestCase):
         self.assertIn("SCRAM-SHA-256", cmd)
         self.assertIn("SET log_statement = 'none'", cmd)
         self.assertIn("SET log_min_error_statement = 'panic'", cmd)
+        self.assertIn("SET log_min_duration_statement = -1", cmd)
 
     def test_the_file_is_root_only_whatever_made_it(self):
         t = named(PER_DB, "revoker password file is root's alone")

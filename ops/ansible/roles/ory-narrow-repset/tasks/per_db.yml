@@ -310,7 +310,7 @@
   # psql-search-path: only kratos — Kratos's database; postgres owns it (checked in tasks/main.yml)
   # The server logs DDL (log_statement = 'ddl'), so the statement carries a SCRAM
   # verifier made here from the password, never the password, and the session
-  # logs no statement, a failing one included. The verifier reaches psql on
+  # logs no statement, a failing or slow one included. The verifier reaches psql on
   # stdin through printf, a shell builtin, so it is in no process list either.
   # Reapplied each run: the file is the source of truth.
   ansible.builtin.shell:
@@ -329,7 +329,7 @@
       print(f"SCRAM-SHA-256${rounds}:{b64(salt)}${b64(hashlib.sha256(client).digest())}:{b64(server)}")
       PY
       )"
-      printf "SET log_statement = 'none';\nSET log_min_error_statement = 'panic';\nALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$v" |
+      printf "SET log_statement = 'none';\nSET log_min_error_statement = 'panic';\nSET log_min_duration_statement = -1;\nALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$v" |
         docker exec -i -u postgres {{ ory_spock_postgres_container }} \
           psql -X -U postgres -d kratos -v ON_ERROR_STOP=1 -qtA
   no_log: true
