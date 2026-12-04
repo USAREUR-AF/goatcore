@@ -8,11 +8,29 @@
 # (*.lek in /tmp or on the boot partition). Then it opens the mapping, repairs
 # and grows the filesystem, and rewrites the boot partition's cmdline.txt:
 # the shell words come off and rd.luks.name=<the LUKS UUID>=rootfs goes on,
-# so the next boot asks for the passphrase through systemd and boots.
+# so the next boot asks for the passphrase through systemd and boots. The
+# command line is the one the next boot reads (../lib/boot-files.sh): on a
+# pi-try card new/'s, and the helper reboots into the tryboot again, since
+# current/ cannot open the encrypted root; piboot-try makes new/ current once
+# that boot is up.
 #
 # Usage, in dracut's shell:
 #   mkdir -p /mnt/boot && mount -t vfat /dev/nvme0n1p1 /mnt/boot
 #   bash /mnt/boot/dracut/helper-scripts/encrypt-rootfs.sh
+
+# shellcheck source=../lib/boot-files.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/boot-files.sh"
+
+# The reboot argument that boots the tryboot files again: "<partition> tryboot",
+# as piboot-try reboots (the partition from the device tree, $2), or nothing
+# when the card has no [tryboot] os_prefix.
+tryboot_arg() {
+    local boot="$1" dt="$2" n
+    [ -n "$(boot_prefix "$boot" tryboot)" ] || return 0
+    n="$(od -A n -t u4 --endian big "$dt/partition" 2>/dev/null)" || n=""
+    n="${n//[[:space:]]/}"
+    printf '%s tryboot\n' "${n:-0}"
+}
 
 # cmdline.txt after the encryption: the shell gone, the LUKS root named.
 finish_cmdline() {
@@ -43,10 +61,13 @@ main() {
     else
         echo "ERROR: no root partition (nvme0n1p2, mmcblk0p2)"; return 1
     fi
-    if [ ! -f "$boot/cmdline.txt" ]; then
+    if [ ! -f "$boot/config.txt" ]; then
         mkdir -p "$boot"
         mount -t vfat "${root_part%2}1" "$boot" || { echo "ERROR: could not mount the boot partition on $boot"; return 1; }
     fi
+    local cmdline arg
+    cmdline="$(boot_next_cmdline "$boot")"
+    [ -f "$cmdline" ] || { echo "ERROR: no $cmdline, the command line the next boot reads; nothing is encrypted"; return 1; }
     local k
     for k in /tmp/*.lek "$boot"/*.lek; do
         [ -f "$k" ] && { key_file=$k; break; }
@@ -81,11 +102,16 @@ main() {
     e2fsck -fy /dev/mapper/rootfs
     resize2fs /dev/mapper/rootfs
     uuid=$(cryptsetup luksUUID "$root_part")
-    finish_cmdline "$boot/cmdline.txt" "$uuid"
-    echo "Encrypted. cmdline.txt names the LUKS root ($uuid); the next boot asks for the passphrase."
+    finish_cmdline "$cmdline" "$uuid"
+    arg="$(tryboot_arg "$boot" /proc/device-tree/chosen/bootloader)"
+    echo "Encrypted. ${cmdline#"$boot"/} names the LUKS root ($uuid); the next boot asks for the passphrase."
     sync
     umount "$boot" || true
-    reboot -f
+    if [ -n "$arg" ]; then
+        reboot -f "$arg"
+    else
+        reboot -f
+    fi
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
