@@ -73,7 +73,7 @@ class Offline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.chmod(d, 0o755)
             r = subprocess.run([sys.executable, str(SCRIPT), "--out", d], capture_output=True, text=True)
-            print(r.stdout[-6000:], r.stderr[-3000:])
+            print(r.stdout, r.stderr[-3000:])
             self.assertEqual(r.returncode, 0, "a declared list did not install from the mirror alone")
             self.assertIn("installed with no network", r.stdout)
 
