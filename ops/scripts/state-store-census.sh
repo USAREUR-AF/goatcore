@@ -59,7 +59,7 @@ pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres da
     || { echo "$0: cannot read the server version of $1" >&2; return 1; }
   case "${v%%|*}" in ''|*[!0-9]*) echo "$0: cannot read the server version of $1" >&2; return 1 ;; esac
   [ "${v%%|*}" -ge 160004 ] && return 0
-  echo "GB-490: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
+  echo "GB-498: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
   return 1
 }
 floor_failed=0
@@ -177,5 +177,5 @@ if [ "$MODE" = "check" ] && { [ "$unbacked" -gt 0 ] || [ "$stanza_count" = "0" ]
   echo "       exposure discovered only when a restore is needed."
   exit 1
 fi
-# A Postgres older than 16.4 was named above (GB-490) and not read.
+# A Postgres older than 16.4 was named above (GB-498) and not read.
 exit "$floor_failed"

@@ -157,10 +157,10 @@ to psql as a variable and is used as `:'name'` or `:"name"`. Every session the
 script opens starts with `SET ROLE NONE`, `standard_conforming_strings = on` and
 `restrict_nonsystem_relation_kind = 'view, foreign-table'`, and in a database
 postgres does not own with `search_path = pg_catalog, pg_temp`; a server older than
-Postgres 16.4 stops the first step (GB-490). Each read of a table's rows takes the
+Postgres 16.4 stops the first step (GB-498). Each read of a table's rows takes the
 table's lock, then checks in the same transaction that the name still means the
 plain table first looked up, with the same owner, and that every column type is
-defined in pg_catalog; otherwise the step stops before reading it (GB-495). A
+defined in pg_catalog; otherwise the step stops before reading it (GB-499). A
 table's row count and digest are read with `COPY <table> TO STDOUT`: the count is
 the number of lines, and the digest an md5 over each line's md5, sorted, both
 taken by the script. The rows compared by key (in `export`, and in `replay`'s check
@@ -168,7 +168,7 @@ of what is present) are read over the table owner's own connection, as `replay`
 writes them. Before
 it reads a database's tables, it checks in the catalog that the database carries
 no database-wide `role` or `session_authorization` setting, and stops when one
-does (GB-497).
+does (GB-511).
 
 A refusal stops the run at its step. Fix the cause and run the same command
 again: it starts at the step that refused. Steps that passed are not taken

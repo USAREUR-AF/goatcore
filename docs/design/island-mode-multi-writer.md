@@ -292,9 +292,9 @@ is the way back.
    The same sessions start with `restrict_nonsystem_relation_kind=view,foreign-table`,
    `standard_conforming_strings=on` and `role=none`; before the cutover gates, schema-floor
    and spock-reseed read a store database's tables, a catalog check stops the run when the
-   database carries a database-wide `role` or `session_authorization` setting (GB-497)
+   database carries a database-wide `role` or `session_authorization` setting (GB-511)
    (built); and each role checks first that its server
-   runs Postgres 16.4 or later (GB-490) (built). Beyond name lookup: the cutover count
+   runs Postgres 16.4 or later (GB-498) (built). Beyond name lookup: the cutover count
    gates count a name only when it is a plain table the store's login owns, and refuse
    a view, including one put under that name while the count waits (built); the cutover
    row gates, schema-floor's version read and spock-reseed's row counts and digests read
@@ -306,7 +306,7 @@ is the way back.
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
    database postgres does not own (built); `spock-reseed.py` reads a table's rows
    only under the table's lock, after checking it is still the plain table it looked
-   up, with the same owner and every column type in pg_catalog (GB-495), and writes
+   up, with the same owner and every column type in pg_catalog (GB-499), and writes
    replayed rows over the table owner's own connection (built).
    The databases postgres owns keep their own path, guarded by an owner check on each
    host before its own tasks. `spock-mesh-peering` also reads each peer's

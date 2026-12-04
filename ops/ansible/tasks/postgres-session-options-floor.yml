@@ -10,7 +10,7 @@
 #
 # restrict_nonsystem_relation_kind exists from Postgres 16.4 (server_version_num
 # 160004). Include this before the role's first such session, so an older server
-# stops the run here with GB-490 naming the server and its version:
+# stops the run here with GB-498 naming the server and its version:
 #
 #   - name: <role> | the Postgres server takes the session options
 #     ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-session-options-floor.yml"
@@ -35,7 +35,7 @@
       - (pgso_version.stdout | trim).split('|')[0] is match('^[0-9]+$')
       - ((pgso_version.stdout | trim).split('|')[0] | int) >= 160004
     fail_msg: >-
-      GB-490: the Postgres server {{ pgso_server }} runs version
+      GB-498: the Postgres server {{ pgso_server }} runs version
       {{ (pgso_version.stdout | trim).split('|') | last }}
       (server_version_num {{ (pgso_version.stdout | trim).split('|')[0] }}); the
       queries this role runs as postgres start their sessions with
