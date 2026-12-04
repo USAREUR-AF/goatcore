@@ -222,11 +222,13 @@ acceptance from both sides. `allocate`'s own render of those paths did not run t
      trust locations disabled and `-partial_chain` (that certificate may be an
      intermediate under a shared root; it is still the only anchor), and is valid
      for at least `goat_zenoh_edge_cert_min_valid_seconds` (`-checkend`);
-   - the partner CA file holds exactly one certificate, with `basicConstraints`
-     `CA:TRUE`, valid for at least the same time, whose SHA-256 over DER is the
-     partner's `ca_fingerprint`. A second certificate in the partner CA file is
-     refused, not ignored: the edge would trust every certificate in it on the
-     partner-facing listener without the agreement naming it.
+   - the partner CA file holds exactly one certificate per CA the agreement
+     names for the partner, in any order: its `ca_fingerprint` and, on an
+     agreement v2, its `ca_fingerprint_next` (ADR 1242, the CA overlap; a v1
+     agreement names one CA). Each has `basicConstraints` `CA:TRUE` and is valid
+     for at least the same time. A certificate the agreement does not name, or
+     one held twice, is refused, not ignored: the edge trusts every certificate
+     in the partner CA file on the partner-facing listener.
 
    On success it prints the SHA-1 of the bytes it checked for each source file.
 5. The `.peering` file in `cert_dir`, when present, must name this partner. A
