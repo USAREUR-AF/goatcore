@@ -264,6 +264,7 @@ var ReplicatedTables = []string{
 	"slot_collections",
 	"portal_hub_views",
 	"portal_slot_restamps",
+	"carriage_pods", // migration 15: owner-only (owner_site), its visits in carriage_pod_visits
 }
 
 // LocalTables hold one site's own state and are never replicated (design
@@ -278,6 +279,7 @@ var LocalTables = []string{
 	"vendor_progress",
 	"trashgoat_specs",
 	"vendor_topic_activity",
+	"carriage_pod_visits", // migration 15: what this site saw of each pod's pulls and ledger
 }
 
 // Tables are every table at the current version that has a multi-writer

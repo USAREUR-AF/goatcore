@@ -6,16 +6,21 @@
 -- carriage_pods gets owner_site, set when a pod is registered here to this
 -- site, which must own the pod's slot (portal_slot_owner_site, version 12: the
 -- one range that holds the slot's index, otherwise the hub). A pod this
--- version finds, with owner_site empty, belongs to the owner of its slot. No
--- row is rewritten: the column is added with a constant default.
+-- version finds, with owner_site empty, belongs to the owner of its slot. The
+-- column is added with a constant default.
+--
+-- carriage_pods becomes a replicated table (registry.ReplicatedTables). What a
+-- site saw of the pod's visits, its last pull (last_pulled_at,
+-- last_pulled_generation) and ledger upload (last_ledger_at), is that site's
+-- own (design §5.3, class L): the three columns move to carriage_pod_visits, a
+-- table of this site's (registry.LocalTables), with the values they held. A
+-- pull served at any site then writes nothing to the replicated row, so it
+-- cannot carry an older generation over the owner's newer one.
 --
 -- At a portal with a site name, a site that does not own the pod is refused
 -- (GP001, naming the owner; the portal answers 409 not_owner_site):
 --   - a registration (INSERT) of a pod on another site's slot;
---   - any UPDATE or DELETE, except an UPDATE that changes only what the
---     portal records of the pod's own visits (last_pulled_at,
---     last_pulled_generation, last_ledger_at), which any site the pod
---     reaches writes.
+--   - any UPDATE or DELETE.
 -- A new generation is an UPDATE of generation, content_hash and issued_at,
 -- so it is numbered only at the owner; another site serves the stored number
 -- when its rendering has the stored hash (IssueCarriageGeneration writes
@@ -27,6 +32,18 @@
 -- registry joins a replication set (spock_mesh_schema_floor).
 
 ALTER TABLE carriage_pods ADD COLUMN owner_site TEXT COLLATE "C" NOT NULL DEFAULT '';
+
+CREATE TABLE carriage_pod_visits (
+    pod_slot               TEXT COLLATE "C" PRIMARY KEY,
+    last_pulled_at         BIGINT,   -- when this site last served the pod a generation
+    last_pulled_generation BIGINT,   -- the generation it served then
+    last_ledger_at         BIGINT    -- when the pod last posted its ledger here
+);
+INSERT INTO carriage_pod_visits (pod_slot, last_pulled_at, last_pulled_generation, last_ledger_at)
+SELECT pod_slot, last_pulled_at, last_pulled_generation, last_ledger_at
+  FROM carriage_pods
+ WHERE last_pulled_at IS NOT NULL OR last_pulled_generation IS NOT NULL OR last_ledger_at IS NOT NULL;
+ALTER TABLE carriage_pods DROP COLUMN last_pulled_at, DROP COLUMN last_pulled_generation, DROP COLUMN last_ledger_at;
 
 -- The site that owns a pod: the owner it names, otherwise the owner of its
 -- slot; NULL when none can be named.
@@ -60,10 +77,6 @@ BEGIN
       RAISE EXCEPTION USING ERRCODE = 'GP001',
         MESSAGE = format('carriage pod %s keeps its owner site (%s); this is site %s',
                          OLD.pod_slot, coalesce(portal_carriage_pod_owner(OLD.owner_site, OLD.pod_slot), 'none named'), v_site);
-    END IF;
-    IF (to_jsonb(NEW) - ARRAY['last_pulled_at', 'last_pulled_generation', 'last_ledger_at'])
-       = (to_jsonb(OLD) - ARRAY['last_pulled_at', 'last_pulled_generation', 'last_ledger_at']) THEN
-      RETURN NEW;  -- the pod's own visits, recorded wherever it reaches
     END IF;
   END IF;
   PERFORM portal_require_record_owner(portal_carriage_pod_owner(OLD.owner_site, OLD.pod_slot),

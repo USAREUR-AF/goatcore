@@ -251,6 +251,7 @@ spock_mesh_admin_local_tables:
     - audit_replay_cursor
     - vendor_progress
     - trashgoat_specs
+    - carriage_pod_visits
     - vendor_topic_activity
   id_console_onboard: []
   id_console_orgs: []

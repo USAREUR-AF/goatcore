@@ -74,8 +74,9 @@ SELECT slot_id, 0, '', 0,
 // replication set carries them.
 var TablesSince1 = []string{
 	"slot_leaves",
-	// migration 3, carriage.go (ADR 1251)
-	"carriage_pods", "carriage_rules", "carriage_opt_outs", "carriage_keyless", "carriage_local_rules",
+	// migration 3, carriage.go (ADR 1251); carriage_pods is replicated from
+	// migration 15 (ReplicatedTables)
+	"carriage_rules", "carriage_opt_outs", "carriage_keyless", "carriage_local_rules",
 }
 
 // SlotLeafClock is the time the reuse quarantine compares leaf expiry against.

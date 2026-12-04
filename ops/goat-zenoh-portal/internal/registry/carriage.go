@@ -161,6 +161,10 @@ var (
 	ErrCarriageReactivatedTwice = errors.New("this archived rule has already been reactivated")
 )
 
+// carriagePodSelect reads a pod with what this site saw of its visits.
+const carriagePodSelect = `SELECT p.*, v.last_pulled_at, v.last_pulled_generation, v.last_ledger_at
+  FROM carriage_pods p LEFT JOIN carriage_pod_visits v ON v.pod_slot = p.pod_slot`
+
 // CarriagePod is one registered pod.
 type CarriagePod struct {
 	PodSlot        string `db:"pod_slot"        json:"pod_slot"`
@@ -172,8 +176,9 @@ type CarriagePod struct {
 	CreatedBy      string `db:"created_by"      json:"created_by"`
 	CreatedAt      int64  `db:"created_at"      json:"created_at"`
 	UpdatedAt      int64  `db:"updated_at"      json:"updated_at"`
-	// What the portal last saw of the pod (migration 4): the generation it
-	// last served the pod and when, and when the pod last posted its ledger.
+	// What this site last saw of the pod (migration 4; from migration 15 in
+	// carriage_pod_visits, this site's own): the generation it last served
+	// the pod and when, and when the pod last posted its ledger.
 	LastPulledAt         *int64 `db:"last_pulled_at"         json:"last_pulled_at,omitempty"`
 	LastPulledGeneration *int64 `db:"last_pulled_generation" json:"last_pulled_generation,omitempty"`
 	LastLedgerAt         *int64 `db:"last_ledger_at"         json:"last_ledger_at,omitempty"`
@@ -385,7 +390,7 @@ func (r *Registry) RegisterCarriagePod(ctx context.Context, podSlot, org string,
 // CarriagePod returns one pod, or ErrNotFound.
 func (r *Registry) CarriagePod(ctx context.Context, podSlot string) (*CarriagePod, error) {
 	var p CarriagePod
-	err := r.reader().GetContext(ctx, &p, `SELECT * FROM carriage_pods WHERE pod_slot = $1`, podSlot)
+	err := r.reader().GetContext(ctx, &p, carriagePodSelect+` WHERE p.pod_slot = $1`, podSlot)
 	if errors.Is(err, sqlErrNoRows()) {
 		return nil, ErrNotFound
 	}
@@ -398,7 +403,7 @@ func (r *Registry) CarriagePod(ctx context.Context, podSlot string) (*CarriagePo
 // CarriagePods lists every registered pod.
 func (r *Registry) CarriagePods(ctx context.Context) ([]CarriagePod, error) {
 	out := []CarriagePod{}
-	if err := r.reader().SelectContext(ctx, &out, `SELECT * FROM carriage_pods ORDER BY org, pod_slot`); err != nil {
+	if err := r.reader().SelectContext(ctx, &out, carriagePodSelect+` ORDER BY p.org, p.pod_slot`); err != nil {
 		return nil, fmt.Errorf("carriage pods: %w", err)
 	}
 	return out, nil
@@ -806,7 +811,8 @@ func (r *Registry) IssueCarriageGeneration(ctx context.Context, podSlot, content
 // RecordCarriagePull notes that pod was served generation gen now.
 func (r *Registry) RecordCarriagePull(ctx context.Context, podSlot string, gen int64) error {
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE carriage_pods SET last_pulled_at = $1, last_pulled_generation = $2 WHERE pod_slot = $3`,
+		`INSERT INTO carriage_pod_visits (pod_slot, last_pulled_at, last_pulled_generation) VALUES ($3, $1, $2)
+		 ON CONFLICT (pod_slot) DO UPDATE SET last_pulled_at = EXCLUDED.last_pulled_at, last_pulled_generation = EXCLUDED.last_pulled_generation`,
 		CarriageClock().Unix(), gen, podSlot)
 	if err != nil {
 		return fmt.Errorf("record carriage pull: %w", err)
@@ -816,7 +822,9 @@ func (r *Registry) RecordCarriagePull(ctx context.Context, podSlot string, gen i
 
 // RecordCarriageLedger notes that pod posted its ledger now.
 func (r *Registry) RecordCarriageLedger(ctx context.Context, podSlot string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE carriage_pods SET last_ledger_at = $1 WHERE pod_slot = $2`, CarriageClock().Unix(), podSlot)
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO carriage_pod_visits (pod_slot, last_ledger_at) VALUES ($2, $1)
+		 ON CONFLICT (pod_slot) DO UPDATE SET last_ledger_at = EXCLUDED.last_ledger_at`, CarriageClock().Unix(), podSlot)
 	if err != nil {
 		return fmt.Errorf("record carriage ledger: %w", err)
 	}
