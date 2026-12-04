@@ -1668,10 +1668,9 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
                         "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh where entry as {user}: rc {r.returncode} "
               f"readable {readable} drift {drift} {r.stderr.strip()[-200:]!r}")
-    # a peer user that is not a superuser but is a member of a superuser role: in
-    # the login's database, a row policy over the login's function takes that role
-    # when it can. drift-watch skips both a where entry and a whole-table entry with
-    # GB-544, and herd-audit-forward.sh refuses to run as that user
+    # a peer user that is not a superuser but is a member of a superuser role:
+    # drift-watch skips both a where entry and a whole-table entry with GB-544,
+    # and herd-audit-forward.sh refuses to run as that user
     psql(c, f"CREATE ROLE member_user LOGIN PASSWORD '{PW}'; GRANT check_admin TO member_user;"
             f"CREATE DATABASE member_db OWNER {login}")
     psql(c, f"""
