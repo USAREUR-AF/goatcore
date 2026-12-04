@@ -1478,6 +1478,20 @@ mod tests {
         assert!(check_their_ca(b"", &set).is_err());
     }
 
+    /// A certificate block that does not decode is refused, not skipped: the
+    /// file would not be the set the review shows.
+    #[test]
+    fn their_ca_file_with_a_block_that_does_not_decode_is_refused() {
+        let set = vec![sha256(b"cur")];
+        let mut bad = pem(&[b"cur"]);
+        bad.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n");
+        let e = check_their_ca(&bad, &set).unwrap_err();
+        assert!(e.contains("does not decode"), "{e}");
+        let mut open = pem(&[b"cur"]);
+        open.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nAAAA\n");
+        assert!(check_their_ca(&open, &set).is_err(), "an unterminated block is refused");
+    }
+
     // ---- ADR 1242 decision 4: the summary names every
     // ---- certificate the placed file holds, in the file's order.
 
