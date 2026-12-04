@@ -161,8 +161,73 @@ async function refreshTopics() {
   }
 }
 
+function clearTopicFieldErrors(form) {
+  for (const message of form.querySelectorAll(".topic-field-error")) {
+    const input = document.getElementById(message.dataset.control);
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
+    message.remove();
+  }
+}
+
+function showTopicCreateError(form, out, error, format) {
+  const fields = new Map([
+    ["key_pattern", "t-key"],
+    ["format", format.startsWith("protobuf:") ? "t-format-msgname"
+      : format.startsWith("xml:") ? "t-format-elname" : "t-format"],
+    ["schema_ref", "t-schema-ref"],
+    ["description", "t-desc"],
+  ]);
+  const lines = [`Error: ${error.message}`];
+  if (error.code) lines.push(`API code: ${error.code}`);
+  if (error.recovery) {
+    lines.push(error.recovery.message);
+  } else if (error.status === 409) {
+    lines.push(error.code === "exists"
+      ? "Review the existing topic or choose a different key."
+      : "Check whether the topic key already exists before retrying.");
+  } else if (error.status === 400 && error.code === "validate") {
+    lines.push("Correct the topic fields and submit again.");
+  }
+  if (error.retryAfter) {
+    const retryAfter = error.retryAfter.trim();
+    if (/^\d+$/.test(retryAfter)) lines.push(`Retry after ${retryAfter} seconds.`);
+    else if (Number.isFinite(Date.parse(retryAfter))) lines.push(`Retry after ${retryAfter}.`);
+  }
+  let firstInvalid;
+  for (const violation of error.fieldErrors || []) {
+    const controlId = fields.get(violation.field);
+    const input = controlId && document.getElementById(controlId);
+    if (!input || input.form !== form) {
+      lines.push(`${violation.field}: ${violation.message}`);
+      continue;
+    }
+    const existing = document.getElementById(`${input.id}-error`);
+    if (existing) {
+      existing.textContent += ` ${violation.message}`;
+      continue;
+    }
+    const message = document.createElement("span");
+    message.id = `${input.id}-error`;
+    message.dataset.control = input.id;
+    message.className = "error topic-field-error";
+    message.textContent = violation.message;
+    input.closest("label").after(message);
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", message.id);
+    firstInvalid ||= input;
+  }
+  out.classList.add("error");
+  out.textContent = lines.join("\n");
+  firstInvalid?.focus();
+}
+
 async function createTopic(e) {
   e.preventDefault();
+  const form = e.currentTarget;
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  clearTopicFieldErrors(form);
   const v = document.getElementById("vendor-select").value;
   const out = document.getElementById("topic-create-result");
   out.classList.remove("hidden");
@@ -198,6 +263,7 @@ async function createTopic(e) {
   }
   out.classList.remove("error");
   out.textContent = "Registering...";
+  submit.disabled = true;
   try {
     const resp = await api(`/api/orgs/${encodeURIComponent(v)}/topics`, {
       method: "POST",
@@ -212,7 +278,9 @@ async function createTopic(e) {
     out.textContent = JSON.stringify(resp, null, 2);
     await refreshTopics();
   } catch (err) {
-    out.textContent = "Error: " + err.message;
+    showTopicCreateError(form, out, err, format);
+  } finally {
+    submit.disabled = false;
   }
 }
 

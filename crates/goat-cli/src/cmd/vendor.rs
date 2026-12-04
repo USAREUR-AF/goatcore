@@ -480,6 +480,7 @@ mod tests {
             message: "a non-operator key may only request an operator key for itself".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -510,6 +511,7 @@ mod tests {
             message: message.into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         }
     }
 
@@ -646,6 +648,7 @@ mod tests {
             message: "this identity's recorded level is iam-admin".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -664,6 +667,7 @@ mod tests {
             message: "this token does not resolve to an onboarded person".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         });
         assert!(unbound.downcast_ref::<GoatError>().is_none());
         let rendered = format!("{unbound:#}");
@@ -676,6 +680,7 @@ mod tests {
             message: "say what admin task needs it".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         });
         assert!(reason.downcast_ref::<GoatError>().is_none());
         let rendered = format!("{reason:#}");
@@ -690,6 +695,7 @@ mod tests {
             message: "that key was already delivered once; revoke it and request a new one".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let msg = format!("{mapped:#}");
@@ -709,6 +715,7 @@ mod tests {
             message: "some future refusal".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -852,6 +859,7 @@ mod tests {
             message: "token revoked".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -869,6 +877,7 @@ mod tests {
             message: "custodian mismatch".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -892,6 +901,7 @@ mod tests {
             message: "custodian mismatch".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         assert_eq!(server_line(&e), "\n  server: custodian mismatch");
         assert_eq!(

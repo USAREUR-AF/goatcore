@@ -6,6 +6,7 @@ package api_test
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -145,5 +146,63 @@ func TestProblem_FieldCapNamesTheFieldNotTheValue(t *testing.T) {
 	d, _ := body["detail"].(string)
 	if !strings.Contains(d, "display_name must be at most 200") || strings.Contains(d, long) {
 		t.Errorf("detail = %q", d)
+	}
+}
+
+func TestProblem_CreateTopicRecovery(t *testing.T) {
+	ts := newTestServer(t)
+	c := &http.Client{}
+	apiKey, _, existingKey := registerVendorAndTopic(t, ts.URL, c)
+	orgURL := ts.URL + "/api/orgs/caracal/topics"
+	topicCount := func() int {
+		t.Helper()
+		resp := doJSON(t, c, "GET", orgURL, apiKey, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list topics: %d body=%s", resp.StatusCode, mustReadBody(t, resp))
+		}
+		return len(mustReadJSON(t, resp)["topics"].([]any))
+	}
+
+	newKey := existingKey + "/next"
+	topic := map[string]any{
+		"key_pattern": newKey,
+		"format":      strings.Repeat("é", 33),
+		"description": strings.Repeat("é", 2001),
+	}
+	resp := doJSON(t, c, "POST", orgURL, apiKey, topic)
+	body := assertProblem(t, resp, http.StatusBadRequest, "validate")
+	wantFields := []any{
+		map[string]any{"field": "format", "code": "too_long", "message": "format must be at most 32 characters"},
+		map[string]any{"field": "description", "code": "too_long", "message": "description must be at most 2000 characters"},
+	}
+	if !reflect.DeepEqual(body["field_errors"], wantFields) {
+		t.Errorf("field_errors = %#v, want %#v", body["field_errors"], wantFields)
+	}
+	if body["detail"] != "format must be at most 32 characters" ||
+		!reflect.DeepEqual(body["recovery"], map[string]any{
+			"action": "correct_fields", "message": "Correct the listed fields and submit again.",
+		}) {
+		t.Errorf("unexpected validation detail or recovery: %v / %v", body["detail"], body["recovery"])
+	}
+	if count := topicCount(); count != 1 {
+		t.Fatalf("topics after validation failure = %d, want the seeded topic", count)
+	}
+
+	topic["format"] = "json"
+	topic["description"] = "Updated description"
+	resp = doJSON(t, c, "POST", orgURL, apiKey, topic)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("corrected topic: %d body=%s", resp.StatusCode, mustReadBody(t, resp))
+	}
+	_ = mustReadJSON(t, resp)
+	resp = doJSON(t, c, "POST", ts.URL+"/api/vendors/caracal/topics", apiKey, topic)
+	body = assertProblem(t, resp, http.StatusConflict, "exists")
+	if !reflect.DeepEqual(body["recovery"], map[string]any{
+		"action": "review_topic_key", "message": "Review the existing topic or choose a different key.",
+	}) || body["field_errors"] != nil {
+		t.Errorf("unexpected conflict recovery or fields: %v / %v", body["recovery"], body["field_errors"])
+	}
+	if count := topicCount(); count != 2 {
+		t.Errorf("topics after duplicate = %d, want the seeded topic and the new topic", count)
 	}
 }

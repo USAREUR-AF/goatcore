@@ -668,6 +668,38 @@ components:
           description: Machine-readable error class, for example `auth`, `decode`, `validate`, `notfound`, `exists`, `conflict`, `format_mismatch`, `payload_too_large`, `unsupported_api_version`, `zenoh`, `db`.
           example: auth
           maxLength: 64
+        recovery:
+          type: object
+          description: The next action and its human-readable guidance, when the server can give one.
+          required: [action, message]
+          properties:
+            action:
+              type: string
+              description: Locale-independent recovery action.
+              pattern: '^[a-z0-9_]{1,64}$'
+              example: correct_fields
+            message:
+              type: string
+              example: Correct the listed fields and submit again.
+        field_errors:
+          type: array
+          description: Field violations in validation order. Field names and codes are locale-independent.
+          items:
+            type: object
+            required: [field, code, message]
+            properties:
+              field:
+                type: string
+                description: JSON request member that failed validation.
+                pattern: '^[a-z0-9_]{1,64}$'
+                example: format
+              code:
+                type: string
+                pattern: '^[a-z0-9_]{1,64}$'
+                example: too_long
+              message:
+                type: string
+                example: format must be at most 32 characters
         error:
           type: object
           description: 'The envelope earlier clients parse: the same `code` and the same message as `detail`. Kept for compatibility; read the top-level members instead.'
@@ -2326,13 +2358,48 @@ paths:
             Api-Version:
               $ref: '#/components/headers/ApiVersion'
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: Invalid topic request. Field-length violations include every offending field in validation order.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:goat:portal:problem:validate
+                title: Bad Request
+                status: 400
+                detail: format must be at most 32 characters
+                code: validate
+                recovery:
+                  action: correct_fields
+                  message: Correct the listed fields and submit again.
+                field_errors:
+                  - field: format
+                    code: too_long
+                    message: format must be at most 32 characters
+                  - field: description
+                    code: too_long
+                    message: description must be at most 2000 characters
+                error:
+                  code: validate
+                  message: format must be at most 32 characters
         "409":
           description: Topic with this key_pattern already exists (a retired row still occupies the slot).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:goat:portal:problem:exists
+                title: Conflict
+                status: 409
+                detail: topic with this key_pattern already exists for this vendor
+                code: exists
+                recovery:
+                  action: review_topic_key
+                  message: Review the existing topic or choose a different key.
+                error:
+                  code: exists
+                  message: topic with this key_pattern already exists for this vendor
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
