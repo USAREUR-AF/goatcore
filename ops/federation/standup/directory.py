@@ -28,7 +28,10 @@ sha256 of that package, until a date, signed by the party itself. This step:
      identity.ca_fingerprint_next: the CA set of ADR 1242), checks each by digest,
      and places them at $FED_WORK/theirs-ca.pem if nothing is there yet. Given the
      set phase 5 confirmed (--confirmed-ca, once for each), a package naming
-     another set is a new phase 5 question: nothing is placed (GB-327);
+     another set is a new phase 5 question: nothing is placed (GB-327). A file on
+     disk is never replaced: when it holds another set than the package names and
+     the confirmed set is the package's, the set is held beside it as
+     theirs-ca.pem.replacement (0600) for phase 5 to place;
   4. prints their verifying key and CA fingerprint in groups of four for the
      voice call, and a compatibility report computed from the two packages —
      one row per fact a partner would otherwise be asked by message,
@@ -1330,7 +1333,23 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
         dest = os.path.join(work, "theirs-ca.pem")
         if os.path.exists(dest):
             on_disk = read_bytes(dest)
-            if len(fps) > 1 and not holds_exactly(on_disk, fps):
+            if confirmed and set(confirmed) == set(fps) and not holds_exactly(on_disk, fps):
+                # Their set changed (a next CA announced, or the old one retired) and this run's
+                # values confirm the package's set: held beside the file for phase 5, which alone
+                # replaces it, keeping the old one aside and recording it (ADR 1242).
+                held = dest + ".replacement"
+                try:
+                    fd = os.open(held, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                    os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(anchor)
+                    report.add("UNKNOWN", "theirs-ca.pem",
+                               f"{dest} holds another CA set than their package names ({', '.join(fps)}); the set "
+                               f"confirmed is held at {held}, not placed",
+                               "phase 5 places it, keeping the old file aside, when this run's values confirm it")
+                except OSError as e:
+                    report.add("WARN", "theirs-ca.pem", f"could not hold it at {held}: {e}")
+            elif len(fps) > 1 and not holds_exactly(on_disk, fps):
                 report.add("WARN", "theirs-ca.pem", f"{dest} does not hold exactly the CA set their package names "
                            f"({', '.join(fps)}); left as it is",
                            "the file on disk is what phase 10 places; replace it only with the set the voice call "

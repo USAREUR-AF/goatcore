@@ -16,7 +16,7 @@
 //! given is recorded in the journal with how it was given.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 
@@ -227,6 +227,51 @@ fn signed_by(package: &[u8], key: &str) -> Result<bool, String> {
     Ok(ed25519_dalek::Verifier::verify(&vk, pkg.signing_input().as_bytes(), &sig).is_ok())
 }
 
+/// The CA rotation record a partner-side replacement is recorded in: its
+/// place (FED_CA_ROTATION_RECORD, outside the working folder) and the record
+/// there, if any. A message without its code when it cannot be used.
+fn replacement_record(paths: &Paths) -> std::result::Result<Option<(PathBuf, super::ca_rotation::Record)>, String> {
+    let strip = |e: anyhow::Error| format!("{e:#}").trim_start_matches("GB-319: ").to_string();
+    let Some(p) = paths.ca_rotation.as_ref() else {
+        return Err("no place is set for the peering's CA rotation record (FED_CA_ROTATION_RECORD), where a replaced CA set is recorded".into());
+    };
+    let p = super::ca_rotation::record_path(Path::new(""), "", "", Some(p), &paths.work).map_err(strip)?;
+    match super::ca_rotation::read(&p).map_err(strip)? {
+        Some(r) => Ok(Some((p, r))),
+        None => Ok(None),
+    }
+}
+
+/// Replace their CA file with the held set: the record first (a run killed
+/// after it names what it was doing), then the old file renamed aside (0600)
+/// and the held set renamed into place. Returns where the old file is kept.
+fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], held: &Path, our_fp: &str) -> anyhow::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = super::ca_rotation::record_path(Path::new(""), "", "", paths.ca_rotation.as_deref(), &paths.work)?;
+    // A peering with no rotation of ours under way gets a record that says so.
+    let mut r = super::ca_rotation::read(&p)?.unwrap_or_else(|| super::ca_rotation::Record::new("retired", our_fp));
+    let at = super::state::now();
+    let stamp: String = at.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let mut kept = paths.their_ca.with_file_name(format!("theirs-ca.pem.replaced-{stamp}"));
+    let mut n = 1;
+    while kept.exists() {
+        n += 1;
+        kept = paths.their_ca.with_file_name(format!("theirs-ca.pem.replaced-{stamp}-{n}"));
+    }
+    r.replaced_partner_set(from, to, &kept.display().to_string(), &at);
+    super::ca_rotation::write(&p, &r)?;
+    let moved = |what: &str, e: std::io::Error| {
+        anyhow::Error::from(goat_errors::coded(
+            "GB-319",
+            format!("the CA rotation record {} names this replacement, but {what} failed ({e})", p.display()),
+        ))
+    };
+    std::fs::rename(&paths.their_ca, &kept).map_err(|e| moved("keeping the old file aside", e))?;
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).map_err(|e| moved("making the old file 0600", e))?;
+    std::fs::rename(held, &paths.their_ca).map_err(|e| moved("placing the held set", e))?;
+    Ok(kept)
+}
+
 /// Phase 5, after the directory step: bind the partner's key and CA
 /// fingerprint, write the keyring.
 pub fn exchange(
@@ -331,7 +376,43 @@ pub fn exchange(
     // (ADR 1242). Each is a certificate in their CA file and each is read aloud.
     let their_next = next_ca(&theirs);
     let their_set: Vec<String> = std::iter::once(their_fp.clone()).chain(their_next.clone()).collect();
+    // Their set changed (ADR 1242 P6, design §1 item 3): the directory step
+    // held the set it fetched beside their CA file, because it never replaces
+    // the file. Phase 5 places it only when this run's values confirm the
+    // package's set, keeping the old file aside and recording the replacement
+    // in the CA rotation record; any other combination is GB-319.
+    let held_path = paths.their_ca.with_file_name("theirs-ca.pem.replacement");
+    let same_set = |pem: &[u8]| {
+        let mut got = pem_fingerprints(pem);
+        let mut want = their_set.clone();
+        got.sort();
+        want.sort();
+        got == want
+    };
+    let mut replacing: Option<(Vec<String>, PathBuf)> = None;
     match std::fs::read(&ca_file) {
+        Ok(pem) if !ca_unconfirmed && !same_set(&pem) && held_path.exists() => {
+            let held = std::fs::read(&held_path).unwrap_or_default();
+            if !same_set(&held) {
+                return fail(
+                    "GB-319",
+                    format!("{} holds {}, not the CA set their package names ({}); nothing was moved", held_path.display(), pem_fingerprints(&held).join(", "), their_set.join(", ")),
+                    "run phase 5 again with the values read aloud; the directory step holds the set their package names",
+                );
+            }
+            let record = match replacement_record(paths) {
+                Ok(r) => r,
+                Err(e) => return fail("GB-319", format!("{e}; {} was left as it is, and nothing was moved", paths.their_ca.display()), "set FED_CA_ROTATION_RECORD outside the working folder (goatbuilder federate derives it beside the CA state), then run phase 5 again"),
+            };
+            if let Some(f) = record.as_ref().and_then(|(_, r)| their_set.iter().find(|f| r.is_partner_retired(f))) {
+                return fail(
+                    "GB-319",
+                    format!("their package names {f}, a CA this peering distrusted; it is never trusted again, and nothing was moved"),
+                    "ask the partner for a set without it, read it aloud, and run phase 5 again",
+                );
+            }
+            replacing = Some((pem_fingerprints(&pem), held_path.clone()));
+        }
         Ok(pem) if their_set.iter().all(|f| pem_fingerprints(&pem).contains(f)) => {}
         Ok(pem) => {
             let missing: Vec<String> = their_set
@@ -381,16 +462,17 @@ pub fn exchange(
     let given = &s.values.partner_ca_fingerprint;
     let fp_how = match given.is_empty() {
         false => {
+            let mismatch = if replacing.is_some() { "GB-319" } else { "GB-191" };
             if let Some(v) = given.iter().find(|v| !their_set.iter().any(|f| prompt::same_value(v, f))) {
                 return fail(
-                    "GB-191",
+                    mismatch,
                     format!("--partner-ca-fingerprint {v} is not one of their package's CA fingerprints ({})", their_set.join(", ")),
                     "check the value read aloud with the partner; do not carry on with a fingerprint that differs",
                 );
             }
             if let Some(f) = their_set.iter().find(|f| !given.iter().any(|v| prompt::same_value(v, f))) {
                 return fail(
-                    "GB-191",
+                    mismatch,
                     format!("their package also names {f} as its next CA, and no --partner-ca-fingerprint gave it; each CA fingerprint is read aloud and given once"),
                     "read their next CA's fingerprint aloud with the partner, then pass --partner-ca-fingerprint once for each",
                 );
@@ -407,6 +489,13 @@ pub fn exchange(
         }
         true => "",
     };
+    if replacing.is_some() && fp_how.is_empty() {
+        return fail(
+            "GB-319",
+            format!("their package names the CA set {}, and {} holds another; it is replaced only when this run's values confirm the package's set, and none were given, so nothing was moved", their_set.join(", "), paths.their_ca.display()),
+            "read their CA fingerprints aloud with them, then run phase 5 with --partner-ca-fingerprint once for each (or --confirm at a terminal)",
+        );
+    }
 
     // Their verifying key: given by flag, or typed as it is read aloud. It is
     // never offered from anything that arrived over the wire.
@@ -455,6 +544,15 @@ pub fn exchange(
             )
         }
         Err(e) => return fail("GB-191", format!("their half ({}) is not a package whose signature can be checked: {e}", paths.counterparty.display()), "ask the partner to publish their package again"),
+    }
+    if let Some((from, held)) = &replacing {
+        match replace_their_ca(paths, from, &their_set, held, &our_fp) {
+            Ok(kept) => rows.push(ok(
+                "theirs-ca.pem",
+                format!("their CA set {} replaced {} as confirmed this run; the old file is kept at {}, and the replacement is recorded", their_set.join(", "), from.join(", "), kept.display()),
+            )),
+            Err(e) => return fail("GB-319", format!("{e}"), "run phase 5 again; the CA rotation record names what was done"),
+        }
     }
     if let Err(e) = write_keyring(&paths.keyring, &[(&us, &our_key), (&them, &their_key)]) {
         return fail(

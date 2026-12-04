@@ -457,6 +457,16 @@ fn from_deployment(
         ),
     };
     v.push(input("FED_CA_KEY_AGE", age_key, age_src));
+    // The peering's CA rotation record (ADR 1242), beside our CA state like the
+    // key above; it need not exist yet.
+    let (record, record_src) = match gv("goat_federation_ca_rotation_record") {
+        Some(r) => (Some(r), at("goat_federation_ca_rotation_record")),
+        None => (
+            Some(format!("{state}/{site}-ca/{with}-ca-rotation.json")),
+            format!("<deploy.state_dir>/{site}-ca/<partner>-ca-rotation.json"),
+        ),
+    };
+    v.push(input("FED_CA_ROTATION_RECORD", record, record_src));
     let home = crate::federate::runenv::var("HOME").unwrap_or_default();
     let (ident, ident_src) = match gv("goat_federation_age_identity") {
         Some(i) => (Some(i), at("goat_federation_age_identity")),
