@@ -1093,6 +1093,41 @@ def rotation_signing_step_checks():
           "signing step: rot_one does not read GB-495 or GB-496 as a refusal")
 
 
+
+def rotation_samples_loss_checks():
+    """The operator's pass criterion for loss across a key rotation (4 Dec): each rotating
+    side may have one gap in delivery of 5 to 60 s (GAP_MIN_S, GAP_MAX_S), and nothing is
+    lost outside it. units/rotation.sh checks it as rot-samples-loss: lib/samples.py check
+    --gap from the first rotation's start to the last one's end, with every rotated side's
+    window as a --rotation (rot_loss_args), and no longer marks samples-loss BLOCKED."""
+    with tempfile.TemporaryDirectory() as d:
+        write_text(os.path.join(d, "rot-leaves.window"),
+                   "100.0\tstart\n101.0\tside-start\txaa\n130.0\tside-end\txaa\n131.0\tside-start\txab\n160.0\tside-end\txab\n161.0\tend\n")
+        write_text(os.path.join(d, "rot-signing.window"),
+                   "200.5\tstart\n201.0\tside-start\txaa\n240.0\tside-end\txaa\n241.0\tside-start\txab\n280.0\tside-end\txab\n281.25\tend\n")
+        fn_ = 'eval "$(sed -n \'/^rot_loss_args()/,/^}/p\' units/rotation.sh)"; '
+        p = subprocess.run(["bash", "-c", 'set -u; RECORD="$1"; ' + fn_ + 'rot_loss_args leaves carrier signing; echo "[$(rot_loss_args carrier)]"', "x", d],
+                           cwd=ROOT, capture_output=True, text=True)
+        lines = p.stdout.splitlines()
+        check(p.returncode == 0 and len(lines) == 2
+              and lines[0].split() == ["--from", "100.0", "--to", "281.25",
+                                       "--rotation", "101.0", "130.0", "--rotation", "131.0", "160.0",
+                                       "--rotation", "201.0", "240.0", "--rotation", "241.0", "280.0"]
+              and lines[1] == "[]",
+              f"samples loss: rot_loss_args does not give the whole span and every rotated side's window (none for a key with no window): {p.returncode} {p.stdout!r} {p.stderr.strip()}")
+    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    check('mark "key-rotation.samples-loss" BLOCKED' not in src,
+          "samples loss: units/rotation.sh still marks samples-loss BLOCKED after the operator's criterion")
+    at = src.find('rec "rot-samples-loss"')
+    check(at >= 0 and "samples.py' check --gap" in src[at:at + 400] and "rot_loss_args" in src[max(0, at - 400):at + 400],
+          "samples loss: units/rotation.sh does not record rot-samples-loss as samples.py check --gap over rot_loss_args")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    sc = [x for x in cat["scenarios"] if x["id"] == "key-rotation"]
+    text = sc[0].get("pass_condition", "") if sc else ""
+    check("BLOCKED until" not in text and "5 to 60 s" in text,
+          "samples loss: the key-rotation scenario's text does not state the operator's criterion")
+
+
 def refused_changed_nothing_checks():
     """A refused rotation's proof that it changed nothing counts in the verdict: the catalog
     has refused-changed-nothing-<key>-<side> for every key, on the unit's own step, and a
@@ -1558,6 +1593,7 @@ joinsite_lab_checks()
 refused_marks_checks()
 rotation_key_steps_checks()
 rotation_signing_step_checks()
+rotation_samples_loss_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
 live_images_checks()
