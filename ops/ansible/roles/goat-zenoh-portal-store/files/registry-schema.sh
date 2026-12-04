@@ -17,8 +17,9 @@
 #                schema is refused first when its public schema holds anything,
 #                and one with the schema when it holds an object <owner> does
 #                not own; either way when a role other than <owner> may create
-#                there (CREATE is taken from PUBLIC, and when it was open every
-#                other session in the database is ended first); then checks that <owner>
+#                there (CREATE is taken from PUBLIC, then every other session
+#                in the database that holds a transaction id is ended, and
+#                every other session when CREATE was open); then checks that <owner>
 #                owns everything in the public schema and <login> can change
 #                none of it
 #   check        (install SQL on stdin) installs the schema into a new database
@@ -75,7 +76,7 @@ boot=$(q postgres "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10")
 # refused.
 as_boot() {
   u=$(q "$1" "SELECT current_user")
-  [ "$u" = "$boot" ] || refuse "a session in $1 runs as $u, not $boot; remove the setting that names that role (ALTER DATABASE $1 RESET role)"
+  [ "$u" = "$boot" ] || refuse "GB-538: a session in $1 runs as $u, not $boot; remove the setting that names that role (ALTER DATABASE $1 RESET role)"
 }
 
 db_owner() { q postgres "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = '$1'"; }
@@ -100,19 +101,26 @@ public_creators() {
 }
 
 # Before the schema is installed or brought forward. CREATE on the public
-# schema is taken from PUBLIC; when a role other than the owner role could
-# create there, every other session in the database is ended first, so
-# nothing one had not committed stays. Then no such role may still create
+# schema is taken from PUBLIC. Every other session in the database that holds
+# a transaction id is then ended, and when a role other than the owner role
+# could create there, every other session, so nothing one had not committed
+# stays; a session that ended by itself in the meantime counts as ended. Then no such role may still create
 # there, the schema belongs to the owner role or pg_database_owner, and it
 # holds nothing (<installed> 0) or only objects the owner role owns.
 ready_public() { # ready_public <database> <installed: 0 or 1>
   opened=$(public_creators "$1")
   q "$1" "REVOKE CREATE ON SCHEMA public FROM PUBLIC"
-  if [ -n "$opened" ]; then
-    ended=$(q postgres "SELECT count(*) FILTER (WHERE NOT pg_catalog.pg_terminate_backend(pid, 10000))
-                          FROM pg_catalog.pg_stat_activity
-                         WHERE datname = '$1' AND pid <> pg_catalog.pg_backend_pid()")
-    [ "$ended" = 0 ] || refuse "GB-538: $ended sessions in $1 did not end; the schema is not installed while they run"
+  which="AND backend_xid IS NOT NULL"
+  [ -z "$opened" ] || which=""
+  left=$(q postgres "SELECT pg_catalog.string_agg(pid::text, ',') FROM (
+                       SELECT pid, pg_catalog.pg_terminate_backend(pid, 10000) AS ended
+                         FROM pg_catalog.pg_stat_activity
+                        WHERE datname = '$1' AND pid <> pg_catalog.pg_backend_pid() $which) a
+                      WHERE NOT a.ended")
+  if [ -n "$left" ]; then
+    case $left in *[!0-9,]*) refuse "GB-538: reading the sessions in $1 failed: $left" ;; esac
+    n=$(q postgres "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = '$1' AND pid IN ($left)")
+    [ "$n" = 0 ] || refuse "GB-538: $n sessions in $1 did not end; the schema is not installed while they run"
   fi
   creators=$(public_creators "$1")
   [ -z "$creators" ] || refuse "GB-538: $1's public schema lets $creators create in it; revoke that before the schema is installed"
@@ -334,7 +342,7 @@ case $mode in
       empty_public "$db"
       echo "created $db"
     elif [ "$o" != "$owner" ] && ! { [ "$o" = "$boot" ] && [ "$(public_objects "$db")" = 0 ]; }; then
-      refuse "$db belongs to $o, not $owner; tasks/schema.yml moves it before it installs the schema"
+      refuse "GB-538: $db belongs to $o, not $owner; tasks/schema.yml moves it before it installs the schema"
     fi
     as_boot "$db"
     not_replicated
@@ -366,7 +374,7 @@ case $mode in
             OR pg_catalog.has_database_privilege('$login', '$db', 'TEMPORARY')
         UNION ALL SELECT 'the login may create in the public schema'
          WHERE pg_catalog.has_schema_privilege('$login', 'public', 'CREATE')) f ORDER BY 1")
-    [ -z "$bad" ] || refuse "after the install, in $db: $(echo "$bad" | tr '\n' ';')"
+    [ -z "$bad" ] || refuse "GB-538: after the install, in $db: $(echo "$bad" | tr '\n' ';')"
     ;;
 
   check)

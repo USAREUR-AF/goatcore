@@ -32,7 +32,9 @@
 #     refused before any schema version when the login added something there,
 #     a table named like the schema's own included; a session of the login
 #     still open when the deploy starts is ended and what it had not
-#     committed is not there; a public schema that belongs to another role is
+#     committed is not there, also when CREATE was taken from the login by
+#     hand before the deploy, while a session of the login that holds no
+#     transaction id is kept; a public schema that belongs to another role is
 #     refused, naming the step; the deploy's own create statement leaves the
 #     login no CREATE on public;
 #   - the kept database is removed only by its exact name, and naming it once
@@ -366,6 +368,31 @@ sql postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datna
 wait "$open_session"
 check "what it had not committed is not there" "" "$(sql open_d "SELECT to_regprocedure('public.goat_t_open()')")"
 same_catalog "the registry gets the schema" open_d
+# The database the deploy's create statement made above.
+sql postgres "ALTER DATABASE deploy_made RENAME TO open_e" >/dev/null
+sql open_e "GRANT CREATE ON SCHEMA public TO portal" >/dev/null
+"$DOCKER" exec -i "$PG" psql -U portal -d open_e -qX >/dev/null 2>&1 <<'SQL' &
+BEGIN;
+CREATE FUNCTION public.goat_t_open_e() RETURNS int LANGUAGE sql AS 'SELECT 3';
+SELECT pg_sleep(120);
+COMMIT;
+SQL
+open_e_session=$!
+"$DOCKER" exec "$PG" psql -U portal -d open_e -qXc "SELECT pg_sleep(120)" >/dev/null 2>&1 &
+idle_session=$!
+for _ in $(seq 30); do
+  [[ "$(sql postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'open_e' AND usename = 'portal' AND query LIKE '%pg_sleep%'")" == 2 ]] && break; sleep 1
+done
+sql open_e "REVOKE CREATE ON SCHEMA public FROM portal" >/dev/null
+running
+ok_play -e portal_db_name=open_e
+check "a session of the login holding a transaction id has ended, though CREATE was taken by hand" "0" \
+  "$(sql postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'open_e' AND usename = 'portal' AND backend_xid IS NOT NULL")"
+check "a session of the login holding none is kept" "1" "$(sql postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'open_e' AND usename = 'portal'")"
+sql postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'open_e' AND usename = 'portal'" >/dev/null
+wait "$open_e_session" "$idle_session"
+check "what it had not committed is not there" "" "$(sql open_e "SELECT to_regprocedure('public.goat_t_open_e()')")"
+same_catalog "the registry gets the schema" open_e
 sql postgres "CREATE DATABASE other_pub" >/dev/null
 sql other_pub "ALTER SCHEMA public OWNER TO postgres" >/dev/null
 refused "a public schema that belongs to another role" "ALTER SCHEMA public OWNER TO pg_database_owner" -e portal_db_name=other_pub

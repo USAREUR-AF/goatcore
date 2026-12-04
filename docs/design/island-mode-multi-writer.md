@@ -482,7 +482,8 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   through `docker exec ... psql` over the database container's local socket, then
   records the hub (version 11 above). A new registry database is made from `template0`.
   Before any schema version is installed, `CREATE` on `public` is taken from `PUBLIC`
-  (when it was open, every other session in the database is ended first), and the deploy
+  and every other session in the database that holds a transaction id is ended (every
+  other session when `CREATE` was open), and the deploy
   fails with `GB-538` when a role other than the owner role may still create there,
   `public` belongs to another role, or it holds anything (no schema yet) or an object the
   owner role does not own. The portal role includes the store role before it
