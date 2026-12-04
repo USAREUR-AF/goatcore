@@ -563,7 +563,9 @@ fn plan_report(detail: String) -> crate::Report {
         },
     ];
     crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED)
-}, the day its
+}
+
+/// Seconds from now to the end of the agreement's term, the day its
 /// `expires` names (UTC); 0 when that is past.
 pub(crate) fn term_left(agreement: &Path) -> std::result::Result<i64, String> {
     let bytes = std::fs::read(agreement).map_err(|e| format!("no agreement at {} ({e})", agreement.display()))?;
