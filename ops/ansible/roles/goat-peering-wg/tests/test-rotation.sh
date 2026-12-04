@@ -164,7 +164,7 @@ fwdcheck() {
 refused() { # $1 what is refused, $2 the path the refusal must name
   if fwdcheck; then
     fail "forwarder: the config directory check admitted $1"
-  elif grep -qF "$2" "$LOG" && grep -qF "goat-peering-forwarder refuses" "$LOG"; then
+  elif grep -qF "$2" "$LOG" && grep -qF "goat-peering-forwarder refuses (GB-557)" "$LOG"; then
     pass "forwarder: the config directory check refuses $1"
   else
     fail "forwarder: wrong refusal for $1"; grep -E 'fatal' -A3 "$LOG" | head -6 || true
