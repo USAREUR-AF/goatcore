@@ -650,6 +650,26 @@ def samples_checks():
         rc, last, out = run_window(many, keep(lambda n: 16 <= n <= 35), 100, 220, "--gap", *one_rot)
         check(rc == 1 and "outside every rotation's window" in last,
               f"samples --gap: a gap outside the rotation's window is not a FAIL: {rc} {last}")
+        # A release the sending core refused while it restarted inside a rotated side's
+        # window is a number lost in that side's gap: with --gap it joins the run of lost
+        # numbers, under the same rules. Outside every window, or without --gap, a refused
+        # release fails.
+        def refuse(ns):
+            return [(t, n, "000" if n in ns else c) for t, n, c in many]
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: 46 <= n <= 65), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(46, 65, 21.0, 20)]
+              and rep.get("refused_by_sender") == [] and rep.get("refused_in_window") == [64, 65],
+              f"samples --gap: refused releases inside the window that extend a lost run are not one gap that passes: {rc} {last} {rep}")
+        rc, last, out = run_window(refuse({60, 61}), keep(lambda n: n in (60, 61)), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "lost outside a rotation's gap" in last and "shorter than" in last,
+              f"samples --gap: two refused releases alone, under 5 s, are not a FAIL as too short for a gap: {rc} {last}")
+        rc, last, out = run_window(refuse({10}), keep(lambda n: 46 <= n <= 65 or n == 10), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "did not accept 1 release" in last,
+              f"samples --gap: a refused release outside every rotated side's window is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: n in (64, 65)), 100, 220)
+        check(rc == 1 and "did not accept 2 release" in last,
+              f"samples: refused releases without --gap are not a FAIL: {rc} {last}")
     # Each rotation records the rotating side's material before and after, and the
     # partner's. A side's own snapshot keeps its name across both sides' rotations:
     # the second rotation once overwrote the first side's before-file with the key it
@@ -1115,8 +1135,9 @@ def rotation_leaves_leg_checks():
         # phase 14, and the acceptance steps before it cover 14.
         for k in ("leaves", "carrier"):
             rr = dict((n, c) for n, c in steps[k]).get(f"rot-rerun-after-{k}-xaa", "")
-            check("drive 'xaa' 'xab' 'goatbuilder' 1 13 >" in rr and "for n in 3 6 9" in rr and "--rotate" in rr,
-                  f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip and no-rotate checks: {rr!r}")
+            check("drive 'xaa' 'xab' 'goatbuilder' 1 13 >" in rr and "for n in 3 6 9" in rr and "--rotate" in rr
+                  and "grep -q 'Phase 13 '" in rr and "phase 13 unchanged since it passed" in rr,
+                  f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip, phase-13-ran and no-rotate checks: {rr!r}")
         other_names = [n for n, _ in steps["carrier"]]
         check(other_names and not any(n.startswith(("rot-admit-", "rot-from-11-")) for n in other_names),
               f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
