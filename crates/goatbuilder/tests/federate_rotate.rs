@@ -1217,3 +1217,27 @@ fn announcing_a_next_ca_that_ends_inside_the_agreements_term_changes_nothing() {
     assert!(!a.record.exists(), "a record was written");
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
+
+/// announce checks, before anything is written, that the CA key phase 8
+/// reaches signs under our next CA (the leaf helper's --check-signing-key with
+/// the copy of --next-ca); when it cannot, announce is refused (GB-318) naming
+/// what the check said, no record is written and no phase runs.
+#[test]
+fn announcing_checks_the_ca_key_reaches_our_next_ca_first() {
+    let a = announce_world();
+    let next = a.next.display().to_string();
+    std::fs::write(a.w.root.path().join("no-ca-key"), "").unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("no CA key: set FED_CA_KEY"), "{t}");
+    assert!(!a.record.exists(), "a record was written");
+    assert_eq!(a.w.log().trim(), format!("check-signing-key {next}"), "only the check ran: {}", a.w.log());
+    std::fs::remove_file(a.w.root.path().join("no-ca-key")).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318"), "{t}");
+    let log = a.w.log();
+    let check = log.find("check-signing-key").expect("the check ran");
+    let init = log.find("federate init").unwrap_or_else(|| panic!("phase 3 ran: {log}"));
+    assert!(check < init && a.record.exists(), "{log}");
+}
