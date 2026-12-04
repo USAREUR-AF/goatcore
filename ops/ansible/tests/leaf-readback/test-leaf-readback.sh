@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-leaf-readback.sh — the leaves our hosts present for a peering are read
-# back from the RUNNING containers (ADR 1242 P6: goatbuilder federate rotate
+# back from the RUNNING containers (ADR 1242: goatbuilder federate rotate
 # <partner> ca retire decides on them, never on the controller's copy).
 #
 # Runs each role's tasks/leaf-readback.yml (goat-zenoh-edge: the outward and

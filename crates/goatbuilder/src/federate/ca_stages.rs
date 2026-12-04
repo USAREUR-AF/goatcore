@@ -434,7 +434,7 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
             profile_derives(f, w, &next)?;
             Ok(Some(next))
         }
-        Stage::Distrust => Err(refuse("GB-189", format!("`rotate {p} ca distrust` is designed, not built (docs/design/federation-key-rotation.md §4, the P6 design §2.3); nothing ran"))),
+        Stage::Distrust => Err(refuse("GB-189", format!("`rotate {p} ca distrust` is designed, not built (docs/design/federation-key-rotation.md §4); nothing ran"))),
     }
 }
 

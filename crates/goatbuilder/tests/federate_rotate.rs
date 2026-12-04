@@ -633,7 +633,7 @@ fn a_rotation_from_after_phase_11_records_nothing() {
     assert!(!w.work.join("ipsec-rotations.json").exists());
 }
 
-// --- `rotate <partner> ca announce` (ADR 1242 P6, design §2.2) ---------------------
+// --- `rotate <partner> ca announce` (ADR 1242, design §2.2) ---------------------
 
 /// A CA certificate and its key, both PEM.
 fn ca_pair(cn: &str) -> (String, String) {
@@ -807,7 +807,7 @@ fn a_plain_run_after_announce_keeps_our_next_ca_from_the_record() {
     assert!(a.w.log().contains(&format!("--next-ca-fingerprint {}", a.next_fp)), "{}\n{t}", a.w.log());
 }
 
-// --- `rotate <partner> ca switch` (ADR 1242 P6, design §2.2) -----------------------
+// --- `rotate <partner> ca switch` (ADR 1242, design §2.2) -----------------------
 
 /// The announce world after its announce run, with what switch waits for in
 /// place: the agreement both sides confirmed naming our next CA, and phase 14
@@ -968,7 +968,7 @@ fn switching_back_without_kept_pairs_or_before_a_switch_is_refused() {
     assert!(!out.status.success() && t.contains("GB-318"), "{t}");
 }
 
-// --- `rotate <partner> ca retire`: profile-driven (ADR 1242 P6) ---------------------
+// --- `rotate <partner> ca retire`: profile-driven (ADR 1242) ---------------------
 
 /// A goat profile context whose root bundle holds `ca_cert` (named `cn`, its
 /// key `ca_key`) and whose certificate that CA signed: the profile derives
@@ -1123,7 +1123,7 @@ fn retiring_records_first_and_runs_from_phase_3_with_one_ca() {
     assert!(!log.contains("preflight "), "a phase before 3 ran: {log}");
 }
 
-// --- `rotate <partner> ca gap` (ADR 1242 P6, design §2.2) -----------------------------
+// --- `rotate <partner> ca gap` (ADR 1242, design §2.2) -----------------------------
 
 /// The world on package v1 with the goat profile already deriving our new CA
 /// (the gap follows our CA's rotation), and that CA's certificate where the

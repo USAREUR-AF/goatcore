@@ -173,7 +173,7 @@ open_ca_key() {
   fi
 }
 
-# --check-signing-key <cert> (ADR 1242 P6, announce): the CA key reached the way
+# --check-signing-key <cert> (ADR 1242, announce): the CA key reached the way
 # phase 8 reaches it is the key of the CA in <cert>, and it signs a throwaway
 # request, which is verified and thrown away. Nothing is kept.
 check_signing_key() {

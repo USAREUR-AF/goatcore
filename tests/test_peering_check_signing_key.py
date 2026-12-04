@@ -1,4 +1,4 @@
-"""`mint-peering-leaves.sh --check-signing-key <cert>` (ADR 1242 P6, announce):
+"""`mint-peering-leaves.sh --check-signing-key <cert>` (ADR 1242, announce):
 the CA key phase 8 reaches (FED_CA_KEY, or the opt-in age key) is reached the
 same way, must be the key of the CA in <cert>, and signs a throwaway request,
 which is verified and thrown away. Nothing is kept: an opened age key's private
