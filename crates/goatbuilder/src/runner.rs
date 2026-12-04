@@ -1829,6 +1829,48 @@ mod tests {
         assert_eq!(run.phases[0].exit, Some(0), "{:?}", run.phases);
     }
 
+    /// A read-only verb starts no run: its child processes are probes outside a
+    /// run (goatbuilder-output-levels.md, "Where it applies"). Its run log keeps
+    /// each one's command and output; verbose shows the output, debug the
+    /// command too, normal neither. The caller gets the output as before.
+    #[test]
+    fn a_probe_without_a_run_shows_its_output_at_verbose_and_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        for (level, output, command) in [(Level::Normal, false, false), (Level::Verbose, true, false), (Level::Debug, true, true)] {
+            crate::progress::set_level_in_test(Some(level));
+            let f = tempfile::NamedTempFile::new().unwrap();
+            *SINK.lock().unwrap() = Some(f.path().to_path_buf());
+            let o = Cmd::new("printf").arg("probe-%s\n").arg("said").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "probe-said\n");
+            let shown = frame();
+            assert_eq!(shown.contains("probe-said"), output, "{level:?}: {shown}");
+            assert_eq!(shown.contains("$ printf"), command, "{level:?}: {shown}");
+        }
+        crate::progress::reset();
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ printf"), "{log}");
+        assert!(log.contains("[probe] probe-said"), "{log}");
+    }
+
+    /// A probe that streams (`status`) keeps its output on the terminal as
+    /// before; debug shows its command first.
+    #[test]
+    fn a_streamed_probe_without_a_run_shows_its_command_at_debug() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::progress::start(&t.path().join("runs"), "doctor");
+        crate::progress::set_level_in_test(Some(Level::Debug));
+        let st = Cmd::new("true").status().unwrap();
+        crate::progress::reset();
+        assert!(st.success());
+        let shown = frame();
+        assert!(shown.contains("$ true"), "{shown}");
+        let log = std::fs::read_to_string(dir.join("output.log")).unwrap();
+        assert!(log.contains("[probe] $ true"), "{log}");
+    }
+
     fn frame_peek() -> String {
         SINK.lock().unwrap().as_ref().map(|p| std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default()
     }
