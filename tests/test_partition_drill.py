@@ -60,7 +60,7 @@ class Preflight(unittest.TestCase):
     def test_the_record_lists_every_drill_step_and_which_ran(self):
         _, rec = run("island_write_classes: []\n", passed())
         self.assertEqual([s["step"] for s in rec["steps"]],
-                         ["preflight", "cut", "admit-a", "admit-b", "enrol-a", "enrol-b", "heal", "agree"])
+                         ["preflight", "cut", "admit-a", "admit-b", "enrol-a", "enrol-b", "heal", "agree", "teardown"])
         self.assertEqual({s["result"] for s in rec["steps"][1:]}, {"not run"})
         self.assertRegex(rec["goatcore"], r"^[0-9a-f]{40}$")
 
@@ -76,6 +76,50 @@ class Preflight(unittest.TestCase):
         p, rec = run((ROOT / "ops/ansible/group_vars/all.yml").read_text(), extra=())
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertEqual(rec["stopped_at"], "preflight")
+
+
+class Teardown(unittest.TestCase):
+    """teardown removes the drill's synthetic administrator and its secrets file,
+    through seed-platform-admin.py remove --out, and records the result."""
+
+    def run_teardown(self, stub_exit):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        argv = d / "argv.json"
+        stub = d / "seed-stub.py"
+        stub.write_text("import json, sys\n"
+                        f"json.dump(sys.argv[1:], open({str(argv)!r}, 'w'))\n"
+                        f"sys.exit({stub_exit})\n")
+        (d / "rec").mkdir()
+        (d / "rec/drill.json").write_text(json.dumps({"goatcore": "x", "stopped_at": "preflight",
+                                                       "steps": [{"step": "preflight", "result": "stopped"},
+                                                                 {"step": "teardown", "result": "not run"}]}))
+        p = subprocess.run([sys.executable, str(DRILL), "teardown", "--record", str(d / "rec"), "--seed-tool", str(stub),
+                            "--checkout", "/home/lab/goatcore", "--goatnet", "zagros", "--email", "drill-admin@example.org",
+                            "--out", "/tmp/platform-admin.json", "--kratos-admin", "http://127.0.0.1:14434",
+                            "--kratos-public", "http://127.0.0.1:14433"], capture_output=True, text=True, cwd=ROOT)
+        return p, json.loads(argv.read_text()), json.loads((d / "rec/drill.json").read_text())
+
+    def test_teardown_runs_remove_with_the_secrets_file(self):
+        p, argv, rec = self.run_teardown(0)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(argv[0], "remove")
+        self.assertEqual(argv[argv.index("--out") + 1], "/tmp/platform-admin.json")
+        self.assertEqual(argv[argv.index("--email") + 1], "drill-admin@example.org")
+        for flag in ("--checkout", "--goatnet", "--kratos-admin", "--kratos-public"):
+            self.assertIn(flag, argv)
+        self.assertEqual(rec["steps"][-1], {"step": "teardown", "result": "ok"})
+        self.assertEqual(rec["steps"][0]["result"], "stopped")
+
+    def test_a_failed_remove_fails_teardown_and_is_recorded(self):
+        p, _, rec = self.run_teardown(1)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(rec["steps"][-1]["step"], "teardown")
+        self.assertEqual(rec["steps"][-1]["result"], "failed")
+        self.assertIn("seed-platform-admin.py remove", p.stderr)
+
+    def test_the_default_seed_tool_is_the_one_beside_the_drill(self):
+        p = subprocess.run([sys.executable, str(DRILL), "teardown", "--help"], capture_output=True, text=True, cwd=ROOT)
+        self.assertIn("ops/e2e/vm/seed-platform-admin.py", p.stdout)
 
 
 if __name__ == "__main__":

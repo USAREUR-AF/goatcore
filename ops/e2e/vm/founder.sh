@@ -784,6 +784,7 @@ mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
 # Only this harness writes this key; ops/e2e/vm/seed-platform-admin.py runs on no goatnet without it (GB-556).
 goat_lab_harness: vm-founder
+goat_lab_harness_zone: $zone
 EOF
 # With --then network-jump the jump box's SPIRE agent attests to the founder's SPIRE server
 # over the LAN they share (ADR 1164; join-node refuses otherwise, GB-490), so the server

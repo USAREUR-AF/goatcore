@@ -6,14 +6,18 @@ the web path at aal2 (gate rows I4 and I5).
     seed-platform-admin.py seed   --checkout DIR --goatnet NET --email NAME@example.org --out FILE
     seed-platform-admin.py remove --checkout DIR --goatnet NET --email NAME@example.org [--out FILE]
 
-What confines it to a lab goatnet, checked before any request (GB-556):
+What confines it to a lab goatnet, checked before any write (GB-556):
 - the goatnet's checkout (DIR, the one its founder was built from) holds
   ops/ansible/group_vars/NET_hosts/zz-vm-founder.yml with the line
-  `goat_lab_harness: vm-founder`, which only the VM harness writes
-  (ops/e2e/vm/founder.sh); nothing that renders a real goatnet writes that key;
+  `goat_lab_harness: vm-founder` and `goat_lab_harness_zone: ZONE`, which only
+  the VM harness writes (ops/e2e/vm/founder.sh); nothing that renders a real
+  goatnet writes those keys (checked before any request);
 - --kratos-admin and --kratos-public are loopback URLs (127.0.0.1, ::1 or
   localhost): run it on the founder box, which publishes Kratos's admin (4434)
-  and public (4433) APIs on loopback, or through an SSH forward to them.
+  and public (4433) APIs on loopback, or through an SSH forward to them;
+- the Kratos it reaches is that goatnet's own: the public base URL in a login
+  flow's action is https://auth.NET.ZONE/, ZONE being `goat_lab_harness_zone`
+  from the same file. This one read comes before any write.
 
 seed creates the identity with a random password and its login group,
 PLATFORM-ADMIN, in metadata_public (as the founder's first administrators are
@@ -44,6 +48,7 @@ from pathlib import Path
 GROUP = "PLATFORM-ADMIN"
 TAG = {"seeded_by": "seed-platform-admin"}
 MARKER = "goat_lab_harness: vm-founder"
+ZONE_KEY = "goat_lab_harness_zone"
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -71,20 +76,34 @@ def call(method, url, body=None, token=None):
 
 
 def lab_only(a):
-    """GB-556 unless the goatnet carries the lab harness's marker and both Kratos URLs are loopback."""
+    """GB-556 unless the goatnet carries the lab harness's marker and its zone, and both Kratos URLs are loopback.
+    Makes no request."""
     vars_file = Path(a.checkout) / "ops/ansible/group_vars" / f"{a.goatnet}_hosts" / "zz-vm-founder.yml"
     try:
         lines = [l.strip() for l in vars_file.read_text().splitlines()]
     except OSError:
         lines = []
-    if MARKER not in lines:
-        raise Refused(f"GB-556: {vars_file} does not hold `{MARKER}`: only a goatnet the VM harness built "
-                      "(ops/e2e/vm/founder.sh) carries it, and this tool runs on no other. Nothing was requested")
+    zone = next((l.split(":", 1)[1].strip() for l in lines if l.startswith(ZONE_KEY + ":")), "")
+    if MARKER not in lines or not zone:
+        raise Refused(f"GB-556: {vars_file} does not hold `{MARKER}` and `{ZONE_KEY}`: only a goatnet the VM harness "
+                      "built (ops/e2e/vm/founder.sh) carries them, and this tool runs on no other. Nothing was requested")
     for flag, url in (("--kratos-admin", a.kratos_admin), ("--kratos-public", a.kratos_public)):
         host = urllib.parse.urlparse(url).hostname
         if host not in LOOPBACK:
             raise Refused(f"GB-556: {flag} {url} is not a loopback URL: run on the founder box, or through an "
                           "SSH forward to its loopback Kratos ports. Nothing was requested")
+    return f"auth.{a.goatnet}.{zone}"
+
+
+def same_goatnet(a, auth_host):
+    """GB-556 unless the Kratos on loopback is the marked lab's own: the public base URL it puts in a login
+    flow's action is https://auth.<goatnet>.<zone>/. Reads one login flow; writes nothing."""
+    code, flow = call("GET", f"{a.kratos_public}/self-service/login/api")
+    action = ((flow or {}).get("ui") or {}).get("action", "") if code == 200 else ""
+    served = urllib.parse.urlparse(action).hostname or ""
+    if served != auth_host:
+        raise Refused(f"GB-556: the Kratos at {a.kratos_public} serves {served or f'no login flow (HTTP {code})'}, "
+                      f"not {auth_host}, the marked lab goatnet's: it is another goatnet's Kratos. Nothing was written")
 
 
 def find(admin, email):
@@ -192,7 +211,7 @@ def main(argv):
         print("seed-platform-admin: only an @example.org address: the identity is synthetic", file=sys.stderr)
         return 2
     try:
-        lab_only(a)
+        same_goatnet(a, lab_only(a))
         (seed if a.cmd == "seed" else remove)(a)
     except Refused as e:
         print(f"seed-platform-admin: {e}", file=sys.stderr)
