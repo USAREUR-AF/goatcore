@@ -514,7 +514,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         compromised: ca.compromised,
         agreement_our_next,
         phase_14_since_stage,
-        // The read-back of the leaves our hosts present is not built.
+        // Read back below, for retire only, once the record and the profile allow it.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
         term_seconds: term_left(&work.join("agreement.json")),
