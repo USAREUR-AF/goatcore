@@ -1,4 +1,4 @@
-code: GB-330
+code: GB-327
 tool: goatbuilder
 title: the partner's package names another CA set than the one phase 5 confirmed
 what: 'Phase 5''s directory step places the partner''s CA certificates as phase 5 confirmed them: their current CA and, on package v2, the next CA their package announces (ADR 1242). The package the directory serves names another set: its next CA changed, was added or was dropped (or its current CA changed) since the fingerprints were read aloud. That is a new phase 5 question, so nothing was placed or saved, and their CA file is left as it is. The step is advisory, so phase 5 goes on; the checks before each later phase refuse the changed package (GB-191).'
@@ -12,4 +12,4 @@ fixes:
 read: docs/design/federation-key-rotation.md
 exit: 0
 matches:
-- '^GB-330: '
+- '^GB-327: '

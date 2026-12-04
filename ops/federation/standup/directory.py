@@ -26,7 +26,7 @@ sha256 of that package, until a date, signed by the party itself. This step:
      identity.ca_fingerprint_next: the CA set of ADR 1242), checks each by digest,
      and places them at $FED_WORK/theirs-ca.pem if nothing is there yet. Given the
      set phase 5 confirmed (--confirmed-ca, once for each), a package naming
-     another set is a new phase 5 question: nothing is placed (GB-330);
+     another set is a new phase 5 question: nothing is placed (GB-327);
   4. prints their verifying key and CA fingerprint in groups of four for the
      voice call, and a compatibility report computed from the two packages —
      one row per fact a partner would otherwise be asked by message,
@@ -1260,7 +1260,7 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
 
     `confirmed` is the set phase 5 confirmed (its record, or the values given in this
     run). A package naming another set, its next CA changed, added or dropped, is a new
-    phase 5 question: nothing is placed or saved (GB-330). Returns the set it matched, or
+    phase 5 question: nothing is placed or saved (GB-327). Returns the set it matched, or
     None."""
     fps = ca_set(theirs)
     fp = fps[0]
@@ -1269,7 +1269,7 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
             return ", ".join(xs[:1] + [f"{x} (next)" for x in xs[1:]]) or "none"
         conf = [c for c in confirmed if c == fp] + [c for c in confirmed if c != fp]
         report.add("FAIL", "CA set",
-                   f"GB-330: `{sid}`'s package names the CA set {named(fps)}, but phase 5 confirmed "
+                   f"GB-327: `{sid}`'s package names the CA set {named(fps)}, but phase 5 confirmed "
                    f"{named(conf)}; a changed next CA is a new phase 5 question, so nothing was placed",
                    "read their CA fingerprints aloud with them again, then run phase 5 with "
                    "--partner-ca-fingerprint once for each CA their package names")

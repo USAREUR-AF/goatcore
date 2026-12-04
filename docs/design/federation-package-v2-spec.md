@@ -27,7 +27,7 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
   so the partner-facing listener trusts both CAs during the overlap.
 - Built in phase 5's directory step (`ops/federation/standup/directory.py`): the partner's CA
   set is placed one certificate per fingerprint their package names; a package naming another
-  set than the one phase 5 confirmed is a new phase 5 question, and nothing is placed (GB-330).
+  set than the one phase 5 confirmed is a new phase 5 question, and nothing is placed (GB-327).
 - Not built:
   - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
   - the `rotate … ca` stage;
