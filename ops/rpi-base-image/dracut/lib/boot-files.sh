@@ -3,14 +3,22 @@
 # firmware reads, for the Ubuntu 26.04 steps that change them. Sourced, not
 # run; POSIX sh (no local: its variables are named _bf_*).
 #
-# The os_prefix config.txt gives the firmware for one section: "all" (lines
-# under [all] or before any section) or "tryboot" (lines under [tryboot]).
-# The firmware reads <prefix>initrd.img and <prefix>cmdline.txt. On 26.04 the
-# Pi 5's flash-kernel is piboot-try's pi-try method: it moves the boot files
-# under current/, sets os_prefix=current/ for [all] and new/ for [tryboot],
-# writes each rebuilt initramfs to new/initrd.img and copies
-# current/cmdline.txt to new/cmdline.txt; the top-level copies the move leaves
-# are stale. Without os_prefix the firmware reads the top-level files.
+# config.txt's os_prefix names where the firmware reads initrd.img and
+# cmdline.txt: <prefix>initrd.img. On 26.04 the Pi 5's flash-kernel is
+# piboot-try's pi-try method, which keeps two copies:
+#   current/  the known-good copy ([all] os_prefix=current/), booted normally
+#   new/      each rebuild ([tryboot] os_prefix=new/): flash-kernel writes the
+#             initramfs there, copies current/cmdline.txt in, and writes
+#             new/state "unknown"
+# The next boot tries new/ once (piboot-try-reboot, or piboot-try --reboot).
+# If that boot reaches multi-user, piboot-try-validate makes new/ current/;
+# if it fails or is interrupted, the Pi boots current/ and new/ is marked bad.
+# A step that changes the boot therefore changes new/ and requires it; it
+# leaves current/ as it boots and reports it separately. Without os_prefix
+# both copies are the top-level files.
+
+# The os_prefix for one section: "all" (lines under [all] or before any
+# section) or "tryboot" (lines under [tryboot]); empty when none is set.
 boot_prefix() {
     awk -v want="$2" '
         /^[[:space:]]*#/ { next }
@@ -22,25 +30,36 @@ boot_prefix() {
         END { print p }' "$1/config.txt" 2>/dev/null
 }
 
-# The initramfs the next boot loads: the [tryboot] prefix's (flash-kernel has
-# just written it, and the next boot tries it), else the [all] prefix's, else
-# the top-level one.
-boot_next_initrd() {
-    _bf_p="$(boot_prefix "$1" tryboot)"
-    [ -n "$_bf_p" ] || _bf_p="$(boot_prefix "$1" all)"
-    printf '%s\n' "$1/${_bf_p}initrd.img"
+# Whether the boot partition has a tryboot copy: a [tryboot] prefix that is
+# not the [all] prefix (piboot-try's layout).
+boot_tryboot() {
+    _bf_t="$(boot_prefix "$1" tryboot)"
+    [ -n "$_bf_t" ] && [ "$_bf_t" != "$(boot_prefix "$1" all)" ]
 }
 
-# The command lines the firmware reads: the [all] and [tryboot] prefixes'
-# (the next boot tries one and falls back to the other), or the top-level one
-# when config.txt sets no os_prefix.
-boot_cmdline_files() {
-    _bf_a="$(boot_prefix "$1" all)"
-    _bf_t="$(boot_prefix "$1" tryboot)"
-    if [ -z "$_bf_a$_bf_t" ]; then
-        printf '%s\n' "$1/cmdline.txt"
-        return 0
-    fi
-    [ -z "$_bf_a" ] || printf '%s\n' "$1/${_bf_a}cmdline.txt"
-    [ -z "$_bf_t" ] || [ "$_bf_t" = "$_bf_a" ] || printf '%s\n' "$1/${_bf_t}cmdline.txt"
+# boot_file <fw> next|current <name>: the path the firmware reads <name> from.
+# next: the copy the next boot loads, the tryboot copy when there is one.
+# current: the copy a normal boot, or a failed try, loads.
+boot_file() {
+    _bf_p="$(boot_prefix "$1" all)"
+    if [ "$2" = next ] && boot_tryboot "$1"; then _bf_p="$(boot_prefix "$1" tryboot)"; fi
+    printf '%s\n' "$1/${_bf_p}$3"
+}
+
+# Whether the next boot will try the tryboot copy: its state reads "unknown".
+boot_tryboot_pending() {
+    boot_tryboot "$1" || return 1
+    [ "$(cat "$(boot_file "$1" next state)" 2>/dev/null)" = unknown ]
+}
+
+# The lines every step prints after changing the tryboot copy.
+boot_tryboot_note() {
+    boot_tryboot "$1" || return 0
+    printf '%s\n' \
+        "> The next boot tries $(boot_file "$1" next ''), once: reboot, or try it now with" \
+        ">     sudo piboot-try --reboot" \
+        "> If that boot fails or is interrupted, the Pi boots $(boot_file "$1" current '') instead," \
+        "> which unlocks only as that copy can (the console, if it holds no unlock)," \
+        "> and piboot-try marks the new copy bad. Try it again with:" \
+        ">     sudo piboot-try --reset-new --reboot"
 }
