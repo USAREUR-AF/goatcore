@@ -4800,6 +4800,43 @@ fn a_core_that_changed_since_the_stop_sets_phase_12s_import_aside() {
     assert_ne!(v["handoff"]["stop"], h["stop"]);
 }
 
+/// C2 before any import: the first phase 12 stop journals the certificates
+/// it hands out (state.json, edge_handed), so a later stop that would carry
+/// another outward or inward leaf, or another partner CA, is refused even
+/// when no result came back: the edge may run the first set already. The
+/// same certificates make a new stop as before.
+#[test]
+fn a_rerun_that_changes_a_certificate_after_the_first_stop_is_refused_without_an_import() {
+    for (why, file, body) in [
+        ("another outward leaf", "pki/peering-outward.pem", Some(pem_cert("outward again"))),
+        ("another inward leaf", "pki/peering-inward.pem", Some(pem_cert("inward again"))),
+        ("another partner CA", "theirs-ca.pem", Some(pem_cert("partner ca again"))),
+        ("the same certificates", "", None),
+    ] {
+        let w = world();
+        let old = at_phase_12(&w, None);
+        let st = w.state();
+        assert!(st["edge_handed"]["presented"].is_string(), "{why}: the first stop journaled nothing: {st}");
+        if let Some(body) = &body {
+            federate_world::write(&w.work.join(file), body);
+        }
+        std::fs::remove_dir_all(w.work.join("handoff/12")).ok();
+        w.clear_log();
+        let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "12", "--to", "12"]);
+        let all = says(&out);
+        if body.is_some() {
+            assert!(!out.status.success(), "{why}: {all}");
+            assert!(all.contains(CHANGED_ON_A_RUNNING_EDGE), "{why}: {all}");
+            assert!(v["handoff"].is_null(), "{why}: {all}");
+            assert!(!w.log().contains("play "), "{why}: a play ran: {}", w.log());
+        } else {
+            assert!(out.status.success(), "{why}: {all}");
+            assert_eq!(v["handoff"]["phase"], 12, "{why}: {all}");
+            assert_ne!(v["handoff"]["stop"], old["stop"], "{why}");
+        }
+    }
+}
+
 /// C2: once an edge runs phase 12's certificates (its import journaled what
 /// each edge host presents), a later stop that would carry another outward
 /// or inward leaf, or another partner CA, is refused before any hand-off:
