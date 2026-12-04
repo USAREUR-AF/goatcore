@@ -2967,6 +2967,35 @@ mod tests {
         assert!(st.confirmations.iter().any(|c| c.kind == "keys"), "phase 5 confirms as usual");
     }
 
+    /// At a terminal, the typed yes for the fingerprints read aloud is this
+    /// run's confirmation: the set is placed. Anything else moves nothing.
+    #[test]
+    fn a_changed_partner_set_confirmed_with_yes_at_a_terminal_replaces_their_ca_file() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let before = std::fs::read(&w.paths.their_ca).unwrap();
+        let terminal = |answers: &[&str]| {
+            surface(
+                Values {
+                    ask: true,
+                    partner_key: Some(w.their_key.clone()),
+                    ..Default::default()
+                },
+                answers,
+            )
+        };
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut terminal(&[""]), &mut st, "r1", &|| true);
+        assert_ne!(code(&step), "continue", "{:?}", step.rows);
+        assert_eq!(std::fs::read(&w.paths.their_ca).unwrap(), before, "no yes: nothing moves");
+        assert!(kept_aside(&w).is_empty());
+        let step = exchange(&w.paths, &mut terminal(&["yes"]), &mut st, "r2", &|| true);
+        assert_eq!(code(&step), "continue", "{:?}", step.rows);
+        assert_eq!(std::fs::read_to_string(&w.paths.their_ca).unwrap(), pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]));
+        assert_eq!(kept_aside(&w).len(), 1);
+        let r = super::super::ca_rotation::read(w.paths.ca_rotation.as_ref().unwrap()).unwrap().expect("a record");
+        assert_eq!(r.partner_replaced.len(), 1);
+    }
+
     #[test]
     fn a_shrunk_partner_set_confirmed_this_run_replaces_their_ca_file() {
         // They retired their old CA: the package names the next CA alone.
