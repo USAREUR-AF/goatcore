@@ -32,8 +32,8 @@ agent {
     trust_bundle_path = "{{ spire_agent_trust_bundle_path }}"
 {% else %}
     # Sandbox bootstrap: accept the co-located server's trust bundle on
-    # first contact (single trusted host, localhost mgmt network). Safe ONLY
-    # because server and agent share a host and a private compose network.
+    # first contact. Safe ONLY because the agent runs in the server's own
+    # network namespace and dials it at 127.0.0.1 (docker-compose.spire.yml).
     # The multi-host case pins trust_bundle_path above.
     insecure_bootstrap = true
 {% endif %}

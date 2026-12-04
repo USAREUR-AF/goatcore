@@ -18,11 +18,12 @@
 #   goat_container_netns_detached{cid=..., name=..., peer=...} 0|1 — for
 #       each running container started in another container's network
 #       namespace (network_mode service:/container:), 1 when it is no
-#       longer in that container's namespace. A peer restarted by Docker's
-#       restart policy gets a new namespace; the follower keeps the old one,
-#       with loopback only, until it is restarted itself (the spire-agent
-#       case, docs/design/spire-agent-server-link.md). PROC_ROOT (default
-#       /proc) is where the namespace links are read.
+#       longer in that container's namespace or that container no longer
+#       exists (peer is then its short id). A peer restarted by Docker, or
+#       recreated by Compose without its follower, gets a new namespace; the
+#       follower keeps the old one, with loopback only (the spire-agent case,
+#       docs/design/spire-agent-server-link.md). PROC_ROOT (default /proc) is
+#       where the namespace links are read.
 #   goat_obs_textfile_last_run_timestamp_seconds — staleness canary.
 #
 # (Bucket quotas need no cron: current MinIO natively exports
@@ -68,10 +69,18 @@ trap 'rm -f "${TMP}"' EXIT
       case "${netmode}" in container:*) ;; *) continue ;; esac
       peer="${netmode#container:}"
       peer_info="$(docker inspect --format '{{slice .Name 1}} {{.State.Pid}}' "${peer}" 2>/dev/null || true)"
+      if [ -z "${peer_info}" ]; then
+        # The peer container no longer exists: it was recreated under a new
+        # id (docker compose up -d of the peer alone), and the follower is
+        # still in the removed container's namespace.
+        printf 'goat_container_netns_detached{cid="%s",name="%s",peer="%s"} 1\n' \
+          "${cid64:0:12}" "${cname}" "${peer:0:12}"
+        continue
+      fi
       peer_name="${peer_info% *}"
       peer_pid="${peer_info##* }"
-      # A peer that is not running has no namespace to compare against;
-      # the stopped-service alerts cover it.
+      # A peer that exists but is not running has no namespace to compare
+      # against; the stopped-service alerts cover it.
       case "${peer_pid}" in '' | 0 | *[!0-9]*) continue ;; esac
       own_ns="$(readlink "${PROC_ROOT:-/proc}/${pid}/ns/net" 2>/dev/null || true)"
       peer_ns="$(readlink "${PROC_ROOT:-/proc}/${peer_pid}/ns/net" 2>/dev/null || true)"

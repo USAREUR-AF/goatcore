@@ -85,6 +85,14 @@ class NetnsDetached(unittest.TestCase):
         lines = self.run_publisher({101: "net:[4026540501]", 303: "net:[1]"}, table)
         self.assertEqual(lines, [])
 
+    def test_peer_container_gone_is_one(self):
+        # `docker compose up -d spire-server` recreates the server under a new
+        # id; the agent's network mode still names the removed one.
+        table = {k: v for k, v in CONTAINERS.items() if k != SERVER}
+        lines = self.run_publisher({101: "net:[4026540501]", 303: "net:[1]"}, table)
+        self.assertEqual(lines, [
+            'goat_container_netns_detached{cid="aaaaaaaaaaaa",name="spire-agent",peer="bbbbbbbbbbbb"} 1'])
+
     def test_unreadable_namespace_is_left_out(self):
         lines = self.run_publisher({202: "net:[4026540596]"})
         self.assertEqual(lines, [])

@@ -37,8 +37,9 @@ services:
     restart: unless-stopped
     command: ["-config", "/run/spire/config/server.conf", "-expandEnv"]
     # Node attestation port. DEFAULTS TO LOOPBACK so this file cannot widen
-    # exposure on any host that does not opt in: the co-located agent reaches
-    # the server over the compose network and needs no published port at all.
+    # exposure on any host that does not opt in: the co-located agent runs in
+    # the server's network namespace, reaches it at 127.0.0.1:8081 and needs
+    # no published port at all.
     # A goatnet with an AGENT-ONLY node (ADR 0412 Phase B) sets
     # SPIRE_SERVER_BIND to the address that node attests over — on a three-Orin
     # site the internal inter-node substrate (192.168.243.0/24), NEVER the mesh
@@ -86,9 +87,11 @@ services:
     depends_on:
       spire-server:
         condition: service_healthy
-        # A server restarted or recreated by Compose restarts the agent with
-        # it, into the server's new network namespace. A restart by Docker's
-        # restart policy does not: docs/design/spire-agent-server-link.md.
+        # `docker compose restart spire-server` restarts the agent with it,
+        # into the server's new network namespace. An `up` that recreates the
+        # server without naming the agent, and a restart by Docker, leave the
+        # agent in the old one; the spire role names both
+        # (docs/design/spire-agent-server-link.md).
         restart: true
     healthcheck:
       # Tests the Workload API socket only; it does not see the server.

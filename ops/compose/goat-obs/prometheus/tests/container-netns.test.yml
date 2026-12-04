@@ -40,10 +40,12 @@ tests:
               summary: "container spire-agent is no longer in spire-server's network namespace (10m+)"
               description: |
                 spire-agent was started in spire-server's network
-                namespace. spire-server has since been restarted outside
-                Compose (crash under its restart policy, or docker restart), and
-                spire-agent stayed in the old namespace with loopback only:
-                it cannot reach anything, and its own healthcheck may still pass.
-                Restart it with its peer's compose project on the host, for
-                example:
-                  docker compose -f docker-compose.yml -f docker-compose.spire.yml up -d spire-agent
+                namespace and is no longer in it: spire-server was restarted
+                outside Compose, or recreated without spire-agent, and
+                spire-agent stayed in the old namespace with loopback only.
+                It reaches nothing, and its own healthcheck may still pass.
+                `docker restart` of it fails when the peer was recreated.
+                Bring both up together with the peer's compose project. For
+                spire-agent: re-run the spire role, or on the host, in
+                spire_compose_dir (/opt/mgmt-host by default):
+                  docker compose --env-file .env --env-file .env.spire -f docker-compose.yml -f docker-compose.spire.yml -f docker-compose.spire-bundle.yml up -d spire-server spire-agent
