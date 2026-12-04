@@ -122,6 +122,12 @@
 # Each phase is recorded with its result; the phases not run are named, with the
 # reason.
 #
+# --preset (or FOUNDER_PRESET) is lite, the default, or full. A full founder takes the
+# path a person takes to the full preset (docs/design/goatlite-growth.md section 6): the
+# four facts with the checkout's repo and components, rendered by goatlite-render.py,
+# handed over by `goatbuilder grow --yes`, the goatnet's secrets by `goatbuilder secrets
+# init`, and every standup with --site. It runs the cli avenue only (goat-standup.sh takes
+# no --site). two-goatnets.sh passes FOUNDER_PRESET through to both founders.
 # --avenue picks who stands the founder up (ADR 1201: both avenues run the founder
 # golden path): cli (the default) is `goatbuilder standup`; scripts is
 # ops/scripts/goat-standup.sh, phase for phase the same plays; the stand-in's phase-10
@@ -184,7 +190,7 @@
 # not; 2: usage or environment.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
+WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; PRESET="${FOUNDER_PRESET:-lite}"; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK="$2"; shift 2 ;;
@@ -202,6 +208,7 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
+    --preset) PRESET="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,184p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -209,6 +216,16 @@ done
 die() { echo "founder: $*" >&2; exit 2; }
 NET="${FOUNDER_NET:-zagros}"
 printf '%s' "$NET" | grep -Eqx '[a-z][a-z0-9]{1,15}' || die "FOUNDER_NET is lowercase letters and digits, starting with a letter: $NET"
+# --preset (FOUNDER_PRESET): lite, the default, stands the founder up as a goatlite; full
+# takes the path a person takes to the full preset (docs/design/goatlite-growth.md
+# section 6): the four facts rendered, `goatbuilder grow --yes`, the goatnet's secrets
+# generated, and every standup naming its site.
+case "$PRESET" in
+  lite) SITEARG="" ;;
+  full) SITEARG=" --site $NET" ;;
+  *) die "--preset is lite or full" ;;
+esac
+[ "$PRESET" = lite ] || [ "${AVENUE:-cli}" = cli ] || die "a full founder runs the cli avenue: ops/scripts/goat-standup.sh takes no --site"
 WIRE_PORTS=""; WIRE_ADDR=""; WIRE_MAC=""
 if [ -n "${FOUNDER_BOX_WIRE:-}" ]; then
   WIRE_PORTS="${FOUNDER_BOX_WIRE%% *}"; WIRE_ADDR="${FOUNDER_BOX_WIRE#* }"
@@ -246,7 +263,7 @@ case "$MODE" in
   *) die "--mode is sequential or max-speed" ;;
 esac
 case "$AVENUE" in
-  cli) TO10="goatbuilder -v --offline standup $NET$MODEARG --to 10 --ack vm-founder --yes"; P11="goatbuilder -v --offline standup $NET$MODEARG --from 11 --to 11 --ack vm-founder --yes"; FROM12="goatbuilder -v --offline standup $NET$MODEARG --from 12 --ack vm-founder --yes$CHECK" ;;
+  cli) TO10="goatbuilder -v --offline standup $NET$SITEARG$MODEARG --to 10 --ack vm-founder --yes"; P11="goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 11 --to 11 --ack vm-founder --yes"; FROM12="goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --ack vm-founder --yes$CHECK" ;;
   scripts) TO10="bash ops/scripts/goat-standup.sh $NET$MODEARG --offline --to 10"; P11="bash ops/scripts/goat-standup.sh $NET$MODEARG --offline --from 11 --to 11"; FROM12="bash ops/scripts/goat-standup.sh $NET$MODEARG --offline --from 12$CHECK" ;;
   *) die "--avenue is cli or scripts" ;;
 esac
@@ -717,7 +734,8 @@ net = sys.argv[1]
 spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-f = m.facts(m.load_config(m.REPO / "goatlite.yaml", net))
+FACTS = __import__("pathlib").Path.home() / "vm-founder-facts.yaml"  # goatlite.yaml, kept: a full founder's grow removes it
+f = m.facts(m.load_config(FACTS, net))
 f["ca_id"] = json.loads((m.REPO / "ops/consistency/intent" / f["name_us"] / "intent.json").read_text())["ca_id"]
 rep = m.Report()
 m.sign_intent(f, rep)
@@ -791,6 +809,20 @@ lite:
   admin: admin@example.org
   disk_encryption: false
 EOF
+if [ "$PRESET" = full ]; then
+  # The checkout's repo and components, which a grown configuration must declare (as the
+  # harness's other configs do), then the render, the hand-over and the secrets.
+  on_laptop "cat >> ~/goatcore/goatlite.yaml" <<EOF
+repo: {source: example-org/example-repo, image_namespace: ghcr.io/example-org}
+components:
+  netbird-mgmt: {declared_in: ops/pins/fleet-pins.yaml}
+EOF
+fi
+on_laptop "cd ~/goatcore && cp goatlite.yaml ~/vm-founder-facts.yaml"
+if [ "$PRESET" = full ]; then
+  on_laptop "bash -lc 'cd ~/goatcore && python3 ops/scripts/goatlite-render.py --site $NET --config goatlite.yaml && goatbuilder grow --yes && goatbuilder secrets init --env $NET && echo export GOAT_SECRET_STORE=env-file >> ~/.profile'" > "$RECORD/full-preset.log" 2>&1 || die "the full preset: render, grow or secrets init failed ($RECORD/full-preset.log)"
+  DECLS+=("the full preset: goatlite.yaml with the checkout's repo and components, rendered (ops/scripts/goatlite-render.py), handed over by goatbuilder grow --yes to ops/goatbuilder/goatbuilder.yaml (preset: full), the goatnet's secrets by goatbuilder secrets init --env $NET, GOAT_SECRET_STORE=env-file; every standup names --site $NET")
+fi
 on_laptop "echo '10.88.0.2 dashboard.$NET.$zone auth.$NET.$zone oauth2.$NET.$zone portal.$NET.$zone mgmt.$NET.$zone netbird.$zone' | sudo tee -a /etc/hosts >/dev/null"
 # What a person declares for a LAN site whose machines join a mesh: where they enrol,
 # and the client they enrol with.
@@ -798,6 +830,12 @@ on_laptop "mkdir -p ~/goatcore/ops/ansible/group_vars/${NET}_hosts && cat > ~/go
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
 EOF
+# A full founder declares its disk as the goatlite does (no time on disk encryption, the
+# operator 4 Dec 2026): the lab's cloud image is not encrypted (GB-481).
+if [ "$PRESET" = full ]; then
+  on_laptop "cd ~/goatcore/ops/ansible && echo 'luks_volumes_mgmt_host: []' >> group_vars/${NET}_hosts/zz-vm-founder.yml"
+  DECLS+=("group_vars/${NET}_hosts/zz-vm-founder.yml: luks_volumes_mgmt_host: [], the full founder's disk as the goatlite declares its own: not encrypted (GB-481)")
+fi
 # With --then network-jump the jump box's SPIRE agent attests to the founder's SPIRE server
 # over the LAN they share (ADR 1164; join-node refuses otherwise, GB-490), so the server
 # publishes its attestation port on the founder's LAN address. The founder's host_vars
@@ -1042,7 +1080,7 @@ if not any("infra ↔ infra" in l for l in lines[start:]):
     lines[at + 1:at + 1] = rule
 open(path, "w").write("\n".join(lines))
 PY
-    step founder-acl-growth "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the founder's ACL with INFRA reaching INFRA"
+    step founder-acl-growth "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the founder's ACL with INFRA reaching INFRA"
     DECLS+=("the founder's rule intents: INFRA reaches INFRA on any port (ADRs 1131, 1114), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     # Written after the joining site's copy, as the replication keys are: a copied
     # isitup_services would make the joining site a second writer of the goatnet's zone.
@@ -1272,7 +1310,7 @@ SPIFFE
     SB_ENV="env OWNER_EMAIL=admin@example.org ${UPN}_SBN_RECEIVER=127.0.0.1:47001"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, simple-boundary: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, simple-boundary: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the simple-boundary class at $NET"
     [ -n "$STOPPED" ] || class_acl SIMPLE-BOUNDARY "A simple boundary (ADR 1253, ADR 1275 2a): reached by the administrator on SSH only." || STOPPED="the SIMPLE-BOUNDARY class in the goatlite's ACL"
-    [ -n "$STOPPED" ] || step sb-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the SIMPLE-BOUNDARY class"
+    [ -n "$STOPPED" ] || step sb-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the SIMPLE-BOUNDARY class"
     DECLS+=("the SIMPLE-BOUNDARY class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to SIMPLE-BOUNDARY on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && mkdir -p ops/goatbuilder/overlay/simple-bn && printf '%s\n' '{\"radar-a\": {\"base\": \"hemispheric-cuas\", \"title\": \"Radar A (notional)\", \"sic\": 11, \"src_port\": 40011},' ' \"radar-b\": {\"base\": \"surveillance-3d\", \"title\": \"Radar B (notional)\", \"sic\": 12, \"src_port\": 40012}}' > ops/goatbuilder/overlay/simple-bn/profiles.json && printf '\n[$SBG]\n$SB ansible_host=$SB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$SBG && cat > ops/ansible/group_vars/$SBG/vars.yml" <<EOF || STOPPED="declaring the simple boundary"
 site_id: $NET
@@ -1337,7 +1375,7 @@ RECV
     VGG="$(printf '%s' "$NET" | tr '-' '_')_vendor_gateway_hosts"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, vendor-gateway: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, vendor-gateway: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the vendor-gateway class at $NET"
     [ -n "$STOPPED" ] || class_acl VENDOR-GATEWAY "A vendor gateway (ADR 1255, ADR 1275 2f): reached by the administrator on SSH only." || STOPPED="the VENDOR-GATEWAY class in the goatlite's ACL"
-    [ -n "$STOPPED" ] || step vg-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the VENDOR-GATEWAY class"
+    [ -n "$STOPPED" ] || step vg-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the VENDOR-GATEWAY class"
     DECLS+=("the VENDOR-GATEWAY class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to VENDOR-GATEWAY on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     # The fabric the bridge reads: a router on the goatlite's box, on the LAN, at the
     # image the vendor-gateway VM type runs (ops/e2e/vm/types/vendor-gateway.sh).
@@ -1366,7 +1404,8 @@ net = sys.argv[1]
 spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-f = m.facts(m.load_config(m.REPO / "goatlite.yaml", net))
+FACTS = __import__("pathlib").Path.home() / "vm-founder-facts.yaml"  # goatlite.yaml, kept: a full founder's grow removes it
+f = m.facts(m.load_config(FACTS, net))
 f["ca_id"] = json.loads((m.REPO / "ops/consistency/intent" / f["name_us"] / "intent.json").read_text())["ca_id"]
 rep = m.Report()
 m.sign_intent(f, rep)
@@ -1481,7 +1520,7 @@ if not any("infra → fusion" in l for l in r[start:]):
     ]
 open(intents, "w").write("\n".join(r))
 PY
-    [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
+    [ -n "$STOPPED" ] || step founder-acl-fusion "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with FUSION"
     DECLS+=("the goatnet's ACL: the FUSION group in its taxonomy and PLATFORM-ADMIN and INFRA reaching FUSION on tcp 22, not bidirectional (ADR 1275 2d), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}\)}}\$/\1, goat-processors: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $JSITE, role: joiner, joins: $NET, classes: {$CLASS: {}, goat-processors: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the goat-processors class at $JSITE"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/a\    opt_in: [goat-processors-runner]' ops/pins/lite-pins.yaml; } && grep -qx '    opt_in: \[goat-processors-runner\]' ops/pins/lite-pins.yaml" || STOPPED="listing goat-processors-runner for $NET"
@@ -1546,7 +1585,7 @@ PY
     # zenoh.$JSITE.$zone, and the runner checks that name. The goatnet's LAN zone gains
     # it at the router's address, and standup phase 10 serves the zone again.
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && f=ops/dns/$NET/$zone.hosts && { grep -q ' zenoh.$JSITE.$zone\$' \$f || printf '%s    zenoh.%s.%s\n' $NODE_ADDR $JSITE $zone >> \$f; } && grep -c ' zenoh.$JSITE.$zone\$' \$f | grep -qx 1" || STOPPED="the router's name in the goatnet's LAN zone"
-    [ -n "$STOPPED" ] || step gp-router-name "goatbuilder -v --offline standup $NET$MODEARG --from 10 --to 10 --ack vm-founder --yes" || STOPPED="standup phase 10 serving the router's name"
+    [ -n "$STOPPED" ] || step gp-router-name "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 10 --to 10 --ack vm-founder --yes" || STOPPED="standup phase 10 serving the router's name"
     DECLS+=("the runner's leaf goat-processors (CN goat-processors-trial-peer, URI SAN urn:goat:$JSITE:infra:goat-processors) in ops/enrollment/manifests/$JSITE-certs.yaml, minted by mint-site-certs.sh --only goat-processors; and zenoh.$JSITE.$zone at $NODE_ADDR in ops/dns/$NET/$zone.hosts, served by standup phase 10 again")
     # Phase 13 installs a release component only on a member group of the goatnet that
     # pins it, so the machine's group joins the goatnet's members in the goatlite's pin
@@ -1584,7 +1623,7 @@ PY
     MEMB="ops/warrant/membership/$NET"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, federation-boundary: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, federation-boundary: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the federation-boundary class at $NET"
     [ -n "$STOPPED" ] || class_acl PEERING-EDGE "A federation edge router (ADR 1219): placed by the membership declaration; reached by the administrator on SSH only." || STOPPED="the PEERING-EDGE class in the goatlite's ACL"
-    [ -n "$STOPPED" ] || step fb-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the PEERING-EDGE class"
+    [ -n "$STOPPED" ] || step fb-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the PEERING-EDGE class"
     DECLS+=("the PEERING-EDGE class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to PEERING-EDGE on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$FBG]\n$FB ansible_host=$FB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$FBG && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$FBG/vars.yml && mkdir -p $MEMB && printf 'version: 1\nscope: $NET\nconverge: enforce\n' > $MEMB/_scope.yaml && printf 'version: 1\nscope: $NET\ngenerated_from: \"\"\nidentity_hashes: {}\npeople: {}\n' > $MEMB/_baseline.generated.yaml && printf 'version: 1\nentries:\n  - peer: $FB\n    exact: [$UPN-PEERING-EDGE]\n    owner: admin@example.org\n    reason: the federation boundary of $NET, placed in PEERING-EDGE alone (ADR 1219)\n' > $MEMB/substrate.yaml" || STOPPED="declaring the federation boundary"
     DECLS+=("the federation boundary $FB: the federation-boundary class at $NET in goatbuilder.yaml, its line under [$FBG] in inventory/mgmt-hosts.ini, group_vars/$FBG with its site (site_id), the NetBird client the run pins ($NB_VERSION) and the host-class family, and the site's membership declaration $MEMB (converge: enforce; no person baseline; one entry: $FB exact [$UPN-PEERING-EDGE])")
@@ -1612,7 +1651,7 @@ PY
     TPG="$(printf '%s' "$NET" | tr '-' '_')_network_tap_hosts"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, network-tap: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, network-tap: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the network-tap class at $NET"
     [ -n "$STOPPED" ] || class_acl TAP "A network tap (section 3.8, ADR 1275 2b): records a link; reached by the administrator on SSH only." || STOPPED="the TAP class in the goatlite's ACL"
-    [ -n "$STOPPED" ] || step tp-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the TAP class"
+    [ -n "$STOPPED" ] || step tp-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the TAP class"
     DECLS+=("the TAP class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to TAP on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$TPG]\n$TP ansible_host=$TP_ADDR ansible_user=$TP_USER\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$TPG host_vars && printf 'site_id: $NET\nplatform_family: $TP_FAMILY\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$TPG/vars.yml && cat > host_vars/$TP.yml" < <(tap_decl) || STOPPED="declaring the network tap"
     if [ -n "$REAL" ]; then
@@ -1666,7 +1705,7 @@ PY
     case "$BT_AMD64" in first-bite-*.tar.gz) ;; *) STOPPED="first-bite's release row in the public pins, ops/pins/fleet-pins.yaml (got '$BT_AMD64')" ;; esac
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, first-bite: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, first-bite: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the first-bite class at $NET"
     [ -n "$STOPPED" ] || class_acl FIRST-BITE "A first-bite machine (section 3.2, ADR 1284): decodes captured messages; reached by the administrator on SSH only." || STOPPED="the FIRST-BITE class in the goatlite's ACL"
-    [ -n "$STOPPED" ] || step bt-acl "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the FIRST-BITE class"
+    [ -n "$STOPPED" ] || step bt-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the FIRST-BITE class"
     DECLS+=("the FIRST-BITE class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to FIRST-BITE on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '\n[$BTG]\n$BT ansible_host=$BT_ADDR ansible_user=ubuntu\n' >> inventory/mgmt-hosts.ini && mkdir -p group_vars/$BTG host_vars && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$BTG/vars.yml && cat > host_vars/$BT.yml" <<EOF || STOPPED="declaring the first-bite machine"
 first_bite_interface: tap0
@@ -1731,7 +1770,7 @@ if not any("admin → example-overlay" in l for l in r[start:]):
     ]
 open(intents, "w").write("\n".join(r))
 PY
-    [ -n "$STOPPED" ] || step founder-acl-overlay "goatbuilder -v --offline standup $NET$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
+    [ -n "$STOPPED" ] || step founder-acl-overlay "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatnet's ACL with EXAMPLE-OVERLAY"
     DECLS+=("the goatnet's ACL: the EXAMPLE-OVERLAY group in its taxonomy and PLATFORM-ADMIN reaching it on tcp 22, not bidirectional (ADR 1275 row 2e), regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
     DECLS+=("the overlay's play and role in a synthetic repository on the operator machine, tagged rel/v1 and signed with an SSH key made for the run; its type file names that tag and the key as its signer (ops/goatbuilder/overlay/targets/example-overlay.yaml, put in place by the overlay-public-plans step)")
     # The site has the overlay's class too (join-node refuses a class its site does not
