@@ -652,7 +652,7 @@ Replace one key of a running peering and run the command again from the first ph
 | Argument | Description |
 |---|---|
 | `<PARTNER>` | The partner whose peering's key is replaced (the peering name, as declared) |
-| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport; ca prints its rotation's state and checks a stage's preconditions |
+| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport, and our CA in stages (ca with a stage word; ca alone prints where its rotation stands) |
 | `<STAGE>` | For `ca` only, the stage: announce, switch, retire, gap or distrust. Without it, `rotate <partner> ca` prints where the rotation stands |
 
 **Options**

@@ -1100,7 +1100,8 @@ fn retiring_records_first_and_runs_from_phase_3_with_one_ca() {
     assert_eq!(r["stage"], "retired", "{r}");
     assert_eq!(r["current"], a.next_fp.as_str(), "{r}");
     assert!(r.get("next").is_none(), "{r}");
-    assert!(r["retired"].as_array().unwrap().contains(&old["current"]), "{r}");
+    let our_old = federate_world::sha256_hex(b"our-ca-der");
+    assert!(r["retired"].as_array().unwrap().iter().any(|x| x == our_old.as_str()), "our old CA is retired for good: {r} (record before: {old})");
     assert_ne!(r["id"], old["id"], "{r}");
     let rot = std::fs::read_to_string(a.w.work.join("rotation.json")).unwrap();
     assert!(rot.contains(r["id"].as_str().unwrap()), "{rot}");
@@ -1137,9 +1138,12 @@ fn gap_world() -> Announce {
 
 /// gap names the gap before anything moves, writes the record first (stage
 /// gap, our new CA as next, the old CA retired at once, not compromised), records
-/// the rotation for phase 3, and runs phases 3 to 14 with phase 8 re-issuing
-/// our leaves (--rotate). --compromised, on a package v2 peering, also marks the
-/// record compromised.
+/// the rotation for phase 3, and runs from phase 3. It does not re-issue our
+/// leaves before the partner has confirmed: the run stops at phase 5, phase 8
+/// has not run, and the command that carries on is the same gap, whose phase 8
+/// re-issues (--rotate). The same gap again resumes it (the record keeps its
+/// id). --compromised, on a package v2 peering, also marks the record
+/// compromised.
 #[test]
 fn a_gap_rotation_names_the_gap_records_first_and_reissues_our_leaves() {
     let a = gap_world();
@@ -1158,7 +1162,16 @@ fn a_gap_rotation_names_the_gap_records_first_and_reissues_our_leaves() {
     let log = a.w.log();
     assert!(log.contains("federate init") && !log.contains("preflight "), "phases from 3: {log}\n{t}");
     let mint = std::fs::read_to_string(a.w.root.path().join("mint.log")).unwrap_or_default();
-    assert!(mint.contains("--rotate"), "phase 8 re-issues our leaves: {mint}\n{t}");
+    assert!(mint.is_empty(), "nothing is re-issued before the partner confirms: {mint}\n{t}");
+    assert!(t.contains("carries on: goatbuilder federate rotate hello-ally ca gap --next-ca <pem> --from"), "{t}");
+    let id = r["id"].clone();
+    let out = a.run(&["rotate", "hello-ally", "ca", "gap", "--next-ca", &next, "--from", "8"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318"), "the same gap resumes: {t}");
+    let again: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(again["id"], id, "the resumed gap keeps its id");
+    let mint = std::fs::read_to_string(a.w.root.path().join("mint.log")).unwrap_or_default();
+    assert!(mint.contains("--rotate") && mint.contains("signing= "), "phase 8 re-issues our leaves under the CA the deployment names: {mint}\n{t}");
 
     let a = announce_world();
     let ours = federate_world::resigned("xaa", &federate_world::sha256_hex(b"our-ca-der"));

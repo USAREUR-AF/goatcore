@@ -3,9 +3,9 @@
 //!
 //! Built: the stage word (an unknown one is GB-282), the status a run with no
 //! stage word prints (changing nothing), and each stage's preconditions
-//! (GB-318; the CA rotation record's own refusals are GB-319). Not built:
-//! the runs of the stages. A stage whose preconditions hold is refused with
-//! GB-189, naming that its run is designed and not built, and nothing runs.
+//! (GB-318; the CA rotation record's own refusals are GB-319), and the runs
+//! of announce, switch (with `switch --back`), retire and gap. Not built: the
+//! run of distrust, which is refused with GB-189, and nothing runs.
 
 use std::path::Path;
 
@@ -52,9 +52,20 @@ pub struct CaArgs {
 pub const KEPT_PAIRS: &str = ".switch-previous";
 
 /// After phase 14 passed: a switch's kept old pairs are removed, only while
-/// the record says switched. Nothing else is touched.
+/// the record says switched; a gap rotation is complete (the record says
+/// retired, the gap's new CA current, no next). Nothing else is touched.
 pub fn after_phase_14(paths: &super::run::Paths) {
     let Some(p) = paths.ca_rotation.as_ref() else { return };
+    if let Some(mut r) = ca_rotation::read(p).ok().flatten().filter(|r| r.stage == "gap") {
+        if let Some(new) = r.next.take() {
+            r.current = new;
+        }
+        r.next_cert_sha256 = None;
+        r.stage = "retired".into();
+        r.since = super::state::now();
+        let _ = ca_rotation::write(p, &r);
+        return;
+    }
     let switched = ca_rotation::read(p).ok().flatten().is_some_and(|r| r.stage == "switched");
     let kept = paths.pki.join(KEPT_PAIRS);
     let is_dir = std::fs::symlink_metadata(&kept).is_ok_and(|m| m.is_dir());
@@ -377,7 +388,12 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 unreachable!("retire never runs without a record");
             };
             if r.stage != "switched" {
-                return Err(not_yet(p, w, format!("retire follows switch, and the CA rotation record of {p} is at stage '{}'. Nothing ran", r.stage)));
+                let after = if r.stage == "retired" && !r.retired.is_empty() {
+                    format!(" If a retire stopped part way, its record is written: carry on with goatbuilder federate {p} --from 3")
+                } else {
+                    String::new()
+                };
+                return Err(not_yet(p, w, format!("retire follows switch, and the CA rotation record of {p} is at stage '{}'.{after} Nothing ran", r.stage)));
             }
             let next = r.next.clone().unwrap_or_default();
             profile_derives(f, w, &next)?;
@@ -398,7 +414,10 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 return Err(not_yet(p, w, format!("on a package v2 peering our CA rotates without a gap: announce, switch, retire (goatbuilder federate rotate {p} ca announce --next-ca <pem>). gap is for a package v1 peering, or with --compromised for a CA that may be compromised. Nothing ran")));
             }
             if let Some(r) = under_way(&f.record) {
-                if !f.compromised {
+                // The same gap again, with the file the record names, resumes it.
+                let resumes = r.stage == "gap"
+                    && f.next_ca.as_ref().is_some_and(|b| r.next_cert_sha256.as_deref() == Some(sha256_of(b).as_str()));
+                if !f.compromised && !resumes {
                     return Err(not_yet(p, w, format!("a rotation of our CA is under way on {p} (stage {}); finish it first, or pass --compromised if the CA may be compromised. Nothing ran", r.stage)));
                 }
             }
@@ -505,19 +524,12 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
     }
     let to = check(stage, &f)?;
     match stage {
-        Stage::Announce => return announce(repo, o, &f, &place, to.unwrap_or_default()),
-        Stage::Switch => return switch(repo, o, &f, &place),
-        _ => {}
+        Stage::Announce => announce(repo, o, &f, &place, to.unwrap_or_default()),
+        Stage::Switch => switch(repo, o, &f, &place),
+        Stage::Retire => retire(repo, o, &f, &place, &work),
+        Stage::Gap => gap(repo, o, &f, &place, &work, to.unwrap_or_default()),
+        Stage::Distrust => Err(refuse("GB-189", format!("`rotate {} ca distrust` is designed, not built (docs/design/federation-key-rotation.md §4); nothing ran", o.with))),
     }
-    Err(refuse(
-        "GB-189",
-        format!(
-            "`rotate {} ca {}` is designed, not built (docs/design/federation-key-rotation.md §4): its preconditions hold{}, and the stage's run is not in this goatbuilder. Nothing ran",
-            o.with,
-            stage.word(),
-            to.map(|t| format!(" (it would move to {t})")).unwrap_or_default()
-        ),
-    ))
 }
 
 /// The announce run (design §2.2): the record first (stage announced, our
@@ -549,16 +561,100 @@ fn announce(repo: &Path, o: &super::Options, f: &Facts, place: &Path, next: Stri
     };
     ca_rotation::write_next_cert(place, &bytes)?;
     let work = std::path::PathBuf::from(super::work_dir(o));
-    std::fs::create_dir_all(&work)?;
-    let rot = work.join(super::rotation::RECORD_FILE);
-    let want = format!("{{\"key\":\"ca\",\"nonce\":\"{}\"}}\n", record.id);
-    if std::fs::read_to_string(&rot).ok().as_deref() != Some(want.as_str()) {
-        std::fs::write(&rot, want)?;
-    }
+    record_rotation(&work, &record.id)?;
     let from = o.from.max(3);
     let mut s = super::run::Surface {
         stage: "rotate",
         again: (from <= 3).then(|| format!("goatbuilder federate {} {} ca announce --next-ca <pem>", super::rotation::VERB, o.with)),
+        resume: false,
+        ..Default::default()
+    };
+    super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
+}
+
+/// `<work>/rotation.json` naming the rotation `id`, so phase 3 measures a new
+/// package.
+fn record_rotation(work: &Path, id: &str) -> Result<()> {
+    std::fs::create_dir_all(work)?;
+    let rot = work.join(super::rotation::RECORD_FILE);
+    let want = format!("{{\"key\":\"ca\",\"nonce\":\"{id}\"}}\n");
+    if std::fs::read_to_string(&rot).ok().as_deref() != Some(want.as_str()) {
+        std::fs::write(&rot, want)?;
+    }
+    Ok(())
+}
+
+/// The retire run (design §2.2), once every leaf our hosts present was read
+/// back under our next CA and the profile derives it: the record first (stage
+/// retired, the next CA current, no next, the old CA retired for good, a new
+/// id and time), the rotation recorded for phase 3, then phases 3 to 14. Our
+/// package names one CA, phase 5 confirms it and phase 6 composes the
+/// agreement naming it alone, so admission and the edge drop the old CA. A run
+/// stopped after the record carries on with the plain run.
+fn retire(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path) -> Result<crate::Report> {
+    let mut r = f.record.clone().expect("retire's preconditions require a record");
+    let next = r.next.take().expect("retire's preconditions require a next CA");
+    // Our current CA as our package names it (the record's, if there is none).
+    let recorded = std::mem::replace(&mut r.current, next);
+    let old = if f.current.is_empty() { recorded } else { f.current.clone() };
+    if !old.is_empty() && !r.is_retired(&old) {
+        r.retired.push(old);
+    }
+    r.next_cert_sha256 = None;
+    r.stage = "retired".into();
+    r.id = format!("ca-retire-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    r.since = super::state::now();
+    ca_rotation::write(place, &r)?;
+    record_rotation(work, &r.id)?;
+    let from = o.from.max(3);
+    let mut s = super::run::Surface {
+        stage: "rotate",
+        again: Some(format!("goatbuilder federate {}", o.with)),
+        resume: false,
+        ..Default::default()
+    };
+    super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
+}
+
+/// The gap run (design §2.2), for a package v1 peering or a CA that may be
+/// compromised, once the profile derives the new CA: the gap said before
+/// anything moves; the record first (stage gap, the new CA as next, the old CA
+/// retired at once, compromised set by --compromised and never cleared, a new
+/// id and time) with a copy of the new CA's certificate beside it; the rotation
+/// recorded for phase 3; then phases 3 to 14 with phase 8 re-issuing our leaves
+/// (`--rotate`), after phase 6 has composed the agreement the partner confirmed.
+/// Phase 14 passing completes the rotation (after_phase_14).
+fn gap(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path, next: String) -> Result<crate::Report> {
+    let p = &f.partner;
+    eprintln!("the gap rotation of our CA on {p}: data stops from whichever side moves first until the other has moved (our package and leaves name {next} alone; the partner trusts it once they confirm the new agreement)");
+    let bytes = f.next_ca.clone().unwrap_or_default();
+    let digest = sha256_of(&bytes);
+    let resumed = f.record.as_ref().is_some_and(|r| r.stage == "gap" && r.next_cert_sha256.as_deref() == Some(digest.as_str()));
+    let mut r = f.record.clone().unwrap_or_else(|| Record::new("gap", &f.current));
+    if !resumed {
+        let old = if f.current.is_empty() { r.current.clone() } else { f.current.clone() };
+        if !old.is_empty() && old != next && !r.is_retired(&old) {
+            r.retired.push(old);
+        }
+        r.stage = "gap".into();
+        r.next = Some(next);
+        r.next_cert_sha256 = Some(digest);
+        r.id = format!("ca-gap-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+        r.since = super::state::now();
+    }
+    r.compromised |= f.compromised;
+    ca_rotation::write(place, &r)?;
+    ca_rotation::write_next_cert(place, &bytes)?;
+    record_rotation(work, &r.id)?;
+    let from = o.from.max(3);
+    // Until phase 8 has re-issued our leaves, the command that carries on is
+    // the same gap again (a resume: the record keeps its id); after it, the
+    // plain run (rotation::after_phase).
+    let again = format!("goatbuilder federate {} {p} ca gap --next-ca <pem>{}", super::rotation::VERB, if f.compromised { " --compromised" } else { "" });
+    let mut s = super::run::Surface {
+        stage: "rotate",
+        again: (from <= 8).then_some(again),
+        rotate_leaves: from <= 8,
         resume: false,
         ..Default::default()
     };
