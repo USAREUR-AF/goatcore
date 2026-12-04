@@ -11,8 +11,14 @@ ops/ansible/tasks/node-exporter-textfile-dir.yml.
 This test fails when:
   1. a task file or playbook creates a textfile directory with
      ansible.builtin.file (state: directory) instead of the shared tasks file;
-  2. the shared tasks file does not set owner root, group 65532, mode 0775;
-  3. an include of the shared tasks file does not pass textfile_dir_path.
+  2. the shared tasks file does not set owner root, group 65532, mode 01775;
+  3. an include of the shared tasks file does not pass textfile_dir_path;
+  4. in a directory with the shared file's owner, group and mode, a uid 65532
+     process cannot replace its own file by tmp+rename (as mesh-health's
+     meter does), or can remove a root-owned file.
+
+Case 4 runs in a container (docker, pinned alpine image): group 65532 can
+add files; each writer replaces only its own.
 
 A path counts as a textfile directory when its expression, or the role
 default of the variable it names, contains "textfile".
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 
 try:
@@ -34,7 +41,27 @@ except ImportError:
 
 ANSIBLE = pathlib.Path(__file__).resolve().parents[2]
 SHARED = ANSIBLE / "tasks" / "node-exporter-textfile-dir.yml"
-WANT = {"owner": "root", "group": "65532", "mode": "0775"}
+WANT = {"owner": "root", "group": "65532", "mode": "01775"}
+IMAGE = "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+
+# Runs as root in the container, then as uid and gid 65532 through su.
+WRITERS = r"""
+set -u
+addgroup -g 65532 writer && adduser -D -H -u 65532 -G writer writer
+mkdir /textfile && chown root:65532 /textfile && chmod "$MODE" /textfile
+echo 'root_metric 1' > /textfile/root-writer.prom
+if su writer -s /bin/sh -c '
+    for n in 1 2; do
+      echo "goat_mesh_health $n" > /textfile/goat_mesh_health.prom.tmp &&
+      mv -f /textfile/goat_mesh_health.prom.tmp /textfile/goat_mesh_health.prom || exit 1
+    done'; then
+  echo "OWN_REPLACE ok"
+else
+  echo "OWN_REPLACE failed"
+fi
+su writer -s /bin/sh -c 'rm -f /textfile/root-writer.prom' 2>/dev/null
+if [ -e /textfile/root-writer.prom ]; then echo "ROOT_FILE kept"; else echo "ROOT_FILE removed"; fi
+"""
 FILE_KEYS = ("ansible.builtin.file", "file")
 INCLUDE_KEYS = (
     "ansible.builtin.include_tasks",
@@ -89,6 +116,28 @@ def task_files() -> list[pathlib.Path]:
     return sorted(f for f in files if "/tests/" not in f.as_posix())
 
 
+def writers_check(mode: str) -> list[str]:
+    """Case 4: the directory's mode lets a 65532 writer replace its own file
+    and not remove a root-owned one."""
+    try:
+        run = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", "-e", f"MODE={mode}",
+             IMAGE, "sh", "-c", WRITERS],
+            capture_output=True, text=True, timeout=300,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"writers check: docker run failed: {exc}"]
+    out = run.stdout
+    fails = []
+    if "OWN_REPLACE ok" not in out:
+        fails.append(f"mode {mode}: a uid 65532 writer cannot replace its own file by tmp+rename")
+    if "ROOT_FILE kept" not in out:
+        fails.append(f"mode {mode}: a uid 65532 writer removed a root-owned file")
+    if fails and run.returncode != 0:
+        fails.append(f"writers check: docker exit {run.returncode}: {run.stderr.strip()[-400:]}")
+    return fails
+
+
 def main() -> int:
     defaults = role_defaults()
     failures: list[str] = []
@@ -140,8 +189,9 @@ def main() -> int:
             args = found[0]
             for k, v in WANT.items():
                 got = str(args.get(k, ""))
-                if v not in got:
+                if (got != v) if k == "mode" else (v not in got):
                     failures.append(f"{SHARED.name}: {k} is {got!r}, want {v!r}")
+            failures.extend(writers_check(str(args.get("mode", ""))))
 
     if includes == 0:
         failures.append(f"no task file includes {SHARED.name}")

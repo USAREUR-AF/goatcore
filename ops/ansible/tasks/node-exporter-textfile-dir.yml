@@ -9,19 +9,20 @@
 #     vars:
 #       textfile_dir_path: "{{ <role>_textfile_dir }}"
 #
-# root owns it. Group 65532 can write it: mesh-health's meter runs as uid and
-# gid 65532 and writes its file by tmp+rename, which needs write on the
-# directory. Any container running as uid or gid 65532 on the host can
-# therefore write textfile metrics there. node-exporter only reads it.
+# root owns it, mode 01775: group 65532 can add files; each writer replaces
+# only its own. mesh-health's meter runs as uid and gid 65532 and writes its
+# file by tmp+rename, which needs write on the directory; the sticky bit keeps
+# that write to the files it owns. Any container running as uid or gid 65532
+# on the host can add textfile metrics there. node-exporter only reads it.
 #
 # textfile_dir_owned (default true): false leaves owner and group as they are,
 # for a test fixture that runs without root and points textfile_dir_path at
 # its own run directory.
 
-- name: "node-exporter textfile directory | {{ textfile_dir_path }} (root, group 65532, 0775)"
+- name: "node-exporter textfile directory | {{ textfile_dir_path }} (root, group 65532, 01775)"
   ansible.builtin.file:
     path: "{{ textfile_dir_path }}"
     state: directory
     owner: "{{ 'root' if (textfile_dir_owned | default(true) | bool) else omit }}"
     group: "{{ '65532' if (textfile_dir_owned | default(true) | bool) else omit }}"
-    mode: "0775"
+    mode: "01775"
