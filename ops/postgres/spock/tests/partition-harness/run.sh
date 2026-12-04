@@ -160,7 +160,12 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
 # ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
 # and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
-insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters ]]; }
+# The X15 per-site counters (network-serial/netbird.sql) are goat tables updated
+# in place: they go back to baseline with accounts and setup_keys.
+insert_only_table() {
+  case "$1" in goat_network_serial_served|goat_setup_key_used) return 1 ;; esac
+  goat_table "$1" || [[ "$1" == operator_key_requesters ]]
+}
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
 for s in a b; do
@@ -274,7 +279,8 @@ wire() { # wire <db> <repset> [sql file ...]   (the files the roles install befo
   ts_sub_create "$db" "$repset"
 }
 wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql" \
-                          "$REPO/ops/postgres/spock/hub-authority/netbird.sql"
+                          "$REPO/ops/postgres/spock/hub-authority/netbird.sql" \
+                          "$REPO/ops/postgres/spock/network-serial/netbird.sql"
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
 wire hydra   ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/hydra.sql"

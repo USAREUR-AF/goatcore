@@ -86,8 +86,8 @@ file:line, is [`island-mode-write-inventory.md`](island-mode-write-inventory.md)
 | 1 | **New rows, site-unique or derived ids** | ids are xid/UUID, or derived from the inputs so two sites creating the same thing write the same row | topics (id derived from org + key pattern), schemas, code examples, grants, access requests, govern nominations | invites, proposals, actions, ssh keys, operator keys, probation requests | setup keys, peers, users (xid) | identities, credentials (UUID) |
 | 2 | **Changes to an owned record** | `owner_site` on the row; only the owner writes; a logged takeover moves ownership. The owner may be a site, or the org or person the record belongs to | slot claim (owner = the site whose range holds the slot), vendor and budget edits, machine enrolment; org-owned topics, envelopes and examples | proposal state, runner claims and leases (leases replicate; the `owner_site` filter on every claim stops a second site's runner minting), key reissue, dormancy release, invite and org edits | peer group membership for peers the site admitted | identity traits |
 | 3 | **Revocations** | any site; append-only ledger rows; effective state = revoked if any site revoked, until a reinstatement that names the revoke events it cancels | grant revoke, org offboard, `network_admin` removal | offboard, invite revoke, operator-key revoke, mesh hold | disable/delete peer; group-membership removal and `users.role` downgrade (new ledger kinds) | identity deactivate; Kratos session and Hydra consent revoke, re-run when the ledger row arrives at each site |
-| 4 | **Unique by value** | any site; a collision goes to the resolution queue | `vendors.prefix`, alias, probation hold | email, invite token, ssh key, one live operator key per person, org slug | — | email identifier (`identity_credential_identifiers`) |
-| 5 | **Global derived state** | while cut off, regenerate only by updating existing ids; creates and deletes run at the hub after heal | slot pool initialisation (deterministic), router ACL render | operator-key directory | warrant ACL policies (`PUT` existing ids only while cut off; `POST`/`DELETE` at the hub after heal); `accounts.network_serial` reset by the hub above both sites after heal | `hydra_client` |
+| 4 | **Unique by value** | any site; a collision goes to the resolution queue | `vendors.prefix`, alias, probation hold | email, invite token, ssh key, one live operator key per person, org slug | a setup key's `usage_limit` (enrolments at every site together, inventory X15) | email identifier (`identity_credential_identifiers`) |
+| 5 | **Global derived state** | while cut off, regenerate only by updating existing ids; creates and deletes run at the hub after heal | slot pool initialisation (deterministic), router ACL render | operator-key directory | warrant ACL policies (`PUT` existing ids only while cut off; `POST`/`DELETE` at the hub after heal); `accounts.network_serial` kept from going down at each site and raised at every site to the highest any site served (inventory X15, no hub step) | `hydra_client` |
 
 Org records (`orgs.id`, aliases, parent edges) are class 4: a slug registered at two sites
 resolves through the existing org merge (`orgstore/merge.go`). The merge itself is the one
@@ -189,6 +189,18 @@ single-site store stays at version 1 and keeps the index. The four scenarios
 (`console-c4-same-email-both-sides`, `console-c4-org-slug-both-sides`,
 `console-c4-ssh-key-both-sides`, `console-c4-operator-key-both-sides`) pass in the
 partition harness across a cut and inside the replication delay.
+
+Built, for the NetBird store's counters (inventory N19, rule X15):
+`ops/postgres/spock/network-serial/netbird.sql`, which `spock-mesh-peering` installs before
+it curates `netbird_mgmt` (switch `spock_mesh_network_serial`). `accounts.network_serial`
+never goes down at a site, each site records the highest serial it wrote in its own row of
+`goat_network_serial_served`, and when another site's row arrives the site raises its serial
+to the highest any site served, so every site ends on the same value with no step at the hub.
+Each site counts its own enrolments per setup key in `goat_setup_key_used`, and the NetBird
+store's `value_collisions` view lists a key whose enrolments at every site together exceed
+its `usage_limit`. `netbird-x15-enrol-both-sides-serial` passes in the partition harness
+across a cut and inside the replication delay. Not built: making a site's management push
+network maps when the raise arrives by replication.
 
 Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
 database's Spock node (with the replication sets, P3); slot ranges; and
@@ -665,7 +677,7 @@ twice.
 | The same person or org created at two sites while cut off | Class 4 queue; admin resolves with offboard or org merge |
 | `postgres-a` becomes the single dependency for admin | Precondition: F-581 disk and WAL-archive guards, live prod standby (#1953) |
 | Every schema change needs coordinating across sites | Additive migrations only; coordinated-upgrade pattern |
-| Clock drift on a cut-off site | No class orders by timestamp: reinstatements name the revokes they cancel, and the hub resets `network_serial` after heal; class 4 goes to a human |
+| Clock drift on a cut-off site | No class orders by timestamp: reinstatements name the revokes they cancel, and `network_serial` converges on the highest value any site served (inventory X15); class 4 goes to a human |
 | Spock fails its operational bar | `ha-multi-site.md` §17 fallback (streaming replication, one writer) |
 | A site is cut off longer than its peers' slot cap (`max_slot_wal_keep_size`), so its slots are lost and it cannot catch up | The site rebuild ([`../operations/spock-site-rebuild.md`](../operations/spock-site-rebuild.md)): the rows only that site wrote are exported and accepted before its tables are copied again from the founder, then written back, so they reach the others. Built; measured on three lab containers (`ops/postgres/spock/tests/site-rebuild/run.sh`), not on a live goatnet |
 
