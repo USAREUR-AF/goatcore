@@ -19,10 +19,12 @@ What confines it to a lab goatnet, checked before any write (GB-556):
   flow's action is https://auth.NET.ZONE/, ZONE being `goat_lab_harness_zone`
   from the same file. This one read comes before any write.
 
-seed creates the identity with a random password and its login group,
-PLATFORM-ADMIN, in metadata_public (as the founder's first administrators are
-made, ops/ansible/roles/ory/tasks/bootstrap-admin.yml), then enrols TOTP through
-the API settings flow: Kratos's admin import takes no TOTP credential. It writes
+seed creates the identity with a random password and no group, signs it in
+at the public port to prove both ports are one Kratos (GB-556 and the identity
+removed otherwise), then gives it its login group, PLATFORM-ADMIN, in
+metadata_public (as the founder's first administrators are made,
+ops/ansible/roles/ory/tasks/bootstrap-admin.yml), and enrols TOTP through the
+API settings flow: Kratos's admin import takes no TOTP credential. It writes
 the email, identity id, password and TOTP secret to FILE as JSON, created new
 with mode 0600, and prints neither secret. The identity carries
 metadata_admin.seeded_by = seed-platform-admin. seed refuses an identity that
@@ -120,15 +122,20 @@ def totp_now(secret):
     return "%06d" % ((struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
-def enrol_totp(public, email, password):
+def sign_in(public, email, password):
+    """A session token for email at the public port."""
     code, flow = call("GET", f"{public}/self-service/login/api")
     if code != 200:
-        raise Refused(f"TOTP enrolment: the login flow answered {code}")
+        raise Refused(f"the public login flow answered {code}")
     code, login = call("POST", f"{public}/self-service/login?flow={flow['id']}",
                        {"method": "password", "identifier": email, "password": password})
     token = (login or {}).get("session_token")
     if code != 200 or not token:
-        raise Refused(f"TOTP enrolment: the password sign-in answered {code}")
+        raise Refused(f"the public password sign-in answered {code}")
+    return token
+
+
+def enrol_totp(public, token):
     code, flow = call("GET", f"{public}/self-service/settings/api", token=token)
     if code != 200:
         raise Refused(f"TOTP enrolment: the settings flow answered {code}")
@@ -145,6 +152,10 @@ def enrol_totp(public, email, password):
 
 
 def seed(a):
+    """Create the identity with no group, prove the public port is the same Kratos by signing it in there,
+    and only then give it PLATFORM-ADMIN: a mismatch deletes it, so no privileged identity ever exists on
+    a Kratos the public check did not cover. Kratos's admin port does not serve a login flow itself (it
+    redirects to the public base URL), so the flow read cannot tie the two ports; the sign-in does."""
     if os.path.lexists(a.out):
         raise Refused(f"{a.out} exists; seed writes a new file only")
     if find(a.kratos_admin, a.email):
@@ -153,7 +164,7 @@ def seed(a):
     code, ident = call("POST", f"{a.kratos_admin}/admin/identities", {
         "schema_id": "default", "state": "active",
         "traits": {"email": a.email, "name": a.email},
-        "metadata_public": {"groups": [GROUP]},
+        "metadata_public": {"groups": []},
         "metadata_admin": TAG,
         "credentials": {"password": {"config": {"password": password}}},
         "verifiable_addresses": [{"value": a.email, "via": "email", "verified": True, "status": "completed"}],
@@ -161,7 +172,21 @@ def seed(a):
     if code not in (200, 201) or not (ident or {}).get("id"):
         raise Refused(f"Kratos admin API answered {code} to the identity create")
     try:
-        secret = enrol_totp(a.kratos_public, a.email, password)
+        try:
+            token = sign_in(a.kratos_public, a.email, password)
+            code, who = call("GET", f"{a.kratos_public}/sessions/whoami", token=token)
+            same = code == 200 and ((who or {}).get("identity") or {}).get("id") == ident["id"]
+        except Refused:
+            same = False
+        if not same:
+            raise Refused(f"GB-556: the identity {ident['id']} made at {a.kratos_admin} cannot sign in at "
+                          f"{a.kratos_public}: the admin and public ports are not one Kratos. It held no group and "
+                          "is removed")
+        code, _ = call("PATCH", f"{a.kratos_admin}/admin/identities/{ident['id']}",
+                       [{"op": "replace", "path": "/metadata_public", "value": {"groups": [GROUP]}}])
+        if code != 200:
+            raise Refused(f"Kratos admin API answered {code} to the group PATCH")
+        secret = enrol_totp(a.kratos_public, token)
         fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump({"email": a.email, "identity_id": ident["id"], "group": GROUP,

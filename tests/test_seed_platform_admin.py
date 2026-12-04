@@ -40,6 +40,7 @@ class Kratos:
     def __init__(self, accept_totp=True, delete_fails=False, base="https://auth.zagros.zagros.lan"):
         self.identities, self.sessions, self.accept_totp = {}, {}, accept_totp
         self.delete_fails, self.requests, self.writes, self.base = delete_fails, 0, 0, base
+        self.groups_ever = []  # every metadata_public.groups value any identity here was given
 
     def by_email(self, email):
         return [i for i in self.identities.values() if i["traits"]["email"] == email]
@@ -76,6 +77,11 @@ class Kratos:
                     return self.reply(200, k.by_email(q.get("credentials_identifier", [""])[0]))
                 if u.path == "/self-service/login/api":
                     return self.reply(200, {"id": "login-flow", "ui": {"action": k.base + "/self-service/login?flow=login-flow"}})
+                if u.path == "/sessions/whoami":
+                    ident = k.sessions.get(self.headers.get("X-Session-Token"))
+                    if not ident:
+                        return self.reply(401, {"error": {"id": "session_inactive"}})
+                    return self.reply(200, {"identity": {"id": ident}})
                 if u.path == "/self-service/settings/api":
                     if self.headers.get("X-Session-Token") not in k.sessions:
                         return self.reply(401, {"error": {"id": "session_inactive"}})
@@ -108,6 +114,16 @@ class Kratos:
                     return self.reply(200, {"state": "success"})
                 return self.reply(404, {})
 
+            def do_PATCH(self):
+                ident = urlparse(self.path).path.rsplit("/", 1)[-1]
+                if ident not in k.identities:
+                    return self.reply(404, {})
+                for op in self.body():
+                    if op.get("op") == "replace" and op.get("path") == "/metadata_public":
+                        k.identities[ident]["metadata_public"] = op["value"]
+                        k.groups_ever.append(list(op["value"].get("groups") or []))
+                return self.reply(200, {k_: v for k_, v in k.identities[ident].items() if k_ != "credentials_in"})
+
             def do_DELETE(self):
                 ident = urlparse(self.path).path.rsplit("/", 1)[-1]
                 if k.delete_fails:
@@ -134,6 +150,7 @@ class Seed(unittest.TestCase):
                         return self.reply(409, {})
                     i = dict(b, id=str(uuid.uuid4()), credentials={"password": {}}, credentials_in=b["credentials"])
                     kratos.identities[i["id"]] = i
+                    kratos.groups_ever.append(list((b.get("metadata_public") or {}).get("groups") or []))
                     return self.reply(201, {k: v for k, v in i.items() if k != "credentials_in"})
                 return orig.do_POST(self)
 
@@ -144,6 +161,7 @@ class Seed(unittest.TestCase):
         return f"http://127.0.0.1:{srv.server_port}"
 
     def run_seed(self, url, *args, checkout=None, admin=None):
+        """url serves both ports unless admin names another Kratos's admin port."""
         return subprocess.run([sys.executable, str(SEED), *args, "--checkout", str(checkout or self.lab),
                                "--goatnet", "zagros", "--kratos-admin", admin or url, "--kratos-public", url],
                               capture_output=True, text=True, timeout=30)
@@ -257,6 +275,25 @@ class Seed(unittest.TestCase):
                 p = self.run_seed(url, "remove", "--email", "k@example.org")
                 self.assertIn(CODE, p.stderr)
                 self.assertEqual(k.writes, 0)
+
+    def test_the_identity_holds_its_group_only_after_the_public_port_signed_it_in(self):
+        k = Kratos()
+        url = self.serve(k)
+        p = self.run_seed(url, "seed", "--email", "m@example.org", "--out", str(self.dir / "m"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(k.groups_ever, [[], ["PLATFORM-ADMIN"]])
+
+    def test_admin_and_public_ports_of_two_kratos_are_refused_and_nothing_privileged_is_made(self):
+        admin_side, public_side = Kratos(), Kratos()
+        admin_url, public_url = self.serve(admin_side), self.serve(public_side)
+        out = self.dir / "n"
+        p = self.run_seed(public_url, "seed", "--email", "n@example.org", "--out", str(out), admin=admin_url)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(CODE, p.stderr)
+        self.assertIn("not one Kratos", p.stderr)
+        self.assertNotIn(["PLATFORM-ADMIN"], admin_side.groups_ever + public_side.groups_ever)
+        self.assertEqual((admin_side.identities, public_side.identities), ({}, {}))
+        self.assertFalse(out.exists())
 
     def test_a_marker_without_its_zone_is_refused_before_any_request(self):
         k = Kratos()
