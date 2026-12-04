@@ -44,6 +44,7 @@ seed() {
 write_a() { # A's sweep re-queues the stale claim, then a second one
   now_s > "$SCRATCH/cut"
   requeued_at_a > "$SCRATCH/a1"
+  if [[ "$(cat "$SCRATCH/a1")" != approved ]]; then cp "$SCRATCH/a1" "$SCRATCH/a"; return 0; fi
   stale_claim
   requeued_at_a > "$SCRATCH/a"
 }
