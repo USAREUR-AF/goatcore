@@ -4800,6 +4800,28 @@ fn a_core_that_changed_since_the_stop_sets_phase_12s_import_aside() {
     assert_ne!(v["handoff"]["stop"], h["stop"]);
 }
 
+/// The outward leaf the first stop hands out is journaled as the one
+/// certificate the edge's listener will present: a peering-outward.pem that
+/// is a chain or holds a second block is refused at the stop (GB-344), so no
+/// hand-off goes out unjournaled.
+#[test]
+fn an_outward_leaf_that_is_not_one_certificate_gives_no_hand_off() {
+    let w = world();
+    rendered_for_the_edge(&w);
+    minted_for_the_edge(&w);
+    let body = good_12(&w);
+    plays_writing_phase_12(&w, &body);
+    federate_world::write(&w.work.join("pki/peering-outward.pem"), &format!("{}{}", pem_cert("outward"), pem_cert("a second block")));
+    two_drivers(&w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "12", "--to", "12"]);
+    let all = says(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(v["handoff"].is_null(), "a hand-off went out: {all}");
+    assert!(all.contains("GB-344") && all.contains("pki/peering-outward.pem"), "{all}");
+    assert!(w.state()["edge_handed"].is_null(), "{}", w.state());
+    assert!(!w.log().contains("play "), "a play ran: {}", w.log());
+}
+
 /// C2 before any import: the first phase 12 stop journals the certificates
 /// it hands out (state.json, edge_handed), so a later stop that would carry
 /// another outward or inward leaf, or another partner CA, is refused even

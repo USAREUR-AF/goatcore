@@ -1460,6 +1460,11 @@ pub fn phase_12_carry(work: &Path, edge_group: &str) -> Result<Vec<Carry>, Check
         if bytes.windows(b"PRIVATE KEY".len()).any(|w| w == b"PRIVATE KEY") {
             return Err(phase_12_carry_refused(format!("{file} as a certificate, and {} holds a private key: a key is never carried", at.display())));
         }
+        // The outward leaf is what the edge's listener presents, journaled at
+        // the first stop by its DER: it must be exactly one certificate.
+        if file == "pki/peering-outward.pem" {
+            one_certificate(&bytes).map_err(|why| phase_12_carry_refused(format!("{file} as the one certificate the edge's listener presents, and {} is not: {why}", at.display())))?;
+        }
         out.push(Carry { file: file.into(), r#in: "work", sha256: hex_sha256(&bytes) });
     }
     Ok(out)
