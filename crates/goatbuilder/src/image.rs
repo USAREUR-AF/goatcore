@@ -861,12 +861,12 @@ mod tests {
 
     #[test]
     fn the_rpi5_steps_are_the_builders_and_each_one_has_its_script() {
-        let names: Vec<&str> = steps(&opts(None)).iter().map(|s| s.name).collect();
+        let names: Vec<&str> = steps(&opts(None), "24.04").iter().map(|s| s.name).collect();
         assert_eq!(names, ["prerequisites", "flash", "verify-image", "boot", "clone", "prepare-encryption", "encrypt", "yubikey", "fips", "verify-box"]);
         let o = Options { headless: true, unlock: Unlock::Passphrase, ..opts(None) };
-        let names: Vec<&str> = steps(&o).iter().map(|s| s.name).collect();
+        let names: Vec<&str> = steps(&o, "24.04").iter().map(|s| s.name).collect();
         assert_eq!(names, ["prerequisites", "flash", "verify-image", "boot", "clone", "prepare-encryption", "headless-unlock", "encrypt", "fips", "verify-box"]);
-        for s in steps(&o) {
+        for s in steps(&o, "24.04") {
             if let Some(script) = s.script {
                 assert!(repo().join(BUILDER).join(script).is_file(), "{script}");
             }
@@ -874,7 +874,7 @@ mod tests {
         // --unlock tang: the Tang binding is step 04, a person's (its URL and
         // thumbprint are the site's), copied to the card and proven by the rows.
         let o = Options { unlock: Unlock::Tang, ..opts(None) };
-        let all = steps(&o);
+        let all = steps(&o, "24.04");
         let names: Vec<&str> = all.iter().map(|s| s.name).collect();
         assert_eq!(names, ["prerequisites", "flash", "verify-image", "boot", "clone", "prepare-encryption", "encrypt", "tang", "fips", "verify-box"]);
         let tang = all.iter().find(|s| s.name == "tang").unwrap();
@@ -957,14 +957,42 @@ mod tests {
         assert!(the_command(&o, "clone", false).ends_with(" --ubuntu 24.04"), "{}", the_command(&o, "clone", false));
         assert!(!the_command(&opts(None), "clone", false).contains("--ubuntu"));
         let (_, g) = golden(&repo(), "rpi5", None).unwrap();
-        let pre = steps(&o).into_iter().find(|s| s.name == "prerequisites").unwrap();
+        let pre = steps(&o, "24.04").into_iter().find(|s| s.name == "prerequisites").unwrap();
         let c = command(&repo(), &o, &g, &pre).unwrap();
         assert!(c.starts_with("IMAGE_FILE=ubuntu-24.04.4-preinstalled-server-arm64+raspi.img.xz IMAGE_URL=https://cdimage.ubuntu.com/releases/24.04/release/ "), "{c}");
     }
 
     #[test]
+    fn on_26_04_the_encryption_and_fips_steps_are_the_dracut_sets_and_24_04_is_unchanged() {
+        let o = Options { unlock: Unlock::Passphrase, ..opts(None) };
+        let old: Vec<(&str, Option<&str>)> = steps(&o, "24.04").iter().map(|s| (s.name, s.script)).collect();
+        assert!(old.contains(&("prepare-encryption", Some("03-prepare-encryption.sh"))) && old.contains(&("fips", Some("05-enable-fips.sh"))), "{old:?}");
+        let all = steps(&o, "26.04");
+        let names: Vec<&str> = all.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["prerequisites", "flash", "verify-image", "boot", "clone", "prepare-encryption", "encrypt", "fips", "verify-box"]);
+        let at = |n: &str| all.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(at("prepare-encryption").script, Some("dracut/03-prepare-encryption.sh"));
+        assert_eq!(at("fips").script, Some("dracut/05-enable-fips.sh"));
+        // The steps before the encryption touch no initramfs: one set for both releases.
+        for n in ["prerequisites", "flash", "clone"] {
+            assert_eq!(at(n).script, steps(&o, "24.04").iter().find(|s| s.name == n).unwrap().script, "{n}");
+        }
+        for s in &all {
+            if let Some(script) = s.script {
+                assert!(repo().join(BUILDER).join(script).is_file(), "{script}");
+            }
+        }
+        // dracut's shell, the 26.04 helper, and systemd's own prompt after it: no luksOpen by hand.
+        let e = at("encrypt");
+        assert!(e.directions.contains("dracut's shell") && e.directions.contains("bash /mnt/boot/dracut/helper-scripts/encrypt-rootfs.sh") && !e.directions.contains("luksOpen"), "{}", e.directions);
+        assert_eq!(copies(e), vec![("dracut/helper-scripts/encrypt-rootfs.sh", "dracut/helper-scripts/encrypt-rootfs.sh")]);
+        assert_eq!(copies(at("prepare-encryption")), vec![("dracut/03-prepare-encryption.sh", "dracut/03-prepare-encryption.sh")]);
+        assert!(command(&repo(), &o, &golden(&repo(), "rpi5", None).unwrap().1, at("fips")).unwrap().ends_with("sudo bash /boot/firmware/dracut/05-enable-fips.sh"));
+    }
+
+    #[test]
     fn flash_and_verify_image_both_stand_on_the_prerequisites() {
-        let all = steps(&opts(None));
+        let all = steps(&opts(None), "24.04");
         let at = |n: &str| all.iter().position(|s| s.name == n).unwrap();
         assert_eq!(before(&all, at("flash")).unwrap().name, "prerequisites");
         assert_eq!(before(&all, at("verify-image")).unwrap().name, "prerequisites");
