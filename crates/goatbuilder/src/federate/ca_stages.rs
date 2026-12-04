@@ -196,6 +196,18 @@ fn next_ca(f: &Facts, w: &str) -> Result<String> {
     Ok(fp)
 }
 
+/// Retire and gap are driven by the goat profile: our package carries the CA
+/// the profile derives (phase 3), so either waits, GB-318, until the profile
+/// derives `want`, the CA the stage moves to (the site's CA has rotated).
+fn profile_derives(f: &Facts, w: &str, want: &str) -> Result<()> {
+    let p = &f.partner;
+    match &f.profile_ca {
+        Err(why) => Err(not_yet(p, w, format!("{w} waits until the goat profile derives our CA {want} (the site's CA has rotated), and the profile's CA cannot be derived: {why}. Nothing ran"))),
+        Ok(got) if got != want => Err(not_yet(p, w, format!("{w} waits until the goat profile derives our CA {want}: rotate the site's CA first; the profile derives {got} now. Nothing ran"))),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// A stage's preconditions (design §2.2): `Ok` with the CA the stage moves
 /// to, or the refusal. Nothing is written.
 pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
@@ -245,6 +257,7 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 return Err(not_yet(p, w, format!("retire follows switch, and the CA rotation record of {p} is at stage '{}'. Nothing ran", r.stage)));
             }
             let next = r.next.clone().unwrap_or_default();
+            profile_derives(f, w, &next)?;
             let Some(leaves) = f.leaves.as_ref() else {
                 return Err(not_yet(p, w, format!("the leaves our hosts present for {p} were not read back; retire is decided on the leaves read back from the hosts, never on the controller's copy. Nothing ran")));
             };
@@ -263,7 +276,9 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                     return Err(not_yet(p, w, format!("a rotation of our CA is under way on {p} (stage {}); finish it first, or pass --compromised if the CA may be compromised. Nothing ran", r.stage)));
                 }
             }
-            next_ca(f, w).map(Some)
+            let next = next_ca(f, w)?;
+            profile_derives(f, w, &next)?;
+            Ok(Some(next))
         }
         Stage::Distrust => Err(refuse("GB-189", format!("`rotate {p} ca distrust` is designed, not built (docs/design/federation-key-rotation.md §4, the P6 design §2.3); nothing ran"))),
     }
@@ -335,7 +350,9 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         // The read-back of the leaves our hosts present is not built.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
-        profile_ca: Err("not read".into()),
+        profile_ca: super::verbs::resolve_site(&super::verbs::SiteArgs::default())
+            .map_err(|e| e.to_string())
+            .and_then(|site| goat_federation::derive::ca_fingerprint(&site.ca_roots_path, &site.cert_path).outcome),
     };
     let Some(stage) = stage else {
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];

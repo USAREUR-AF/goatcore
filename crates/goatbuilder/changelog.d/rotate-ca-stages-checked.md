@@ -11,6 +11,7 @@ announce needs a package v2 peering and `--next-ca` with our next CA's
 certificate alone; switch needs the agreement both sides confirmed to name it;
 retire needs every leaf our hosts present to be issued by it; gap is for a v1
 peering or, with `--compromised`, a CA that may be compromised. A failed
-precondition is GB-318. The stages' runs are not in this release: a stage
-whose preconditions hold is refused with GB-189. An unknown stage word is
-GB-282, whose title is kept from the release that refused every `ca`.
+precondition is GB-318. A stage whose run this release does not build
+(retire, gap) is refused with GB-189 once its preconditions hold. An unknown
+stage word is GB-282, whose title is kept from the release that refused every
+`ca`.
