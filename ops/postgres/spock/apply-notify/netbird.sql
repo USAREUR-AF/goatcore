@@ -30,6 +30,13 @@ BEGIN
     PERFORM pg_notify('goat_netbird_applied', '');
     RETURN NULL;
   END IF;
+  -- NetBird stamps a token's last use on every API call it authenticates
+  -- (MarkPATUsed); that changes no network map, and the row has no account id,
+  -- so it would push every account at every other site.
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'personal_access_tokens'
+     AND to_jsonb(NEW) - 'last_used' = to_jsonb(OLD) - 'last_used' THEN
+    RETURN NULL;
+  END IF;
   IF TG_OP = 'DELETE' THEN r := to_jsonb(OLD); ELSE r := to_jsonb(NEW); END IF;
   PERFORM pg_notify('goat_netbird_applied',
                     coalesce(CASE WHEN TG_TABLE_NAME = 'accounts' THEN r->>'id' ELSE r->>'account_id' END, ''));
