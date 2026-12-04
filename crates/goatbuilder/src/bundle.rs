@@ -8,14 +8,17 @@
 //!     images/         one OCI image layout holding every image the site's pins name
 //!     packages.txt    with `--ubuntu`: the site's package set (ops/scripts/bundle-packages.py)
 //!     apt/            with `--ubuntu`: a partial mirror of that Ubuntu release
+//!     bin/<sha256>    each download the roles declare a digest for, named by it
 //!
 //! Built here: the images (copied by digest with `crane`, so a pinned digest is
 //! the digest in the layout), the package mirror (resolved by
 //! ops/scripts/bundle-apt.sh in the release's container, pinned by digest in
-//! ops/goatbuilder/bundle-ubuntu.yaml) and the manifest. Not built yet: the
-//! binaries (`bin/`); the manifest lists them as not in the bundle, with each
-//! package the release does not carry. `--dry-run` prints what would be copied
-//! and writes nothing.
+//! ops/goatbuilder/bundle-ubuntu.yaml), the binaries (each download
+//! ops/scripts/bundle-binaries.py lists for the architecture with a URL and a
+//! declared sha256, fetched and checked against that digest) and the manifest.
+//! The manifest lists as not in the bundle each download with no URL or no
+//! declared digest, and each package the release does not carry. `--dry-run`
+//! prints what would be copied and writes nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -114,6 +117,76 @@ pub(crate) fn images(repo: &Path, site: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// A download's name in the manifest: `<file>:<task>`, and `:<item>` for a looped task.
+fn binary_name(r: &serde_json::Value) -> String {
+    let base = format!("{}:{}", r["file"].as_str().unwrap_or("?"), r["task"].as_str().unwrap_or("?"));
+    match &r["item"] {
+        serde_json::Value::Null => base,
+        serde_json::Value::String(i) => format!("{base}:{i}"),
+        i => format!("{base}:{i}"),
+    }
+}
+
+/// Why a download bundle-binaries.py lists is not in the bundle: it has no URL
+/// or no declared digest. Starts with its `check` value.
+fn binary_left_out(r: &serde_json::Value) -> String {
+    let check = r["check"].as_str().unwrap_or("?");
+    if check == "unselected" {
+        format!("{check}: the site's variables select none of this download's files")
+    } else if r["sha256"].is_null() {
+        format!("{check}: the repository declares no digest for it, so the bundle cannot check it and a stand-up fetches it")
+    } else {
+        format!("{check}: the role learns its URL at run time, so the bundle cannot fetch it and a stand-up does")
+    }
+}
+
+/// A download that could not be stored: GB-541 (not fetched), GB-542 (its
+/// bytes do not have the declared digest) or GB-254 (not written).
+struct Fetch {
+    code: &'static str,
+    why: String,
+}
+
+/// Fetch `url` into `bin/<want>`: the body is written to a part file while it
+/// is hashed, and kept only when its sha256 is `want`.
+fn fetch_binary(agent: &ureq::Agent, url: &str, want: &str, bin: &Path) -> std::result::Result<(), Fetch> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let fail = |code, why| Fetch { code, why };
+    let resp = agent.get(url).call().map_err(|e| {
+        fail(
+            "GB-541",
+            match e {
+                ureq::Error::Status(code, _) => format!("{url} answered HTTP {code}"),
+                ureq::Error::Transport(t) => format!("{url}: {t}"),
+            },
+        )
+    })?;
+    let part = bin.join(format!(".{want}.part"));
+    let drop_part = |f: Fetch| {
+        let _ = std::fs::remove_file(&part);
+        f
+    };
+    let mut file = std::fs::File::create(&part).map_err(|e| fail("GB-254", format!("{}: {e}", part.display())))?;
+    let mut body = resp.into_reader();
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = body.read(&mut buf).map_err(|e| drop_part(fail("GB-541", format!("{url}: the body was cut off: {e}"))))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| drop_part(fail("GB-254", format!("{}: {e}", part.display()))))?;
+    }
+    drop(file);
+    let got = format!("{:x}", hash.finalize());
+    if got != want {
+        return Err(drop_part(fail("GB-542", format!("{url} gave bytes whose sha256 is {got}, and the checkout declares {want}"))));
+    }
+    std::fs::rename(&part, bin.join(want)).map_err(|e| drop_part(fail("GB-254", format!("{}: {e}", bin.join(want).display()))))
+}
+
 fn on_path(tool: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
 }
@@ -185,7 +258,17 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         }
         None => checks.push(row("note", "no --ubuntu release named: the bundle holds no packages, and a stand-up fetches them".into())),
     }
-    checks.push(row("note", "not in the bundle yet: the binaries (bin/); a stand-up still fetches those".into()));
+    // The binaries: each download the roles declare, for this architecture
+    // (ops/scripts/bundle-binaries.py). One with a URL and a declared digest is
+    // fetched into bin/<sha256>; any other is listed as not in the bundle.
+    let downloads = crate::bundle_coverage::binaries(repo, o.arch)?;
+    let (fetched, left_out): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) = downloads.iter().partition(|r| r["url"].is_string() && r["sha256"].is_string());
+    for r in &fetched {
+        checks.push(row("binary", format!("{} -> bin/{}", r["url"].as_str().unwrap_or(""), r["sha256"].as_str().unwrap_or(""))));
+    }
+    if !left_out.is_empty() {
+        checks.push(row("note", format!("{} download(s) have no URL or no declared digest: the bundle cannot carry them, and a stand-up fetches them", left_out.len())));
+    }
     if o.dry_run {
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
@@ -216,14 +299,41 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         checks.push(Check { name: "failed".into(), ok: false, detail: format!("the image layout does not hold the pinned digest of: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), fix: Some("each pin names an image by digest; a copy that changes the digest is not the pinned image".into()) });
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
-    // With --ubuntu, the package mirror: the set, then the release's container
-    // resolves and copies it (ops/scripts/bundle-apt.sh).
-    let wrote = |p: &Path, e: std::io::Error| goat_errors::coded("GB-254", format!("{}: {e}", p.display()));
+    // Each binary, fetched once per distinct digest and kept only when its
+    // bytes have the digest the checkout declares (ADR 1279).
     let mut items: Vec<serde_json::Value> = refs.iter().map(|r| {
         let (name, digest) = r.rsplit_once('@').unwrap_or((r.as_str(), ""));
         json!({"kind": "image", "name": name, "digest": digest, "source": r})
     }).collect();
-    let mut not_in_bundle = vec![json!({"kind": "binaries", "why": "the binaries are not built yet"})];
+    let mut not_in_bundle: Vec<serde_json::Value> = left_out.iter().map(|r| json!({"kind": "binary", "name": binary_name(r), "why": binary_left_out(r)})).collect();
+    if !fetched.is_empty() {
+        let bin = out.join("bin");
+        std::fs::create_dir_all(&bin).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", bin.display())))?;
+        let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).timeout_read(std::time::Duration::from_secs(60)).build();
+        let mut stored: Vec<&str> = Vec::new();
+        for r in &fetched {
+            let (url, hex) = (r["url"].as_str().unwrap_or(""), r["sha256"].as_str().unwrap_or(""));
+            let name = binary_name(r);
+            if !stored.contains(&hex) {
+                match fetch_binary(&agent, url, hex, &bin) {
+                    Ok(()) => stored.push(hex),
+                    Err(Fetch { code: "GB-254", why }) => return Err(goat_errors::coded("GB-254", why).into()),
+                    Err(Fetch { code: "GB-542", why }) => {
+                        checks.push(Check { name: "failed".into(), ok: false, detail: format!("GB-542: {name}: {why}. Nothing was kept for it, and manifest.json was not written."), fix: Some("the file at the URL is not the one the checkout pins (a changed upstream release, or a mirror or proxy serving other bytes): find out which before changing the declared digest".into()) });
+                        return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+                    }
+                    Err(Fetch { code, why }) => {
+                        checks.push(Check { name: "failed".into(), ok: false, detail: format!("{code}: {name}: {why}. The download could not be fetched, and manifest.json was not written."), fix: Some("check that this machine reaches the URL (a proxy, a firewall, a release that was withdrawn), then run again".into()) });
+                        return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+                    }
+                }
+            }
+            items.push(json!({"kind": "binary", "name": name, "digest": format!("sha256:{hex}"), "source": format!("bin/{hex}"), "url": url, "dest": r["dest"]}));
+        }
+    }
+    // With --ubuntu, the package mirror: the set, then the release's container
+    // resolves and copies it (ops/scripts/bundle-apt.sh).
+    let wrote = |p: &Path, e: std::io::Error| goat_errors::coded("GB-254", format!("{}: {e}", p.display()));
     let mut ubuntu_record = serde_json::Value::Null;
     match &ubuntu {
         Some((release, (codename, image))) => {
@@ -264,7 +374,8 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
     });
     std::fs::write(out.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n").map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", out.join("manifest.json").display())))?;
     let packages = items.iter().filter(|i| i["kind"] == "package").count();
-    checks.push(row("written", format!("{} ({} images, {packages} packages)", out.join("manifest.json").display(), refs.len())));
+    let binaries = items.iter().filter(|i| i["kind"] == "binary").count();
+    checks.push(row("written", format!("{} ({} images, {packages} packages, {binaries} binaries)", out.join("manifest.json").display(), refs.len())));
     let mut r = Report::new("bundle", checks, EXIT_REFUSED);
     r.exit = EXIT_OK;
     Ok(r)

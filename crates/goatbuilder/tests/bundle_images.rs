@@ -26,6 +26,8 @@ fn lite_checkout() -> tempfile::TempDir {
     }
     copy_dir(&repo().join("ops/consistency"), &d.join("ops/consistency"));
     copy_dir(&repo().join("ops/scripts/lib"), &d.join("ops/scripts/lib"));
+    // The roles of this checkout declare no download (tests/bundle_binaries.rs covers them).
+    std::fs::write(d.join("ops/scripts/bundle-binaries.py"), "print('[]')\n").unwrap();
     t
 }
 
