@@ -3246,8 +3246,8 @@ mod tests {
         assert_nothing_moved(&w, &before, &step);
     }
 
-    /// A v1 partner has one CA: a second fingerprint given is refused, and a v1
-    /// package carrying the v2 member is read by v1's grammar (one CA).
+    /// A v1 partner has one CA: a second fingerprint given is refused, and its
+    /// one fingerprint is confirmed.
     #[test]
     fn a_v1_partner_is_confirmed_with_its_one_fingerprint_only() {
         let w = world();
