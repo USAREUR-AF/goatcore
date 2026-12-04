@@ -2,7 +2,7 @@
 OIDC-gated surfaces (isitup, the consistency console, relay-health, the
 compliance proxy) is written only at the goatnet's hub, under the id
 `<surface>-<site_id>`, with an https redirect URI on the joining site's own
-names, and never over a client another site owns (write inventory K15).
+names (write inventory K15).
 
 Each case writes an inventory of a hub group and a joining site's group (both
 on localhost, connection local, no privilege), runs the play against a
@@ -113,7 +113,8 @@ class SiteOidcClientAtHub(unittest.TestCase):
         Hydra.clients = {}
 
     def run_play(self, surface="isitup", joining=None, all_vars=None, target="zagros_hosts",
-                 joining_group="zagros_b_hosts", hub_hosts=None, extra_groups=None, env=None, extra=(), secret=SECRET):
+                 joining_group="zagros_b_hosts", hub_hosts=None, extra_groups=None, env=None, extra=(), secret=SECRET,
+                 joiner_host=None, joining_site_id=None, expected_hub=None, inv_group_vars=None):
         port = self.server.server_address[1]
         hub_vars = {"site_id": "zagros", "site_dns_zone": ZONE,
                     "hydra_admin_host_port": port, "hydra_public_host_port": port}
@@ -127,11 +128,15 @@ class SiteOidcClientAtHub(unittest.TestCase):
                        "children": {
                            "zagros_hosts": {"hosts": {n: dict(local, **hv) for n, hv in (hub_hosts or {"hub-1": {}}).items()},
                                             "vars": hub_vars},
-                           "zagros_b_hosts": {"hosts": {"joiner-1": local}, "vars": joining_vars}}}}
+                           "zagros_b_hosts": {"hosts": {"joiner-1": dict(local, **(joiner_host or {}))}, "vars": joining_vars}}}}
+        if joining_site_id is None:
+            joining_site_id = joining_vars["site_id"]
         for name, (host, gvars) in (extra_groups or {}).items():
             inv["all"]["children"][name] = {"hosts": {host: local}, "vars": gvars}
         if (all_vars or {}).get("goatnet_hub_site") == "":
             del inv["all"]["vars"]["goatnet_hub_site"]
+        if expected_hub is None:
+            expected_hub = inv["all"]["vars"].get("goatnet_hub_site") or "zagros"
         run_env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
                        ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini",
                        ANSIBLE_ROLES_PATH=str(PLAY.parent / "roles"),
@@ -140,11 +145,36 @@ class SiteOidcClientAtHub(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             yml = Path(tmp) / "inventory.yml"
             yml.write_text(json.dumps(inv))
+            for group, gvars in (inv_group_vars or {}).items():
+                (Path(tmp) / "group_vars").mkdir(exist_ok=True)
+                (Path(tmp) / "group_vars" / f"{group}.yml").write_text(json.dumps(gvars))
             p = subprocess.run(["ansible-playbook", "-i", str(yml), str(PLAY),
                                 "-e", f"target={target}", "-e", f"joining_site_group={joining_group}",
-                                "-e", f"site_oidc_surface={surface}", *extra],
+                                *([] if expected_hub == "" else ["-e", f"expected_goatnet_hub={expected_hub}"]),
+                                "-e", f"site_oidc_surface={surface}", "-e", f"joining_site_id={joining_site_id}", *extra],
                                capture_output=True, text=True, env=run_env, cwd=PLAY.parent)
         return p.returncode, p.stdout + p.stderr
+
+
+    def test_every_host_of_both_groups_names_the_hub_join_node_expects(self):
+        for kw, words in (({"joiner_host": {"goatnet_hub_site": "zagros_b"}}, ("joiner-1", "zagros_b")),
+                          ({"joining": {"goatnet_hub_site": "zagros_b"}}, ("joiner-1", "zagros_b")),
+                          ({"inv_group_vars": {"zagros_b_hosts": {"goatnet_hub_site": "zagros_b"}}}, ("joiner-1", "zagros_b")),
+                          ({"expected_hub": "zagros_c"}, ("hub-1", "zagros_c")),
+                          ({"expected_hub": ""}, ("expected_goatnet_hub",)),
+                          ({"all_vars": {"goatnet_hub_site": ""}, "expected_hub": "zagros"}, ("hub-1", "nothing"))):
+            with self.subTest(**kw):
+                Hydra.seen = []
+                rc, out = self.run_play(**kw)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("Every host of both groups names the hub join-node expects", out)
+                for w in words:
+                    self.assertIn(w, out)
+                self.assertIn("Nothing was written", out)
+                self.assertEqual(Hydra.seen, [], out)
+        Hydra.seen = []
+        rc, out = self.run_play(joiner_host={"goatnet_hub_site": "zagros"}, expected_hub="zagros")
+        self.assertEqual(rc, 0, out)
 
     def test_the_hub_writes_each_surfaces_own_client_for_the_site(self):
         for surface, (_, host) in SURFACES.items():
@@ -158,7 +188,7 @@ class SiteOidcClientAtHub(unittest.TestCase):
                 self.assertEqual(body["client_id"], cid)
                 self.assertEqual(body["client_secret"], SECRET)
                 self.assertEqual(body["redirect_uris"], [f"https://{host}/oauth2/callback"])
-                self.assertEqual(body["metadata"], {"goat_site": "zagros-b", "goat_surface": surface})
+                self.assertEqual(body["metadata"], {"goat_site": "zagros-b", "goat_surface": surface, "goat_zone": ZONE})
                 # As the surface's own client step writes it, for its oauth2-proxy.
                 self.assertEqual(body["grant_types"], ["authorization_code", "refresh_token"])
                 self.assertEqual(body["response_types"], ["code"])
@@ -220,7 +250,7 @@ class SiteOidcClientAtHub(unittest.TestCase):
         self.assertIn("redirect URI", out)
         self.assertEqual(Hydra.seen, [])
 
-    def test_a_client_of_this_id_another_site_owns_or_none_records_is_not_rewritten(self):
+    def test_a_client_of_this_id_with_other_or_no_metadata_is_refused(self):
         for metadata in ({"goat_site": "zagros-c", "goat_surface": "isitup"},
                          {"goat_site": "zagros-b", "goat_surface": "relay-health"}, {}, None):
             with self.subTest(metadata=metadata):
@@ -233,6 +263,42 @@ class SiteOidcClientAtHub(unittest.TestCase):
                 self.assertIn("No client was written", out)
                 self.assertEqual(writes(), [], out)
                 self.assertFalse([s for s in Hydra.seen if s[0] == "TOKEN"], out)
+
+    def test_a_client_of_this_site_and_surface_in_another_zone_is_not_rewritten(self):
+        # The client records the same site_id under another zone, or no
+        # zone; that site is not in this inventory, so only the zone differs.
+        for zone in ("other.example.org", "", None):
+            with self.subTest(zone=zone):
+                Hydra.seen = []
+                metadata = {"goat_site": "zagros-b", "goat_surface": "isitup"}
+                if zone is not None:
+                    metadata["goat_zone"] = zone
+                Hydra.clients = {"isitup-zagros-b": {
+                    "client_id": "isitup-zagros-b", "metadata": metadata,
+                    "redirect_uris": ["https://isitup.zagros-b.other.example.org/oauth2/callback"]}}
+                rc, out = self.run_play()
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("No client was written", out)
+                self.assertIn(ZONE, out)
+                self.assertIn("correct site_dns_zone", out)
+                self.assertEqual(writes(), [], out)
+                self.assertFalse([s for s in Hydra.seen if s[0] == "TOKEN"], out)
+
+    def test_a_client_id_other_than_the_sites_own_is_refused_before_any_call(self):
+        for cid in ("isitup", "isitup-zagros-c", "oauth2-proxy-relay-health", "grafana"):
+            with self.subTest(cid=cid):
+                Hydra.seen = []
+                rc, out = self.run_play(extra=("-e", f"site_oidc_client_id={cid}"))
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("Nothing was written", out)
+                self.assertEqual(Hydra.seen, [], out)
+
+    def test_a_joining_hosts_own_site_id_is_refused_before_any_call(self):
+        # The joining host's host_vars name another site than its group does.
+        rc, out = self.run_play(joiner_host={"site_id": "zagros-c"})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("joining_site_id", out)
+        self.assertEqual(Hydra.seen, [], out)
 
     def test_a_site_id_another_group_declares_is_refused_before_any_call(self):
         rc, out = self.run_play(extra_groups={"zagros_c_hosts": (
@@ -260,7 +326,9 @@ class SiteOidcClientAtHub(unittest.TestCase):
                 Hydra.seen = []
                 rc, out = self.run_play(all_vars=all_vars)
                 self.assertNotEqual(rc, 0, out)
-                self.assertIn("written only at the goatnet's hub", out)
+                # With no hub named, the hub's hosts resolve none: the first check refuses.
+                self.assertIn("written only at the goatnet's hub" if all_vars["goatnet_hub_site"]
+                              else "hub-1 resolves goatnet_hub_site to nothing", out)
                 self.assertEqual(Hydra.seen, [])
 
     def test_the_hubs_own_site_is_refused(self):

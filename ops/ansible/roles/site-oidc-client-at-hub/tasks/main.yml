@@ -7,10 +7,10 @@
 # site_oidc_client_check_only the role ends there.
 #
 # Hydra admin API: GET, then POST when absent, or PUT when a field differs or
-# the secret does. The client records the site and surface it was written
-# for (metadata goat_site, goat_surface); a client of this id that records
-# another, or none, is never written over. Every task that holds the secret
-# runs with no_log.
+# the secret does. The client records the site, zone and surface it was
+# written for (metadata goat_site, goat_zone, goat_surface), and is written
+# only when Hydra holds none of this id or one that records the same three.
+# Every task that holds the secret runs with no_log.
 
 - name: The surface is one whose client a joining site gets at the hub
   ansible.builtin.assert:
@@ -57,8 +57,7 @@
     quiet: true
 
 # The site_id is the joining group's own: no other group of the inventory
-# declares it. Otherwise this group could write, and own, another site's
-# client of the same id.
+# declares it.
 - name: The joining site's name is its own
   vars:
     _same_site_elsewhere: >-
@@ -82,6 +81,32 @@
       {{ joining_site_group }} is the hub's own site: its
       {{ site_oidc_surface }} play writes its client at its own Hydra.
       Nothing was written.
+    quiet: true
+
+# Every host of the joining group is of the site its group_vars declare
+# (join-node passes that site_id as joining_site_id): a host's own vars do not
+# name another site.
+- name: Every host of the joining group is of its site
+  vars:
+    _off: >-
+      {%- set w = [] -%}
+      {%- for h in groups[joining_site_group] -%}
+      {%- if (hostvars[h].site_id | default('') | string) != (joining_site_id | default('') | string) -%}
+      {%- set _ = w.append(h ~ ' (' ~ (hostvars[h].site_id | default('') | string) ~ ')') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ w }}
+  ansible.builtin.assert:
+    that:
+      - joining_site_id is defined
+      - (joining_site_id | string | length) > 0
+      - _off | length == 0
+    fail_msg: >-
+      Every host of {{ joining_site_group }} must resolve the site_id its
+      group_vars declare, passed as joining_site_id
+      ({{ joining_site_id | default('unset') }}); {{ _off | join(', ') }}
+      resolve another. Correct that host's host_vars or inventory line, or
+      pass -e joining_site_id=<the group's site_id>. Nothing was written.
     quiet: true
 
 # The redirect URI as the surface's own client step builds it at the joining
@@ -112,8 +137,7 @@
     quiet: true
 
 # The host is the joining site's own: inside its zone, under its own site_id
-# label. Every site of a goatnet can share one zone, so the zone alone would
-# let one site's client redirect to another site's surface.
+# label.
 - name: The redirect URI's host is the joining site's own
   vars:
     _suffix: ".{{ _site_oidc_site }}.{{ _site_oidc_zone }}"
@@ -130,14 +154,18 @@
       under {{ joining_site_group }}'s names. Nothing was written.
     quiet: true
 
+# The id is <surface>-<site_id> whatever a variable passed to the run says,
+# and is none of the surfaces' default ids.
 - name: The client id is the surface's for this site
   ansible.builtin.assert:
     that:
       - site_oidc_client_id == site_oidc_surface ~ '-' ~ _site_oidc_site
       - site_oidc_client_id is match('[a-z0-9-]+\\Z')
+      - site_oidc_client_id not in ['isitup', 'consistency-console', 'oauth2-proxy-relay-health', 'oauth2-proxy-compliance', 'grafana']
     fail_msg: >-
       The client id {{ site_oidc_client_id }} is not
-      {{ site_oidc_surface }}-{{ _site_oidc_site }}. Nothing was written.
+      {{ site_oidc_surface }}-{{ _site_oidc_site }}, or is a surface's own
+      default id. Nothing was written.
     quiet: true
 
 # The secret the surface's own play reads at the joining site: its variable
@@ -220,9 +248,9 @@
     return_content: true
   register: site_oidc_client_get
 
-# Written only for this site and surface: a client of this id that records
-# another owner or surface, or none, is left as it is.
-- name: A client of this id belongs to this site and surface
+# Written only for this site, zone and surface, or when Hydra holds none of
+# this id.
+- name: A client of this id belongs to this site, zone and surface
   vars:
     _held: "{{ (site_oidc_client_get.json | default({}, true)).metadata | default({}, true) }}"
   ansible.builtin.assert:
@@ -230,12 +258,17 @@
       - >-
         site_oidc_client_get.status == 404
         or ((_held.goat_site | default('')) == _site_oidc_site
+            and (_held.goat_zone | default('')) == _site_oidc_zone
             and (_held.goat_surface | default('')) == site_oidc_surface)
     fail_msg: >-
       Hydra holds a client {{ site_oidc_client_id }} that records site
-      '{{ _held.goat_site | default('') }}' and surface
-      '{{ _held.goat_surface | default('') }}', not {{ _site_oidc_site }} and
-      {{ site_oidc_surface }}. No client was written.
+      '{{ _held.goat_site | default('') }}', zone
+      '{{ _held.goat_zone | default('') }}' and surface
+      '{{ _held.goat_surface | default('') }}', not {{ _site_oidc_site }},
+      {{ _site_oidc_zone }} and {{ site_oidc_surface }}. No client was written.
+      When only the zone differs, correct site_dns_zone in
+      {{ joining_site_group }}'s group_vars, or remove the stale client
+      {{ site_oidc_client_id }} at the hub's Hydra by hand.
     quiet: true
 
 - name: The desired client
@@ -254,6 +287,7 @@
       audience: ["{{ site_oidc_client_id }}"]
       metadata:
         goat_site: "{{ _site_oidc_site }}"
+        goat_zone: "{{ _site_oidc_zone }}"
         goat_surface: "{{ site_oidc_surface }}"
   no_log: true
 
@@ -268,8 +302,8 @@
   when: site_oidc_client_get.status == 404
   no_log: true
 
-# Hydra's GET never returns client_secret, and no copy or hash of it is kept:
-# client metadata replicates to every site. The secret is checked by signing
+# Hydra's GET never returns client_secret, and no copy or hash of it is kept.
+# The secret is checked by signing
 # in as the client at the same Hydra's token endpoint, with the method the
 # client declares and a code Hydra never issued: another secret is 401
 # invalid_client, this one a 400 about the grant. Any other answer stops the
@@ -365,6 +399,6 @@
       {{ site_oidc_redirect_uri }}):
       {{ 'created' if site_oidc_client_get.status == 404
          else ((['updated (drift)'] if (site_oidc_client_drift | default(false) | bool) else [])
-               + (['secret re-minted: the client now holds a new secret, replicated to every site'] if site_oidc_client_secret_state | default('held') == 're-minted' else [])
+               + (['secret re-minted: the client now holds a new secret'] if site_oidc_client_secret_state | default('held') == 're-minted' else [])
                + (['secret written: the client signed in by a method the secret check cannot use'] if site_oidc_client_secret_state | default('held') == 'unchecked' else []))
               | join('; ') or 'no change' }}

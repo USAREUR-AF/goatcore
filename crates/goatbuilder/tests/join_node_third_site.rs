@@ -1286,9 +1286,8 @@ fn gates_of(v: &serde_json::Value, tag: &str) -> std::collections::BTreeSet<Stri
 /// hub, in a fixed order after the site's storage. Phase 3 runs the hub
 /// play's checks for each, check only, and requires each credential the
 /// plays read. A missing credential stops phase 3 (GB-513) before any surface
-/// play; a goatnet that names no hub is refused before any phase (GB-513); a
-/// site that is the hub runs each play as standup does, writing its client at
-/// its own Hydra. No credential's value is in any record.
+/// play; a goatnet that names no hub is refused before any phase (GB-513).
+/// No credential's value is in any record.
 #[test]
 fn a_joiners_core_node_runs_its_oidc_surfaces_with_their_clients_at_the_hub() {
     let s = site();
@@ -1352,21 +1351,367 @@ fn a_joiners_core_node_runs_its_oidc_surfaces_with_their_clients_at_the_hub() {
     assert!(!out.status.success(), "{}", says(&out));
     assert!(says(&out).contains("GB-513"), "{}", says(&out));
     assert!(!std::fs::read_to_string(&s.log).unwrap_or_default().lines().any(|l| l.starts_with("play ")));
+}
 
-    // gamma is the hub: each play runs as standup runs it, writing its client
-    // at gamma's own Hydra under the id it already has.
-    let s = site();
-    declare_oidc_surfaces_at_gamma(&s.checkout, Some("gamma"));
-    let (out, v) = join_node_env(&s, Some("2"), &[], &OIDC_SURFACE_SECRETS);
-    assert!(out.status.success(), "{}", says(&out));
-    let log = std::fs::read_to_string(&s.log).unwrap();
-    assert!(!log.contains("site-oidc-client-at-hub.yml"), "{log}");
-    for (_, play, _, _) in OIDC_SURFACES {
-        let line = log.lines().find(|l| l.starts_with("play ") && l.contains(&format!("{play} -e target=gamma_hosts -l gamma-core-1"))).unwrap_or_else(|| panic!("{play} did not run:\n{log}"));
-        assert!(!line.contains("oidc_client_at_hub") && !line.contains("client_id="), "{line}");
+/// Gate row I3, Grafana at gamma alone: gamma runs its obs stack on its one
+/// host, with Grafana on; `hub` is `goatnet_hub_site` in group_vars/all, none
+/// when `None`. This test's copy only.
+fn declare_grafana_at_gamma(checkout: &Path, hub: Option<&str>) {
+    let a = checkout.join("ops/ansible");
+    if let Some(h) = hub {
+        std::fs::write(a.join("group_vars/all.yml"), format!("goatnet_hub_site: {h}\n")).unwrap();
     }
-    assert_eq!(gates_of(&v, "[OIDC surfaces]"), OIDC_SURFACE_SECRETS.iter().map(|(e, _)| e.to_string()).collect(), "{v:#}");
-    assert_no_secret_in_any_record(&s, &says(&out));
+    let gv = a.join("group_vars/gamma_hosts/vars.yml");
+    let text = std::fs::read_to_string(&gv).unwrap();
+    std::fs::write(&gv, format!("{text}obs_colocated_site_zones:\n  gamma: zagros.example.org\n")).unwrap();
+    let r = repo_root();
+    for play in ["obs.yml", "grafana-oidc-client-at-hub.yml"] {
+        std::fs::copy(r.join("ops/ansible").join(play), a.join(play)).unwrap();
+    }
+}
+
+/// `goatnet_hub_site: <hub>` in a file of its own under group_vars/<group>/.
+fn name_hub(s: &Site, group: &str, hub: &str) {
+    let dir = s.checkout.join("ops/ansible/group_vars").join(group);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hub.yml"), format!("goatnet_hub_site: {hub}\n")).unwrap();
+}
+
+/// The hub as every site group names it, for one path of clients written at
+/// the hub: `declare` turns the path on at gamma (group_vars/all naming the
+/// hub given), `secrets` are the credentials it reads, `hub_play` the play
+/// that writes its client at the hub and `plays` the plays that run on
+/// gamma's node. Each inventory that disagrees is refused before any phase
+/// (GB-513), naming each file and its value, with no play run; the
+/// consistent ones run the hub play at alpha.
+fn every_site_group_names_the_same_hub(declare: fn(&Path, Option<&str>), secrets: &[(&str, &str)], hub_play: &str, plays: &[&str]) {
+    let refused = |s: &Site, extra: &[&str], words: &[&str]| {
+        let (out, v) = join_node_env(s, Some("2"), extra, secrets);
+        assert!(!out.status.success(), "{}", says(&out));
+        let text = says(&out);
+        assert!(text.contains("GB-513") && text.contains("every site group names the same hub; join-node refuses an inventory that disagrees"), "{text}");
+        for w in words {
+            assert!(text.contains(w), "`{w}` is not in:\n{text}");
+        }
+        assert_eq!(phases(&v), Vec::<u64>::new(), "{text}");
+        let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+        assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("ssh ")), "a phase ran:\n{log}");
+        assert!(!log.contains(hub_play), "{log}");
+        for play in plays {
+            assert!(!log.contains(play), "{play} ran:\n{log}");
+        }
+        assert_no_secret_in_any_record(s, &text);
+        text
+    };
+    let passes = |s: &Site| {
+        let (out, _) = join_node_env(s, Some("2"), &[], secrets);
+        assert!(out.status.success(), "{}", says(&out));
+        let log = std::fs::read_to_string(&s.log).unwrap();
+        assert!(log.lines().any(|l| l.starts_with("play ") && l.contains(&format!("{hub_play} -e target=alpha_hosts -e joining_site_group=gamma_hosts")) && l.contains("-e joining_site_id=gamma")), "{log}");
+        // Every run of the hub play is told the hub join-node read.
+        assert!(log.lines().filter(|l| l.starts_with("play ") && l.contains(hub_play)).all(|l| l.contains("-e expected_goatnet_hub=alpha")), "{log}");
+    };
+
+    // Each case runs on its own copy; a failing case is named and the rest still run.
+    let mut failed: Vec<String> = Vec::new();
+    let mut case = |name: &str, f: &dyn Fn()| {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            failed.push(name.to_string());
+        }
+    };
+
+    case("gamma names itself the hub, and no other group names one.", &|| {
+        let s = site();
+        declare(&s.checkout, None);
+        name_hub(&s, "gamma_hosts", "gamma");
+        refused(&s, &[], &["group_vars/gamma_hosts/ says gamma"]);
+    });
+
+    case("group_vars/all and the founder's group name gamma, the joining site.", &|| {
+        let s = site();
+        declare(&s.checkout, Some("gamma"));
+        name_hub(&s, "alpha_hosts", "gamma");
+        refused(&s, &[], &["gamma's own group (gamma_hosts)"]);
+    });
+
+    case("gamma names itself; group_vars/all names alpha.", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "gamma_hosts", "gamma");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/gamma_hosts/ says gamma"]);
+    });
+
+    case("Another site group, beta's, names beta; group_vars/all names alpha.", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "beta_hosts", "beta");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/beta_hosts/ says beta"]);
+    });
+
+    case("group_vars/all and the founder's group disagree.", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "alpha_hosts", "beta");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/alpha_hosts/ says beta"]);
+    });
+
+    case("a templated value in gamma's group_vars", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "gamma_hosts", "\"{{ site_id }}\"");
+        refused(&s, &[], &["group_vars/gamma_hosts/", "a literal"]);
+    });
+
+    case("a templated value in gamma's node's host_vars", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        std::fs::create_dir_all(s.checkout.join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(s.checkout.join("ops/ansible/host_vars/gamma-core-1.yml"), "goatnet_hub_site: \"{{ site_id }}\"\n").unwrap();
+        refused(&s, &[], &["host_vars/gamma-core-1", "a literal"]);
+    });
+
+    case("a templated value in the founder's group_vars", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "alpha_hosts", "\"{{ hub }}\"");
+        refused(&s, &[], &["group_vars/alpha_hosts/", "a literal"]);
+    });
+
+    case("beta named in an inventory's [beta_hosts:vars]", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        let ini = s.checkout.join("ops/ansible/inventory/mgmt-hosts.ini");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        std::fs::write(&ini, format!("{text}\n[beta_hosts:vars]\ngoatnet_hub_site=beta\n")).unwrap();
+        refused(&s, &[], &["group_vars/all says alpha", "[beta_hosts:vars] says beta"]);
+    });
+
+    case("the founder's group names alpha, gamma's node's host_vars name beta", &|| {
+        let s = site();
+        declare(&s.checkout, None);
+        name_hub(&s, "alpha_hosts", "alpha");
+        std::fs::create_dir_all(s.checkout.join("ops/ansible/host_vars")).unwrap();
+        std::fs::write(s.checkout.join("ops/ansible/host_vars/gamma-core-1.yml"), "goatnet_hub_site: beta\n").unwrap();
+        let text = refused(&s, &[], &["group_vars/alpha_hosts/ says alpha", "host_vars/gamma-core-1.yml says beta"]);
+        assert!(!text.contains("group_vars/all says"), "{text}");
+    });
+
+    let write = |s: &Site, rel: &str, text: &str| {
+        let f = s.checkout.join("ops/ansible").join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    let append = |s: &Site, rel: &str, text: &str| {
+        let f = s.checkout.join("ops/ansible").join(rel);
+        let old = std::fs::read_to_string(&f).unwrap_or_default();
+        std::fs::write(f, format!("{old}{text}")).unwrap();
+    };
+    case("a template with {% in gamma's group_vars", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "gamma_hosts", "\"{% if true %}alpha{% endif %}\"");
+        refused(&s, &[], &["group_vars/gamma_hosts/", "a literal"]);
+    });
+    case("an !unsafe value in gamma's group_vars is its string", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "gamma_hosts", "!unsafe gamma");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/gamma_hosts/ says gamma"]);
+    });
+    case("a vaulted value in gamma's group_vars", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "gamma_hosts", "!vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  61626364");
+        refused(&s, &[], &["group_vars/gamma_hosts/", "a literal"]);
+    });
+    case("a vaulted variable beside beta's hub does not hide it", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "group_vars/beta_hosts/vault.yml", "some_secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  61626364\ngoatnet_hub_site: beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/beta_hosts/ says beta"]);
+    });
+    case("a group_vars file that is not YAML", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "group_vars/delta_hosts/broken.yml", "a: [\n");
+        refused(&s, &[], &["delta_hosts/broken.yml"]);
+    });
+    case("a group that is not a site group names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "class_phone", "beta");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/class_phone/ says beta"]);
+    });
+    case("an inventory's [all:vars] names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        append(&s, "inventory/mgmt-hosts.ini", "\n[all:vars]\ngoatnet_hub_site=beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "[all:vars] says beta"]);
+    });
+    case("gamma's node's inventory line names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        let ini = s.checkout.join("ops/ansible/inventory/mgmt-hosts.ini");
+        let text = std::fs::read_to_string(&ini).unwrap().replace("gamma-core-1 ansible_host=192.0.2.30", "gamma-core-1 ansible_host=192.0.2.30 goatnet_hub_site=beta");
+        std::fs::write(&ini, text).unwrap();
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/mgmt-hosts.ini says beta"]);
+    });
+    case("gamma's host_vars name alpha and its inventory line beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "host_vars/gamma-core-1.yml", "goatnet_hub_site: alpha\n");
+        let ini = s.checkout.join("ops/ansible/inventory/mgmt-hosts.ini");
+        let text = std::fs::read_to_string(&ini).unwrap().replace("gamma-core-1 ansible_host=192.0.2.30", "gamma-core-1 ansible_host=192.0.2.30 goatnet_hub_site=beta");
+        std::fs::write(&ini, text).unwrap();
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/mgmt-hosts.ini says beta"]);
+    });
+    case("the door's inventory names beta, read only through the door", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/doors-groupvars.ini", "[beta_hosts:vars]\ngoatnet_hub_site=beta\n");
+        refused(&s, &["--via", "door"], &["group_vars/all says alpha", "inventory/doors-groupvars.ini [beta_hosts:vars] says beta"]);
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/doors-groupvars.ini", "[beta_hosts:vars]\ngoatnet_hub_site=beta\n");
+        passes(&s);
+    });
+    case("gamma's node's host_vars directory holds an extensionless file naming beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "host_vars/gamma-core-1/hub", "goatnet_hub_site: beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "host_vars/gamma-core-1/hub says beta"]);
+    });
+    case("gamma's node's extensionless host_vars file names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "host_vars/gamma-core-1", "goatnet_hub_site: beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "host_vars/gamma-core-1 says beta"]);
+    });
+    for (line, covers) in [
+        ("gamma-core-[0:3] goatnet_hub_site=beta", true),
+        ("gamma-core-[01:03] goatnet_hub_site=beta", false),
+        ("gamma-core-[1:9:2] goatnet_hub_site=beta", true),
+        ("gamma-core-[2:9:2] goatnet_hub_site=beta", false),
+        ("gamm[a:c]-core-1 goatnet_hub_site=beta", true),
+        ("gamma-core-1:2222 goatnet_hub_site=beta", true),
+        ("gamma-core-[1:2]:2222 goatnet_hub_site=beta", true),
+    ] {
+        case(&format!("an inventory host pattern {line}"), &|| {
+            let s = site();
+            declare(&s.checkout, Some("alpha"));
+            append(&s, "inventory/mgmt-hosts.ini", &format!("\n[extra]\n{line}\n"));
+            if covers {
+                refused(&s, &[], &["group_vars/all says alpha", "inventory/mgmt-hosts.ini says beta"]);
+            } else {
+                passes(&s);
+            }
+        });
+    }
+    case("a vault-encrypted group_vars file", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "group_vars/beta_hosts/vault.yml", "$ANSIBLE_VAULT;1.1;AES256\n61626364\n");
+        refused(&s, &[], &["group_vars/beta_hosts/vault.yml is vault-encrypted", "only as a literal in an unencrypted file"]);
+    });
+    case("a vault-encrypted host_vars file", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "host_vars/gamma-core-1/vault.yml", "$ANSIBLE_VAULT;1.1;AES256\n61626364\n");
+        refused(&s, &[], &["host_vars/gamma-core-1/vault.yml is vault-encrypted", "only as a literal in an unencrypted file"]);
+    });
+    case("an inventory file of the run that cannot be read", &|| {
+        use std::os::unix::fs::PermissionsExt;
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/doors-groupvars.ini", "[beta_hosts:vars]\ngoatnet_hub_site=alpha\n");
+        let f = s.checkout.join("ops/ansible/inventory/doors-groupvars.ini");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_to_string(&f).is_ok();
+        let text = if readable { None } else { Some(refused(&s, &["--via", "door"], &["inventory/doors-groupvars.ini"])) };
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(readable || text.is_some());
+    });
+    case("a group named only as a child under [g:children] names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        append(&s, "inventory/mgmt-hosts.ini", "\n[meta:children]\nclass_only_child\n");
+        name_hub(&s, "class_only_child", "beta");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/class_only_child/ says beta"]);
+    });
+    case("group_vars/ungrouped names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        name_hub(&s, "ungrouped", "beta");
+        refused(&s, &[], &["group_vars/all says alpha", "group_vars/ungrouped/ says beta"]);
+    });
+    case("group_vars beside the inventory name gamma for gamma's group", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/group_vars/gamma_hosts.yml", "goatnet_hub_site: gamma\n");
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/group_vars/gamma_hosts.yml says gamma"]);
+    });
+    case("group_vars/all beside the inventory names beta", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/group_vars/all/hub.yml", "goatnet_hub_site: beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/group_vars/all/hub.yml says beta"]);
+    });
+    case("host_vars beside the inventory name beta for gamma's node", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        write(&s, "inventory/host_vars/gamma-core-1.yml", "goatnet_hub_site: beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/host_vars/gamma-core-1.yml says beta"]);
+    });
+    case("only an inventory's [all:vars] names the hub", &|| {
+        let s = site();
+        declare(&s.checkout, None);
+        append(&s, "inventory/mgmt-hosts.ini", "\n[all:vars]\ngoatnet_hub_site=alpha\n");
+        refused(&s, &[], &["[all:vars] says alpha"]);
+    });
+    case("only an inventory's [alpha_hosts:vars] names the hub", &|| {
+        let s = site();
+        declare(&s.checkout, None);
+        append(&s, "inventory/mgmt-hosts.ini", "\n[alpha_hosts:vars]\ngoatnet_hub_site=alpha\n");
+        refused(&s, &[], &["[alpha_hosts:vars] says alpha"]);
+    });
+    case("an inventory host pattern with an empty range start", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        append(&s, "inventory/mgmt-hosts.ini", "\n[extra]\ngamma-core-[:5] goatnet_hub_site=beta\n");
+        refused(&s, &[], &["group_vars/all says alpha", "inventory/mgmt-hosts.ini says beta"]);
+    });
+    case("Consistent: every group that names a hub names alpha.", &|| {
+        let s = site();
+        declare(&s.checkout, Some("alpha"));
+        for g in ["alpha_hosts", "beta_hosts", "gamma_hosts"] {
+            name_hub(&s, g, "alpha");
+        }
+        passes(&s);
+    });
+
+    case("Consistent: the founder's group alone names alpha.", &|| {
+        let s = site();
+        declare(&s.checkout, None);
+        name_hub(&s, "alpha_hosts", "alpha");
+        passes(&s);
+    });
+
+    assert!(failed.is_empty(), "failed cases: {failed:#?}");
+}
+
+/// Gate row I3: every site group names the same hub; join-node refuses an
+/// inventory that disagrees, for the OIDC-gated surfaces' clients.
+#[test]
+fn every_site_group_names_the_same_hub_for_the_oidc_surfaces() {
+    let plays: Vec<&str> = OIDC_SURFACES.iter().map(|(_, play, ..)| *play).collect();
+    every_site_group_names_the_same_hub(declare_oidc_surfaces_at_gamma, &OIDC_SURFACE_SECRETS, "site-oidc-client-at-hub.yml", &plays);
+}
+
+/// Gate row I3: every site group names the same hub; join-node refuses an
+/// inventory that disagrees, for Grafana's client.
+#[test]
+fn every_site_group_names_the_same_hub_for_grafana() {
+    every_site_group_names_the_same_hub(declare_grafana_at_gamma, &EVERYTHING_SECRETS, "grafana-oidc-client-at-hub.yml", &["obs.yml"]);
 }
 
 /// Gate row I3, the front door: gamma declares signal federation off and no
