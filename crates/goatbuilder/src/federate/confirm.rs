@@ -3271,6 +3271,30 @@ mod tests {
         assert!(!keys_unchanged(&w.paths, &st));
     }
 
+    /// The fast path that skips confirmation 1 vouches for what the normal
+    /// path checks: a block that is not a certificate, or a CA the record now
+    /// names as distrusted, ends it.
+    #[test]
+    fn keys_unchanged_fails_on_a_block_that_is_not_a_certificate_or_a_distrusted_ca() {
+        let mut w = world();
+        let state = tempfile::tempdir().unwrap();
+        let rec = state.path().join("xaa-ca/xab-ca-rotation.json");
+        w.paths.ca_rotation = Some(rec.clone());
+        let mut st = State::new("xab");
+        assert_eq!(code(&exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true)), "continue");
+        assert!(keys_unchanged(&w.paths, &st));
+        let good = std::fs::read(&w.paths.their_ca).unwrap();
+        let mut junk = good.clone();
+        junk.extend_from_slice(JUNK_BLOCK.as_bytes());
+        std::fs::write(&w.paths.their_ca, &junk).unwrap();
+        assert!(!keys_unchanged(&w.paths, &st), "a block that is not a certificate");
+        std::fs::write(&w.paths.their_ca, &good).unwrap();
+        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        r.distrust_partner(&w.their_fp, "2026-11-15T00:00:00Z");
+        super::super::ca_rotation::write(&rec, &r).unwrap();
+        assert!(!keys_unchanged(&w.paths, &st), "a CA the record distrusts");
+    }
+
     /// backout 1: the skip path vouches for what the normal path checks: their CA
     /// certificate on disk carries exactly the fingerprint confirmed.
     #[test]
