@@ -202,7 +202,7 @@
 - name: consistency-console | pull image
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose"
     chdir: "{{ consistency_console_compose_dir }}"
     executable: python3
   register: _consistency_console_pull

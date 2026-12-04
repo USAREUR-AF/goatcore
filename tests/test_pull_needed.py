@@ -27,6 +27,8 @@ D2 = 'sha256:' + '2' * 64
 PINNED_A = f'ghcr.io/usareur-af/a@{D1}'
 PINNED_B = f'ghcr.io/usareur-af/b:1.0@{D2}'
 TAGGED = 'ghcr.io/spiffe/spiffe-helper:0.10.1'
+# How a role names the helper: one argument (ops/ci/check-ansible-paths-one-argument.py).
+ROLE_HELPER = "{{ (role_path ~ '/../../files/pull-needed.py') | quote }}"
 
 STANDIN = r'''#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
@@ -170,11 +172,13 @@ class Sites(unittest.TestCase):
                 script = task.get('ansible.builtin.script')
                 self.assertIsInstance(script, dict, task)
                 cmd = script['cmd']
-                self.assertIn(f'pull-needed.py {mode}', cmd)
+                self.assertRegex(cmd, rf"pull-needed\.py('\) \| quote }}}})? {mode}( |$)")
                 base = ROOT / path
                 if '/roles/' in path:
                     role_path = ROOT / path.split('/tasks/')[0]
-                    resolved = cmd.replace('{{ role_path }}', str(role_path)).split()[0]
+                    # The path is one argument whatever the checkout's folder is named.
+                    self.assertTrue(cmd.startswith(ROLE_HELPER + ' '), cmd)
+                    resolved = str(role_path) + '/../../files/pull-needed.py'
                 else:
                     # A play's task finds a bare name in the play's own files/.
                     resolved = str(base.parent / 'files' / cmd.split()[0])
@@ -186,11 +190,14 @@ class Sites(unittest.TestCase):
             if os.environ.get('GOAT_TEST_REQUIRE_ANSIBLE') == '1':
                 self.fail('GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is not on PATH')
             self.skipTest('ansible-playbook is required')
-        d = Path(tempfile.mkdtemp())
+        # A folder with a space: the role's path to the helper must stay one argument.
+        d = Path(tempfile.mkdtemp(prefix='pull needed '))
         self.addCleanup(shutil.rmtree, d)
-        bindir, project = d / 'bin', d / 'project'
+        bindir = d / 'bin'
         bindir.mkdir()
-        project.mkdir()
+        # The compose project's directory is the deployment's; it has no space.
+        project = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, project)
         (bindir / 'docker').write_text(STANDIN)
         (bindir / 'docker').chmod(0o755)
         (d / 'config.json').write_text(json.dumps({'services': {'a': {'image': PINNED_A}}}))
@@ -202,7 +209,7 @@ class Sites(unittest.TestCase):
         role_tasks.mkdir(parents=True)
         (role_tasks / 'main.yml').write_text(yaml.safe_dump([
             {'name': 'pull from a role', 'ansible.builtin.script': {
-                'cmd': '{{ role_path }}/../../files/pull-needed.py compose', 'chdir': str(project),
+                'cmd': ROLE_HELPER + ' compose', 'chdir': str(project),
                 'executable': 'python3'},
              'register': 'rr', 'changed_when': "'pulled: 0' not in rr.stdout"},
             {'ansible.builtin.assert': {'that': ['rr is not changed']}}]))

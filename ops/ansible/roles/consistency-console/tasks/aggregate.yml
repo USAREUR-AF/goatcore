@@ -325,7 +325,7 @@
 - name: consistency-aggregator | pull image
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose"
     chdir: "{{ consistency_aggregator_compose_dir }}"
     executable: python3
   register: _consistency_aggregator_pull

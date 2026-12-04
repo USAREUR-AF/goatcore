@@ -165,7 +165,7 @@
 - name: grant-keyd | pull images
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose --ignore-pull-failures"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose --ignore-pull-failures"
     chdir: "{{ grant_keyd_compose_dir }}"
     executable: python3
   register: _grant_keyd_pull
