@@ -1,13 +1,14 @@
 package registry_test
 
 // The store refuses a write to a slot at a site that does not own it (gate
-// row I6; design island-mode-write-inventory.md §11): a claim of a slot in
+// row I6; design island-mode-write-inventory.md §3): a claim of a slot in
 // another site's range (inventory row P1), a slot's identity (inventory row
 // P14) and its lifecycle class (inventory row P16) change only at the slot's
-// owner site, and a machine affiliation repair runs only at the hub (inventory
-// row P13). The site is the stored row and the hub the installer's record:
-// no session, database or role setting changes either. One database stands
-// for both sites, its site switched with SetSite.
+// owner site, and the grant half of a machine affiliation repair runs only at
+// the hub (inventory row P13). The site is the stored row, a slot's owner the
+// stored ranges, and the hub the installer's record: no session, database or
+// role setting changes any of them. One database stands for both sites, its
+// site switched with SetSite.
 
 import (
 	"context"
@@ -278,4 +279,145 @@ func TestSlotOwnerRefusalsTakeNoSetting(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The refusals hold whatever route the write takes: a change of
+// assignment_id, idx, assigned_to or revoked_at, an INSERT or a DELETE, a
+// hub this site names for itself, an emptied site row, and a search_path
+// that puts another portal_site() first.
+func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
+	type step struct {
+		name string
+		sql  string
+		args []any
+	}
+	cases := []struct {
+		name  string
+		setup []step // run first, at site_b unless the step says otherwise; must succeed
+		atA   []step // run at site_a; each must be refused
+	}{
+		{name: "assignment_id cleared with an identity and a lifecycle class",
+			atA: []step{{"clear", `UPDATE slots SET assignment_id = NULL, identity_id = 'id-x', lifecycle_class = 'test' WHERE idx = 2`, nil}}},
+		{name: "assignment_id cleared alone",
+			atA: []step{{"clear", `UPDATE slots SET assignment_id = NULL WHERE idx = 2`, nil}}},
+		{name: "idx moved into this site's range",
+			atA: []step{{"move", `UPDATE slots SET idx = 0 WHERE idx = 2`, nil}}},
+		{name: "a free slot claimed with no new assignment_id",
+			atA: []step{{"claim", `UPDATE slots SET assigned_to = 'sys-a', assigned_at = 1, revoked_at = NULL WHERE idx = 3`, nil}}},
+		{name: "a revoked slot claimed again with its old assignment_id",
+			setup: []step{{"revoke", `UPDATE slots SET assigned_to = NULL, revoked_at = 5 WHERE idx = 2`, nil}},
+			atA:   []step{{"claim", `UPDATE slots SET assigned_to = 'sys-a', assigned_at = 6, revoked_at = NULL WHERE idx = 2`, nil}}},
+		{name: "an assigned row inserted in another site's range",
+			atA: []step{{"insert", `INSERT INTO slots (slot_id, idx, assigned_to, assignment_id, identity_id, lifecycle_class) VALUES ('rogue', 3, 'x', 'y', 'z', 'test')`, nil}}},
+		{name: "another site's slot deleted",
+			atA: []step{{"delete", `DELETE FROM slots WHERE idx = 2`, nil}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+			ctx := t.Context()
+			ownedSlot(t, r) // site_b owns idx 2 and 3; the registry is at site_b
+			for _, s := range c.setup {
+				if _, err := r.DB().ExecContext(ctx, s.sql, s.args...); err != nil {
+					t.Fatalf("setup %s at site_b: %v", s.name, err)
+				}
+			}
+			atSite(t, r, "site_a")
+			for _, s := range c.atA {
+				if _, err := r.DB().ExecContext(ctx, s.sql, s.args...); !refusedHere(err) {
+					t.Fatalf("%s at site_a: %v, want the owner-site refusal", s.name, err)
+				}
+			}
+		})
+	}
+
+	t.Run("an unassigned row inserted anywhere", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ownedSlot(t, r)
+		if _, err := r.DB().ExecContext(t.Context(), `INSERT INTO slots (slot_id, idx) VALUES ('pool-9', 9)`); err != nil {
+			t.Fatalf("an unassigned slot row at site_b: %v", err)
+		}
+	})
+
+	t.Run("a slot in no range: the installer's hub, not one a site names", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ctx := t.Context()
+		ownedSlot(t, r) // at site_b
+		db := r.DB()
+		if _, err := db.ExecContext(ctx, `INSERT INTO slots (slot_id, idx) VALUES ('norange', 9)`); err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{
+			`UPDATE portal_site SET hub = 'site_b'`,
+			`UPDATE portal_hub_views SET hub = 'site_b' WHERE site = 'site_b'`,
+			`DELETE FROM portal_hub_views WHERE site <> 'site_b'`,
+		} {
+			_, _ = db.ExecContext(ctx, q) // whatever the views take, the installer still names site_a
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE slots SET lifecycle_class = 'test', identity_id = 'x' WHERE slot_id = 'norange'`); !refusedHere(err) {
+			t.Fatalf("site_b writes the hub's slot in no range after naming itself hub: %v, want the owner-site refusal", err)
+		}
+	})
+
+	t.Run("the site row is not emptied", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ctx := t.Context()
+		s := ownedSlot(t, r)
+		atSite(t, r, "site_a")
+		if _, err := r.DB().ExecContext(ctx, `UPDATE portal_site SET site = ''`); err == nil {
+			t.Fatal("the site row's name was emptied")
+		}
+		if _, err := r.DB().ExecContext(ctx, `DELETE FROM portal_site`); err == nil {
+			t.Fatal("the site row was deleted")
+		}
+		if _, err := r.DB().ExecContext(ctx, `UPDATE slots SET lifecycle_class = 'test' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
+			t.Fatalf("lifecycle at site_a for site_b's slot: %v, want the owner-site refusal", err)
+		}
+	})
+
+	t.Run("a search_path that puts another portal_site() first", func(t *testing.T) {
+		r, dsn := openWithHubEpoch(t, "site_a", testEpoch)
+		ctx := t.Context()
+		s := ownedSlot(t, r)
+		atSite(t, r, "site_a")
+		var sp, dbname string
+		if err := r.DB().GetContext(ctx, &sp, `SHOW search_path`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.DB().GetContext(ctx, &dbname, `SELECT current_database()`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.DB().ExecContext(ctx, `CREATE SCHEMA shadow; CREATE FUNCTION shadow.portal_site() RETURNS text LANGUAGE sql AS $$ SELECT ''::text $$`); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := r.DB().Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.ExecContext(ctx, `SET search_path = shadow, `+sp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE slots SET lifecycle_class = 'test', identity_id = 'id-x' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
+			t.Errorf("session search_path: identity and lifecycle at site_a: %v, want the owner-site refusal", err)
+		}
+		if _, err := r.DB().ExecContext(ctx, `ALTER ROLE CURRENT_USER IN DATABASE "`+dbname+`" SET search_path = shadow, public`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = r.DB().ExecContext(context.WithoutCancel(ctx), `ALTER ROLE CURRENT_USER IN DATABASE "`+dbname+`" RESET ALL`)
+		})
+		fresh, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fresh.Close() }()
+		if _, err := fresh.ExecContext(ctx, claimSQL, 3, "sys-a-takes-b"); !refusedHere(err) {
+			t.Errorf("role search_path: claim at site_a of site_b's slot 3: %v, want the owner-site refusal", err)
+		}
+		atSite(t, r, "site_b")
+		if _, err := fresh.ExecContext(ctx, `SELECT portal_repair_grant_affiliation('cust-two', 'unit-x', 'unit-y')`); !refusedHere(err) {
+			t.Errorf("role search_path: grant affiliation repair at site_b: %v, want the hub-only refusal", err)
+		}
+	})
 }
