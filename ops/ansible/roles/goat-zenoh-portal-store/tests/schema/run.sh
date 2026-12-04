@@ -29,7 +29,12 @@
 #   - a new registry database starts from template0;
 #   - a registry database made by the deploy's own step, whose public schema
 #     let every role create, gets the schema when public is empty and is
-#     refused before any schema version when the login added something there;
+#     refused before any schema version when the login added something there,
+#     a table named like the schema's own included; a session of the login
+#     still open when the deploy starts is ended and what it had not
+#     committed is not there; a public schema that belongs to another role is
+#     refused, naming the step; the deploy's own create statement leaves the
+#     login no CREATE on public;
 #   - the kept database is removed only by its exact name, and naming it once
 #     it is gone is a note, not a failure.
 # Each case's own result is checked.
@@ -332,6 +337,38 @@ check "the login adds a function in public" "" "$(sql open_b "CREATE FUNCTION pu
 refused "the play fails, naming what public holds" "open_b's public schema holds" -e portal_db_name=open_b
 check "no schema version was installed" "" "$(sql open_b "SELECT to_regclass('public.schema_migrations')")"
 check "the login can no longer create there" "f" "$(sql open_b "SELECT has_schema_privilege('portal', 'public', 'CREATE')" portal)"
+sql template1 "GRANT CREATE ON SCHEMA public TO PUBLIC" >/dev/null
+sql postgres "CREATE DATABASE open_c OWNER portal_registry_owner" >/dev/null
+sql postgres "CREATE DATABASE open_d OWNER portal_registry_owner" >/dev/null
+DEPLOY_CREATE="$(sed -n 's/^ *\(CREATE DATABASE {{ portal_db_name }} .*;\)$/\1/p' ../../tasks/postgres-db.yml)"
+DEPLOY_CREATE="${DEPLOY_CREATE//'{{ portal_db_name }}'/deploy_made}"
+check "the deploy's create statement runs" "" "$(sql postgres "${DEPLOY_CREATE//':"owner"'/portal_registry_owner}")"
+sql template1 "REVOKE CREATE ON SCHEMA public FROM PUBLIC" >/dev/null
+check "the deploy's create statement leaves the login no CREATE on public" "f" "$(sql deploy_made "SELECT has_schema_privilege('portal', 'public', 'CREATE')" portal)"
+check "the login adds a table named like the schema's own" "" "$(sql open_c "CREATE TABLE public.schema_migrations (version integer PRIMARY KEY, applied_at bigint NOT NULL)" portal)"
+refused "the play fails, naming the table" "relation public.schema_migrations" -e portal_db_name=open_c
+check "the refusal carries its code" "yes" "$(grep -qF 'GB-538: ' "$LOG" && echo yes)"
+check "no schema version was recorded" "0" "$(sql open_c 'SELECT count(*) FROM public.schema_migrations')"
+"$DOCKER" exec -i "$PG" psql -U portal -d open_d -qX >/dev/null 2>&1 <<'SQL' &
+BEGIN;
+CREATE FUNCTION public.goat_t_open() RETURNS int LANGUAGE sql AS 'SELECT 2';
+SELECT pg_sleep(120);
+COMMIT;
+SQL
+open_session=$!
+for _ in $(seq 30); do
+  [[ "$(sql postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'open_d' AND usename = 'portal' AND query LIKE '%pg_sleep%'")" == 1 ]] && break; sleep 1
+done
+running
+ok_play -e portal_db_name=open_d
+check "a session of the login open when the deploy started has ended" "0" "$(sql postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'open_d' AND usename = 'portal'")"
+sql postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'open_d' AND usename = 'portal'" >/dev/null
+wait "$open_session"
+check "what it had not committed is not there" "" "$(sql open_d "SELECT to_regprocedure('public.goat_t_open()')")"
+same_catalog "the registry gets the schema" open_d
+sql postgres "CREATE DATABASE other_pub" >/dev/null
+sql other_pub "ALTER SCHEMA public OWNER TO postgres" >/dev/null
+refused "a public schema that belongs to another role" "ALTER SCHEMA public OWNER TO pg_database_owner" -e portal_db_name=other_pub
 
 echo "removing the kept database"
 refused "the live database is not removed" "is not a kept registry database" -e portal_db_name=legacy -e portal_registry_remove_kept=legacy

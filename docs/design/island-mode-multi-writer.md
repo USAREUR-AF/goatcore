@@ -480,10 +480,12 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   <login>` prints the build's install script (no database, no secret). The
   `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema.yml`)
   through `docker exec ... psql` over the database container's local socket, then
-  records the hub (version 11 above). A new registry database is made from `template0`;
-  before its first schema version, `CREATE` on `public` is taken from `PUBLIC`, and the
-  deploy fails when `public` holds anything or a role other than the owner role may still
-  create there. The portal role includes the store role before it
+  records the hub (version 11 above). A new registry database is made from `template0`.
+  Before any schema version is installed, `CREATE` on `public` is taken from `PUBLIC`
+  (when it was open, every other session in the database is ended first), and the deploy
+  fails with `GB-538` when a role other than the owner role may still create there,
+  `public` belongs to another role, or it holds anything (no schema yet) or an object the
+  owner role does not own. The portal role includes the store role before it
   renders or starts the portal; `ops/ci/check-portal-store-before-portal.py` holds every
   play to that order.
 - **The portal applies none.** `registry.Open` refuses a database older than the build

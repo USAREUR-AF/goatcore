@@ -1,0 +1,18 @@
+code: GB-538
+tool: ansible
+title: the portal registry database's public schema is not ready for the schema install
+what: "Before the goat-zenoh-portal-store role installs the portal registry's schema or brings it forward, it takes CREATE on the database's public schema from PUBLIC; when a role other than the owner role could create there, it first ends every other session in that database. It then stops before any schema version runs when another role may still create in public, when public belongs to a role other than the owner role or pg_database_owner, or when public holds anything (a database without the schema) or an object the owner role does not own (a database with it). The message names the database and what it found."
+causes:
+  - "the registry database was made before the deploy made it from template0, on a cluster whose template1 lets every role create in public"
+  - "a role was granted CREATE on the registry database's public schema"
+  - "the public schema's owner was changed"
+  - "sessions in the registry database did not end within 10 seconds"
+fixes:
+  - "remove the objects the message names, or keep their rows elsewhere, then deploy again"
+  - "revoke CREATE on public from the role the message names, then deploy again"
+  - "give public back to the database's owner (ALTER SCHEMA public OWNER TO pg_database_owner), then deploy again"
+  - "when sessions did not end, stop what holds them and deploy again"
+read: docs/adr/1288-the-installer-not-the-portal-moves-the-portal-registry-schema.md
+exit: 2
+matches:
+  - "GB-538: "

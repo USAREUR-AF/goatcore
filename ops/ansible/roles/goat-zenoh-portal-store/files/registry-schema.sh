@@ -14,9 +14,11 @@
 #                and did not finish, the ones it had before the move)
 #   install      (install SQL on stdin) creates the database for <owner> when
 #                it is absent and installs the schema; a database without the
-#                schema is refused first when its public schema holds anything
-#                or a role other than <owner> may create there (CREATE is
-#                taken from PUBLIC); then checks that <owner>
+#                schema is refused first when its public schema holds anything,
+#                and one with the schema when it holds an object <owner> does
+#                not own; either way when a role other than <owner> may create
+#                there (CREATE is taken from PUBLIC, and when it was open every
+#                other session in the database is ended first); then checks that <owner>
 #                owns everything in the public schema and <login> can change
 #                none of it
 #   check        (install SQL on stdin) installs the schema into a new database
@@ -86,26 +88,52 @@ public_objects() {
                + (SELECT count(*) FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace AND typrelid = 0)"
 }
 
-# Before the first schema version: no role but the owner role (or the
-# bootstrap role, or the schema's own owner when that is the database's owner)
-# may create in the public schema, and it holds nothing. CREATE is taken from
-# PUBLIC first.
-ready_public() {
+# The roles other than the owner role, the bootstrap role and
+# pg_database_owner that may create in <database>'s public schema.
+public_creators() {
+  q "$1" "SELECT pg_catalog.string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END, ', ')
+            FROM pg_catalog.pg_namespace n,
+                 pg_catalog.aclexplode(coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+           WHERE n.nspname = 'public' AND a.privilege_type = 'CREATE'
+             AND a.grantee NOT IN (10, 'pg_database_owner'::pg_catalog.regrole::pg_catalog.oid,
+                                   (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner'))"
+}
+
+# Before the schema is installed or brought forward. CREATE on the public
+# schema is taken from PUBLIC; when a role other than the owner role could
+# create there, every other session in the database is ended first, so
+# nothing one had not committed stays. Then no such role may still create
+# there, the schema belongs to the owner role or pg_database_owner, and it
+# holds nothing (<installed> 0) or only objects the owner role owns.
+ready_public() { # ready_public <database> <installed: 0 or 1>
+  opened=$(public_creators "$1")
   q "$1" "REVOKE CREATE ON SCHEMA public FROM PUBLIC"
-  creators=$(q "$1" "SELECT pg_catalog.string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END, ', ')
-                       FROM pg_catalog.pg_namespace n,
-                            pg_catalog.aclexplode(coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
-                      WHERE n.nspname = 'public' AND a.privilege_type = 'CREATE'
-                        AND a.grantee NOT IN (10, 'pg_database_owner'::pg_catalog.regrole::pg_catalog.oid,
-                                              (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner'))")
-  [ -z "$creators" ] || refuse "$1's public schema lets $creators create in it; revoke that before the schema is installed"
+  if [ -n "$opened" ]; then
+    ended=$(q postgres "SELECT count(*) FILTER (WHERE NOT pg_catalog.pg_terminate_backend(pid, 10000))
+                          FROM pg_catalog.pg_stat_activity
+                         WHERE datname = '$1' AND pid <> pg_catalog.pg_backend_pid()")
+    [ "$ended" = 0 ] || refuse "GB-538: $ended sessions in $1 did not end; the schema is not installed while they run"
+  fi
+  creators=$(public_creators "$1")
+  [ -z "$creators" ] || refuse "GB-538: $1's public schema lets $creators create in it; revoke that before the schema is installed"
   so=$(q "$1" "SELECT pg_catalog.pg_get_userbyid(nspowner) FROM pg_catalog.pg_namespace WHERE nspname = 'public'")
-  case $so in "$boot" | "$owner" | pg_database_owner) ;; *) refuse "$1's public schema belongs to $so" ;; esac
+  case $so in "$owner" | pg_database_owner) ;;
+    *) refuse "GB-538: $1's public schema belongs to $so; give it to the database's owner (ALTER SCHEMA public OWNER TO pg_database_owner) before the schema is installed" ;;
+  esac
   held=$(q "$1" "SELECT pg_catalog.string_agg(x, ', ' ORDER BY x) FROM (
-      SELECT 'relation public.' || relname AS x FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace
-      UNION ALL SELECT 'function public.' || proname FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::regnamespace
-      UNION ALL SELECT 'type public.' || typname FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace AND typrelid = 0) f")
-  [ -z "$held" ] || refuse "$1's public schema holds $held before the schema is installed; a new registry database starts empty"
+      SELECT 'relation public.' || relname AS x, relowner AS o FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace
+      UNION ALL SELECT 'function public.' || proname, proowner FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::regnamespace
+      UNION ALL SELECT 'type public.' || typname, typowner FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace AND typrelid = 0
+      UNION ALL SELECT 'operator public.' || oprname, oprowner FROM pg_catalog.pg_operator WHERE oprnamespace = 'public'::regnamespace
+      UNION ALL SELECT 'collation public.' || collname, collowner FROM pg_catalog.pg_collation WHERE collnamespace = 'public'::regnamespace
+      UNION ALL SELECT 'conversion public.' || conname, conowner FROM pg_catalog.pg_conversion WHERE connamespace = 'public'::regnamespace
+      UNION ALL SELECT 'statistics public.' || stxname, stxowner FROM pg_catalog.pg_statistic_ext WHERE stxnamespace = 'public'::regnamespace) f
+     WHERE $2 = 0 OR o <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner')")
+  if [ "$2" = 0 ]; then
+    [ -z "$held" ] || refuse "GB-538: $1's public schema holds $held before the schema is installed; a new registry database starts empty"
+  else
+    [ -z "$held" ] || refuse "GB-538: $1's public schema holds $held, which $owner does not own; the schema is not installed over it"
+  fi
 }
 
 # A database the script just created holds nothing in its public schema.
@@ -311,9 +339,8 @@ case $mode in
     as_boot "$db"
     not_replicated
     before=$(q "$db" "SELECT CASE WHEN pg_catalog.to_regclass('public.schema_migrations') IS NULL THEN 0 ELSE 1 END")
-    if [ "$before" = 0 ]; then ready_public "$db"
-    else before=$(q "$db" "SELECT count(*) FROM public.schema_migrations")
-    fi
+    ready_public "$db" "$before"
+    [ "$before" = 0 ] || before=$(q "$db" "SELECT count(*) FROM public.schema_migrations")
     install_into "$db"
     after=$(q "$db" "SELECT count(*) FROM public.schema_migrations")
     [ "$after" = "$before" ] || echo "installed $((after - before)) schema versions in $db"
