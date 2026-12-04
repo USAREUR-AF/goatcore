@@ -14,10 +14,12 @@
 mod ansible_yaml;
 #[cfg(test)]
 mod argv_secrets;
+mod authorized_keys;
 mod assay;
 mod awake;
 mod billie_machine;
 mod bundle;
+mod bundle_coverage;
 mod complete;
 mod config;
 mod controller;
@@ -288,6 +290,9 @@ pub enum Cmd {
         /// The Ubuntu release to build (24.04); needed when the model's builder builds more than one
         #[arg(long)]
         ubuntu: Option<String>,
+        // Its own function, so the command tree's one large function grows by a call, not an argument.
+        #[command(flatten)]
+        keys: image::KeyArgs,
     },
     /// Declared against recorded, per machine: converged, pending or unknown
     /// (C7, C8). Reads only. Exit 3 while any machine is not converged.
@@ -1938,9 +1943,9 @@ fn main() {
             let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own });
             config::validate_report(&path)
         }
-        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu } => image::run(
+        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu, keys } => image::run(
             &repo,
-            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref() },
+            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
         Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
@@ -2196,12 +2201,15 @@ fn main() {
         }
         Cmd::Federate { verb: Some(federate::plan::Stage::Rotate(r)), .. } => {
             // A key this build does not rotate is refused before anything else.
-            if let Err(e) = federate::rotation::refused(&r.partner, &r.key) {
+            if let Err(e) = federate::rotation::refused(&r.partner, &r.key)
+                .and_then(|()| federate::rotation::refused_stage(&r.partner, &r.key, r.stage.as_deref()))
+            {
                 Err(e)
-            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !(r.key == "ca" && r.stage.is_none()) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                // `rotate <partner> ca` with no stage only reads: it is not a mutation.
                 Err(goat_errors::coded("GB-008", "federate rotate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref())
+                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), &r.ca_args())
             }
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {
@@ -2397,14 +2405,22 @@ fn main() {
                         eprintln!("{done}");
                     }
                 }
-                // The human line stays on stderr; the structured document goes
-                // to stdout like every report, so a consumer parses one stream.
+                // The human line stays on stderr, with its code as in table
+                // mode, so a log of stderr alone names it; the structured
+                // document goes to stdout like every report, so a consumer
+                // parses one stream.
                 OutputFormat::Json => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_json::to_string_pretty(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
                 OutputFormat::Yaml => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
             }
@@ -2455,11 +2471,19 @@ mod deprecation_tests {
     use super::Cli;
     use clap::CommandFactory;
 
+    /// The whole command tree parsed on a thread with the main thread's stack
+    /// (8 MiB): a test thread's 2 MiB default is too small for it in a debug build.
+    fn on_main_sized_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(8 << 20).spawn(f).unwrap().join().unwrap()
+    }
+
     fn warnings_for(list: &str, argv: &[&str]) -> Vec<String> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        let (list, argv): (String, Vec<String>) = (list.to_string(), argv.iter().map(|s| s.to_string()).collect());
+        on_main_sized_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     const STATUS_COMPONENT: &str = "deprecations:\n  - {command: goatbuilder status, flag: --component, replacement: --only, deprecated_in: goatbuilder/v0.7.0}\n";
@@ -2476,10 +2500,12 @@ mod deprecation_tests {
     }
 
     fn used_for(list: &str, argv: &[&str]) -> Vec<crate::deprecation::Used> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        let (list, argv): (String, Vec<String>) = (list.to_string(), argv.iter().map(|s| s.to_string()).collect());
+        on_main_sized_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     /// The run's document carries the deprecated items it used, under
