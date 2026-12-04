@@ -22,3 +22,9 @@ fingerprint the partner's package names, current CA first. Phase 5 tells it the
 set it confirmed, and a package that names another set (its next CA changed,
 added or dropped since the fingerprints were read aloud) is a new phase 5
 question: nothing is placed (GB-327).
+
+The admission summary you approve names every certificate their CA file holds,
+in the file's order, each with its role (current or next), subject, fingerprint
+and validity, and the approval binds to that list: a file that holds anything
+else, or the same certificates in another order, is refused (GB-194) and nothing
+is placed.

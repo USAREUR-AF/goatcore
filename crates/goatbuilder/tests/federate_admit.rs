@@ -1327,11 +1327,21 @@ fn the_review_names_every_certificate_placed_and_a_different_file_is_refused() {
         review.find("xab current CA").expect("the current CA is named"),
     );
     assert!(n < c, "in the file's order: {review}");
-    for (role, f) in [("next", &nfp), ("current", &fp)] {
+    // Each certificate's entry: from its "their CA <n> of 2" line to the next.
+    let at = |n: usize| review.find(&format!("their CA {n} of 2")).expect("an entry per certificate");
+    let (one, two) = (at(1), at(2));
+    let end = review[two..].find("our core").map(|i| two + i).unwrap_or(review.len());
+    let entries: Vec<String> = [&review[one..two], &review[two..end]]
+        .iter()
+        .map(|e| e.trim_start_matches("their CA ").replace(' ', "").to_lowercase())
+        .collect();
+    for (n, (role, f)) in [("next", &nfp), ("current", &fp)].into_iter().enumerate() {
         let hex = f.trim_start_matches("sha256:");
+        let e = &entries[n];
         assert!(
-            review.lines().any(|l| l.contains(role) && l.to_lowercase().replace(' ', "").contains(&hex[..16])),
-            "{role} with its fingerprint: {review}"
+            e.starts_with(&format!("{}of2,{role}", n + 1)) && e.contains(hex) && e.contains("valid"),
+            "entry {} is the {role} CA with its fingerprint and validity: {review}",
+            n + 1
         );
     }
     assert!(review.contains("valid"), "{review}");
@@ -1341,7 +1351,7 @@ fn the_review_names_every_certificate_placed_and_a_different_file_is_refused() {
     std::fs::write(w.work.join("theirs-ca.pem"), format!("{cur}{next}")).unwrap();
     let (out, _) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
     let all = says(&out);
-    assert!(!out.status.success() || all.contains("GB-194") || all.contains("GB-197"), "{all}");
+    assert!(!out.status.success() && all.contains("GB-194") && all.contains("something changed since it was approved"), "refused as not what was approved: {all}");
     assert!(
         !w.root.path().join("edge/partner-ca.pem").exists(),
         "a file other than the one reviewed is not placed: {all}"
