@@ -841,12 +841,14 @@ entries:
       - "a two-driver phase 11 whose agreement selects a transport with no play"
       - "goatbuilder federate rotate <partner> <key> on a two-driver peering"
       - "a two-driver run from phase 3 with FED_MEASURE=here"
+      - "goat-zenoh-edge with goat_zenoh_edge_keys_on_edge (a two-driver peering's phase 12) found a certificate or CA already installed on the edge whose bytes differ from the one it checked: each is installed once, and replacing one is a rotation"
     fixes:
       - "run the peering with one driver for now: remove drivers: two from its peerings: entry, from a machine that reaches both the edge host and the core host"
       - "for phase 3: unset FED_MEASURE (or set it to ssh), so phase 3 measures in halves over SSH"
     read: docs/design/federation-two-drivers.md
     matches:
       - "^GB-267: "
+      - "\"msg\": \"GB-267: "
     exit: 1
 
   # Printed by roles/goat-peering-wg (tasks/main.yml), phase 11's read-back of
@@ -4832,7 +4834,8 @@ entries:
       - "a vars file with a YAML error, or platform_family as a list or mapping"
     fixes:
       - "correct the file the message names; ops/goatbuilder/targets/README.md is the format"
-      - "when the checkout is newer than this release, build goatbuilder from it: cd crates && cargo build --release --locked -p goatbuilder"
+      - "when the checkout is newer than this release, check out this release's own tag, whose files are in its format: git fetch origin tag goatbuilder/v<version> && git checkout goatbuilder/v<version> (goatbuilder --version names the version)"
+      - "or build goatbuilder from the checkout: cd crates && cargo build --release --locked -p goatbuilder"
       - "give an overlay's type a name of its own"
     read: ops/goatbuilder/targets/README.md
     matches:
@@ -5114,7 +5117,7 @@ entries:
   - code: GB-411
     tool: goatbuilder
     title: goatbuilder image cannot build this model, or the builder has no such step
-    what: "`goatbuilder image <model>` runs a model's golden path when that model's builder is one goatbuilder wraps: today `ops/rpi-base-image/` for `rpi5`, read from the model's entry in its family's file under ops/goatbuilder/families/: its `builder` and its `os.golden_image` (file, sha256, url). The model is not there, its builder is another (a Karbon's or a Jetson's script, which goatbuilder does not run yet), its golden image entry is missing or malformed, or `--step` names a step the builder does not have. Nothing ran."
+    what: "`goatbuilder image <model>` runs a model's golden path when that model's builder is one goatbuilder wraps: today `ops/rpi-base-image/` for `rpi5`, read from the model's entry in its family's file under ops/goatbuilder/families/: its `builder` and its `os.golden_image` for the Ubuntu release built (file, sha256, url). The model is not there, its builder is another (a Karbon's or a Jetson's script, which goatbuilder does not run yet), the release's golden image entry is missing or malformed (a release the builder does not build is GB-536), or `--step` names a step the builder does not have. Nothing ran."
     causes:
       - "the model's name is misspelt, or it is a model of another builder"
       - "the model's golden_image entry was removed or changed by hand"

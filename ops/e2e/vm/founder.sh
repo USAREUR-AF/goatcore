@@ -144,7 +144,9 @@
 #
 # --node-address USER@ADDRESS (with --then network-tap or network-jump, gate rows J22 and
 # J16 on hardware): the --then machine is the real machine at ADDRESS, reached from this
-# machine over SSH as USER, which has sudo there; no VM is made for it. There is no
+# machine over SSH as USER, which is the lab's first-reach account, ubuntu (join-node
+# reaches every new machine as the project's deploy.ssh_user), with key login and
+# NOPASSWD sudo there; no VM is made for it. There is no
 # default: the run reaches only the machine named. It joins the lab's segment at the
 # address its VM would have (10.88.0.9 for a tap, 10.88.0.6 for a jump box) through
 # ops/e2e/vm/node-link.py: on this machine the segment end, a process with no root and
@@ -162,7 +164,8 @@
 # it, so such a run is a --keep run. Without --keep, the run's end takes goat-lab-link,
 # its files and the laptop's key off the machine again. FOUNDER_NODE_KNOWN_HOSTS names the
 # known-hosts file that holds the machine's host key (default: SSH's own); the host key
-# is never accepted unseen.
+# is never accepted unseen. A real jump box is read before any VM is made: a TCP listener
+# besides SSH and loopback, which phase 15's network-jump-accepts-only-ssh refuses, stops the run there.
 #
 # FOUNDER_HOOK names a command to run on this machine after the VMs are up and before
 # the standup, for an experiment; the record names it. A run with one is not a run of
@@ -199,7 +202,7 @@ while [ $# -gt 0 ]; do
     --mode) MODE="${2:-}"; shift 2 ;;
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
-    -h|--help) sed -n '2,180p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,184p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -329,6 +332,9 @@ if [ -n "$REAL" ]; then
   { [ "$REAL_USER@$REAL_ADDR" = "$REAL" ] && printf '%s' "$REAL_USER" | grep -Eqx '[a-z_][a-z0-9_-]{0,31}' \
     && printf '%s' "$REAL_ADDR" | grep -Eqx '([0-9]{1,3}\.){3}[0-9]{1,3}'; } \
     || die "--node-address is <user>@<IPv4 address> of the real machine, not $REAL"
+  # join-node reaches every new machine as the project's deploy.ssh_user, the lab's
+  # ubuntu, from its phase 2 on: another account fails there, after the founder's run.
+  [ "$REAL_USER" = ubuntu ] || die "--node-address's user is the lab's first-reach account, ubuntu (join-node reaches every new machine as deploy.ssh_user), not $REAL_USER: give the machine an ubuntu account with key login and NOPASSWD sudo"
   case "$THEN" in
     network-tap) REAL_N=$TP_N; TP_USER=$REAL_USER ;;
     network-jump) REAL_N=$NJ_N; NJ_USER=$REAL_USER ;;
@@ -441,6 +447,37 @@ real_node_link() {
 real_node_unlink() {
   on_real 'sudo systemctl disable -q --now goat-lab-link; sudo rm -f /etc/systemd/system/goat-lab-link.service; sudo rm -rf /usr/local/lib/goat-lab-link /etc/systemd/system/goat-lab-link.service.d; sudo systemctl daemon-reload; k=$(cat); grep -vxF "$k" ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.goat-lab || true; cat ~/.ssh/authorized_keys.goat-lab > ~/.ssh/authorized_keys; rm -f ~/.ssh/authorized_keys.goat-lab' < "$WORK/laptop-admin.pub"
 }
+# real_node_listeners: the jump box's TCP listeners, read before any VM is made, with
+# phase 15's own row network-jump-accepts-only-ssh, its command read from the manifest as
+# the acceptance runner runs it: 0 when the row would pass; 1 when it would not, printing
+# its count and each listener it counts (address, process); 2 when the machine
+# cannot be read.
+real_node_listeners() {
+  local cmd out
+  cmd=$(python3 -c 'import sys, yaml
+rows = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["tests"]
+print(next(r for r in rows if r["id"] == "network-jump-accepts-only-ssh")["params"]["cmd"])' "$HERE/../../validation/acceptance-tests.yaml") || return 2
+  out=$(on_real "sudo -n $cmd") || return 2
+  [ "$out" != none ] || return 0
+  case "$out" in *" besides SSH") ;; *) return 2 ;; esac
+  printf '%s\n' "$out"
+  # The listing skips what the row skips: SSH, loopback, and NetBird's own resolver on
+  # the machine's mesh address.
+  on_real "$(cat <<'LIST'
+m=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{split($4, x, "/"); print x[1]}')
+sudo -n ss -Hltnp | awk -v m="$m" '
+  $4 ~ /^(127\.[0-9.]+|\[::1\])(%[^:]*)?:/ || $4 ~ /:22$/ { next }
+  m != "" && $4 == m ":53" && $0 ~ /users:\(\("netbird",/ && $0 !~ /\),\("/ { next }
+  { p = $6; sub(/^users:\(\("/, "", p); sub(/".*/, "", p); print $4 " " p }'
+LIST
+)"
+  return 1
+}
+# A jump box that already listens on TCP besides SSH fails phase 15's
+# network-jump-accepts-only-ssh at the run's end: it is refused here, before any VM.
+LISTEN_RC=0; LISTENERS=$([ "$THEN" != network-jump ] || [ -z "$REAL" ] || real_node_listeners) || LISTEN_RC=$?
+[ "$LISTEN_RC" != 1 ] || die "the jump box $REAL already listens on TCP besides SSH, which phase 15's network-jump-accepts-only-ssh refuses at the run's end: $(printf '%s' "$LISTENERS" | paste -sd ';' -). Stop those services, or use a freshly installed machine, and run again; no VM was made"
+[ "$LISTEN_RC" = 0 ] || [ "$LISTEN_RC" = 1 ] || die "the jump box $REAL: its TCP listeners could not be read (sudo -n ss -Hltnp over SSH), so phase 15's network-jump-accepts-only-ssh cannot be checked before the run; no VM was made"
 REAL_FAMILY=host-class; TP_FAMILY=host-class; NJ_FAMILY=host-class
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2"
@@ -895,6 +932,11 @@ for line in open(src).read().split("\n"):
 open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: what it says differently from the founder this was copied from.\n" + add)
 PY
     DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
+    # Its LAN zone: the copied group_vars turn the site's LAN DNS on, and join-node
+    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520): the founder's
+    # names, and the name the play's smoke test asks at the node's own address.
+    on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
+    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
     # --then goat-processors: the runner publishes on this site's own router, which
     # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
     # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so
