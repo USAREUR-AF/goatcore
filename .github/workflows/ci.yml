@@ -29,8 +29,8 @@ jobs:
   # cannot be computed run everything.
   #
   # `rpi` is narrower: the Pi flash lint and scratch-disk flash steps in
-  # python-and-ansible run only when a pull request changes
-  # ops/rpi-base-image/, their test scripts or this workflow. Pushes to main,
+  # python-and-ansible, and the rpi-dracut-arm64 job, run only when a pull
+  # request changes ops/rpi-base-image/, their test scripts or this workflow. Pushes to main,
   # workflow_dispatch and a diff that cannot be computed run them.
   changes:
     runs-on: ubuntu-24.04
@@ -78,7 +78,7 @@ jobs:
               echo "$is_doc  $f"
               [ "$is_doc" = no ] && code=true
               case "$f" in
-                ops/rpi-base-image/*|ops/ci/test-rpi-flash-linux.sh|ops/ci/test-rpi-tang-linux.sh|tests/test_rpi_flash.py|tests/test_rpi_verify_image.py|.github/workflows/ci.yml) rpi=true ;;
+                ops/rpi-base-image/*|ops/ci/test-rpi-flash-linux.sh|ops/ci/test-rpi-tang-linux.sh|ops/ci/test-rpi-dracut-*.sh|tests/test_rpi_flash.py|tests/test_rpi_verify_image.py|tests/test_rpi_dracut*.py|.github/workflows/ci.yml) rpi=true ;;
               esac
               for d in $go_inputs; do
                 case "$f" in "$d"|"$d"/*) go=true ;; esac
@@ -275,8 +275,8 @@ jobs:
       - name: Pi flash scripts lint clean
         if: needs.changes.outputs.rpi == 'true'
         run: |
-          shellcheck ops/rpi-base-image/00-prerequisites.sh ops/rpi-base-image/01-flash.sh ops/rpi-base-image/04-bind-tang.sh ops/ci/test-rpi-flash-linux.sh ops/ci/test-rpi-tang-linux.sh
-          shellcheck -S warning ops/rpi-base-image/*.sh ops/rpi-base-image/helper-scripts/*.sh
+          shellcheck ops/rpi-base-image/00-prerequisites.sh ops/rpi-base-image/01-flash.sh ops/rpi-base-image/04-bind-tang.sh ops/ci/test-rpi-flash-linux.sh ops/ci/test-rpi-tang-linux.sh ops/ci/test-rpi-dracut-*.sh
+          shellcheck -S warning ops/rpi-base-image/*.sh ops/rpi-base-image/helper-scripts/*.sh ops/rpi-base-image/dracut/*.sh
       # A scsi_debug RAM disk stands in for the SD card; the runner's own disks
       # are only ever passed to --dry-run, which must refuse them.
       - name: Pi flash script refuses unsafe targets and flashes a scratch disk on Linux
@@ -503,6 +503,24 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: bash ops/ci/test-host-firewall-role.sh
+
+  # The Ubuntu 26.04 Pi steps (ops/rpi-base-image/dracut/) build their
+  # initramfs with dracut. This job builds one on an arm64 runner, in an
+  # ubuntu:26.04 container with the raspi kernel the Pi boots, and reads back
+  # what each step put in it (ops/ci/test-rpi-dracut-*.sh). It needs no Pi
+  # and changes nothing on the runner outside the container.
+  rpi-dracut-arm64:
+    needs: changes
+    if: needs.changes.outputs.rpi == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: a 26.04 raspi-kernel initramfs from the Tang step holds clevis, its Tang pin and the network
+        timeout-minutes: 15
+        run: bash ops/ci/test-rpi-dracut-tang-linux.sh
 
   bats-bash32:
     # Keep the Bats harness on host Bash 5 so failed [[ assertions are reliable.
@@ -778,7 +796,7 @@ jobs:
   # `needs`. docs/design/ci-discipline.md, "Merge queue".
   ci-result:
     if: always()
-    needs: [changes, rust, go, python-and-ansible, python-tests, federation-standup-python, peering-forwarder, peering-host-firewall, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards]
+    needs: [changes, rust, go, python-and-ansible, python-tests, federation-standup-python, peering-forwarder, peering-host-firewall, rpi-dracut-arm64, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
