@@ -100,7 +100,7 @@ class BundleSources(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
                 update = r.stdout.split("TASK [apt reads its own sources again]", 1)
                 self.assertEqual(len(update), 2, r.stdout[-4000:])
-                self.assertTrue(update[1].lstrip().startswith("skipping"), "an offline removal ran apt-get update: " + update[1][:400])
+                self.assertTrue(update[1].lstrip(" *\n").startswith("skipping"), "an offline removal ran apt-get update: " + update[1][:400])
                 self.assertEqual(run(["docker", "exec", host, "test", "-f", own]).returncode, 0, f"{own} was not put back")
                 self.assertEqual(run(["docker", "exec", host, "bash", "-c", "ls /etc/apt/sources.list.d/ /etc/apt/ | grep -c goat-bundle-off"]).stdout.strip(), "0")
             finally:
