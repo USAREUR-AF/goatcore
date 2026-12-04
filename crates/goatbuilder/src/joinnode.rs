@@ -1690,6 +1690,7 @@ impl Converge<'_> {
         }
         self.site_storage(ev, &l)?;
         self.site_services(ev)?;
+        self.oidc_surfaces(ev)?;
         self.admin_surfaces(ev)
     }
 
@@ -1741,6 +1742,96 @@ impl Converge<'_> {
         self.require_credentials(ev, &present, &site_service_ledger, &adjust, ("GB-512", "the site's services", "[site services]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[site services] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+        }
+        Ok(())
+    }
+
+    /// The site's OIDC-gated surfaces (gate row I3): isitup, the consistency
+    /// console, relay-health and the compliance proxy (`OIDC_SURFACES`), each
+    /// only when the end-state model marks it present on this node with no
+    /// gap, after the site's services and before its admin surfaces. Each
+    /// surface's OAuth2 client is a Hydra client, a write only the goatnet's
+    /// hub makes, which replicates to every site (write inventory K15): it is
+    /// written first at the hub's Hydra under `<surface>-<site_id>`
+    /// (`site-oidc-client-at-hub.yml`, on the group whose Spock node name is
+    /// `goatnet_hub_site`), then the surface's play runs on the node with its
+    /// client at the hub and that id. At the hub's own site each play runs as
+    /// standup runs it, writing its client at the site's own Hydra. The run is
+    /// refused before any phase (GB-513) when the goatnet names no hub that a
+    /// group of the inventory is, or the checkout has no play for a surface.
+    /// In phase 3, before the node changes, each credential the plays read is
+    /// required by name (the compliance proxy's fixed names always), and the
+    /// hub play's own checks run check only (GB-513). A model that was not
+    /// read deploys none; the publishers' SKIP line already says why.
+    fn oidc_surfaces(&self, ev: &mut Vec<Phase>) -> Result<()> {
+        let Converge { repo, r, site_group, pre, inv, .. } = *self;
+        let (site, node) = (self.o.site, self.o.node);
+        let Ok(services) = model_services(repo, site) else { return Ok(()) };
+        let on = |s: &serde_json::Value| s.get("hosts").and_then(|h| h.as_array()).is_some_and(|h| h.iter().any(|n| n.as_str() == Some(node)));
+        let placed = services.values().any(on);
+        let here = |s: &serde_json::Value| if placed { on(s) } else { s.get("class").and_then(|c| c.as_str()) == Some("mgmt") };
+        let built = |s: &serde_json::Value| s.get("present") == Some(&serde_json::Value::Bool(true)) && s.get("gap").is_none_or(serde_json::Value::is_null) && here(s);
+        let surfaces: Vec<(&str, &str, &str, &str)> = OIDC_SURFACES.iter().copied().filter(|(name, ..)| services.get(*name).is_some_and(built)).collect();
+        if surfaces.is_empty() {
+            return Ok(());
+        }
+        let names = surfaces.iter().map(|(name, ..)| *name).collect::<Vec<_>>().join(", ");
+        let mut absent: Vec<String> = surfaces.iter().filter(|(_, play, ..)| !repo.join("ops/ansible").join(play).is_file()).map(|(name, play, ..)| format!("{name} (ops/ansible/{play})")).collect();
+        if !repo.join("ops/ansible").join(OIDC_HUB_PLAY).is_file() {
+            absent.push(format!("the hub's client step (ops/ansible/{OIDC_HUB_PLAY})"));
+        }
+        if !absent.is_empty() {
+            return Err(goat_errors::coded("GB-513", format!("the end-state model marks {names} present at {site}, and this checkout has no play for {}: join-node deploys each OIDC-gated surface the site declares, its client written at the goatnet's hub. Bring the play into the checkout, or turn the surface's switch off in group_vars/{site_group}/ with its reason. Nothing on the node was changed", absent.join(", "))).into());
+        }
+        let targets = targets::load(repo)?;
+        let Some(t) = targets.get(self.o.class) else { return Ok(()) };
+        let hub = targets::value_of(repo, t, site, node, "goatnet_hub_site")?;
+        let Some((hub, hub_at)) = hub.clone().and_then(|h| hub_group(repo, &h).map(|g| (h, g))) else {
+            let lacks = match hub {
+                Some(h) => format!("a hub that a group of the inventory is: goatnet_hub_site is {h}, and no <site_id>_hosts group is that Spock node"),
+                None => "the goatnet's hub (goatnet_hub_site, in the goatnet's group_vars)".to_string(),
+            };
+            return Err(goat_errors::coded("GB-513", format!("the end-state model marks {names} present at {site}, and each one's OAuth2 client is written at the goatnet's hub: {node} lacks {lacks}. Declare it, or turn the surface's switch off in group_vars/{site_group}/ with its reason. Nothing on the node was changed")).into());
+        };
+        let at_hub = hub_at == site_group;
+        let present: Vec<(&str, &str)> = surfaces.iter().map(|(name, play, ..)| (*name, *play)).collect();
+        let compliance = present.iter().any(|(name, _)| *name == "compliance-proxy");
+        let adjust = |needed: &mut std::collections::BTreeSet<String>| {
+            // ansible-preflight.sh sets the deploy's source tree on every
+            // play (the rollback ledger and isitup record it): not a credential.
+            needed.retain(|env| env != "GOAT_DEPLOY_SOURCE_TREE");
+            // compliance-proxy-deploy.yml reads these by fixed name in its
+            // own vars, which the scan of the group_vars does not see.
+            if compliance {
+                needed.extend(COMPLIANCE_PROXY_ENV.iter().map(|e| e.to_string()));
+            }
+        };
+        self.require_credentials(ev, &present, &oidc_ledger, &adjust, ("GB-513", "the site's OIDC-gated surfaces", "[OIDC surfaces]"))?;
+        let hub_args = |name: &str| format!("{OIDC_HUB_PLAY} -e target={hub_at} -e joining_site_group={site_group} -e site_oidc_surface={name}");
+        if !at_hub {
+            // The hub play's own checks, read-only, after the credential gates
+            // and before the node changes: the surface, the redirect URI, the
+            // secret, the hub and its one admin writer. The play ends before
+            // any call to Hydra; only this invocation sets the switch true.
+            let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
+            for (i, (name, ..)) in surfaces.iter().enumerate() {
+                ev.insert(at + i, Phase {
+                    n: 3,
+                    kind: "GATE",
+                    label: format!("[OIDC surfaces, hub checks] {site}'s {name} client, read-only, before the node changes ({OIDC_HUB_PLAY}, check only): the hub ({hub}, {hub_at}) answers and has one admin writer, the redirect URI is https on {site}'s own names, and the client secret is resolved. Nothing is written"),
+                    cmd: format!("cd '{r}/ops/ansible' && {{ {pre} {inv} {} -e site_oidc_client_check_only=true || {{ echo 'GB-513: the hub refused the checks for the {name} client of {site} (above), or did not answer. Nothing on the node was changed'; exit 1; }}; }}", hub_args(name)),
+                    writes: Vec::new(),
+                });
+            }
+        }
+        for (name, play, switch, id) in surfaces {
+            if at_hub {
+                ev.push(p13("A", &format!("[OIDC surfaces] {name} ({play}), limited to the node: the end-state model marks it present at {site}, the goatnet's hub ({hub}), so the play writes its client at the site's own Hydra under the id standup gives it"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
+                continue;
+            }
+            ev.push(p13("A", &format!("[OIDC surfaces] {site}'s {name} OAuth2 client, {name}-<site_id>, written at the goatnet's hub ({hub}, {hub_at}'s Hydra; {OIDC_HUB_PLAY}): a Hydra client is a write only the hub makes, and it replicates to {site}'s Hydra"), format!("cd '{r}/ops/ansible' && {pre} {inv} {} -e site_oidc_client_check_only=false", hub_args(name))));
+            let switch = if switch.is_empty() { String::new() } else { format!(" -e {switch}=true") };
+            ev.push(p13("A", &format!("[OIDC surfaces] {name} ({play}), limited to the node: the end-state model marks it present at {site}; it signs in with the client the hub holds, and the play writes none"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}{switch} -e '{id}={name}-{{{{ site_id }}}}'")));
         }
         Ok(())
     }
@@ -2924,6 +3015,42 @@ fn site_service_ledger(name: &str) -> &'static str {
     }
 }
 
+/// The OIDC-gated surfaces join-node deploys at a joining site's core node
+/// (gate row I3), in the order it runs them: the end-state name, the play,
+/// the switch that leaves the play's client step to the hub (none for the
+/// compliance proxy, whose play writes no client), and the variable the play
+/// takes the client id from. Each one's client is written at the hub first
+/// (`OIDC_HUB_PLAY`).
+const OIDC_SURFACES: [(&str, &str, &str, &str); 4] = [
+    ("isitup", "isitup-deploy.yml", "isitup_oidc_client_at_hub", "isitup_oidc_client_id"),
+    ("consistency-console", "consistency-console-deploy.yml", "consistency_console_oidc_client_at_hub", "consistency_console_oauth2_proxy_client_id"),
+    ("relay-health", "relay-health-deploy.yml", "relay_health_oidc_client_at_hub", "relay_health_oauth2_proxy_oidc_client_id"),
+    ("compliance-proxy", "compliance-proxy-deploy.yml", "", "compliance_proxy_oidc_client_id"),
+];
+
+/// The play that writes an OIDC-gated surface's client at the goatnet's hub.
+const OIDC_HUB_PLAY: &str = "site-oidc-client-at-hub.yml";
+
+/// What compliance-proxy-deploy.yml reads from the environment by fixed name.
+const COMPLIANCE_PROXY_ENV: [&str; 6] = [
+    "COMPLIANCE_PROXY_OIDC_CLIENT_SECRET",
+    "COMPLIANCE_PROXY_COOKIE_SECRET",
+    "COMPLIANCE_FUNCTION_URL_HOST",
+    "COMPLIANCE_FUNCTION_URL_REGION",
+    "COMPLIANCE_INVOKE_AWS_ACCESS_KEY_ID",
+    "COMPLIANCE_INVOKE_AWS_SECRET_ACCESS_KEY",
+];
+
+/// An OIDC-gated surface's ledger name, as the end-state catalog gives it.
+fn oidc_ledger(name: &str) -> &'static str {
+    match name {
+        "isitup" => "isitup",
+        "consistency-console" => "consistency-console",
+        "relay-health" => "relay-health",
+        _ => "compliance-proxy",
+    }
+}
+
 /// The admin surfaces join-node deploys at a joining site's core node once the
 /// goatnet opens a write class (gate rows I3, I4), in the order it runs them:
 /// the portal and the id console before the onboard-runner, which works for
@@ -3008,7 +3135,7 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 19] = [
+const BUILDERS: [(&str, &[&str]); 23] = [
     ("minio-bootstrap.yml", &["minio"]),
     ("portal-deploy.yml", &["portal"]),
     ("id-admin-console-deploy.yml", &["id-admin-console"]),
@@ -3026,6 +3153,10 @@ const BUILDERS: [(&str, &[&str]); 19] = [
     ("lan-coredns-deploy.yml", &["lan-coredns"]),
     ("goat-docs-deploy.yml", &["goat-docs"]),
     ("goat-logship-deploy.yml", &["goat-logship"]),
+    ("isitup-deploy.yml", &["isitup"]),
+    ("consistency-console-deploy.yml", &["consistency-console"]),
+    ("relay-health-deploy.yml", &["relay-health"]),
+    ("compliance-proxy-deploy.yml", &["compliance-proxy"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node; Grafana too, unless the step turns it
     // off (built_by).

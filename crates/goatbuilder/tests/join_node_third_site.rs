@@ -427,7 +427,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)).chain(SITE_SERVICE_SECRETS.iter().map(|(_, v)| *v)) {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)).chain(SITE_SERVICE_SECRETS.iter().map(|(_, v)| *v)).chain(OIDC_SURFACE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
@@ -1194,6 +1194,179 @@ fn a_joiners_core_node_runs_the_site_services_it_declares() {
     for (_, play) in SITE_SERVICE_PLAYS {
         assert!(!log.contains(play), "{play} ran for a site that does not declare it:\n{log}");
     }
+}
+
+/// Gate row I3, the OIDC-gated surfaces: gamma turns on isitup, the
+/// consistency console, relay-health and the compliance proxy, with each
+/// credential their plays read named in its group_vars as newsite-secrets.sh
+/// mints them (the compliance play reads its own fixed names). `hub` is the
+/// goatnet's hub (`goatnet_hub_site` in group_vars/all), none when `None`.
+/// The real plays and roles are copied, so the credentials the run requires
+/// are the ones they read. This test's copy only.
+fn declare_oidc_surfaces_at_gamma(checkout: &Path, hub: Option<&str>) {
+    let a = checkout.join("ops/ansible");
+    if let Some(h) = hub {
+        std::fs::write(a.join("group_vars/all.yml"), format!("goatnet_hub_site: {h}\n")).unwrap();
+    }
+    let gv = a.join("group_vars/gamma_hosts/vars.yml");
+    let mut text = std::fs::read_to_string(&gv).unwrap();
+    text.push_str(
+        "isitup_enabled: true\n\
+         isitup_oidc_client_secret: \"{{ lookup('env', 'GAMMA_ISITUP_OIDC_CLIENT_SECRET') }}\"\n\
+         isitup_cookie_secret: \"{{ lookup('env', 'GAMMA_ISITUP_COOKIE_SECRET') }}\"\n\
+         consistency_console_enabled: true\n\
+         consistency_console_oauth2_proxy_client_secret: \"{{ lookup('env', 'GAMMA_CONSISTENCY_CONSOLE_OAUTH2_PROXY_CLIENT_SECRET') }}\"\n\
+         consistency_console_oauth2_proxy_cookie_secret: \"{{ lookup('env', 'GAMMA_CONSISTENCY_CONSOLE_OAUTH2_PROXY_COOKIE_SECRET') }}\"\n\
+         relay_health_enabled: true\n\
+         relay_health_oauth2_proxy_client_secret: \"{{ lookup('env', 'GAMMA_RELAY_HEALTH_OAUTH2_PROXY_CLIENT_SECRET') }}\"\n\
+         relay_health_oauth2_proxy_cookie_secret: \"{{ lookup('env', 'GAMMA_RELAY_HEALTH_OAUTH2_PROXY_COOKIE_SECRET') }}\"\n\
+         compliance_proxy_enabled: true\n",
+    );
+    std::fs::write(&gv, text).unwrap();
+    let r = repo_root();
+    for (_, play, _, _) in OIDC_SURFACES {
+        std::fs::copy(r.join("ops/ansible").join(play), a.join(play)).unwrap();
+    }
+    // The hub play, when this tree has it.
+    let hub_play = r.join("ops/ansible/site-oidc-client-at-hub.yml");
+    if hub_play.is_file() {
+        std::fs::copy(&hub_play, a.join("site-oidc-client-at-hub.yml")).unwrap();
+    }
+    for role in ["isitup", "isitup-oidc-client", "consistency-console", "consistency-console-oidc-client", "relay-health", "compliance-proxy", "rollback-ledger", "site-oidc-client-at-hub"] {
+        let from = r.join("ops/ansible/roles").join(role);
+        if from.is_dir() {
+            copy_tree(&from, &a.join("roles").join(role));
+        }
+    }
+}
+
+/// Each OIDC-gated surface in the order join-node runs them: its end-state
+/// name, its play, the switch that leaves its client to the hub (none for the
+/// compliance proxy, whose play writes no client), and the variable its play
+/// takes the client id from.
+const OIDC_SURFACES: [(&str, &str, &str, &str); 4] = [
+    ("isitup", "isitup-deploy.yml", "isitup_oidc_client_at_hub", "isitup_oidc_client_id"),
+    ("consistency-console", "consistency-console-deploy.yml", "consistency_console_oidc_client_at_hub", "consistency_console_oauth2_proxy_client_id"),
+    ("relay-health", "relay-health-deploy.yml", "relay_health_oidc_client_at_hub", "relay_health_oauth2_proxy_oidc_client_id"),
+    ("compliance-proxy", "compliance-proxy-deploy.yml", "", "compliance_proxy_oidc_client_id"),
+];
+/// The credentials the four plays read, with the stand-in value each run
+/// holds; each is a phase 3 gate.
+const OIDC_SURFACE_SECRETS: [(&str, &str); 12] = [
+    ("GAMMA_ISITUP_OIDC_CLIENT_SECRET", "ISITUPOIDC-SENTINEL-0021-0123456789abcdef"),
+    ("GAMMA_ISITUP_COOKIE_SECRET", "ISITUPCOOKIE-SENTINEL-0022-0123"),
+    ("GAMMA_CONSISTENCY_CONSOLE_OAUTH2_PROXY_CLIENT_SECRET", "CCOIDC-SENTINEL-0023-0123456789abcdefgh"),
+    ("GAMMA_CONSISTENCY_CONSOLE_OAUTH2_PROXY_COOKIE_SECRET", "CCCOOKIE-SENTINEL-0024-012345678"),
+    ("GAMMA_RELAY_HEALTH_OAUTH2_PROXY_CLIENT_SECRET", "RHOIDC-SENTINEL-0025-0123456789abcdefgh"),
+    ("GAMMA_RELAY_HEALTH_OAUTH2_PROXY_COOKIE_SECRET", "RHCOOKIE-SENTINEL-0026-012345678"),
+    ("COMPLIANCE_PROXY_OIDC_CLIENT_SECRET", "CPOIDC-SENTINEL-0027-0123456789abcdefgh"),
+    ("COMPLIANCE_PROXY_COOKIE_SECRET", "CPCOOKIE-SENTINEL-0028-012345678"),
+    ("COMPLIANCE_FUNCTION_URL_HOST", "CPURLHOST-SENTINEL-0029"),
+    ("COMPLIANCE_FUNCTION_URL_REGION", "CPREGION-SENTINEL-0030"),
+    ("COMPLIANCE_INVOKE_AWS_ACCESS_KEY_ID", "CPAKID-SENTINEL-0031"),
+    ("COMPLIANCE_INVOKE_AWS_SECRET_ACCESS_KEY", "CPAKSECRET-SENTINEL-0032"),
+];
+
+/// The phase 3 gates a run printed under `tag`, by the variable each requires.
+fn gates_of(v: &serde_json::Value, tag: &str) -> std::collections::BTreeSet<String> {
+    let prefix = format!("=== Phase 3 [GATE] {tag} ");
+    v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["detail"].as_str())
+        .filter_map(|d| d.strip_prefix(prefix.as_str()))
+        .map(|d| d.split(' ').next().unwrap().to_string())
+        .collect()
+}
+
+/// Gate row I3, the OIDC-gated surfaces: each one gamma declares gets its
+/// OAuth2 client, `<surface>-gamma`, written at the goatnet's hub (alpha)
+/// first, then runs its own play on gamma's core node with its client at the
+/// hub, in a fixed order after the site's storage. Phase 3 runs the hub
+/// play's checks for each, check only, and requires each credential the
+/// plays read. A missing credential stops phase 3 (GB-513) before any surface
+/// play; a goatnet that names no hub is refused before any phase (GB-513); a
+/// site that is the hub runs each play as standup does, writing its client at
+/// its own Hydra. No credential's value is in any record.
+#[test]
+fn a_joiners_core_node_runs_its_oidc_surfaces_with_their_clients_at_the_hub() {
+    let s = site();
+    declare_oidc_surfaces_at_gamma(&s.checkout, Some("alpha"));
+    let (out, v) = join_node_env(&s, Some("2"), &[], &OIDC_SURFACE_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
+    let find = |needle: &str| plays.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no play ran with `{needle}`: {plays:#?}"));
+    let baseline = find("mgmt-host-baseline.yml");
+    let storage = find("audit-subscriber-deploy.yml -e target=gamma_hosts -l gamma-core-1");
+    let mut last = storage;
+    for (name, play, at_hub, id) in OIDC_SURFACES {
+        let hub_args = format!("site-oidc-client-at-hub.yml -e target=alpha_hosts -e joining_site_group=gamma_hosts -e site_oidc_surface={name}");
+        let check = find(&format!("{hub_args} -e site_oidc_client_check_only=true"));
+        assert!(check < baseline, "{name}: the hub's checks run in phase 3, before the node changes: {plays:#?}");
+        let write = find(&format!("{hub_args} -e site_oidc_client_check_only=false"));
+        let switch = if at_hub.is_empty() { String::new() } else { format!(" -e {at_hub}=true") };
+        let site_play = find(&format!("{play} -e target=gamma_hosts -l gamma-core-1{switch} -e {id}={name}-{{{{ site_id }}}}"));
+        assert!(last < write && write < site_play, "{name}: the hub writes its client after the storage and the surfaces before it, and before its play: {plays:#?}");
+        last = site_play;
+    }
+    let named: Vec<&str> = v["checks"].as_array().unwrap().iter().filter(|c| c["name"] == "not-run").filter_map(|c| c["detail"].as_str()).collect();
+    for (name, ..) in OIDC_SURFACES {
+        assert!(!named.iter().any(|d| d.starts_with(&format!("{name} \u{2014} "))), "{name} is built and named: {named:#?}");
+    }
+    assert_eq!(gates_of(&v, "[OIDC surfaces]"), OIDC_SURFACE_SECRETS.iter().map(|(e, _)| e.to_string()).collect(), "{v:#}");
+    assert_no_secret_in_any_record(&s, &says(&out));
+
+    // One credential missing: phase 3 stops the run with GB-513, naming it,
+    // and no client is written and no surface play runs.
+    let s = site();
+    declare_oidc_surfaces_at_gamma(&s.checkout, Some("alpha"));
+    let held: Vec<(&str, &str)> = OIDC_SURFACE_SECRETS.iter().copied().filter(|(e, _)| *e != "GAMMA_RELAY_HEALTH_OAUTH2_PROXY_COOKIE_SECRET").collect();
+    let (out, _) = join_node_env(&s, Some("2"), &[], &held);
+    assert!(!out.status.success(), "{}", says(&out));
+    let text = says(&out);
+    assert!(text.contains("GB-513: GAMMA_RELAY_HEALTH_OAUTH2_PROXY_COOKIE_SECRET is not set"), "{text}");
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(!log.contains("site_oidc_client_check_only=false"), "a client was written after phase 3 refused:\n{log}");
+    for (_, play, ..) in OIDC_SURFACES {
+        assert!(!log.contains(play), "{play} ran after phase 3 refused:\n{log}");
+    }
+    assert_no_secret_in_any_record(&s, &text);
+
+    // No hub: refused before any phase.
+    let s = site();
+    declare_oidc_surfaces_at_gamma(&s.checkout, None);
+    let (out, v) = join_node_env(&s, Some("2"), &[], &OIDC_SURFACE_SECRETS);
+    assert!(!out.status.success(), "{}", says(&out));
+    let text = says(&out);
+    assert!(text.contains("GB-513") && text.contains("goatnet_hub_site"), "{text}");
+    assert_eq!(phases(&v), Vec::<u64>::new(), "{text}");
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("ssh ")), "a phase ran:\n{log}");
+
+    // A hub no group of the inventory is: refused the same way.
+    let s = site();
+    declare_oidc_surfaces_at_gamma(&s.checkout, Some("omega"));
+    let (out, _) = join_node_env(&s, Some("2"), &[], &OIDC_SURFACE_SECRETS);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-513"), "{}", says(&out));
+    assert!(!std::fs::read_to_string(&s.log).unwrap_or_default().lines().any(|l| l.starts_with("play ")));
+
+    // gamma is the hub: each play runs as standup runs it, writing its client
+    // at gamma's own Hydra under the id it already has.
+    let s = site();
+    declare_oidc_surfaces_at_gamma(&s.checkout, Some("gamma"));
+    let (out, v) = join_node_env(&s, Some("2"), &[], &OIDC_SURFACE_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    let log = std::fs::read_to_string(&s.log).unwrap();
+    assert!(!log.contains("site-oidc-client-at-hub.yml"), "{log}");
+    for (_, play, _, _) in OIDC_SURFACES {
+        let line = log.lines().find(|l| l.starts_with("play ") && l.contains(&format!("{play} -e target=gamma_hosts -l gamma-core-1"))).unwrap_or_else(|| panic!("{play} did not run:\n{log}"));
+        assert!(!line.contains("oidc_client_at_hub") && !line.contains("client_id="), "{line}");
+    }
+    assert_eq!(gates_of(&v, "[OIDC surfaces]"), OIDC_SURFACE_SECRETS.iter().map(|(e, _)| e.to_string()).collect(), "{v:#}");
+    assert_no_secret_in_any_record(&s, &says(&out));
 }
 
 /// Gate row I3, the front door: gamma declares signal federation off and no
