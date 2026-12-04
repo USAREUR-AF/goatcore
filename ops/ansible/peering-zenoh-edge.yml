@@ -46,7 +46,7 @@
   post_tasks:
     # Two drivers (drivers: two): the edge driver's phase 12 hands the controller what
     # each edge host's router runs with; docs/design/federation-two-drivers.md.
-    - name: Phase 12's edge result, this edge host's entry
+    - name: The edge result, this edge host's entry
       ansible.builtin.include_tasks: tasks/peering-edge-router-result.yml
       when: (peering_edge_router_result | default('')) | length > 0
 
