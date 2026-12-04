@@ -3,7 +3,8 @@
 # core router, run from the controller on two drivers.
 #
 #   Design:   docs/design/federation-two-drivers.md ("Phase 12")
-#   Role:     roles/goat-zenoh-edge/ (tasks/core-checks.yml)
+#   Tasks:    roles/goat-zenoh-edge/tasks/core-checks.yml, with the role's defaults; the role
+#             itself is not run, so its dependencies (rollback-ledger) write nothing here
 #
 # On a peering declared `drivers: two` the edge driver has no route to our core, so
 # the controller runs the two checks peering-zenoh-edge.yml makes against it
@@ -25,6 +26,11 @@
   gather_facts: false
   become: true
   pre_tasks:
+    # The role's defaults first, so the edge group's rendered values below override them,
+    # as role defaults are overridden on the edge.
+    - name: The edge role's defaults the checks read
+      ansible.builtin.include_vars:
+        file: roles/goat-zenoh-edge/defaults/main.yml
     - name: Read what `goat federate apply` rendered for the edge group
       ansible.builtin.include_tasks: tasks/peering-applied-vars.yml
     - name: The record's path, the rendered values and one core host are named
@@ -42,7 +48,7 @@
           Nothing was written.
         quiet: true
   tasks:
+    # The task file, not the role: the role's dependencies (rollback-ledger) would write
+    # on the core, and this play writes nothing there.
     - name: Check our core router against what the edge admits
-      ansible.builtin.include_role:
-        name: goat-zenoh-edge
-        tasks_from: core-checks.yml
+      ansible.builtin.include_tasks: roles/goat-zenoh-edge/tasks/core-checks.yml
