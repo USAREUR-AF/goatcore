@@ -311,6 +311,12 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 			atA: []step{{"insert", `INSERT INTO slots (slot_id, idx, assigned_to, assignment_id, identity_id, lifecycle_class) VALUES ('rogue', 3, 'x', 'y', 'z', 'test')`, nil}}},
 		{name: "another site's slot deleted",
 			atA: []step{{"delete", `DELETE FROM slots WHERE idx = 2`, nil}}},
+		{name: "a free slot given a holder with revoked_at set",
+			atA: []step{{"claim", `UPDATE slots SET assigned_to = 'sys-a', assigned_at = 1, revoked_at = 7 WHERE idx = 3`, nil}}},
+		{name: "a second row at another slot's index",
+			atA: []step{{"insert", `INSERT INTO slots (slot_id, idx) VALUES ('dup-2', 2)`, nil}}},
+		{name: "every slot truncated",
+			atA: []step{{"truncate", `TRUNCATE slots CASCADE`, nil}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -359,6 +365,22 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 		}
 	})
 
+	t.Run("slot ranges truncated away from the hub", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ownedSlot(t, r) // at site_b
+		if _, err := r.DB().ExecContext(t.Context(), `TRUNCATE slot_ranges`); !refusedHere(err) {
+			t.Fatalf("TRUNCATE slot_ranges at site_b: %v, want the hub-only refusal", err)
+		}
+	})
+
+	t.Run("a second row at the owner's own index", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ownedSlot(t, r) // at site_b, which owns idx 2
+		if _, err := r.DB().ExecContext(t.Context(), `INSERT INTO slots (slot_id, idx) VALUES ('dup-own-2', 2)`); err == nil {
+			t.Fatal("site_b inserted a second slot row at its own index 2")
+		}
+	})
+
 	t.Run("the site row is not emptied", func(t *testing.T) {
 		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 		ctx := t.Context()
@@ -369,6 +391,9 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 		}
 		if _, err := r.DB().ExecContext(ctx, `DELETE FROM portal_site`); err == nil {
 			t.Fatal("the site row was deleted")
+		}
+		if _, err := r.DB().ExecContext(ctx, `TRUNCATE portal_site`); err == nil {
+			t.Fatal("the site row was truncated")
 		}
 		if _, err := r.DB().ExecContext(ctx, `UPDATE slots SET lifecycle_class = 'test' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
 			t.Fatalf("lifecycle at site_a for site_b's slot: %v, want the owner-site refusal", err)
@@ -418,6 +443,24 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 		atSite(t, r, "site_b")
 		if _, err := fresh.ExecContext(ctx, `SELECT portal_repair_grant_affiliation('cust-two', 'unit-x', 'unit-y')`); !refusedHere(err) {
 			t.Errorf("role search_path: grant affiliation repair at site_b: %v, want the hub-only refusal", err)
+		}
+		if _, err := r.DB().ExecContext(ctx, `ALTER ROLE CURRENT_USER IN DATABASE "`+dbname+`" RESET ALL`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.DB().ExecContext(ctx, `ALTER DATABASE "`+dbname+`" SET search_path = shadow, public`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = r.DB().ExecContext(context.WithoutCancel(ctx), `ALTER DATABASE "`+dbname+`" RESET ALL`)
+		})
+		viaDB, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = viaDB.Close() }()
+		atSite(t, r, "site_a")
+		if _, err := viaDB.ExecContext(ctx, `UPDATE slots SET lifecycle_class = 'test' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
+			t.Errorf("database search_path: lifecycle at site_a for site_b's slot: %v, want the owner-site refusal", err)
 		}
 	})
 }

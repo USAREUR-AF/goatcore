@@ -465,18 +465,19 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
   hub-only write is refused.
 - **Version 12, a slot's claim, identity and lifecycle class at its owning site.** At a
   portal with a site name, a trigger on `slots` refuses (`GP001`) a local write to a slot at
-  a site that does not own it: a claim (the slot gets a live holder) of a slot outside this
+  a site that does not own it: a claim (the slot gets a holder) of a slot outside this
   site's range (`portal_slot_claimable`); a change of the slot's `assignment_id`,
   `identity_id` or `lifecycle_class`; an inserted row that carries a holder, an assignment,
-  an identity or a lifecycle class; and a deleted row. A slot's index never changes at a
-  portal with a site name. The portal answers 409 `not_owner_site` on
+  an identity or a lifecycle class; and a deleted row. At a portal with a site name a slot's
+  index never changes, no row is inserted at an index another slot holds, `slots` is not
+  truncated, and `slot_ranges` is truncated only at the hub. The portal answers 409 `not_owner_site` on
   `PUT /api/slots/{anchor}/identity` and `PUT /api/slots/{anchor}/lifecycle`. A slot's
   owner is the site whose range holds it, or, for a slot in no single range, the hub the
   installer records while every site names that hub. The grant half of
   `POST /api/machines/affiliation/repair` runs only at the hub
   (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
-  version 10's re-stamp). The site is this site's stored row, which keeps its name once
-  set. These functions read no session, database or role setting: each runs with a
+  version 10's re-stamp). The site is this site's stored row; once a name is set it is not
+  emptied, and the row is not deleted or truncated. These functions read no session, database or role setting: each runs with a
   search_path of `pg_catalog` and the registry's schema, fixed when the migration runs.
   The trigger fires on this site's own writes and not inside Spock's apply, so the owner's
   change reaches every site.

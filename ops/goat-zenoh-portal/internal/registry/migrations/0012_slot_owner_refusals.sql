@@ -3,8 +3,8 @@
 -- hub (gate row I6; design island-mode-write-inventory.md §3, inventory rows
 -- P1, P13, P14, P16).
 --
--- The site is this site's stored row (portal_site()), which keeps its name once
--- set; a slot's owner is the site whose stored range holds it
+-- The site is this site's stored row (portal_site()), whose name is not emptied,
+-- deleted or truncated once set; a slot's owner is the site whose stored range holds it
 -- (portal_slot_owner()), or, for a slot in no single range, the hub the
 -- installer records (portal_hub_site(), schema version 11) while every site
 -- names that hub. No session, database or role setting is read: each function
@@ -38,13 +38,13 @@ BEGIN
 END $$;
 
 -- REFUSE at a site that does not own the slot:
---   UPDATE: a claim (the slot gets a live holder: assigned_to set or changed,
+--   UPDATE: a claim (the slot gets a holder: assigned_to set or changed,
 --           revoked_at cleared, or a new assignment_id) of a slot outside this
 --           site's range; a change of assignment_id, identity_id or
 --           lifecycle_class; and, at any site, a change of idx;
---   INSERT: a row that carries a holder, an assignment, an identity or a
---           lifecycle class (an unassigned row, as the slot pool writes, is
---           taken);
+--   INSERT: a row at an index another slot holds, and a row that carries a
+--           holder, an assignment, an identity or a lifecycle class (an
+--           unassigned row at a new index, as the slot pool writes, is taken);
 --   DELETE: any row.
 CREATE FUNCTION portal_slot_owner_refuse() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -57,9 +57,13 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM slots WHERE idx = NEW.idx AND slot_id <> NEW.slot_id) THEN
+      RAISE EXCEPTION USING ERRCODE = 'GP001',
+        MESSAGE = format('slot index %s is already held by another slot; this is site %s', NEW.idx, portal_site());
+    END IF;
     IF NEW.assigned_to IS NOT NULL OR NEW.assignment_id IS NOT NULL OR NEW.identity_id IS NOT NULL
        OR NEW.lifecycle_class <> '' THEN
-      IF NEW.assigned_to IS NOT NULL AND NEW.revoked_at IS NULL AND NOT portal_slot_claimable(NEW.idx) THEN
+      IF NEW.assigned_to IS NOT NULL AND NOT portal_slot_claimable(NEW.idx) THEN
         RAISE EXCEPTION USING ERRCODE = 'GP001',
           MESSAGE = format('slot %s is claimed only at the site whose range holds it (%s), and this is site %s',
                            NEW.slot_id, coalesce(nullif(portal_slot_owner(NEW.idx), ''), 'no single range'), portal_site()),
@@ -73,7 +77,7 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
       MESSAGE = format('slot %s keeps its index %s; this is site %s', OLD.slot_id, OLD.idx, portal_site());
   END IF;
-  IF NEW.assigned_to IS NOT NULL AND NEW.revoked_at IS NULL
+  IF NEW.assigned_to IS NOT NULL
      AND (NEW.assigned_to IS DISTINCT FROM OLD.assigned_to OR OLD.revoked_at IS NOT NULL
           OR NEW.assignment_id IS DISTINCT FROM OLD.assignment_id)
      AND NOT portal_slot_claimable(OLD.idx) THEN
@@ -91,7 +95,8 @@ END $$;
 CREATE TRIGGER slots_owner_refuse BEFORE INSERT OR UPDATE OR DELETE ON slots
   FOR EACH ROW EXECUTE FUNCTION portal_slot_owner_refuse();
 
--- The site row keeps its name once set: it is not emptied or deleted.
+-- The site row's name, once set, is not emptied, and the row is not deleted
+-- or truncated.
 CREATE FUNCTION portal_site_name_kept() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -103,6 +108,28 @@ BEGIN
 END $$;
 CREATE TRIGGER portal_site_name_kept BEFORE UPDATE OR DELETE ON portal_site
   FOR EACH ROW EXECUTE FUNCTION portal_site_name_kept();
+
+-- TRUNCATE skips row triggers, so each table above refuses it as a statement:
+-- slots and the site row at a portal with a site name, slot ranges away from
+-- the hub.
+CREATE FUNCTION portal_truncate_refuse() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF portal_site() = '' THEN
+    RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME = 'slot_ranges' AND portal_at_hub() THEN
+    RETURN NULL;
+  END IF;
+  RAISE EXCEPTION USING ERRCODE = 'GP001',
+    MESSAGE = format('%s is not truncated at site %s', TG_TABLE_NAME, portal_site());
+END $$;
+CREATE TRIGGER slots_truncate_refuse BEFORE TRUNCATE ON slots
+  FOR EACH STATEMENT EXECUTE FUNCTION portal_truncate_refuse();
+CREATE TRIGGER slot_ranges_truncate_refuse BEFORE TRUNCATE ON slot_ranges
+  FOR EACH STATEMENT EXECUTE FUNCTION portal_truncate_refuse();
+CREATE TRIGGER portal_site_truncate_refuse BEFORE TRUNCATE ON portal_site
+  FOR EACH STATEMENT EXECUTE FUNCTION portal_truncate_refuse();
 
 -- The grant half of a machine affiliation repair: at the hub only (inventory
 -- row P13; the slots' half is portal_restamp_affiliation). Returns the rows
@@ -133,6 +160,7 @@ BEGIN
     'portal_require_slot_owner_site(bigint,text,text)',
     'portal_slot_owner_refuse()',
     'portal_site_name_kept()',
+    'portal_truncate_refuse()',
     'portal_repair_grant_affiliation(text,text,text)'
   ] LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, current_schema());
