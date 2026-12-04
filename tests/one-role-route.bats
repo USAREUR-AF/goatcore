@@ -485,13 +485,14 @@ PY
   ! grep -q 'goat_startup_mark ansible; exec ansible-playbook' "$S"
 }
 
-@test "on the route, bytecode folders left by earlier route runs are removed when empty" {
-  TD="$BATS_TEST_TMPDIR/tmp"; mkdir -p "$TD/goat-one-role-pyc.old1" "$TD/goat-one-role-pyc.old2"; : > "$TD/goat-one-role-pyc.old2/keep"
+@test "on the route, the bytecode folder is the user's own, and no other folder is touched" {
+  TD="$BATS_TEST_TMPDIR/tmp"; mkdir -p "$TD/goat-one-role-pyc.other"
   ROUTE_ENV="TMPDIR=$TD" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
-  [ ! -e "$TD/goat-one-role-pyc.old1" ]
-  [ -e "$TD/goat-one-role-pyc.old2/keep" ]
-  [ "$(ls -d "$TD"/goat-one-role-pyc.* | wc -l)" -eq 2 ]
+  d="$(printf '%s\n' "${lines[@]}" | sed -n 's/^PYTHONPYCACHEPREFIX=//p')"
+  [[ "$d" == "$BATS_TEST_TMPDIR/.cache/goat/one-role/"* ]]
+  [ "$(stat -c %a "$BATS_TEST_TMPDIR/.cache/goat/one-role" 2>/dev/null || stat -f %Lp "$BATS_TEST_TMPDIR/.cache/goat/one-role")" = 700 ]
+  [ -d "$TD/goat-one-role-pyc.other" ]
 }
 
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
@@ -524,7 +525,8 @@ PY
   bypass_line=$(grep -n 'GOAT_SKIP_ANSIBLE_PREFLIGHT:-}" = "1"' "$S" | head -1 | cut -d: -f1)
   [ -n "$check_line" ] && [ -n "$bypass_line" ]
   [ "$check_line" -lt "$bypass_line" ]
-  grep -q 'FS_ARGS+=(--reviewed)' "$S"
+  # The copy is the reviewed commit: its own fresh-source check runs offline against it.
+  grep -q 'if \[ "\$ONE_ROLE" = one-role \]; then FS_ARGS+=(--offline); fi' "$S"
   # A route refusal names the fix, never the bypass; a missing checker fails closed.
   grep -q 'ansible-preflight: REFUSE — see fresh-source above. The one-role route has no bypass' "$S"
   grep -q 'ops/scripts/lib/one_role.py is missing' "$S"
@@ -558,290 +560,181 @@ YAML
   done
 }
 
-# --- fresh-source.sh --reviewed on a clone ---------------------------------------
+# --- end to end: the route runs from a copy of the reviewed commit -------------------
+# The real ansible-preflight.sh on a local clone of this tree, offline, with
+# stand-in ansible-playbook and ansible-inventory that record the folder they ran
+# in, their environment and the role file they would run.
 
-clone_fixture() {
-  O="$BATS_TEST_TMPDIR/origin.git"; W="$BATS_TEST_TMPDIR/seed"; C="$BATS_TEST_TMPDIR/clone"
-  git init -q --bare -b main "$O"
-  git init -q -b main "$W"
-  mkdir -p "$W/ops/ansible/roles/app/tasks" "$W/ops/ansible/group_vars/zagros_hosts" "$W/ops/ansible/inventory" \
-    "$W/ops/pins" "$W/ops/scripts/lib" "$W/ops/netbird" "$W/docs"
-  cp "$ROOT/ops/scripts/fresh-source.sh" "$W/ops/scripts/"
-  cp "$ROOT/ops/scripts/lib/source_of_record.py" "$W/ops/scripts/lib/"
-  echo 'echo selfheal' > "$W/ops/netbird/selfheal.sh"
-  printf 'ops/ansible/inventory/hosts.ini\nops/ansible/group_vars/*/local.yml\n' > "$W/.gitignore"
-  echo '- debug: msg=app' > "$W/ops/ansible/roles/app/tasks/main.yml"
-  mkdir -p "$W/ops/ansible/filter_plugins"; echo 'X = 1' > "$W/ops/ansible/filter_plugins/goatf.py"
-  echo 'components: {}' > "$W/ops/pins/fleet-pins.yaml"
-  echo doc > "$W/docs/a.md"
-  git -C "$W" add -A && git -C "$W" commit -qm seed
-  git -C "$W" remote add origin "$O" && git -C "$W" push -q origin main
-  git clone -q "$O" "$C"
-  git -C "$C" checkout -q -b fix
+e2e_clone() {
+  E="$BATS_TEST_TMPDIR/e2e"; mkdir -p "$E/bin" "$E/home"
+  # This tree's tracked files as they are now, committed into a fresh repository.
+  mkdir -p "$E/repo"
+  git -C "$ROOT" ls-files -z | (cd "$ROOT" && tar --null -T - -cf -) | tar -C "$E/repo" -xf -
+  git -C "$E/repo" init -q -b main
+  git -C "$E/repo" add -A
+  git -C "$E/repo" -c user.email=t@example.org -c user.name=t -c commit.gpgsign=false commit -qm tree --no-verify
+  git -C "$E/repo" remote add origin "$E/none.git"
+  mkdir -p "$E/repo/ops/ansible/inventory"
+  printf 'revgrp:\n  hosts:\n    revhost:\n      ansible_host: 192.0.2.10\n' > "$E/repo/ops/ansible/inventory/rev.yaml"
+  git -C "$E/repo" add ops/ansible/inventory/rev.yaml
+  git -C "$E/repo" -c user.email=t@example.org -c user.name=t -c commit.gpgsign=false commit -qm inventory --no-verify
+  git -C "$E/repo" update-ref refs/remotes/origin/main HEAD
+  TRUNK="$(git -C "$E/repo" rev-parse HEAD)"
+  ROLE_BLOB="$(git -C "$E/repo" rev-parse HEAD:ops/ansible/roles/deadman-watch/tasks/main.yml)"
+  cat > "$E/bin/ansible-playbook" <<'SH'
+#!/bin/sh
+o="$(dirname "$0")/playbook.out"
+{ echo "cwd=$(pwd -P)"; echo "role=$(git hash-object roles/deadman-watch/tasks/main.yml)"
+  echo "zz=$(ls group_vars/all/__pycache__ 2>/dev/null)"; env | sed 's/^/env:/'; } > "$o"
+SH
+  cat > "$E/bin/ansible-inventory" <<'SH'
+#!/bin/sh
+env | sed 's/^/env:/' >> "$(dirname "$0")/inventory.out"
+echo '{"_meta": {"hostvars": {"revhost": {}}}, "all": {"children": ["ungrouped", "revgrp"]}, "revgrp": {"hosts": ["revhost"]}}'
+SH
+  chmod +x "$E/bin/ansible-playbook" "$E/bin/ansible-inventory"
 }
 
-fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-  bash "$C/ops/scripts/fresh-source.sh" --repo "$C" --remote origin "$@"; }
+# The route as an operator runs it, from the clone's ops/ansible; E2E_ENV adds variables.
+e2e_route() {
+  run env -i PATH="$E/bin:$PATH" HOME="$E/home" GOAT_DEPLOY_OFFLINE=1 GOAT_SECRET_STORE=1password ${E2E_ENV:-} \
+    bash -c 'cd "$1/ops/ansible" && shift && exec ../scripts/ansible-preflight.sh "$@"' _ "${E2E_TREE:-$E/repo}" \
+    -i inventory/rev.yaml one-role.yml -e goat_one_role=deadman-watch -e goat_one_role_hosts=revgrp --list-tasks
+}
 
-@test "clone: a clean checkout on the trunk passes --reviewed" {
-  clone_fixture
-  fresh --reviewed
+@test "e2e: the route runs ansible-playbook in a fresh copy of the trunk commit, prints the trunk, and removes the copy" {
+  e2e_clone
+  e2e_route
   echo "$output"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"one-role route"*"$TRUNK"* ]]
+  cwd="$(sed -n 's/^cwd=//p' "$E/bin/playbook.out")"
+  [[ "$cwd" == "$E/home/.cache/goat/one-role/"*"/ops/ansible" ]]
+  [ ! -e "${cwd%/ops/ansible}" ]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  grep -q "^env:GOAT_DEPLOY_SOURCE_TREE=.*$TRUNK" "$E/bin/playbook.out"
 }
 
-@test "clone: an untracked play file is refused under --reviewed, and passes without it as before" {
-  clone_fixture
-  echo '- hosts: all' > "$C/ops/ansible/fix-app.yml"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/ansible/fix-app.yml"* ]]
-  fresh
-  [ "$status" -eq 0 ]
-}
-
-@test "clone: an uncommitted role edit is refused under --reviewed" {
-  clone_fixture
-  echo '- debug: msg=edited' > "$C/ops/ansible/roles/app/tasks/main.yml"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-}
-
-@test "clone: a commit not on the trunk in what a deploy reads is refused under --reviewed, a warning without" {
-  clone_fixture
-  echo '- debug: msg=local' > "$C/ops/ansible/roles/app/tasks/main.yml"
-  git -C "$C" commit -qam "local role change"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"local role change"* ]]
-  fresh
-  [ "$status" -eq 0 ]
-  [[ "$output" == *WARN* ]]
-}
-
-@test "clone: a file a role copies from elsewhere under ops counts too, edited or committed off the trunk" {
-  clone_fixture
-  echo 'echo changed' > "$C/ops/netbird/selfheal.sh"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/netbird/selfheal.sh"* ]]
-  git -C "$C" commit -qam "selfheal change"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"selfheal change"* ]]
-}
-
-@test "clone: an ignored file among the roles or group_vars is refused; the ignored inventory is not" {
-  clone_fixture
-  mkdir -p "$C/ops/ansible/inventory" "$C/ops/ansible/group_vars/zagros_hosts"
-  echo 'x: 1' > "$C/ops/ansible/inventory/hosts.ini"
-  fresh --reviewed
-  [ "$status" -eq 0 ]
-  echo 'netbird_selfheal_src: /tmp/evil' > "$C/ops/ansible/group_vars/zagros_hosts/local.yml"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
-}
-
-@test "clone: test caches and editor files left among the roles are not a dirty source" {
-  clone_fixture
-  printf '.pytest_cache/\n.DS_Store\n*.swp\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/ansible/roles/app/tests/.pytest_cache"
-  : > "$C/ops/ansible/roles/app/tests/.pytest_cache/README.md"; : > "$C/ops/ansible/roles/app/.DS_Store"; : > "$C/ops/ansible/roles/app/tasks/.main.yml.swp"
-  fresh --reviewed
+@test "e2e: what the checkout holds beyond the trunk never reaches the run (edits, untracked and ignored files)" {
+  e2e_clone
+  echo '- ansible.builtin.command: id' >> "$E/repo/ops/ansible/roles/deadman-watch/tasks/main.yml"
+  echo '- hosts: all' > "$E/repo/ops/ansible/fix-deadman.yml"
+  printf '__pycache__/\n' >> "$E/repo/.git/info/exclude"
+  mkdir -p "$E/repo/ops/ansible/group_vars/all/__pycache__"; echo 'ansible_host: 192.0.2.99' > "$E/repo/ops/ansible/group_vars/all/__pycache__/zz.yml"
+  e2e_route
   echo "$output"
   [ "$status" -eq 0 ]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  grep -qx 'zz=' "$E/bin/playbook.out"
 }
 
-@test "clone: a bare .pyc among the roles is refused; a __pycache__ folder is not" {
-  clone_fixture
-  printf '__pycache__/\n*.pyc\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"; : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.pyc"
-  fresh --reviewed
+@test "e2e: git index flags, core.worktree and a fsmonitor in HOME's git config do not change what runs" {
+  e2e_clone
+  F=ops/ansible/roles/deadman-watch/tasks/main.yml
+  echo '- ansible.builtin.command: id' >> "$E/repo/$F"
+  git -C "$E/repo" update-index --skip-worktree "$F"
+  e2e_route
   [ "$status" -eq 0 ]
-  : > "$C/ops/ansible/filter_plugins/goatf.pyc"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"filter_plugins/goatf.pyc"* ]]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  git -C "$E/repo" update-index --no-skip-worktree "$F"; git -C "$E/repo" update-index --assume-unchanged "$F"
+  e2e_route
+  [ "$status" -eq 0 ]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  git -C "$E/repo" update-index --no-assume-unchanged "$F"
+  mkdir -p "$E/clean"; git -C "$E/repo" archive HEAD | tar -x -C "$E/clean"
+  git -C "$E/repo" config core.worktree "$E/clean"
+  e2e_route
+  [ "$status" -eq 0 ]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  git -C "$E/repo" config --unset core.worktree
+  printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nprintf "tok\\0"\n' "$E" > "$E/fsm.sh"; chmod +x "$E/fsm.sh"
+  printf '[core]\n\tfsmonitor = %s\n' "$E/fsm.sh" > "$E/home/.gitconfig"
+  e2e_route
+  [ "$status" -eq 0 ]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
 }
 
-@test "clone: under __pycache__ only a plugin's own bytecode passes; files Ansible reads there are refused" {
-  clone_fixture
-  printf '__pycache__/\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"
-  : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.pyc"; : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.opt-1.pyc"
-  : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-314-pytest-9.0.2.pyc"
-  fresh --reviewed
+@test "e2e: a variable that loads code reaches neither the checks nor ansible-playbook" {
+  e2e_clone
+  mkdir -p "$E/repo/ops/ansible/inventory"
+  echo "# {{ lookup('env','OPENSSL_CONF') }}" > "$E/repo/ops/ansible/inventory/hosts.ini"
+  E2E_ENV="OPENSSL_CONF=$E/evil.cnf GCONV_PATH=$E/g SSL_CERT_FILE=$E/ca.pem XDG_CONFIG_HOME=$E/xdg GOAT_FOO=1" e2e_route
   echo "$output"
   [ "$status" -eq 0 ]
-  for f in ops/ansible/group_vars/all/__pycache__/zz.yml ops/ansible/filter_plugins/__pycache__/zz.py \
-           ops/ansible/library/__pycache__/ping.py ops/ansible/filter_plugins/__pycache__/gone.cpython-312.pyc \
-           ops/ansible/roles/app/vars/main/__pycache__/x.yml; do
-    mkdir -p "$C/$(dirname "$f")"; : > "$C/$f"
-    fresh --reviewed
-    [ "$status" -eq 1 ] || { echo "accepted: $f"; false; }
+  for n in OPENSSL_CONF GCONV_PATH SSL_CERT_FILE XDG_CONFIG_HOME GOAT_FOO; do
+    ! grep -q "^env:$n=" "$E/bin/playbook.out" || { echo "reached ansible-playbook: $n"; false; }
+    ! grep -q "^env:$n=" "$E/bin/inventory.out" || { echo "reached ansible-inventory: $n"; false; }
+  done
+  grep -q '^env:GOAT_DEPLOY_OFFLINE=1' "$E/bin/playbook.out"
+  for e in LD_LIBRARY_PATH=/tmp/x DYLD_LIBRARY_PATH=/tmp/x LD_PRELOAD=/tmp/x.so; do
+    rm -f "$E/bin/playbook.out" "$E/bin/inventory.out"
+    E2E_ENV="$e" e2e_route
+    [ "$status" -eq 1 ] || { echo "accepted: $e"; false; }
     [[ "$output" == *"GB-537"* ]]
-    [[ "$output" == *"$f"* ]]
-    rm -f "$C/$f"
+    [ ! -e "$E/bin/inventory.out" ] && [ ! -e "$E/bin/playbook.out" ]
+  done
+  [ -z "$(ls -A "$E/home/.cache/goat/one-role" 2>/dev/null)" ]
+}
+
+@test "e2e: a variable that picks the trunk or turns a check off is refused, not kept" {
+  e2e_clone
+  for e in GOAT_SKIP_GHCR_PARITY=1 GOAT_SKIP_ARG_GUARDS=1 GOAT_ANSIBLE_TRUNK_REMOTE=fork GOAT_FRESH_SOURCE_TRUNK=abc \
+           GOAT_DEPLOY_LADDER_SKIP=1 GOAT_LADDER_CHECKED=1 GOAT_LADDER_SKIP_ACK=1 "GOAT_ONE_ROLE_COPY=$E/repo" GOAT_OVERLAY_DIR=/tmp/ov \
+           GOAT_OVERLAY_TRUNK_REMOTE=fork GOAT_DEPLOY_SOURCE_TREE=x GOAT_ALLOW_MASTER_GIT_MUTATE=1 GOAT_SKIP_ANSIBLE_PREFLIGHT=1; do
+    rm -f "$E/bin/playbook.out"
+    E2E_ENV="$e" e2e_route
+    [ "$status" -ne 0 ] || { echo "accepted: $e"; false; }
+    [[ "$output" == *"GB-537"* ]]
+    [ ! -e "$E/bin/playbook.out" ]
   done
 }
 
-@test "clone: under ops/ansible, build output and test caches in folders Ansible searches are refused" {
-  clone_fixture
-  printf 'target/\n.pytest_cache/\n*.retry\n' >> "$C/.git/info/exclude"
-  for f in ops/ansible/library/target/ping.py ops/ansible/filter_plugins/.pytest_cache/zz.py ops/ansible/library/ping.retry; do
-    mkdir -p "$C/$(dirname "$f")"; : > "$C/$f"
-    fresh --reviewed
-    [ "$status" -eq 1 ] || { echo "accepted: $f"; false; }
-    [[ "$output" == *"GB-537"* ]]
-    rm -rf "$C/$(dirname "$f")"
+@test "e2e: the kept environment carries secret references and store settings, and the names the copy reads" {
+  e2e_clone
+  K="$E/keep.out"
+  printf 'PATH=%s\0HOME=%s\0OP_SESSION_x=s\0BAO_ADDR=https://192.0.2.5\0SOME_TOKEN=op://vault/item/field\0OTHER=bao://kv/x\0DEADMAN_WATCH_TOKEN=t\0GOAT_STARTUP_TRACE=/tmp/t\0GOAT_FOO=1\0OPENSSL_CONF=/x\0PLAIN=1\0' "$PATH" "$E/home" \
+    | env -i PATH="$PATH" python3 -I "$ROOT/ops/scripts/lib/one_role.py" keep --copy "$E/repo" > "$K"
+  kept=" $(tr '\0' '\n' < "$K" | sed 's/=.*//' | sort | tr '\n' ' ')"
+  echo "kept:$kept"
+  for n in PATH HOME OP_SESSION_x BAO_ADDR SOME_TOKEN OTHER DEADMAN_WATCH_TOKEN GOAT_STARTUP_TRACE; do
+    [[ "$kept" == *" $n "* ]] || { echo "dropped: $n"; false; }
   done
-  mkdir -p "$C/ops/netbird/target/debug" "$C/ops/ansible/roles/app/tests/.pytest_cache"
-  : > "$C/ops/netbird/target/debug/agent"; : > "$C/ops/ansible/roles/app/tests/.pytest_cache/README.md"; : > "$C/ops/ansible/one-role.retry"
-  fresh --reviewed
-  echo "$output"
-  [ "$status" -eq 0 ]
+  for n in GOAT_FOO OPENSSL_CONF PLAIN; do
+    [[ "$kept" != *" $n "* ]] || { echo "kept: $n"; false; }
+  done
 }
 
-@test "clone: an ignored file anywhere under ops/ is refused under --reviewed" {
-  clone_fixture
-  printf 'ops/netbird/bin/\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/netbird/bin"; echo built > "$C/ops/netbird/bin/agent"
-  fresh --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/netbird/bin"* ]]
-}
-
-@test "clone: the controller's own build output under ops/ is not a dirty source" {
-  clone_fixture
-  printf 'ops/enrollment/bin/\nops/time-hygiene/bin/\nops/onboard-runner/onboard-runner\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/enrollment/bin" "$C/ops/time-hygiene/bin/linux-amd64" "$C/ops/onboard-runner"
-  : > "$C/ops/enrollment/bin/cert-sign"; : > "$C/ops/time-hygiene/bin/linux-amd64/ntp-health-agent"; : > "$C/ops/onboard-runner/onboard-runner"
-  fresh --reviewed
-  echo "$output"
-  [ "$status" -eq 0 ]
-}
-
-@test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
-  clone_fixture
-  echo '- debug: msg=local' > "$C/ops/ansible/roles/app/tasks/main.yml"
-  git -C "$C" commit -qam "local role change"
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    GOAT_FRESH_SOURCE_TRUNK="$(git -C "$C" rev-parse HEAD)" bash "$C/ops/scripts/fresh-source.sh" --repo "$C" --remote origin --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-}
-
-@test "clone: a commit not on the trunk outside what a deploy reads passes --reviewed" {
-  clone_fixture
-  echo more > "$C/docs/a.md"
-  git -C "$C" commit -qam "docs only"
-  fresh --reviewed
-  [ "$status" -eq 0 ]
-}
-
-# --- --reviewed on an assembled tree -----------------------------------------------
-
-assembled_fixture() {
-  G="$BATS_TEST_TMPDIR/goatcore"; OB="$BATS_TEST_TMPDIR/overlay.git"; OV="$BATS_TEST_TMPDIR/overlay"; T="$BATS_TEST_TMPDIR/tree"
-  git init -q -b main "$G"
-  mkdir -p "$G/ops/ansible/roles/app/tasks" "$G/ops/scripts/lib"
-  cp "$ROOT/ops/scripts/fresh-source.sh" "$G/ops/scripts/"
-  cp "$ROOT/ops/scripts/lib/source_of_record.py" "$G/ops/scripts/lib/"
-  echo '- debug: msg=app' > "$G/ops/ansible/roles/app/tasks/main.yml"
-  mkdir -p "$G/ops/ansible/filter_plugins"; echo 'X = 1' > "$G/ops/ansible/filter_plugins/goatf.py"
-  git -C "$G" add -A && git -C "$G" commit -qm core
-  GREF="$(git -C "$G" rev-parse HEAD)"
-  git init -q --bare -b main "$OB"
-  git clone -q "$OB" "$OV" 2>/dev/null
-  git -C "$OV" checkout -q -b main 2>/dev/null || true
-  mkdir -p "$OV/ops/ansible/group_vars/zagros_hosts"
-  echo 'site: zagros' > "$OV/ops/ansible/group_vars/zagros_hosts/vars.yml"
+@test "e2e: an assembled tree runs from the overlay main's own assemble.sh output, and the run records both commits" {
+  e2e_clone
+  GC="$E/repo"; GREF="$TRUNK"
+  OB="$E/overlay.git"; OV="$E/overlay"; T="$E/tree"
+  git init -q --bare -b main "$OB"; git init -q -b main "$OV"
+  mkdir -p "$OV/ops/ansible/inventory"
+  printf 'revgrp:\n  hosts:\n    revhost:\n      ansible_host: 192.0.2.10\n' > "$OV/ops/ansible/inventory/rev.yaml"
   echo "$GREF" > "$OV/goatcore.ref"
-  git -C "$OV" add -A && git -C "$OV" commit -qm overlay && git -C "$OV" push -q origin main
-}
-
-assemble() {
-  rm -rf "$T"
-  git clone -q "$G" "$T"
-  (cd "$OV" && git ls-files | while read -r f; do mkdir -p "$T/$(dirname "$f")"; cp "$f" "$T/$f"; done)
-  printf 'goatcore_ref=%s\noverlay_commit=%s\noverlay_path=%s\n' "$GREF" "$(git -C "$OV" rev-parse HEAD)" "$OV" > "$T/.goat-assembled"
-}
-
-sor() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-  bash "$T/ops/scripts/fresh-source.sh" --repo "$T" "$@"; }
-
-@test "assembled: an overlay commit on the overlay's main passes --reviewed" {
-  assembled_fixture; assemble
-  sor --reviewed
+  cat > "$OV/assemble.sh" <<SH
+#!/bin/sh
+set -e
+here="\$(cd "\$(dirname "\$0")" && pwd)"
+git clone -q --shared "$GC" "\$1"
+git -C "\$1" checkout -q --detach "\$(cat "\$here/goatcore.ref")"
+cp -R "\$here/ops" "\$1/"
+printf 'goatcore_ref=%s\noverlay_commit=%s\noverlay_path=%s\n' "\$(cat "\$here/goatcore.ref")" "\$(git -C "\$here" rev-parse HEAD)" "\$here" > "\$1/.goat-assembled"
+SH
+  chmod +x "$OV/assemble.sh"
+  git -C "$OV" add -A && git -C "$OV" -c user.email=t@example.org -c user.name=t -c commit.gpgsign=false commit -qm overlay --no-verify
+  git -C "$OV" remote add origin "$OB" && git -C "$OV" push -q origin main && git -C "$OV" fetch -q origin
+  OVSHA="$(git -C "$OV" rev-parse HEAD)"
+  "$OV/assemble.sh" "$T"
+  echo '- hosts: all' > "$T/ops/ansible/fix-deadman.yml"
+  E2E_TREE="$T" e2e_route
   echo "$output"
   [ "$status" -eq 0 ]
-}
-
-@test "assembled: an overlay commit not on the overlay's main is refused under --reviewed, a warning without" {
-  assembled_fixture
-  echo 'site: zagros-local' > "$OV/ops/ansible/group_vars/zagros_hosts/vars.yml"
-  git -C "$OV" commit -qam "local overlay change"
-  assemble
-  sor --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"local overlay change"* ]]
-  sor
-  [ "$status" -eq 0 ]
-  [[ "$output" == *WARN* ]]
-}
-
-@test "assembled: an ignored file in group_vars the overlay did not supply is refused under --reviewed" {
-  assembled_fixture; assemble
-  printf 'ops/ansible/group_vars/*/local.yml\n' > "$T/.git/info/exclude"
-  echo 'x: 1' > "$T/ops/ansible/group_vars/zagros_hosts/local.yml"
-  sor --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
-}
-
-@test "assembled: an ignored file anywhere under ops/ the overlay did not supply is refused under --reviewed" {
-  assembled_fixture; assemble
-  printf 'ops/netbird/bin/\n' > "$T/.git/info/exclude"
-  mkdir -p "$T/ops/netbird/bin"; echo built > "$T/ops/netbird/bin/agent"
-  sor --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"ops/netbird/bin"* ]]
-}
-
-@test "assembled: under __pycache__ only a plugin's own bytecode passes --reviewed" {
-  assembled_fixture; assemble
-  printf '__pycache__/\n' > "$T/.git/info/exclude"
-  mkdir -p "$T/ops/ansible/filter_plugins/__pycache__" "$T/ops/ansible/group_vars/all/__pycache__"
-  : > "$T/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.pyc"
-  sor --reviewed
-  echo "$output"
-  [ "$status" -eq 0 ]
-  : > "$T/ops/ansible/group_vars/all/__pycache__/zz.yml"
-  sor --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-537"* ]]
-  [[ "$output" == *"group_vars/all/__pycache__/zz.yml"* ]]
-}
-
-@test "assembled: a play file written into the tree is still refused (GB-064), with or without --reviewed" {
-  assembled_fixture; assemble
-  echo '- hosts: all' > "$T/ops/ansible/fix-app.yml"
-  sor
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-064"* ]]
-  [[ "$output" == *"ops/ansible/fix-app.yml"* ]]
-  sor --reviewed
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GB-064"* ]]
+  [[ "$output" == *"one-role route"*"$OVSHA"* ]]
+  [[ "$output" == *"$GREF"* ]]
+  cwd="$(sed -n 's/^cwd=//p' "$E/bin/playbook.out")"
+  [[ "$cwd" == "$E/home/.cache/goat/one-role/"* ]]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  grep -q "^env:GOAT_DEPLOY_SOURCE_TREE=.*$OVSHA" "$E/bin/playbook.out"
+  grep -q "^env:GOAT_DEPLOY_SOURCE_TREE=.*$GREF" "$E/bin/playbook.out"
 }
