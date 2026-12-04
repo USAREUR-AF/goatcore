@@ -600,9 +600,12 @@ while any site is below version 15 (`spock_mesh_schema_floor`).
   quota (counted as `MachineQuotaFor` counts them: live enrolled machines and quarantined
   slots). Each is a value two sites can each take once while
   cut off; the queue shows it, and nothing is undone. A view only: the `spock-mesh-peering` floor does not change.
-- **Version 15, a removed network-admin entitlement holds (rule X6, row P12).** Clearing
-  a custodian's `network_admin` (`SetNetworkAdmin`) also writes a `goat_revocations` row
-  of kind `portal.network_admin`, and granting it again writes the reinstate first. While
+- **Version 15, a removed network-admin entitlement holds (rule X6, row P12).** A local
+  write that clears a custodian's `network_admin` (`SetNetworkAdmin`) also appends a
+  `goat_revocations` row of kind `portal.network_admin`, from a trigger on the row, so the
+  ledger row follows the row's change in one transaction: at another site that change
+  meets the site's later row first and loses to it, and the ledger row then corrects the
+  row as the last write. Granting it again writes the reinstate first. While
   the ledger holds the entitlement removed, the custodian's `machine_grants` row keeps
   `network_admin` 0 whoever writes it: another site's later row for the grant, such as a
   quota change made before it saw the removal, is applied with `network_admin` 0, and the

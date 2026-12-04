@@ -459,7 +459,8 @@ func (r *Registry) SetNetworkAdmin(ctx context.Context, custodian string, enable
 	custodian = r.normalizeCustodian(ctx, custodian)
 	// A removal is a portal.network_admin ledger row (schema version 14), which
 	// keeps the entitlement off at every site whatever row for the grant
-	// arrives later; granting it again reinstates it first.
+	// arrives later. The UPDATE's own trigger appends it, after the row's
+	// change; granting it again reinstates it first, here.
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -469,14 +470,10 @@ func (r *Registry) SetNetworkAdmin(ctx context.Context, custodian string, enable
 	if err := tx.GetContext(ctx, &revoked, `SELECT goat_revoked('portal.network_admin', $1)`, custodian); err != nil {
 		return fmt.Errorf("read network-admin ledger: %w", err)
 	}
-	switch {
-	case enabled && revoked:
-		_, err = tx.ExecContext(ctx, `SELECT goat_reinstate('portal.network_admin', $1, $2)`, custodian, grantedBy)
-	case !enabled && !revoked:
-		_, err = tx.ExecContext(ctx, `SELECT goat_revoke('portal.network_admin', $1, $2)`, custodian, grantedBy)
-	}
-	if err != nil {
-		return fmt.Errorf("write network-admin ledger: %w", err)
+	if enabled && revoked {
+		if _, err := tx.ExecContext(ctx, `SELECT goat_reinstate('portal.network_admin', $1, $2)`, custodian, grantedBy); err != nil {
+			return fmt.Errorf("reinstate network-admin entitlement: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE machine_grants
