@@ -4,15 +4,37 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgtest"
 )
 
+// replicated stands in for Spock's catalog, as the owner tests do: the table
+// is listed in spock.replication_set_table, the catalog Open reads.
+func replicated(t *testing.T, db *sqlx.DB, table string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, q := range []string{
+		`CREATE SCHEMA IF NOT EXISTS spock`,
+		`CREATE TABLE IF NOT EXISTS spock.replication_set_table (set_id oid, set_reloid regclass)`,
+		`INSERT INTO spock.replication_set_table VALUES (1, to_regclass(quote_ident(current_schema()) || '.' || quote_ident('` + table + `')))`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM spock.replication_set_table
+			WHERE set_reloid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident($1))`, table)
+	})
+}
+
 // The boot backfill (inventory C30) recovers org_source once per goatnet, at
-// the hub: a console at another site opens the store and leaves a legacy
-// proposal as it was, the hub's Open fills it in, and a single-site console
-// still fills it in as before. Two sites that start while cut off would
-// otherwise both rewrite the row, and heal would resolve the two updates
-// against each other.
+// the hub: where onboard_proposals replicates, a console at another site opens
+// the store and leaves a legacy proposal as it was, and the hub's Open fills it
+// in. Two sites that start while cut off would otherwise both rewrite the row,
+// and heal would resolve the two updates against each other. Where the table
+// does not replicate, no hub's rewrite can reach the site, so its own Open
+// fills the row in, as a single-site console does.
 func TestBootBackfillRunsOnlyAtTheHub(t *testing.T) {
 	legacy := func(t *testing.T, s *Store) string {
 		t.Helper()
@@ -60,9 +82,19 @@ func TestBootBackfillRunsOnlyAtTheHub(t *testing.T) {
 		}
 	})
 
-	t.Run("goatnet", func(t *testing.T) {
+	t.Run("goatnet, proposals not replicated", func(t *testing.T) {
 		dsn := pgtest.DSN(t)
 		id := legacy(t, openAt(t, dsn, siteOther))
+		if got := source(t, openAt(t, dsn, siteOther), id); got != OrgSourceSponsor {
+			t.Fatalf("Open at a site that is not the hub, proposals not replicated: org_source = %q, want %q", got, OrgSourceSponsor)
+		}
+	})
+
+	t.Run("goatnet, proposals replicated", func(t *testing.T) {
+		dsn := pgtest.DSN(t)
+		first := openAt(t, dsn, siteOther)
+		id := legacy(t, first)
+		replicated(t, first.db, "onboard_proposals")
 		if got := source(t, openAt(t, dsn, siteOther), id); got != "" {
 			t.Fatalf("Open at a site that is not the hub rewrote the legacy proposal: org_source = %q, want empty", got)
 		}
