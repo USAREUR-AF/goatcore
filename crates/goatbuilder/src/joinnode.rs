@@ -4163,7 +4163,7 @@ mod tests {
     fn mesh_dns_writes_at_the_founders_declared_management_name() {
         let t = joiner_checkout();
         let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
-        std::fs::remove_file(gvf.join("zone.yml")).unwrap();
+        std::fs::remove_file(gvf.join("mgmt.yml")).unwrap();
         let api = |t: &tempfile::TempDir| mesh_dns_values(t.path(), &t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"), "zagros-b", "zagros").unwrap().api;
         std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nsite_dns_zone: zagros.example.org\nsite_enrollment_dns: \"netbird.zagros.example.org\"\n").unwrap();
         assert_eq!(api(&t), "https://zagros.example.org/api", "no management name declared: the zone's apex");
@@ -4628,9 +4628,6 @@ mod tests {
     fn joiner_checkout() -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
         let gv = t.path().join("ops/ansible/group_vars");
-        // The founder names its management, at its zone's apex (GB-497).
-        std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
-        std::fs::write(gv.join("zagros_hosts/zone.yml"), "public_mgmt_fqdn: zagros.example.org\n").unwrap();
         std::fs::create_dir_all(gv.join("zagros_b_hosts")).unwrap();
         std::fs::write(gv.join("zagros_b_hosts/vars.yml"), "goatnet_founder: false\njoin_founder_site: zagros\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
         // Its key service is a standby (GB-487).
@@ -4641,7 +4638,7 @@ mod tests {
         std::fs::create_dir_all(t.path().join("ops/ansible/inventory")).unwrap();
         std::fs::write(t.path().join("ops/ansible/inventory/mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b\n[zagros_hosts]\ncore-a\n").unwrap();
         // The founder names its management, whose API a network-jump
-        // machine's SPIRE gate reads (GB-491).
+        // machine's SPIRE gate (GB-491) and the mesh DNS step (GB-497) read.
         std::fs::create_dir_all(gv.join("zagros_hosts")).unwrap();
         std::fs::write(gv.join("zagros_hosts/mgmt.yml"), "public_mgmt_fqdn: netbird.zagros.example.org\n").unwrap();
         // The site's leaf-cert manifest: the router and one service leaf.
@@ -4948,7 +4945,7 @@ mod tests {
         assert_eq!((ph[gate].n, ph[gate].kind, ph[dns].n, ph[dns].kind), (13, "GATE", 13, "A"));
         assert!(ph[gate].cmd.contains("with-secrets") && ph[gate].cmd.contains("ZAGROS_NB_API_TOKEN"), "{}", ph[gate].cmd);
         let c = &ph[dns].cmd;
-        for want in [" -l node-x ", "-e mesh_dns_zone_dir_name=zagros ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_api=https://zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e mesh_dns_peer_replica_group=zagros_hosts"] {
+        for want in [" -l node-x ", "-e mesh_dns_zone_dir_name=zagros ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_api=https://netbird.zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e mesh_dns_peer_replica_group=zagros_hosts"] {
             assert!(c.contains(want), "{want:?} in {c}");
         }
         // After mesh DNS, phase 13 holds only the single-host obs step.
