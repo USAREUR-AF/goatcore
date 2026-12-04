@@ -15,6 +15,8 @@
 //	                                                   (InitializeSlotPool); prints the slots it wrote
 //	harness-schema start-fills <dsn>                   the portal's start fills (RunStartFills); prints
 //	                                                   the rows they wrote
+//	harness-schema rerender <dsn> <config> <storage>   the portal's periodic router config render
+//	                                                   (api.KeepACLRendered), every second for 2.5 s
 package main
 
 import (
@@ -22,8 +24,10 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/acl"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/api"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 )
 
@@ -85,9 +89,16 @@ func main() {
 			fail("start fills: %v", err)
 		}
 		fmt.Printf("labels=%d grants=%d stamps=%d\n", n.Labels, n.Grants, n.Stamps)
+	case len(os.Args) == 5 && os.Args[1] == "rerender":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+		api.KeepACLRendered(ctx, reg, &acl.Renderer{ConfigPath: os.Args[3], StorageDirPrefix: os.Args[4], ReloadFake: true}, time.Second)
 	default:
 		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>\n"+
-			"       harness-schema slot-pool <postgres dsn> <salt> <size>\n       harness-schema start-fills <postgres dsn>")
+			"       harness-schema slot-pool <postgres dsn> <salt> <size>\n       harness-schema start-fills <postgres dsn>\n"+
+			"       harness-schema rerender <postgres dsn> <config path> <storage dir>")
 		os.Exit(2)
 	}
 }
