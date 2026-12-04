@@ -26,9 +26,11 @@ REDIRECT="http://127.0.0.1:9/cb"
 EXPECT=""
 
 # hpublic <curl args...>: a request to A's Hydra public endpoint from inside
-# its network namespace, with the scenario's cookie jar.
+# its network namespace, with the scenario's cookie jar. Run as this user, so
+# the jar in $SCRATCH is writable: Hydra's login and consent need its CSRF
+# cookies back.
 hpublic() {
-  docker run --rm --network "container:$PFX-hydra-a" -v "$SCRATCH:/j" --entrypoint curl "$IMAGE" \
+  docker run --rm -u "$(id -u):$(id -g)" --network "container:$PFX-hydra-a" -v "$SCRATCH:/j" --entrypoint curl "$IMAGE" \
     -sS -b /j/jar -c /j/jar "$@"
 }
 hredirect() { hpublic -o /dev/null -w '%{redirect_url}' "$1"; }
