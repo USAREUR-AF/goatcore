@@ -3115,6 +3115,9 @@ export SKIP_ACK=""
 export SKIP_REASON=""
 
 # ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_HOME=""
+
+# ops/scripts/small-computer-endstate.py
 export SMALL_COMPUTER_PATH=""
 
 # ops/scripts/small-computer-endstate.py
