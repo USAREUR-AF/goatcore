@@ -1691,6 +1691,43 @@ mod tests {
         assert_eq!(failed_step().as_deref(), Some("5"));
     }
 
+    /// A run belongs to the thread that began it. Another test's thread that
+    /// opens a phase, runs a command or ends a run (standup's teardown tests do,
+    /// #2074) leaves this run, its record and its frame alone: before, it closed
+    /// this run's open step on a thread without --progress json, so that step's
+    /// step-finish was never written, and its own step took that step's place.
+    #[test]
+    fn another_threads_runner_calls_leave_this_run_alone() {
+        let (_g, _sink) = capture();
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("4", "certs", "");
+        Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+        let other = std::thread::spawn(|| {
+            phase("teardown-14", "teardown of cross-env", "");
+            Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+            end().is_none()
+        })
+        .join()
+        .unwrap();
+        phase("5", "mgmt-stack", "");
+        Cmd::new("sh").args(["-c", "true"]).status().unwrap();
+        let done = end().expect("this thread's run");
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        assert!(other, "another thread ended this thread's run: {f}");
+        let ids: Vec<&str> = done.phases.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["4", "5"], "{f}");
+        assert!(!f.contains("teardown"), "{f}");
+        let finishes: Vec<serde_json::Value> = f
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .filter(|e| e["event"] == "step-finish")
+            .collect();
+        assert_eq!(finishes.iter().map(|e| e["step"].as_str().unwrap()).collect::<Vec<_>>(), ["4", "5"], "{f}");
+    }
+
     /// The result a step-finish carries, from the step's exit and its commands.
     #[test]
     fn step_result_maps_exit_and_commands() {
