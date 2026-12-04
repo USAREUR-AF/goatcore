@@ -10,17 +10,18 @@
 #
 # Only a role listed in one-role-roles.txt runs here. A role is listed when its
 # own play is that role and nothing more, so this play does what the role's own
-# play does, on the hosts named. ansible-preflight.sh refuses (GB-537) a role
-# not on the list, hosts that are missing, `all`, localhost, a pattern or not in
-# the named inventories, extra vars in any form but -e key=value with a plain
-# value or not listed for the role, options that could skip part of the role,
-# load code from elsewhere or run a program on the controller, paths outside
-# this tree, Ansible and Python settings in the environment, the bypass switch,
-# and a source that is not reviewed:
-# uncommitted, untracked or ignored files, or commits not on the trunk, in what
-# the role deploys from (ops/scripts/lib/one_role.py, fresh-source.sh
-# --reviewed). Every other preflight check runs as for any play, the release
-# ladder included, which judges this play as the role's own play.
+# play does, on the hosts named. ansible-preflight.sh never runs this play from
+# the checkout it is started in: it copies the reviewed commit (the trunk, or the
+# overlay's main and the tree its assemble.sh builds) into a fresh folder and
+# runs from there, with only the environment the copy names. It refuses (GB-537)
+# a role not on the list, hosts that are missing, `all`, localhost, a pattern or
+# not in the named inventories, extra vars in any form but -e key=value with a
+# plain value or not listed for the role, options that could skip part of the
+# role, load code from elsewhere or run a program on the controller, and
+# variables that load code, pick the trunk or turn a check off
+# (ops/scripts/lib/one_role.py). Every other preflight check runs as for any
+# play, the release ladder included, which judges this play as the role's own
+# play.
 
 - name: One listed role on the named hosts
   hosts: "{{ goat_one_role_hosts }}"

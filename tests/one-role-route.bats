@@ -3,12 +3,10 @@
 #
 # The one-role route: ops/ansible/one-role.yml runs one role, named in
 # ops/ansible/one-role-roles.txt, on the hosts the command names, through
-# ansible-preflight.sh with no bypass switch. The route refuses (GB-537) a role
-# not on the list, missing or all-hosts targets, and a source that is not
-# reviewed: uncommitted or untracked files in what a deploy reads, or commits
-# not on the trunk (fresh-source.sh --reviewed; source_of_record.py check
-# --reviewed for an assembled tree). A play file written into an assembled tree
-# is still refused (GB-064).
+# ansible-preflight.sh with no bypass switch, from a fresh copy of the reviewed
+# commit (the trunk, or the overlay's main and the tree its assemble.sh builds).
+# The route refuses (GB-537) a role not on the list, missing or all-hosts
+# targets, and variables that load code, pick the trunk or turn a check off.
 
 ROOT="$BATS_TEST_DIRNAME/.."
 
@@ -615,6 +613,34 @@ e2e_route() {
   grep -q "^env:GOAT_DEPLOY_SOURCE_TREE=.*$TRUNK" "$E/bin/playbook.out"
 }
 
+@test "e2e: online, the route fetches the trunk and copies it, not a local commit; an unreachable trunk is refused" {
+  e2e_clone
+  git init -q --bare -b main "$E/up.git"
+  git -C "$E/repo" remote set-url origin "$E/up.git"
+  git -C "$E/repo" push -q origin main
+  UP="$(git -C "$E/repo" rev-parse HEAD)"
+  echo '- ansible.builtin.command: id' >> "$E/repo/ops/ansible/roles/deadman-watch/tasks/main.yml"
+  git -C "$E/repo" -c user.email=t@example.org -c user.name=t -c commit.gpgsign=false commit -qam local --no-verify
+  git -C "$E/repo" update-ref refs/remotes/origin/main HEAD
+  run env -i PATH="$E/bin:$PATH" HOME="$E/home" GOAT_SECRET_STORE=1password \
+    bash -c 'cd "$1/ops/ansible" && shift && exec ../scripts/ansible-preflight.sh "$@"' _ "$E/repo" \
+    -i inventory/rev.yaml one-role.yml -e goat_one_role=deadman-watch -e goat_one_role_hosts=revgrp --list-tasks
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"origin/main $UP"* ]]
+  grep -qx "role=$ROLE_BLOB" "$E/bin/playbook.out"
+  [ "$(git -C "$E/repo" rev-parse refs/remotes/origin/main)" = "$UP" ]
+  rm -f "$E/bin/playbook.out"
+  git -C "$E/repo" remote set-url origin "$E/gone.git"
+  run env -i PATH="$E/bin:$PATH" HOME="$E/home" GOAT_SECRET_STORE=1password \
+    bash -c 'cd "$1/ops/ansible" && shift && exec ../scripts/ansible-preflight.sh "$@"' _ "$E/repo" \
+    -i inventory/rev.yaml one-role.yml -e goat_one_role=deadman-watch -e goat_one_role_hosts=revgrp --list-tasks
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"*"could not be fetched"* ]]
+  [ ! -e "$E/bin/playbook.out" ]
+  [ -z "$(ls -A "$E/home/.cache/goat/one-role")" ]
+}
+
 @test "e2e: what the checkout holds beyond the trunk never reaches the run (edits, untracked and ignored files)" {
   e2e_clone
   echo '- ansible.builtin.command: id' >> "$E/repo/ops/ansible/roles/deadman-watch/tasks/main.yml"
@@ -704,6 +730,25 @@ e2e_route() {
   done
 }
 
+@test "e2e: bootstrap passes on what the checkout's local configuration declares, and the master worktree's references" {
+  e2e_clone
+  git -C "$E/repo" worktree add -q "$E/wt" HEAD
+  mkdir -p "$E/wt/ops/goatbuilder" "$E/repo/.envrc.local.d"
+  printf 'repo:\n  image_namespace: ghcr.io/example\nsecrets:\n  store: 1password\n  op_account: acct.example.org\n' > "$E/wt/ops/goatbuilder/goatbuilder.yaml"
+  printf 'DEADMAN_WATCH_TOKEN=op://vault/item/field\n' > "$E/repo/.envrc.local.d/deadman.refs"
+  O="$E/boot.out"
+  (cd "$E/wt/ops/ansible" && printf 'PATH=%s\0HOME=%s\0GOAT_DEPLOY_OFFLINE=1\0' "$E/bin:$PATH" "$E/home" \
+    | env -i PATH="$E/bin:$PATH" python3 -I ../scripts/lib/one_role.py bootstrap --repo "$E/wt" -- \
+      -i inventory/rev.yaml one-role.yml -e goat_one_role=deadman-watch -e goat_one_role_hosts=revgrp) > "$O"
+  recs="$(tr '\0' '\n' < "$O")"
+  echo "$recs"
+  rm -rf "$(printf '%s\n' "$recs" | sed -n 1p)"
+  for kv in GOAT_SECRET_STORE=1password OP_ACCOUNT=acct.example.org GHCR_ORG=example DEADMAN_WATCH_TOKEN=op://vault/item/field GOAT_DEPLOY_OFFLINE=1; do
+    printf '%s\n' "$recs" | grep -qx "$kv" || { echo "missing: $kv"; false; }
+  done
+  [ "$(printf '%s\n' "$recs" | tail -1)" = --end-- ]
+}
+
 @test "e2e: an assembled tree runs from the overlay main's own assemble.sh output, and the run records both commits" {
   e2e_clone
   GC="$E/repo"; GREF="$TRUNK"
@@ -718,7 +763,7 @@ set -e
 here="\$(cd "\$(dirname "\$0")" && pwd)"
 git clone -q --shared "$GC" "\$1"
 git -C "\$1" checkout -q --detach "\$(cat "\$here/goatcore.ref")"
-cp -R "\$here/ops" "\$1/"
+cp -R "\$here/ops" "\$here/goatcore.ref" "\$1/"
 printf 'goatcore_ref=%s\noverlay_commit=%s\noverlay_path=%s\n' "\$(cat "\$here/goatcore.ref")" "\$(git -C "\$here" rev-parse HEAD)" "\$here" > "\$1/.goat-assembled"
 SH
   chmod +x "$OV/assemble.sh"

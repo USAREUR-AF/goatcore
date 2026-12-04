@@ -65,18 +65,12 @@ patch deletes it, goatcore's file stays and the goatstuff change is not looked
 for in the tree; any other difference is refused (GB-064, naming the path).
 
     source_of_record.py kind     --repo DIR   prints "assembled" or "clone"
-    source_of_record.py check    --repo DIR [--offline] [--quiet] [--reviewed]
+    source_of_record.py check    --repo DIR [--offline] [--quiet]
         contract C3 for an assembled tree. Exit 0 (current or ahead), 1 (refused:
         GB-064 behind or not what the marker says, GB-065 cannot be judged),
         2 (usage). Prints the goatcore commit on stdout, the value the drivers
         pin in GOAT_FRESH_SOURCE_TRUNK. With GOAT_FRESH_SOURCE_TRUNK set it
         fetches nothing and re-checks the tree against the pinned commit.
-        --reviewed (the one-role route, ops/ansible/one-role.yml): no ignored file
-        under ops/ that no layer supplied (the local inventory and test or editor
-        caches aside), and the overlay commit on the overlay's main in what a
-        deploy reads, judged
-        against the cached main when the trunk is pinned or the run is offline;
-        an overlay ahead of it, or one that cannot be judged, is refused (GB-537).
     source_of_record.py patched-paths --repo DIR
         the goatcore paths the recorded pre-disclosure patches change, one per line,
         each only when the tree holds it as goatcore_ref plus those patches (a
@@ -303,52 +297,6 @@ def stray_core_edits(repo, overlay_paths):
     return stray, ""
 
 
-# Under --reviewed: ignored files in these paths that no layer supplied are refused,
-# except those neither Ansible nor a listed role reads: the local inventory, the
-# play folder's retry files and .cache, editor files, the controller's own build
-# output (ops/scripts/controller-builds.sh), and a plugin's own bytecode.
-# Build output and test caches pass only outside ops/ansible (or under a tests/
-# folder): Ansible searches plugin folders two levels deep, so library/target/ping.py
-# would be the ping module. Ansible reads any .py or YAML file in a __pycache__
-# folder (vars folders, plugin paths) as its own, so in __pycache__ only
-# <stem>.cpython-NNN[-pytest-V][.opt-N].pyc beside a <stem>.py passes; the route has Python
-# read bytecode only from a fresh empty folder, so those are never read.
-REVIEWED_IGNORED = ["ops"]
-IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/|[^/]*\.retry$)|(^|/)\.DS_Store$|(^|/)\.[^/]*\.sw[po]$"
-                        r"|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)tests/(.*/)?\.pytest_cache/")
-IGNORED_OK_OUTSIDE_ANSIBLE = re.compile(r"(^|/)(target|\.pytest_cache)/|\.retry$")
-PLUGIN_BYTECODE = re.compile(r"(?P<dir>(?:.*/)?)__pycache__/(?P<stem>[^/]+)\.cpython-[0-9]+(?:-pytest-[0-9.]+)?(?:\.opt-[12])?\.pyc")
-
-
-def ignored_ok(repo, path):
-    """Whether an ignored path passes --reviewed (see IGNORED_OK)."""
-    if "/__pycache__/" in "/" + path:
-        m = PLUGIN_BYTECODE.fullmatch(path)
-        return bool(m) and os.path.isfile(os.path.join(repo, m.group("dir"), m.group("stem") + ".py"))
-    return bool(IGNORED_OK.search(path)) or (not path.startswith("ops/ansible/") and bool(IGNORED_OK_OUTSIDE_ANSIBLE.search(path)))
-
-
-def ignored_files(repo, supplied):
-    """Ignored files under REVIEWED_IGNORED that no layer supplied and that do not pass ignored_ok.
-    git lists an ignored __pycache__ folder as the folder: its files are judged one by one."""
-    rc, out, err = git(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--", *REVIEWED_IGNORED, raw=True)
-    if rc != 0:
-        return None, err
-    refused = []
-    for r in out.split("\0"):
-        if not r.startswith("!! ") or r[3:] in supplied:
-            continue
-        path = r[3:]
-        files = [path]
-        if path.endswith("/") and "/__pycache__/" in "/" + path:
-            rc, out2, err = git(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", path, raw=True)
-            if rc != 0:
-                return None, err
-            files = [f for f in out2.split("\0") if f]  # an empty folder holds nothing to read
-        refused += [f for f in files if f not in supplied and not ignored_ok(repo, f)]
-    return refused, ""
-
-
 def embargo_entries(m):
     """[(embargo/<id>/<core|stuff>.patch, sha256)] from the marker's embargo= line, in its order."""
     out = []
@@ -546,7 +494,7 @@ def overlay_tree(od, commit):
     return set(p for p in out.split("\0") if p) if rc == 0 else set()
 
 
-def check(repo, offline, quiet, reviewed=False):
+def check(repo, offline, quiet):
     m = marker(repo)
     if m is None:
         say(f"{repo} has no {MARKER}: not an assembled tree"); sys.exit(2)
@@ -577,9 +525,6 @@ def check(repo, offline, quiet, reviewed=False):
                ["fix: commit the overlay change, then re-assemble."])
     od = overlay_dir(m)
     if not od or not os.path.isdir(od):
-        if offline and reviewed:
-            refuse("GB-537", "OFFLINE, and no overlay checkout to judge this tree's overlay against, so it cannot be shown to be a reviewed source",
-                   ["fix: set GOAT_OVERLAY_DIR=<overlay checkout> (or write overlay_dir= into .goat-assembled), and re-run."])
         if offline:
             say(f"OFFLINE — no overlay checkout to judge overlay {oc[:12]} against; proceeding as an offline run.")
             print(ref); return
@@ -638,29 +583,16 @@ def check(repo, offline, quiet, reviewed=False):
         refuse("GB-064", f"{len(stray)} goatcore file(s) this tree deploys from were changed in the tree and come from neither goatcore {ref[:12]}" + ("".join(f" nor {n}" for n, _, _ in public)) + " nor the overlay",
                ["changed:\n    " + shown,
                 "A change to goatcore lands in goatcore and reaches the tree by moving goatcore.ref; an environment's change lands in the overlay.", reassemble])
-    if reviewed:
-        ign, err = ignored_files(repo, supplied | embargoed)
-        if ign is None:
-            refuse("GB-065", f"could not read this tree's git status ({err})", [reassemble])
-        if ign:
-            shown = "\n    ".join(ign[:10]) + (f"\n    … and {len(ign) - 10} more" if len(ign) > 10 else "")
-            refuse("GB-537", f"{len(ign)} ignored file(s) in {' and '.join(REVIEWED_IGNORED)} come from no layer of this tree, and this run needs a reviewed source",
-                   ["ignored:\n    " + shown,
-                    "An environment's change lands in the overlay; remove the file, or commit it there, re-assemble, and re-run.", reassemble])
-    if pinned and not reviewed:
+    if pinned:
         print(ref); return  # judged once by the driver; no fetch, same commits for every play
     remote = os.environ.get("GOAT_OVERLAY_TRUNK_REMOTE") or os.environ.get("GOAT_OVERLAY_REMOTE") or "origin"
     trunk = f"{remote}/main"
-    if offline or pinned:
+    if offline:
         rc, tsha, _ = git(od, "rev-parse", "--verify", "--quiet", trunk + "^{commit}")
         if rc != 0:
-            if reviewed:
-                refuse("GB-537", f"no cached {trunk} in the overlay checkout, so overlay {oc[:12]} cannot be shown to be a reviewed source",
-                       [f"fix: git -C {od} fetch {remote} main while connected, then re-run."])
             say(f"OFFLINE — no cached {trunk} in the overlay checkout; proceeding as an offline run.")
             print(ref); return
-        if offline:
-            say(f"OFFLINE — not fetching the overlay; judging overlay {oc[:12]} against the cached {trunk} at {tsha[:12]}. The run is recorded as offline.")
+        say(f"OFFLINE — not fetching the overlay; judging overlay {oc[:12]} against the cached {trunk} at {tsha[:12]}. The run is recorded as offline.")
     else:
         env = dict(os.environ)
         env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
@@ -681,16 +613,6 @@ def check(repo, offline, quiet, reviewed=False):
                 f"{len(lines)} commit(s) on {trunk} not in this tree change those paths (newest first):\n    " + shown,
                 "A role, play or group_vars file rendered from this tree would remove on the host what those commits added, and the play would report success.",
                 f"fix: git -C {od} pull --ff-only {remote} main, then re-assemble and deploy from the new tree."])
-    if reviewed:
-        rc, unreviewed, _ = git(od, "log", "--format=%h %s", f"{tsha}..{ocsha}", "--", ".", *NOT_DEPLOYED)
-        if rc != 0 or unreviewed:
-            lines = (unreviewed or "").splitlines()
-            shown = "\n    ".join(lines[:10]) + (f"\n    … and {len(lines) - 10} more" if len(lines) > 10 else "")
-            refuse("GB-537", f"this tree's overlay {oc[:12]} carries {len(lines)} commit(s) not on the overlay's {trunk} in what a deploy reads, and this run needs a reviewed source",
-                   ["not on " + trunk + ":\n    " + (shown or "(could not be read)"),
-                    f"fix: land them on the overlay's {trunk} through review, then re-assemble from it and deploy from the new tree."])
-    if pinned:
-        print(ref); return  # judged once by the driver: the reviewed check above, no fetch
     if not quiet:
         rc, ahead, _ = git(od, "log", "--format=%h %s", f"{tsha}..{ocsha}")
         if ahead:
@@ -731,11 +653,10 @@ def describe(repo):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["kind", "check", "describe", "patched-paths", "reviewed-ignored"])
+    ap.add_argument("cmd", choices=["kind", "check", "describe", "patched-paths"])
     ap.add_argument("--repo", required=True)
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--quiet", action="store_true")
-    ap.add_argument("--reviewed", action="store_true")
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
     if a.cmd == "kind":
@@ -743,16 +664,8 @@ def main():
     elif a.cmd == "patched-paths":
         for p in patched_paths(repo):
             print(p)
-    elif a.cmd == "reviewed-ignored":
-        # For fresh-source.sh --reviewed on a clone: the ignored files under ops/ it refuses.
-        ign, err = ignored_files(repo, set())
-        if ign is None:
-            print(f"source_of_record: git status failed: {err}", file=sys.stderr)
-            sys.exit(1)
-        for p in ign:
-            print(p)
     elif a.cmd == "check":
-        check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet, a.reviewed)
+        check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet)
     else:
         print(json.dumps(describe(repo), sort_keys=True, separators=(",", ":")))
 

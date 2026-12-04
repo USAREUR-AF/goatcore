@@ -65,8 +65,57 @@
 # the overlay checkout's master worktree. Every play exports
 # GOAT_DEPLOY_SOURCE_TREE, which the deploy ledger row records as
 # `source_tree` (both avenues, clone or assembled).
+#
+# The one-role route (ops/ansible/one-role.yml)
+# ---------------------------------------------
+# A play named one-role.yml never runs from this checkout. Stage 1, below and
+# before anything else runs, refuses the dynamic loader's variables, then hands
+# the environment as data to ops/scripts/lib/one_role.py bootstrap (run under
+# env -i), which refuses what the route never runs with and copies the reviewed
+# commit (the trunk, or for an assembled tree the overlay's main and the tree its
+# assemble.sh builds) into a fresh folder under ~/.cache/goat/one-role. The
+# copy's own preflight then runs from the copy's ops/ansible with only the
+# environment the copy names (env -i), and this script removes the folder when it
+# ends. The commits copied are printed and recorded in the deploy ledger row.
 
 set -euo pipefail
+# The one-role route, stage 1: only bash builtins until the loader's variables are
+# refused; then one_role.py makes the copy, and the copy's preflight runs.
+_goat_route=0
+for _goat_a in "$@"; do
+  case "$_goat_a" in -*) ;; *)
+    case "${_goat_a##*/}" in [Oo][Nn][Ee]-[Rr][Oo][Ll][Ee].[Yy][Mm][Ll]) _goat_route=1 ;; esac ;;
+  esac
+done
+if [ "$_goat_route" = 1 ]; then
+  for _goat_n in $(compgen -e); do
+    case "$_goat_n" in LD_*|DYLD_*)
+      echo "ansible-preflight: GB-537 REFUSE — $_goat_n is set; on one-role.yml nothing in the environment may load code into the run; nothing was run." >&2
+      echo "  unset $_goat_n and re-run" >&2
+      exit 1 ;;
+    esac
+  done
+fi
+if [ "$_goat_route" = 1 ] && [ -z "${GOAT_ONE_ROLE_COPY+x}" ]; then
+  case "${BASH_SOURCE[0]}" in */*) _goat_here="${BASH_SOURCE[0]%/*}" ;; *) _goat_here=. ;; esac
+  _goat_here="$(cd "$_goat_here" && pwd -P)"
+  _goat_boot=()
+  while IFS= read -r -d '' _goat_kv; do _goat_boot+=("$_goat_kv"); done < <(
+    for _goat_n in $(compgen -e); do printf '%s=%s\0' "$_goat_n" "${!_goat_n}"; done \
+      | env -i PATH="$PATH" python3 -I "$_goat_here/lib/one_role.py" bootstrap --repo "$_goat_here/../.." -- "$@")
+  _goat_k=${#_goat_boot[@]}
+  # one_role.py printed its refusal; it prints --end-- last only when the copy is made.
+  if [ "$_goat_k" -lt 3 ] || [ "${_goat_boot[$((_goat_k - 1))]}" != --end-- ]; then exit 1; fi
+  _goat_folder="${_goat_boot[0]}"; _goat_tree="${_goat_boot[1]}"
+  trap 'rm -rf -- "$_goat_folder"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  _goat_rc=0
+  ( cd "$_goat_tree/ops/ansible" \
+      && exec env -i "${_goat_boot[@]:2:$((_goat_k - 3))}" GOAT_ONE_ROLE_COPY="$_goat_tree" \
+         bash "$_goat_tree/ops/scripts/ansible-preflight.sh" "$@" ) || _goat_rc=$?
+  exit "$_goat_rc"
+fi
 # The step's start-up trace (docs/design/goatbuilder-speed.md, "Where a step's
 # start-up goes"): this layer's name and the time, appended to the file the run
 # named in GOAT_STARTUP_TRACE. Never an argument, a variable or a value.
@@ -293,6 +342,11 @@ EOF
 # Resolve repo root from this script's own location.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# On the one-role route this is the copy stage 1 made; GOAT_ONE_ROLE_COPY set
+# anywhere else is refused.
+if [ "$_goat_route" = 1 ] || [ -n "${GOAT_ONE_ROLE_COPY+x}" ]; then
+  python3 -I "$SCRIPT_DIR/lib/one_role.py" copy --repo "$REPO_ROOT" || exit 1
+fi
 
 # An ASSEMBLED tree (ops/scripts/lib/source_of_record.py): goatcore at the commit
 # in goatcore.ref with an environment overlay copied over it, marked by
@@ -423,18 +477,13 @@ if [ -z "${GOAT_SECRETS_RESOLVED:-}" ]; then
   esac
 fi
 
-goat_arg_guards "$@"
-goat_unresolved_reference_guard
-goat_ladder_gate "$@"
-
 # The one-role route (ops/ansible/one-role.yml, ops/scripts/lib/one_role.py): a
 # role listed in ops/ansible/one-role-roles.txt, on hosts named on the command
 # line by plain name and never all, extra vars only as -e key=value, else
-# GB-537. Checked before the bypass, and the route refuses the bypass switch:
-# it exists so that a one-role fix runs with every check. A run that takes the
-# route also asks the fresh-source check below for a reviewed source
-# (--reviewed): nothing uncommitted, untracked or ignored, and nothing off the
-# trunk, in what it deploys from.
+# GB-537. Checked before the argument guards and the bypass, and the route
+# refuses the bypass switch: it exists so that a one-role fix runs with every
+# check. It runs here only in the copy stage 1 made (one_role.py copy, above);
+# the fresh-source check below judges the copy offline against the commit copied.
 ONE_ROLE=""
 if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
   # -I: no PYTHON* setting reaches the checker, which refuses them by name.
@@ -442,6 +491,10 @@ if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
   ONE_ROLE="$(printf '%s\n' "$ONE_ROLE_OUT" | sed -n 1p)"
   # On the route: Ansible's module and plugin paths pinned to this tree, facts
   # cached in memory only, Python bytecode from a fresh folder only (one_role.py).
+  if [ "$ONE_ROLE" = one-role ] && [ -z "${GOAT_ONE_ROLE_COPY:-}" ]; then
+    echo "ansible-preflight: GB-537 REFUSE — one-role.yml runs only from the copy of the reviewed commit this script makes; nothing was run." >&2
+    exit 1
+  fi
   if [ "$ONE_ROLE" = one-role ]; then
     while IFS= read -r line; do
       case "$line" in ANSIBLE_*=*|PYTHONPYCACHEPREFIX=*|PYTHONDONTWRITEBYTECODE=*) export "${line%%=*}=${line#*=}" ;; esac
@@ -456,10 +509,14 @@ else
   done
 fi
 
+goat_arg_guards "$@"
+goat_unresolved_reference_guard
+goat_ladder_gate "$@"
+
 # Every ansible-playbook start goes through here. On the one-role route it starts
-# with only the environment the tree names (one_role.py env: a fixed base, LC_*,
-# GOAT_*, the route's own settings and the names the tree's files read), so no
-# other variable of the operator's environment reaches the run.
+# with only the environment the copy names (one_role.py env: a fixed base, LC_*,
+# secret-store settings and references, the route's own settings, and the names
+# the copy's route files read), so no other variable reaches the run.
 goat_exec_ansible() {
   if [ "${ONE_ROLE:-}" = one-role ]; then
     local keep=() kv
@@ -559,7 +616,7 @@ fi
 FS_ARGS=(--repo "$REPO_ROOT")
 [ "$ASSEMBLED" = 1 ] || FS_ARGS+=(--remote "$TRUNK_REMOTE")
 [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && FS_ARGS+=(--quiet)
-if [ "$ONE_ROLE" = one-role ]; then FS_ARGS+=(--reviewed); fi
+if [ "$ONE_ROLE" = one-role ]; then FS_ARGS+=(--offline); fi
 if ! trunk_sha="$("$SCRIPT_DIR/fresh-source.sh" "${FS_ARGS[@]}")"; then
   if [ "$ONE_ROLE" = one-role ]; then
     echo "ansible-preflight: REFUSE — see fresh-source above. The one-role route has no bypass: fix what it names and re-run." >&2

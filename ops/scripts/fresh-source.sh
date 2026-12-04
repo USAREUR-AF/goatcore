@@ -25,19 +25,11 @@
 #   <remote> cannot be fetched                       -> REFUSE (GB-065), exit 1,
 #                                                       unless --offline
 #
-# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet] [--release-tag TAG] [--reviewed]
+# usage: fresh-source.sh [--repo DIR] [--remote NAME] [--offline] [--quiet] [--release-tag TAG]
 #   --offline   an islanded site: do not fetch; judge against the cached
 #               <remote>/main and say so. Also GOAT_DEPLOY_OFFLINE=1, which the
 #               rollback-ledger role records in the row it writes.
 #   --quiet     print nothing on success (the per-play call under a pinned trunk)
-#   --reviewed  the source must also be reviewed (GB-537, exit 1): no uncommitted
-#               or untracked file under ops/ (roles copy files from all of it), no
-#               ignored file there but the local inventory and test or editor caches,
-#               no commit not on the trunk that changes ops/ (a warning without
-#               the option), and a pinned trunk must be on the trunk. An assembled
-#               tree: no ignored file under ops/ that no layer supplied, and its
-#               overlay commit on the overlay's main. The
-#               one-role route (ops/ansible/one-role.yml) runs with it.
 # Prints the trunk commit it judged against on stdout (empty when there is none).
 #
 # A release checkout: when --release-tag names a tag (goatbuilder passes
@@ -65,7 +57,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-REMOTE=""; OFFLINE="${GOAT_DEPLOY_OFFLINE:-0}"; QUIET=0; TAG=""; REVIEWED=0
+REMOTE=""; OFFLINE="${GOAT_DEPLOY_OFFLINE:-0}"; QUIET=0; TAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo|--remote|--release-tag)
@@ -76,20 +68,15 @@ while [ $# -gt 0 ]; do
     --remote) REMOTE="$2"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --quiet) QUIET=1; shift ;;
-    --reviewed) REVIEWED=1; shift ;;
     # goatbuilder passes --release-tag only to a script with this arm as
     # written (a line starting "--release-tag)"): keep its form.
     --release-tag) TAG="$2"; shift 2 ;;
-    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 [ "$OFFLINE" = 1 ] || OFFLINE=0
 PATHS=(ops/ansible ops/pins)
-# Under --reviewed: what a role deploys from (roles copy files from all of ops/).
-# Which ignored files there pass is source_of_record.py's rule (ignored_ok), the
-# same for a clone and an assembled tree.
-REVIEWED_PATHS=(ops)
 
 # --- an assembled tree: goatcore at goatcore.ref with an overlay copied over it ---
 # Its source of record is the pair (goatcore commit, overlay commit), not a trunk
@@ -101,7 +88,6 @@ if [ -f "$REPO/.goat-assembled" ]; then
   SOR_ARGS=(check --repo "$REPO")
   [ "$OFFLINE" = 1 ] && SOR_ARGS+=(--offline)
   [ "$QUIET" = 1 ] && SOR_ARGS+=(--quiet)
-  [ "$REVIEWED" = 1 ] && SOR_ARGS+=(--reviewed)
   exec python3 "$HERE/lib/source_of_record.py" "${SOR_ARGS[@]}"
 fi
 
@@ -119,25 +105,6 @@ if [ "$branch" = main ] || [ "$branch" = master ]; then
   FIX="GOAT_ALLOW_MASTER_GIT_MUTATE=1 git -C $REPO pull --ff-only $REMOTE main"
 else
   FIX="git -C $REPO fetch $REMOTE main && git -C $REPO rebase $TRUNK"
-fi
-
-# --- reviewed: nothing uncommitted, untracked or ignored in what a deploy reads ---
-if [ "$REVIEWED" = 1 ]; then
-  DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=all -- "${REVIEWED_PATHS[@]}" 2>/dev/null || echo "?? (git status failed)")"
-  IGNORED="$(python3 -I "$HERE/lib/source_of_record.py" reviewed-ignored --repo "$REPO" 2>/dev/null)" \
-    || IGNORED="?? (the ignored-file check did not run: ops/scripts/lib/source_of_record.py reviewed-ignored)"
-  IGNORED="$(printf '%s\n' "$IGNORED" | grep . | sed 's/^\([^?]\)/!! \1/' || true)"
-  DIRTY="$(printf '%s\n%s\n' "$DIRTY" "$IGNORED" | grep . || true)"
-  if [ -n "$DIRTY" ]; then
-    N="$(printf '%s\n' "$DIRTY" | grep -c .)"
-    {
-      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; of ignored files, all but those neither Ansible nor a role reads), and this run needs a reviewed source; refusing before any host is touched."
-      printf '%s\n' "$DIRTY" | sed -n '1,10s/^/    /p'
-      if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
-      echo "  fix: land the change on $TRUNK through review, bring this checkout onto it, and re-run; a run renders only what a reviewed commit records."
-    } >&2
-    exit 1
-  fi
 fi
 
 # --- a release checkout: HEAD exactly at the binary's own release tag -----------
@@ -197,11 +164,6 @@ if [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
 elif [ "$OFFLINE" = 1 ]; then
   SHA="$(git -C "$REPO" rev-parse --verify --quiet "$TRUNK^{commit}" 2>/dev/null || echo "")"
   if [ -z "$SHA" ]; then
-    if [ "$REVIEWED" = 1 ]; then
-      echo "fresh-source: GB-537 REFUSE — OFFLINE, and no cached $TRUNK in this checkout, so it cannot be shown to be a reviewed source; refusing before any host is touched." >&2
-      echo "  fix: fetch $REMOTE main into this checkout while connected, then re-run offline." >&2
-      exit 1
-    fi
     echo "fresh-source: OFFLINE — no cached $TRUNK in this checkout, so there is nothing to judge it against; proceeding as an offline run." >&2
     exit 0
   fi
@@ -243,29 +205,6 @@ if [ -n "$MISSING" ]; then
     echo "  fix: $FIX"
   } >&2
   exit 1
-fi
-
-# --- reviewed: no commit outside the trunk changes what a deploy reads -------------
-if [ "$REVIEWED" = 1 ]; then
-  # A pinned trunk is the commit the driver judged against; it must be on the trunk.
-  if [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && ! git -C "$REPO" merge-base --is-ancestor "$SHA" "$TRUNK" 2>/dev/null; then
-    {
-      echo "fresh-source: GB-537 REFUSE — the pinned trunk GOAT_FRESH_SOURCE_TRUNK=$GOAT_FRESH_SOURCE_TRUNK is not on $TRUNK in this checkout, so it does not show a reviewed source; refusing before any host is touched."
-      echo "  fix: unset GOAT_FRESH_SOURCE_TRUNK, or set it to the trunk commit the run's driver judged, and re-run."
-    } >&2
-    exit 1
-  fi
-  UNREVIEWED="$(git -C "$REPO" log --format='%h %s' "$SHA..HEAD" -- "${REVIEWED_PATHS[@]}" 2>/dev/null || true)"
-  if [ -n "$UNREVIEWED" ]; then
-    N="$(printf '%s\n' "$UNREVIEWED" | grep -c .)"
-    {
-      echo "fresh-source: GB-537 REFUSE — this checkout carries $N commit(s) not on $TRUNK that change what a deploy reads (${REVIEWED_PATHS[*]}), and this run needs a reviewed source; refusing before any host is touched."
-      printf '%s\n' "$UNREVIEWED" | sed -n '1,10s/^/    /p'
-      if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
-      echo "  fix: land them on $TRUNK through review, then run from a checkout of $TRUNK that carries them."
-    } >&2
-    exit 1
-  fi
 fi
 
 # --- ahead: this branch's own commits go out with the run -------------------------
