@@ -25,6 +25,9 @@ set -euo pipefail
 ENDPOINT="{{ crutch_crl_endpoint }}"
 CRL_PATH="{{ crutch_crl_path_host }}"
 TMP_PATH="${CRL_PATH}.new.$$"
+CA_ROOT="{{ crutch_offline_ca_root_path_host }}"
+CA_INTERMEDIATE="{{ crutch_offline_ca_intermediate_path_host }}"
+CA_BUNDLE="${CRL_PATH}.ca.$$"
 TEXTFILE_DIR="/var/lib/node_exporter/textfile_collector"
 TEXTFILE="${TEXTFILE_DIR}/goat_crutch_crl.prom"
 
@@ -56,6 +59,21 @@ if ! openssl crl -in "${TMP_PATH}" -noout >/dev/null 2>&1; then
     echo "crutch-crl-refresh: OpenSSL refuses to parse the fetched CRL" >&2
     rm -f "${TMP_PATH}"
     exit 2
+fi
+
+# The CRL is installed only when it is issued by the offline CA this host
+# trusts for client certificates: the root, or the intermediate when the host
+# has it.
+cat "${CA_ROOT}" > "${CA_BUNDLE}"
+if [ -f "${CA_INTERMEDIATE}" ]; then
+    cat "${CA_INTERMEDIATE}" >> "${CA_BUNDLE}"
+fi
+VERIFY="$(openssl crl -in "${TMP_PATH}" -CAfile "${CA_BUNDLE}" -noout 2>&1 || true)"
+rm -f "${CA_BUNDLE}"
+if [ "${VERIFY}" != "verify OK" ]; then
+    echo "crutch-crl-refresh: the fetched CRL is not issued by the offline CA (${VERIFY})" >&2
+    rm -f "${TMP_PATH}"
+    exit 1
 fi
 
 # Atomic install.
