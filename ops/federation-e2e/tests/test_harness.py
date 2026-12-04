@@ -601,7 +601,7 @@ def samples_checks():
         check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last, f"samples --gap: a number lost in a run too short for a gap is not a FAIL: {rc} {last}")
 
         # A transport rotation's gap loses what was released while the tunnel was down
-        # (measured, §6): the numbers of each run at least GAP_MIN_S long are recorded
+        # (measured, §6): the numbers of each run inside a rotated side's window are recorded
         # with the run's length and count, and pass; a loss outside such a run fails.
         def run_window(sent, arrived, t0, t1, *extra):
             fs, fa = flow(sent, arrived)
@@ -662,8 +662,23 @@ def samples_checks():
               and rep.get("refused_by_sender") == [] and rep.get("refused_in_window") == [64, 65],
               f"samples --gap: refused releases inside the window that extend a lost run are not one gap that passes: {rc} {last} {rep}")
         rc, last, out = run_window(refuse({60, 61}), keep(lambda n: n in (60, 61)), 100, 220, "--gap", *one_rot)
-        check(rc == 1 and "lost outside a rotation's gap" in last and "shorter than" in last,
-              f"samples --gap: two refused releases alone, under 5 s, are not a FAIL as too short for a gap: {rc} {last}")
+        check(rc == 0 and "2 number(s) lost in a gap of 3.0 s" in last,
+              f"samples --gap: two refused releases inside the window are not the side's one gap that passes: {rc} {last}")
+        # The criterion bounds loss: at most one gap per rotated side, at most GAP_MAX_S long,
+        # an on-time number after it, and nothing lost outside it. A gap has no lower bound.
+        rc, last, out = run_window(many, keep(lambda n: n == 50), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(50, 50, 2.0, 1)],
+              f"samples --gap: one number lost, a 2.0 s gap inside the window, is not a PASS: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: n in (45, 60)), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "lost outside a rotation's gap" in last,
+              f"samples --gap: two short gaps inside one side's window are not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 40 <= n <= 99), 100, 220, "--gap", "--rotation", "130", "210")
+        check(rc == 1 and "longer than 60 s" in last,
+              f"samples --gap: a 61 s gap is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 65 or n == 90), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [90],
+              f"samples --gap: one number lost outside every window, beside the side's gap, is not a FAIL: {rc} {last}")
         rc, last, out = run_window(refuse({10}), keep(lambda n: 46 <= n <= 65 or n == 10), 100, 220, "--gap", *one_rot)
         check(rc == 1 and "did not accept 1 release" in last,
               f"samples --gap: a refused release outside every rotated side's window is not a FAIL: {rc} {last}")
