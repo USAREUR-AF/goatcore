@@ -345,7 +345,8 @@
          | regex_replace('^ca-files: ', '') | from_json }}
 
 # Keys on the edge, a two-driver peering's phase 12 installs its certificates once.
-# An installed leaf or partner CA whose bytes differ from the one checked is refused,
+# An installed leaf or partner CA whose bytes differ from the one checked (a CA file:
+# as written, in standard form) is refused,
 # as a rotation of a two-driver peering is: replacing installed certificates on a
 # two-driver edge is not built. The same bytes again change nothing.
 - name: edge certs | what is installed already (keys on the edge)
@@ -359,9 +360,9 @@
         {'src': goat_zenoh_edge_cert_src_dir ~ '/peering-inward.pem', 'dest': goat_zenoh_edge_inward_cert,
          'sum': _ze_certs_sums[goat_zenoh_edge_cert_src_dir ~ '/peering-inward.pem']},
         {'src': goat_zenoh_edge_partner_ca_src, 'dest': goat_zenoh_edge_partner_ca_path,
-         'sum': _ze_certs_sums[goat_zenoh_edge_partner_ca_src]}]
+         'sum': _ze_certs_written['partner-ca.pem'] | hash('sha1')}]
        + ([{'src': goat_zenoh_edge_our_ca_src, 'dest': goat_zenoh_edge_our_ca_path,
-            'sum': _ze_certs_our_ca.content | b64decode | hash('sha1')}]
+            'sum': _ze_certs_written['our-ca.pem'] | hash('sha1')}]
           if _ze_certs_our_ca_installs | bool else []) }}
   loop_control:
     label: "{{ item.dest }}"

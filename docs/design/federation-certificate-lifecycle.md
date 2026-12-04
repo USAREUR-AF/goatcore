@@ -194,8 +194,8 @@ a regular file of mode 0600 owned by `goat_zenoh_edge_cert_owner`, with no secon
 hard link, readable by openssl without a passphrase, the key of the certificate
 phase 8 signed, and named by its `.edge-made-<leaf>` marker. The certificates are
 installed once: an installed leaf, partner CA or our CA (when the role installs it)
-whose bytes differ from the one checked is refused (GB-267), and the same files
-again change nothing. The install copies no key. **Built**, localhost tests
+whose bytes differ from the one checked (a CA file as the role writes it, in standard
+form) is refused (GB-267), and the same files again change nothing. The install copies no key. **Built**, localhost tests
 (`roles/goat-zenoh-edge/tests/test-certificates.sh`, the "keys on the edge" cases);
 phase 12's hand-off, which turns it on, is not built.
 

@@ -55,8 +55,8 @@ a regular file of mode 0600 owned by `goat_zenoh_edge_cert_owner`, with no secon
 hard link, readable by openssl without a passphrase, the key of the certificate
 phase 8 signed, and named by its `.edge-made-<leaf>` marker. Each certificate is
 installed once: an installed leaf, partner CA or our CA (when the role installs
-it) whose bytes differ from the one checked is refused (GB-267), and the same
-files again change nothing. Every refusal comes before the first write.
+it) whose bytes differ from the one checked (a CA file as the role writes it, in
+standard form) is refused (GB-267), and the same files again change nothing. Every refusal comes before the first write.
 
 Before the role writes anything on the edge, `tasks/certificates-check.yml`
 runs `files/check-peering-certs.py` on the controller, and the role stops on any
