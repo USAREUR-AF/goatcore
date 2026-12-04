@@ -41,6 +41,7 @@ mod inspect;
 mod joinmany;
 mod joinnode;
 mod labels;
+mod names;
 mod ladder;
 mod output;
 mod pins;
@@ -1104,6 +1105,12 @@ pub enum Cmd {
     /// from a browser. Every name is held to ADR 1282 first (GB-473), and a
     /// label that cannot be filled is refused (GB-474); nothing is written then.
     Labels(LabelsArgs),
+    /// Every name goat derives from a site (ADR 1293): its site id, Ansible
+    /// group, secret and NetBird prefixes, DNS groups, Spock node per database,
+    /// the hub and the machine-name site field, from the site group's group_vars
+    /// or from --goatnet and --place. A site with no `site_place` shows today's
+    /// names (legacy). Reads only; refuses a name that breaks the grammar (GB-580).
+    Names(NamesArgs),
     /// Replace this binary with the release its goatnet serves at
     /// `get.<site>.<zone>/goatbuilder/`: the download is checked against its
     /// `.sha256` and the signed `SHA256SUMS` before anything is touched, and the
@@ -1456,6 +1463,22 @@ pub struct LabelsArgs {
     pub out: PathBuf,
 }
 
+/// `goatbuilder names`' arguments.
+#[derive(clap::Args, Debug)]
+pub struct NamesArgs {
+    /// The site's inventory group (e.g. `zagros_north_hosts`), read from group_vars.
+    pub group: Option<String>,
+    /// The group_vars directory [default: ops/ansible/group_vars of the checkout].
+    #[arg(long = "group-vars", value_name = "DIR")]
+    pub group_vars: Option<PathBuf>,
+    /// A new site's goatnet, with --place, in place of a group.
+    #[arg(long, value_name = "GOATNET", requires = "place", conflicts_with = "group")]
+    pub goatnet: Option<String>,
+    /// A new site's place, with --goatnet.
+    #[arg(long, value_name = "PLACE", requires = "goatnet")]
+    pub place: Option<String>,
+}
+
 /// `goatbuilder labels --paper`.
 #[derive(Copy, Clone, Debug, ValueEnum)]
 pub enum LabelPaper {
@@ -1515,6 +1538,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Secrets { .. } => "secrets",
         Cmd::Endstate { .. } => "endstate",
         Cmd::Labels(_) => "labels",
+        Cmd::Names(_) => "names",
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::Grow { .. } => "grow",
@@ -2096,6 +2120,15 @@ fn main() {
                     LabelPaper::Both => vec![labels::Paper::Letter, labels::Paper::A4],
                 },
                 out,
+            },
+        ),
+        Cmd::Names(NamesArgs { group, group_vars, goatnet, place }) => names::run(
+            &repo,
+            &names::Options {
+                group: group.as_deref(),
+                group_vars: group_vars.as_deref(),
+                goatnet: goatnet.as_deref(),
+                place: place.as_deref(),
             },
         ),
         Cmd::Survey { envs, all, intra, inter, html } => {

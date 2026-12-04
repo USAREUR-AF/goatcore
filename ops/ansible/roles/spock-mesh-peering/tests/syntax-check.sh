@@ -9,6 +9,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+export ANSIBLE_FILTER_PLUGINS="$(cd ../../../filter_plugins && pwd)"
 
 echo "[syntax-check] ansible-playbook --syntax-check on test playbook"
 ansible-playbook -i inventory.ini playbook.yml --syntax-check

@@ -134,6 +134,11 @@ Commands:
               read in one parallel pass. Reads only
   labels      Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the
               inventory only
+  names       Every name goat derives from a site (ADR 1293): its site id, Ansible group, secret and
+              NetBird prefixes, DNS groups, Spock node per database, the hub and the machine-name
+              site field, from the site group's group_vars or from --goatnet and --place. A site
+              with no `site_place` shows today's names (legacy). Reads only; refuses a name that
+              breaks the grammar (GB-580)
   update      Replace this binary with the release its goatnet serves at
               `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and
               the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already

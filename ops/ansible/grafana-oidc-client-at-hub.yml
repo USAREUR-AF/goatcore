@@ -97,7 +97,7 @@
     _joining: "{{ hostvars[groups[joining_site_group][0]] }}"
     _joining_site: "{{ _joining.site_id | default('') }}"
     _joining_env: "{{ _joining_site | upper | replace('-', '_') }}"
-    _this_node: "{{ (site_id | default('') | replace('-', '_')) ~ ('_a' if (intra_site_pair | default(false) | bool) else '') }}"
+    _this_node: "{{ hostvars[inventory_hostname] | goat_spock_node('netbird') }}"
 
     grafana_oidc_hydra_admin: "http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
     grafana_oidc_hydra_public: "http://127.0.0.1:{{ hydra_public_host_port | default(4444) }}"
@@ -140,7 +140,7 @@
       ansible.builtin.assert:
         that:
           - (goatnet_hub_site | default('') | length) > 0
-          - _this_node == goatnet_hub_site
+          - _this_node == (hostvars[inventory_hostname] | goat_site_names).hub_site
         fail_msg: >-
           A Hydra client is written only at the goatnet's hub (ADR 1205; write
           inventory K15). {{ target }} is Spock node {{ _this_node }}, and the

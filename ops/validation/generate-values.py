@@ -142,10 +142,33 @@ def _router_cn(env, manifests_dir=None):
     return cn.group(1).strip() if cn else None
 
 
-def _spock_node_name(site_id, intra_pair):
-    """The Spock node name for a site — spock-mesh-peering/tasks/main.yml:105-106:
-    <site_id underscored>, plus '_a' when the site is an intra-site A/B pair."""
-    return site_id.replace("-", "_") + ("_a" if intra_pair else "")
+def _load_goat_names():
+    """The one derivation of site names (ADR 1293): ops/ansible/filter_plugins/goat_names.py."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "ansible" / "filter_plugins" / "goat_names.py"
+    spec = importlib.util.spec_from_file_location("goat_names", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+goat_names = _load_goat_names()
+
+# The site variables the derivation reads.
+_NAME_VARS = ("goatnet", "site_place", "site_id", "intra_site_pair", "goatnet_site",
+              "goatnet_hub_site", "goatnet_hub_place", "site_name_code")
+
+
+def _site_vars(text, **fallback):
+    """A site's naming variables from its vars.yml text; a Jinja value counts as unset."""
+    out = {}
+    for k in _NAME_VARS:
+        v = _extract(text, k)
+        if v and "{{" not in v:
+            out[k] = v
+    for k, v in fallback.items():
+        out.setdefault(k, v)
+    return out
 
 
 def _goatnet_of(group, pins_path=None):
@@ -527,23 +550,23 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         values.get("goatnet_founder", "true"))
     values["spock_joiner"] = joiner
     if joiner:
-        sid = values["site_id"]
-        intra = _bool(values.get("intra_site_pair"))
-        values["spock_local_node"] = _spock_node_name(sid, intra)
+        local_vars = _site_vars(text, site_id=values["site_id"])
+        values["spock_local_node"] = goat_names.spock_node(local_vars, "netbird")
         peers = _yaml_list(text, "inter_site_spock_peers")
         if peers:
             values["spock_peers"] = peers
             peer = peers[0]
-            # Peers are single-host per site (node-addition.md §4), so the
-            # peer's node name follows the same rule with no A/B suffix.
-            values["spock_peer_node"] = _spock_node_name(peer, False)
+            # The peer's node name, from the peer's own group_vars (a paired
+            # peer's legacy name carries _a; ADR 1293).
+            peer_text = _read_or_empty(Path(gv_dir).parent / (peer.replace("-", "_") + "_hosts") / "vars.yml")
+            peer_vars = _site_vars(peer_text, site_id=peer)
+            values["spock_peer_node"] = goat_names.spock_node(peer_vars, "netbird")
             # The founder's goat context: the cross-site fabric rows publish
             # on one side and listen on the other.
             values["goat_context_peer"] = peer
             # The subscription that pulls FROM the peer INTO this node — its
             # status is what the joiner queries locally (sub_<provider>_to_<local>).
-            values["spock_inbound_sub"] = (
-                f"sub_{values['spock_peer_node']}_to_{values['spock_local_node']}")
+            values["spock_inbound_sub"] = goat_names.spock_subscription(peer_vars, local_vars, "netbird")
             # The peer's Postgres :5432 DSN host = the peer group's
             # spock_mesh_publisher_host (:= mesh_ip_a). F-396 defect #2 was this
             # silently falling back to the PUBLIC enrolment apex, which resolves
@@ -585,7 +608,7 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
     if _bool(values.get("participates_in_spock")) and not joiner:
         topo = _extract(text, "inter_site_spock_topology") or "none"
         explicit = set(_yaml_list(text, "inter_site_spock_peers"))
-        local = _spock_node_name(env, _bool(_extract(text, "intra_site_pair")))
+        local_vars = _site_vars(text, site_id=env)
         subs, kratos, hydra = [], [], []
         if topo != "none":
             for g in _inventory_children(inv_path, "mgmt_hosts"):
@@ -602,11 +625,11 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
                     peer = stem
                 if topo != "full_mesh" and peer not in explicit:
                     continue
-                node = _spock_node_name(peer, _bool(_extract(ptext, "intra_site_pair")))
-                subs.append(f"sub_{node}_to_{local}")
+                pvars = _site_vars(ptext, site_id=peer)
+                subs.append(goat_names.spock_subscription(pvars, local_vars, "netbird"))
                 if _bool(_extract(text, "ory_spock_enabled")) and _bool(_extract(ptext, "ory_spock_enabled")):
-                    kratos.append(f"ory_sub_{node}_kratos_to_{local}_kratos")
-                    hydra.append(f"ory_sub_{node}_hydra_to_{local}_hydra")
+                    kratos.append(goat_names.spock_subscription(pvars, local_vars, "kratos"))
+                    hydra.append(goat_names.spock_subscription(pvars, local_vars, "hydra"))
         if subs:
             values["spock_founder_subs"] = sorted(subs)
         if kratos:

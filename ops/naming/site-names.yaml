@@ -1,0 +1,65 @@
+# ops/naming/site-names.yaml: every name goat derives from a site (ADR 1293).
+#
+# The one source of the forms. Two implementations read this file and must
+# reproduce every case of ops/naming/vectors.yaml:
+#   crates/goatbuilder/src/names.rs        (goatbuilder; `goatbuilder names`)
+#   ops/ansible/filter_plugins/goat_names.py (roles, plays, Python tools)
+# No other code builds a site name; ops/ci/check-site-names.py refuses one that does.
+#
+# A site is in one of two modes:
+#   derived  it declares `goatnet` and `site_place` (ADR 1293 §1). Every name
+#            below comes from those two facts.
+#   legacy   it declares no `site_place`. Its names are today's, built from
+#            `site_id` and `intra_site_pair` exactly as the copies ADR 1293
+#            replaces built them, so converting a copy changes no live name.
+#            The migration driver moves a site from legacy to derived.
+#
+# Placeholders a form may use:
+#   {key}     derived: <goatnet>-<place>; legacy: site_id
+#   {key_us}  {key} with every '-' replaced by '_'
+#   {KEY_US}  {key_us} upper case
+#   {KEY}     {key} upper case, '-' kept
+#   {place}   derived: site_place
+#   {pair}    legacy: '_a' when intra_site_pair is true, else ''
+#   {node}    the site's Spock node name in the netbird database
+#   {db}      a database name
+#   {provider} {subscriber}  the Spock node names of the two ends, in one database
+schema: site-names/v1
+
+grammar:
+  goatnet: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+  goatnet_max: 16
+  place: '^[a-z][a-z0-9]{1,11}$'
+
+# Names with the same form in both modes.
+common:
+  site_id: '{key}'
+  ansible_group: '{key_us}_hosts'
+  env_prefix: '{KEY_US}_'
+  netbird_prefix: '{KEY}'
+  mesh_dns_group: '{key}-mesh-dns'
+  handset_dns_group: '{key}-handset-dns'
+
+derived:
+  spock_node: '{place}'
+  # The node name in any database: the same in every one.
+  spock_node_db: '{place}'
+  # The subscription in any database, when both ends are derived.
+  spock_subscription: 'sub_{provider}_to_{subscriber}'
+  goatnet_site: '{place}'
+  machine_site: '{place}'
+  standby_app_name_a: '{place}_a'
+  standby_app_name_b: '{place}_b'
+
+legacy:
+  spock_node: '{key_us}{pair}'
+  # Databases whose node carries the database name and whose subscriptions
+  # carry the ory_sub_ prefix (the ory-narrow-repset role); every other
+  # database uses {node} and sub_.
+  db_suffixed: [kratos, hydra]
+  spock_node_db_suffixed: '{node}_{db}'
+  spock_subscription: 'sub_{provider}_to_{subscriber}'
+  spock_subscription_db_suffixed: 'ory_sub_{provider}_to_{subscriber}'
+  # goatnet_site and goatnet_hub_site are typed in a legacy site's group_vars;
+  # the derivation returns them as declared (empty when undeclared).
+  machine_site_from: [site_name_code, site_id]

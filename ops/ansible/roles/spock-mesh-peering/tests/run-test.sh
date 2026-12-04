@@ -14,6 +14,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+# The role reads site names through the goat_names filter (ADR 1293), which lives
+# beside the plays in ops/ansible/filter_plugins.
+export ANSIBLE_FILTER_PLUGINS="$(cd ../../../filter_plugins && pwd)"
 
 PROJECT="spock-mesh-test"
 TEST_PASSWORD="spockmeshtest"
