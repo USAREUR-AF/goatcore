@@ -1,4 +1,4 @@
--- Schema version 15: every registry function reads the registry's own tables,
+-- Schema version 16: every registry function reads the registry's own tables,
 -- whatever temporary table a session has. The portal's login may make
 -- temporary tables (the start fills and the enrolment marker need them), and a
 -- name that a function resolves through the caller's search_path finds a
