@@ -68,3 +68,48 @@ func ApplyHub(t testing.TB, dsn, hub, epoch, login string) error {
 	}
 	return nil
 }
+
+// InstallSite does what the goat-zenoh-portal-store role does for this site's
+// name: installs installer/hub.sql into the database at dsn, writes the site
+// record's one row (none when site is ""), and lets login ("" for none) call
+// its reader.
+func InstallSite(t testing.TB, dsn, site, login string) {
+	t.Helper()
+	_, here, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("registrytest: cannot find its own source")
+	}
+	ddl, err := os.ReadFile(filepath.Join(filepath.Dir(here), "..", "..", "installer", "hub.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, string(ddl)); err != nil {
+		t.Fatalf("install hub.sql: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM goat_installer.site`); err != nil {
+		t.Fatal(err)
+	}
+	if site != "" {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO goat_installer.site (name) VALUES ($1)`, site); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if login != "" {
+		q := `"` + strings.ReplaceAll(login, `"`, `""`) + `"`
+		if _, err := conn.ExecContext(ctx, `GRANT USAGE ON SCHEMA goat_installer TO `+q+
+			`; GRANT EXECUTE ON FUNCTION goat_installer.site_name() TO `+q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

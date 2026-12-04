@@ -1,8 +1,9 @@
 -- The portal registry's own record of the goatnet's hub at this site (design
 -- island-mode-multi-writer.md §5.2), installed into portal_registry by the
 -- goat-zenoh-portal-store role as the database's postgres role
--- (tasks/hub-record.yml), which then writes the one row from goatnet_hub_site
--- and goatnet_hub_epoch and lets the portal's login call the two readers.
+-- (tasks/hub-record.yml), which then writes the hub's row from goatnet_hub_site
+-- and goatnet_hub_epoch and this site's name from goatnet_site, and lets the
+-- portal's login call the readers.
 --
 -- The schema, the table and the readers belong to the installer, the role
 -- running this file. The portal owns its database, so the record is in a
@@ -10,8 +11,9 @@
 -- reader that another role made. No other role reads or writes the table;
 -- only the role the installer names calls the readers, which run as the
 -- installer with a fixed search_path. Nothing here is in a replication set:
--- each site keeps its own row. The portal's hub checks (portal_hub_site(),
--- portal_hub_epoch(), schema version 11) read only these readers.
+-- each site keeps its own rows. The portal's hub checks (portal_hub_site(),
+-- portal_hub_epoch(), schema version 11) and its site (portal_site(), schema
+-- version 13) read only these readers.
 --
 -- Idempotent: the installer runs it on every apply.
 
@@ -60,6 +62,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, goat_installe
 $$;
 
 REVOKE ALL ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch() FROM PUBLIC;
+
+-- This site's own Spock node name, as the installer was given it: the
+-- portal's site (registry schema version 13).
+CREATE TABLE IF NOT EXISTS goat_installer.site (
+  one  boolean PRIMARY KEY DEFAULT true CHECK (one),
+  name text    NOT NULL CHECK (name <> '')
+);
+REVOKE ALL ON goat_installer.site FROM PUBLIC;
+
+-- This site's name, or NULL when the installer names none.
+CREATE OR REPLACE FUNCTION goat_installer.site_name() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, goat_installer, pg_temp AS $$
+  SELECT name FROM goat_installer.site;
+$$;
+
+REVOKE ALL ON FUNCTION goat_installer.site_name() FROM PUBLIC;
 
 -- Every object in the schema is the installer's; otherwise nothing above is kept.
 DO $$
