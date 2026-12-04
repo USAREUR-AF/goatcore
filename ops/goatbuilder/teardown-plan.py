@@ -5,16 +5,26 @@ avenue of `goatbuilder teardown`; the parity gate compares the two plans).
 
 usage: teardown-plan.py <site> [--profile lan|internet] [--from N] [--to N]
                         [--services] [--plan-file FILE] [--commands]
+                        [--mode sequential|max-speed] [--graph main|detailed]
 
-Prints, in reverse standup order, one block per applied step:
+Prints the drawing of the teardown's graph (the stand-up's graph with every
+edge reversed; docs/design/goatbuilder-run-graph.md), a blank line, then, in
+the order the steps come down, one block per applied step:
     === Teardown of phase N [A] <label> ===
         <action>: <why or what>
         <command>                       (runnable steps only)
 and a closing verdict line. --commands prints only the commands to run, one
 per line, in order (empty when the teardown is refused). Exit 0 runnable,
 3 refused (a reached step destroys data, is not built, or is undeclared).
+
+--mode sequential (the default) takes the steps down in reverse plan order.
+--mode max-speed orders phase 12's stops by the reversed graph's waves: a step
+comes down only after every step that needs it; the stops still run one after
+another. The drawing is a port of teardown_draw() in
+crates/goatbuilder/src/standup.rs, compared by the teardown parity gate.
 """
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -28,6 +38,11 @@ except ImportError:
 
 REPO = Path(__file__).resolve().parents[2]
 TAGS = ("[internet] ", "[lan] ", "[joiner] ")
+
+# The stand-up graph's file and its drawing helpers (standup-dag.py).
+_spec = importlib.util.spec_from_file_location("standup_dag", Path(__file__).resolve().parent / "standup-dag.py")
+DAG = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(DAG)
 
 
 def strip_tags(label):
@@ -99,6 +114,105 @@ def phase_arg(v):
     return int(v)
 
 
+def untagged(label):
+    """A label without the tags a plan puts before it, as standup.rs untagged()."""
+    while label.startswith("["):
+        if "] " not in label:
+            break
+        label = label.split("] ", 1)[1]
+    return label
+
+
+def teardown_order(steps, wave_dag, parallel):
+    """The steps (n, head, label, leg) in the order they come down, each with
+    its wave (0 outside one) and its graph step. Sequential keeps reverse plan
+    order. Maximum speed takes each run of phase 12's wave steps down in the
+    reversed graph's waves: a step's reversed needs are the steps that need it."""
+    def lookup(st):
+        n, _, label, leg = st
+        if leg or n != 12:
+            return None
+        l = strip_tags(label)
+        return next((d for d in wave_dag if l.startswith(d["label"])), None)
+
+    out, seg = [], []
+
+    def flush():
+        q = [(d["id"], [y["id"] for _, y in seg if d["id"] in (y.get("needs") or [])]) for _, d in seg]
+        w = DAG.waves(q)
+        ranked = sorted(zip(w, range(len(seg)), seg), key=lambda t: (t[0], t[1]))
+        out.extend((st, wave, d) for wave, _, (st, d) in ranked)
+        seg.clear()
+
+    for st in steps:
+        d = lookup(st) if parallel else None
+        if d is not None:
+            seg.append((st, d))
+            continue
+        if seg:
+            flush()
+        out.append((st, 0, None))
+    if seg:
+        flush()
+    return out
+
+
+def teardown_draw(order, site, parallel, view):
+    """The teardown's graph as plain ASCII, as standup.rs teardown_draw()."""
+    W = DAG.GRAPH_WIDTH
+    mode = "max-speed" if parallel else "sequential"
+    out = [f"graph: teardown {site}, mode {mode}, {'main stages' if view == 'main' else 'detailed'}"]
+
+    def leg_line(name, label):
+        head = f"     {name}: "
+        return head + DAG.graph_label(label, W - len(head))
+
+    if view == "main" and not parallel:
+        parts = []
+        for (n, _, _, leg), _, _ in order:
+            if leg:
+                parts.append(leg)
+            elif not parts or parts[-1] != str(n):
+                parts.append(str(n))
+        out.extend(DAG.graph_wrap(" ", 1, parts, " > "))
+    elif view == "main":
+        i = 0
+        while i < len(order):
+            (n, _, label, leg), _, _ = order[i]
+            if leg:
+                out.append(leg_line(leg, label))
+                i += 1
+                continue
+            j = i
+            while j < len(order) and not order[j][0][3] and order[j][0][0] == n:
+                j += 1
+            k, w = j - i, max(x[1] for x in order[i:j])
+            count = "" if k == 1 else (f" ({k} steps, {w} waves)" if w > 0 else f" ({k} steps)")
+            head = f" {n:>2}  "
+            out.append(head + DAG.graph_label(untagged(label), W - len(head) - len(count)) + count)
+            i = j
+    else:
+        i = 0
+        while i < len(order):
+            (n, _, label, leg), wave, _ = order[i]
+            if wave:
+                j = i
+                while j < len(order) and order[j][1]:
+                    j += 1
+                for w in range(1, max(x[1] for x in order[i:j]) + 1):
+                    ids = [d["id"] for _, x, d in order[i:j] if x == w]
+                    out.extend(DAG.graph_wrap(f" 12  wave {w}: ", 12, ids, " | "))
+                i = j
+                continue
+            if leg:
+                out.append(leg_line(leg, label))
+            else:
+                head = f" {n:>2}  "
+                out.append(head + DAG.graph_label(label, W - len(head)))
+            i += 1
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("site")
@@ -108,6 +222,8 @@ def main(argv):
     ap.add_argument("--services", action="store_true")
     ap.add_argument("--plan-file")
     ap.add_argument("--commands", action="store_true")
+    ap.add_argument("--mode", choices=("sequential", "max-speed"), default="sequential")
+    ap.add_argument("--graph", choices=("main", "detailed"), default="detailed")
     a = ap.parse_args(argv)
 
     if a.plan_file:
@@ -131,10 +247,12 @@ def main(argv):
         n = int(h.group(1)) if h.group(1) else LEG_PHASE.get(h.group(3), 2)
         head = f"phase {n} [{h.group(2)}]" if h.group(1) else f'observability leg "{h.group(3)}" [A ∥]'
         if a.frm <= n <= a.to:
-            applied.append((n, head, h.group(4)))
+            applied.append((n, head, h.group(4), f"obs-{h.group(3)}" if h.group(3) else None))
 
-    out, cmds, blocking = [], [], []
-    for n, head, label in reversed(applied):
+    parallel = a.mode == "max-speed"
+    order = teardown_order(list(reversed(applied)), DAG.wave_steps(DAG.load()), parallel)
+    out, cmds, blocking = teardown_draw(order, a.site, parallel, a.graph) + [""], [], []
+    for (n, head, label, _), _, _ in order:
         d = declaration(decls, label)
         out.append(f"=== Teardown of {head} {label} ===")
         tag = f"{n} {label}"

@@ -536,6 +536,17 @@ pub enum Cmd {
         /// Last standup phase to take down, 1..14.
         #[arg(long, default_value_t = 14, value_parser = standup::phase_arg)]
         to: u32,
+        /// The order the steps come down: sequential (the default), the
+        /// stand-up's applied steps in reverse; or max-speed, phase 12 in the
+        /// stand-up graph's waves reversed, a step after every step that needs
+        /// it (ops/goatbuilder/standup-dag.yaml). Stops run one at a time.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// The view of the teardown's graph drawn before its first stop: main
+        /// (one node per phase; a run's default) or detailed (every step, and
+        /// phase 12's waves; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
     },
     /// One more machine of a class at a live site, declared → converged →
     /// verified: the node-addition sequence of
@@ -2132,12 +2143,15 @@ fn main() {
                 }
             }),
         },
-        Cmd::Teardown { env, site, profile, dry_run, services, from, to } => match &cli.mock {
+        Cmd::Teardown { env, site, profile, dry_run, services, from, to, mode, graph } => match &cli.mock {
             Some(dir) => verbs::Fixture::open(dir).and_then(|mut f| standup::teardown_mock(&mut f, env, site, standup::MockRun { dry_run: *dry_run, from: *from, to: *to })),
             None if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
                 Err(goat_errors::coded("GB-008", "teardown is a mutation: pass --yes without a terminal (C10)").into())
             }
-            None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, bundle: None, check: false }, *services),
+            None => {
+                let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+                standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph, bundle: None, check: false }, *services)
+            }
         },
         Cmd::JoinNode { env, site, node, class, address, and, bundle, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
             let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });

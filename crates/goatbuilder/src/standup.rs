@@ -2735,6 +2735,186 @@ fn teardown_failure(log: Option<&str>) -> (String, Option<Check>) {
     }
 }
 
+/// One applied step a teardown takes down: its phase, the heading its block
+/// prints, its plan label, and the leg's name for an observability leg.
+struct TdStep<'e> {
+    n: u32,
+    head: String,
+    label: &'e str,
+    leg: Option<String>,
+}
+
+/// A step in the order the teardown takes it down, with its wave (0 outside
+/// one) and, inside one, the graph step it is.
+struct TdNode<'e, 'd> {
+    step: TdStep<'e>,
+    wave: usize,
+    dag: Option<&'d DagStep>,
+}
+
+/// The applied phases ([A], and a [T] step declared forget-stale: a tool step
+/// leaves nothing on a host) and the observability legs in `--from`..`--to`,
+/// in reverse plan order; a leg counts as the phase it starts with (host 2,
+/// stack 9).
+fn teardown_steps<'e>(events: &'e [Event], decls: &[TeardownDecl], o: &Options) -> Vec<TdStep<'e>> {
+    let mut steps: Vec<TdStep> = events.iter().filter_map(|e| match e {
+        Event::Phase(p) if p.kind == "A" => Some(TdStep { n: p.n, head: format!("phase {} [A]", p.n), label: p.label.as_str(), leg: None }),
+        Event::Phase(p) if p.kind == "T" && teardown_decl(decls, &p.label).is_some_and(|d| d.action == "forget-stale") => Some(TdStep { n: p.n, head: format!("phase {} [T]", p.n), label: p.label.as_str(), leg: None }),
+        Event::LegStart { leg, label, .. } => Some(TdStep { n: if *leg == "stack" { 9 } else { 2 }, head: format!("observability leg \"{leg}\" [A ∥]"), label: label.as_str(), leg: Some(format!("obs-{leg}")) }),
+        _ => None,
+    }).filter(|s| s.n >= o.from && s.n <= o.to).collect();
+    steps.reverse();
+    steps
+}
+
+/// The order a teardown takes its steps down: the stand-up's graph with every
+/// edge reversed (goatbuilder-run-graph.md). Sequential keeps reverse plan
+/// order. Maximum speed takes each run of phase 12's wave steps (`dag`, as
+/// [`load_dag`] gives) down in the reversed graph's waves: a step's reversed
+/// needs are the steps in the run that need it, so it comes down only after
+/// all of them.
+fn teardown_order<'e, 'd>(steps: Vec<TdStep<'e>>, dag: &'d [DagStep], parallel: bool) -> Vec<TdNode<'e, 'd>> {
+    let mut out: Vec<TdNode> = Vec::new();
+    let mut seg: Vec<(TdStep, &DagStep)> = Vec::new();
+    let flush = |seg: &mut Vec<(TdStep<'e>, &'d DagStep)>, out: &mut Vec<TdNode<'e, 'd>>| {
+        let q: Vec<(String, Vec<String>)> = seg.iter().map(|(_, d)| (d.id.clone(), seg.iter().filter(|(_, y)| y.needs.contains(&d.id)).map(|(_, y)| y.id.clone()).collect())).collect();
+        let mut ranked: Vec<(usize, (TdStep, &DagStep))> = waves(&q).into_iter().zip(seg.drain(..)).collect();
+        ranked.sort_by_key(|(w, _)| *w);
+        out.extend(ranked.into_iter().map(|(wave, (step, d))| TdNode { step, wave, dag: Some(d) }));
+    };
+    for step in steps {
+        let d = if parallel && step.leg.is_none() && step.n == 12 { dag_lookup(dag, step.label) } else { None };
+        match d {
+            Some(d) => seg.push((step, d)),
+            None => {
+                flush(&mut seg, &mut out);
+                out.push(TdNode { step, wave: 0, dag: None });
+            }
+        }
+    }
+    flush(&mut seg, &mut out);
+    out
+}
+
+/// The teardown's graph as plain ASCII, drawn before its first stop, as
+/// [`draw`] draws a stand-up's: the main stages (one chain, or one line per
+/// phase with its count of steps and waves) or every step, phase 12 in its
+/// reversed waves in maximum speed. ops/goatbuilder/teardown-plan.py draws the
+/// same; the teardown parity gate compares the two.
+fn teardown_draw(order: &[TdNode], o: &Options, site: &str) -> Vec<String> {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let view = match o.graph {
+        GraphView::Main => "main stages",
+        GraphView::Detailed => "detailed",
+    };
+    let mut out = vec![format!("graph: teardown {site}, mode {mode}, {view}")];
+    let leg_line = |name: &str, label: &str| {
+        let head = format!("     {name}: ");
+        format!("{head}{}", graph_label(label, GRAPH_WIDTH - head.chars().count()))
+    };
+    match (o.graph, o.parallel) {
+        (GraphView::Main, false) => {
+            let mut parts: Vec<String> = Vec::new();
+            for t in order {
+                match &t.step.leg {
+                    Some(name) => parts.push(name.clone()),
+                    None if parts.last() != Some(&t.step.n.to_string()) => parts.push(t.step.n.to_string()),
+                    None => {}
+                }
+            }
+            out.extend(graph_wrap(" ", 1, &parts, " > "));
+        }
+        (GraphView::Main, true) => {
+            let mut i = 0;
+            while i < order.len() {
+                let s = &order[i].step;
+                if let Some(name) = &s.leg {
+                    out.push(leg_line(name, s.label));
+                    i += 1;
+                    continue;
+                }
+                let j = i + order[i..].iter().take_while(|t| t.step.leg.is_none() && t.step.n == s.n).count();
+                let (k, w) = (j - i, order[i..j].iter().map(|t| t.wave).max().unwrap_or(0));
+                let count = match (k, w) {
+                    (1, _) => String::new(),
+                    (k, 0) => format!(" ({k} steps)"),
+                    (k, w) => format!(" ({k} steps, {w} waves)"),
+                };
+                let head = format!(" {:>2}  ", s.n);
+                let room = GRAPH_WIDTH - head.chars().count() - count.chars().count();
+                out.push(format!("{head}{}{count}", graph_label(untagged(s.label), room)));
+                i = j;
+            }
+        }
+        (GraphView::Detailed, _) => {
+            let mut i = 0;
+            while i < order.len() {
+                let s = &order[i].step;
+                if order[i].wave > 0 {
+                    let j = i + order[i..].iter().take_while(|t| t.wave > 0).count();
+                    for wave in 1..=order[i..j].iter().map(|t| t.wave).max().unwrap_or(0) {
+                        let ids: Vec<String> = order[i..j].iter().filter(|t| t.wave == wave).filter_map(|t| t.dag.map(|d| d.id.clone())).collect();
+                        out.extend(graph_wrap(&format!(" 12  wave {wave}: "), 12, &ids, " | "));
+                    }
+                    i = j;
+                    continue;
+                }
+                match &s.leg {
+                    Some(name) => out.push(leg_line(name, s.label)),
+                    None => {
+                        let head = format!(" {:>2}  ", s.n);
+                        out.push(format!("{head}{}", graph_label(s.label, GRAPH_WIDTH - head.chars().count())));
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The teardown's `--progress json` `graph` event: its steps as nodes with the
+/// graph file's ids (`graph`, as [`load_graph`] gives), in the order they come
+/// down, and the reversed graph's edges. Sequential is one chain; in maximum
+/// speed a step of a phase-12 wave follows the steps that need it, or, needing
+/// none, the step before the wave.
+fn teardown_graph_event(order: &[TdNode], graph: &[DagStep], o: &Options) -> serde_json::Value {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for t in order {
+        let s = &t.step;
+        let d = match &s.leg {
+            Some(name) => graph.iter().find(|d| d.leg.as_deref() == Some(name.as_str())),
+            None => graph_node(graph, s.n, s.label),
+        };
+        let id = d.map(|d| d.id.clone()).unwrap_or_else(|| s.leg.clone().unwrap_or_else(|| format!("{}:{}", s.n, untagged(s.label))));
+        nodes.push(serde_json::json!({"id": id, "phase": d.map(|d| d.phase).unwrap_or(s.n), "label": s.label, "leg": s.leg, "serial": d.and_then(|d| d.serial.clone())}));
+        ids.push(id);
+    }
+    let mut edges: Vec<[String; 2]> = Vec::new();
+    let mut ready: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < order.len() {
+        if order[i].wave == 0 {
+            edges.extend(ready.iter().map(|f| [f.clone(), ids[i].clone()]));
+            ready = vec![ids[i].clone()];
+            i += 1;
+            continue;
+        }
+        let j = i + order[i..].iter().take_while(|t| t.wave > 0).count();
+        let seg: Vec<&DagStep> = order[i..j].iter().filter_map(|t| t.dag).collect();
+        for (k, x) in seg.iter().enumerate() {
+            let before: Vec<String> = seg.iter().enumerate().filter(|(_, y)| y.needs.contains(&x.id)).map(|(m, _)| ids[i + m].clone()).collect();
+            let from = if before.is_empty() { ready.clone() } else { before };
+            edges.extend(from.into_iter().map(|f| [f, ids[i + k].clone()]));
+        }
+        ready = seg.iter().enumerate().filter(|(_, x)| !seg.iter().any(|y| x.needs.contains(&y.id))).map(|(k, _)| ids[i + k].clone()).collect();
+        i = j;
+    }
+    serde_json::json!({"mode": mode, "nodes": nodes, "edges": edges})
+}
+
 /// `teardown <env> --site <s>`: the standup's applied steps in reverse, each
 /// coming down as ops/goatbuilder/teardown.yaml declares. Without `--services`
 /// it refuses (exit 3) when any reached step would destroy data, is not built,
@@ -2745,20 +2925,15 @@ pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     let s = read_site(repo, o)?;
     let resume = format!("goatbuilder teardown {} --site {}", o.env, s.site);
     let decls = load_teardown(repo)?;
-    let events = plan(repo, &s, &Options { from: 1, to: 14, ..*o }, &resume);
+    let events = plan(repo, &s, &Options { from: 1, to: 14, parallel: false, ..*o }, &resume);
     let mut checks = vec![row("banner", format!("teardown: site={}  group={}  {}", s.site, s.group, if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }))];
-    // The applied phases ([A], and a [T] step declared forget-stale: a tool
-    // step leaves nothing on a host) and the observability legs, in plan
-    // order; a leg counts as the phase it starts with (host 2, stack 9).
-    let applied: Vec<(u32, String, &str)> = events.iter().filter_map(|e| match e {
-        Event::Phase(p) if p.kind == "A" => Some((p.n, format!("phase {} [A]", p.n), p.label.as_str())),
-        Event::Phase(p) if p.kind == "T" && teardown_decl(&decls, &p.label).is_some_and(|d| d.action == "forget-stale") => Some((p.n, format!("phase {} [T]", p.n), p.label.as_str())),
-        Event::LegStart { leg, label, .. } => { let n = if *leg == "stack" { 9 } else { 2 }; Some((n, format!("observability leg \"{leg}\" [A ∥]"), label.as_str())) }
-        _ => None,
-    }).filter(|(n, _, _)| *n >= o.from && *n <= o.to).collect();
+    let order = teardown_order(teardown_steps(&events, &decls, o), &load_dag(repo), o.parallel);
+    checks.extend(teardown_draw(&order, o, &s.site).into_iter().map(|l| row("graph", l)));
+    crate::progress::graph(teardown_graph_event(&order, &load_graph(repo), o));
     let mut cmds: Vec<(u32, String, String, String)> = Vec::new();
     let mut blocking: Vec<String> = Vec::new();
-    for (n, head, label) in applied.iter().rev() {
+    for TdNode { step: TdStep { n, head, label, .. }, .. } in &order {
+        let label: &str = label;
         checks.push(row("phase", format!("=== Teardown of {head} {label} ===")));
         let Some(d) = teardown_decl(&decls, label) else {
             checks.push(row("note", "undeclared: no line in ops/goatbuilder/teardown.yaml says how this step comes down".into()));
@@ -3198,6 +3373,140 @@ mod tests {
                 "acl>acl-gate",
                 "acl-gate>si-mint",
                 "si-mint>acceptance",
+            ]
+        );
+    }
+
+    /// A stand-up plan whose phase 12 holds steps that need one another
+    /// (intake, runner, grant-keyd and synth need portal), for the teardown's
+    /// graph. tests/test_teardown_plan_draw.py holds the same plan as text.
+    fn teardown_events() -> Vec<Event> {
+        let ph = |n: u32, kind: &'static str, label: &str| Event::Phase(Phase { n, kind, label: label.into(), cmd: "true".into(), stop_after: false });
+        vec![
+            ph(1, "GATE", "config preflight (fail-closed)"),
+            ph(2, "A", "host baseline + LUKS (this site's nodes only)"),
+            Event::LegStart { leg: "host", label: "observability host: baseline + LUKS, then utility (Forgejo)".into(), cmd: "true".into(), log: "/s/h.log".into() },
+            ph(5, "A", "mgmt-stack (site-bootstrap up to the account seed)"),
+            ph(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)"),
+            ph(12, "A", "portal (registry, certificate minting, grant rows)"),
+            ph(12, "A", "onboarding intake front desk (public, ADR 1062 stage 1)"),
+            ph(12, "A", "onboard-runner (auto-mint on approval, ADR 1062 stage 3)"),
+            ph(12, "A", "grant-keyd (encryption key distribution)"),
+            ph(12, "A", "notional pub/sub (synthetic vendors \u{2014} opt-in via synth_vendors_enabled)"),
+            Event::LegJoin { leg: "host", at: 12 },
+            ph(13, "GATE", "acceptance suite (values derived from config)"),
+        ]
+    }
+
+    /// Teardown walks the stand-up's graph with every edge reversed
+    /// (goatbuilder-run-graph.md): sequential takes the applied steps down in
+    /// reverse plan order; maximum speed takes phase 12 down in the reversed
+    /// graph's waves (portal only after every step that needs it). The
+    /// drawing, byte for byte, in both modes and both views.
+    #[test]
+    fn the_teardown_drawing_reverses_the_graph_in_each_mode_and_view() {
+        let repo = repo_root();
+        let decls = load_teardown(&repo).unwrap();
+        let o = |parallel: bool, graph: GraphView| Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph, bundle: None, check: false };
+        let events = teardown_events();
+        let drawn = |parallel: bool, graph: GraphView| {
+            let o = o(parallel, graph);
+            teardown_draw(&teardown_order(teardown_steps(&events, &decls, &o), &load_dag(&repo), parallel), &o, "z")
+        };
+        let main_seq = drawn(false, GraphView::Main);
+        assert_eq!(main_seq, ["graph: teardown z, mode sequential, main stages", " 12 > 5 > obs-host > 2"]);
+        let main_max = drawn(true, GraphView::Main);
+        assert_eq!(
+            main_max,
+            [
+                "graph: teardown z, mode max-speed, main stages",
+                " 12  notional pub/sub (synthetic vendors... (6 steps, 2 waves)",
+                "  5  mgmt-stack (site-bootstrap up to the account seed)",
+                "     obs-host: observability host: baseline + LUKS, then ut...",
+                "  2  host baseline + LUKS (this site's nodes only)",
+            ]
+        );
+        let detail_max = drawn(true, GraphView::Detailed);
+        assert_eq!(
+            detail_max,
+            [
+                "graph: teardown z, mode max-speed, detailed",
+                " 12  wave 1: synth | grant-keyd | runner | intake | mesh-dns",
+                " 12  wave 2: portal",
+                "  5  mgmt-stack (site-bootstrap up to the account seed)",
+                "     obs-host: observability host: baseline + LUKS, then ut...",
+                "  2  host baseline + LUKS (this site's nodes only)",
+            ]
+        );
+        let detail_seq = drawn(false, GraphView::Detailed);
+        assert_eq!(
+            detail_seq,
+            [
+                "graph: teardown z, mode sequential, detailed",
+                " 12  notional pub/sub (synthetic vendors - opt-in via synth...",
+                " 12  grant-keyd (encryption key distribution)",
+                " 12  onboard-runner (auto-mint on approval, ADR 1062 stage 3)",
+                " 12  onboarding intake front desk (public, ADR 1062 stage 1)",
+                " 12  portal (registry, certificate minting, grant rows)",
+                " 12  [internet] mesh CoreDNS (only if this site has a mesh ...",
+                "  5  mgmt-stack (site-bootstrap up to the account seed)",
+                "     obs-host: observability host: baseline + LUKS, then ut...",
+                "  2  host baseline + LUKS (this site's nodes only)",
+            ]
+        );
+        for l in main_seq.iter().chain(&main_max).chain(&detail_max).chain(&detail_seq) {
+            assert!(l.chars().count() <= GRAPH_WIDTH && !l.contains('\u{2014}') && !l.contains('\u{2013}'), "{l}");
+        }
+        // --from and --to leave out the phases outside the range.
+        let o12 = Options { from: 12, to: 12, ..o(false, GraphView::Main) };
+        assert_eq!(teardown_draw(&teardown_order(teardown_steps(&events, &decls, &o12), &load_dag(&repo), false), &o12, "z")[1], " 12");
+    }
+
+    /// The teardown's `--progress json` graph event: its steps as nodes, in the
+    /// order the run takes them down, and the reversed graph's edges.
+    #[test]
+    fn the_teardown_graph_event_holds_the_reversed_edges() {
+        let repo = repo_root();
+        let decls = load_teardown(&repo).unwrap();
+        let o = |parallel: bool| Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph: GraphView::Main, bundle: None, check: false };
+        let events = teardown_events();
+        let ids = |g: &serde_json::Value| g["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let edges = |g: &serde_json::Value| g["edges"].as_array().unwrap().iter().map(|e| format!("{}>{}", e[0].as_str().unwrap(), e[1].as_str().unwrap())).collect::<Vec<_>>();
+        let event = |parallel: bool| teardown_graph_event(&teardown_order(teardown_steps(&events, &decls, &o(parallel)), &load_dag(&repo), parallel), &load_graph(&repo), &o(parallel));
+
+        let max = event(true);
+        assert_eq!(max["mode"], "max-speed");
+        assert_eq!(ids(&max), ["synth", "grant-keyd", "runner", "intake", "mesh-dns", "portal", "mgmt-stack", "obs-host-leg", "host-baseline"]);
+        let leg = &max["nodes"][7];
+        assert_eq!((leg["phase"].as_u64(), leg["leg"].as_str()), (Some(2), Some("obs-host")), "{leg}");
+        assert_eq!(
+            edges(&max),
+            [
+                "synth>portal",
+                "grant-keyd>portal",
+                "runner>portal",
+                "intake>portal",
+                "mesh-dns>mgmt-stack",
+                "portal>mgmt-stack",
+                "mgmt-stack>obs-host-leg",
+                "obs-host-leg>host-baseline",
+            ]
+        );
+
+        let seq = event(false);
+        assert_eq!(seq["mode"], "sequential");
+        assert_eq!(ids(&seq), ["synth", "grant-keyd", "runner", "intake", "portal", "mesh-dns", "mgmt-stack", "obs-host-leg", "host-baseline"]);
+        assert_eq!(
+            edges(&seq),
+            [
+                "synth>grant-keyd",
+                "grant-keyd>runner",
+                "runner>intake",
+                "intake>portal",
+                "portal>mesh-dns",
+                "mesh-dns>mgmt-stack",
+                "mgmt-stack>obs-host-leg",
+                "obs-host-leg>host-baseline",
             ]
         );
     }
