@@ -152,7 +152,7 @@ The scenario proves gate row B3 in the federation test environment: each key is 
 
 **Steps, in order.** The first side rotates each key, then the second side rotates the same key. After each rotation:
 
-- `goatbuilder federate rotate <partner> <key>` runs on the rotating side.
+- `goatbuilder federate rotate <partner> <key>` runs on the rotating side. For `leaves` it stops at phase 10's operator step, and the rotating side goes on as an operator does: phase 10's admission (the setup's `review_and_admit`, which places the new core leaf and restarts the router), then phases 11 to 13 (phase 12 places the new edge and republisher leaves). The partner runs nothing for `leaves`: its edge trusts our CA, which the rotation keeps. Built (`rot_one` in `ops/federation-e2e/units/rotation.sh`).
 - The ordinary command, with the new value where §5 says, runs on the other side.
 - Phase 14 runs on both sides.
 
@@ -166,7 +166,7 @@ The keys go in this order: `leaves`, `carrier`, `transport`, `signing`, then a f
 | `kept-<side>` | Every key not named by the step is byte-for-byte unchanged |
 | `old-retired-<key>` | The old material no longer works where the design retires it: the old WireGuard public key is in no peer list on the partner's interface; the old carrier key is in no peer list on the forwarder. For leaves the check is the opposite: a session presenting the old leaf still succeeds until `notAfter`, recorded as the exposure the design states (§3, "Retiring the old material") |
 | `acceptance-<key>-<side>` | Strict phase 14 exits 0 on both sides, including the SPIRE check (`acceptance.sh:1142-1181`), which needs `FED_SPIRE_OURS` and `FED_SPIRE_THEIRS` set |
-| `samples-<key>` | No sample number is missing at either reader across the step. For `transport` and `carrier`, which have a gap by design (§3), a late number passes, and so does a number lost inside a rotation's gap: a run of consecutive late or lost numbers at least 5 s long (`GAP_MIN_S` in `lib/samples.py`) that the flow recovers from (an on-time number follows it), no longer than 60 s (`GAP_MAX_S`: the unit's own tunnel-back check gives up after 60 s), and inside a rotated side's window, one gap per side. Each gap is recorded with its first and last number, its length in seconds and how many numbers it lost; a number lost outside such a gap fails the check, and each lossy run refused as a gap is listed with why |
+| `samples-<key>` | No sample number is missing at either reader across the step. For `leaves`, `carrier` and `transport`, whose step restarts what carries the flow (§3), a late number passes, and so does a number lost inside a rotation's gap: a run of consecutive late or lost numbers at least 5 s long (`GAP_MIN_S` in `lib/samples.py`) that the flow recovers from (an on-time number follows it), no longer than 60 s (`GAP_MAX_S`: the unit's own tunnel-back check gives up after 60 s), and inside a rotated side's window, one gap per side. Each gap is recorded with its first and last number, its length in seconds and how many numbers it lost; a number lost outside such a gap fails the check, and each lossy run refused as a gap is listed with why |
 | `no-pending` | No `.rotation-pending` file remains on either side |
 | `rerun-after-<key>` | The ordinary command run again with nothing changed skips 3, 6 and 9 and rotates nothing |
 

@@ -21,8 +21,9 @@ recorder and the check of §6's `samples-<key>` row.
         [T0, T1]. Every sample released inside the window counts, at every reader:
           - a release the sending core did not accept (a code other than 2xx) fails;
           - a number that never reached the reader is missing, and missing fails;
-          - with --gap (the transport and carrier keys, whose step has a gap by design,
-            §3), a late number passes, and so does a number lost inside a rotation's gap:
+          - with --gap (the leaves, carrier and transport keys, whose step restarts what
+            carries the flow, §3), a late number passes, and so does a number lost inside
+            a rotation's gap:
             a run of consecutive late or lost numbers at least GAP_MIN_S long, from the
             last number on time before it to the first on time after it. The fabric does
             not re-deliver what was released while the tunnel was down (measured in the
