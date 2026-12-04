@@ -29,7 +29,7 @@ for s in noble noble-updates noble-security; do
     echo "deb file:/out/apt $s main restricted universe multiverse"
 done > /etc/apt/sources.list.d/bundle.list
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chrony jq
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chrony jq cron
 jq --version
 """
 
@@ -41,13 +41,16 @@ class BundleApt(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
             out.chmod(0o755)  # apt reads a file: source as its unprivileged _apt user
-            (out / "packages.txt").write_text("chrony\njq\ngoat-not-a-package\n")
+            (out / "packages.txt").write_text("chrony\ncron\njq\ngoat-not-a-package\n")
             (out / "install.sh").write_text(INSTALL)
             r = subprocess.run(["docker", "run", "--rm", "-v", f"{out}:/out", "-v", f"{SCRIPT}:/bundle-apt.sh:ro", IMAGE, "bash", "/bundle-apt.sh", "/out"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((out / "apt/not-in-archive.txt").read_text(), "goat-not-a-package\n")
             names = {line.split("\t")[0] for line in (out / "apt/packages.tsv").read_text().splitlines()}
-            self.assertTrue({"chrony", "jq", "libc6"} <= names, names)
+            # The release's base system is in the mirror at the archive's versions: a
+            # package whose libraries are newer than the image's needs its Essential
+            # packages (util-linux, bsdutils) upgraded to match, and nothing declares them.
+            self.assertTrue({"chrony", "cron", "jq", "libc6", "util-linux", "bsdutils"} <= names, names)
             for suite in ("noble", "noble-updates", "noble-security"):
                 self.assertTrue((out / f"apt/dists/{suite}/InRelease").is_file(), suite)
                 self.assertTrue((out / f"apt/dists/{suite}/main/binary-amd64/Packages.xz").is_file(), suite)
