@@ -76,5 +76,20 @@ class Preset(unittest.TestCase):
         self.assertEqual(fixed, [], "no declaration names the goatlite where the preset decides")
         self.assertGreaterEqual(sum("$ORIGIN declares" in l for l in decls), 3)
 
+    def test_a_full_founders_laptop_trusts_the_goatnets_root_before_phase_13(self):
+        # The laptop VM is phase 13's vantage, and relay-cert-system-trust asks its system
+        # store. Under full the lab puts the goatnet's own root there, before the founder's
+        # phase 13; the record says the row passes on a lab-managed store, not a public CA.
+        install = "sudo -n cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/goat-$NET-root.crt && sudo -n update-ca-certificates"
+        self.assertEqual(self.text.count(install), 1)
+        at = self.text.index(install)
+        self.assertLess(at, self.text.index('step founder-from-12 "$FROM12"'), "before the founder's phase 13")
+        guard = self.text.rindex('if [ "$PRESET" = full ]; then', 0, at)
+        self.assertNotIn("\nfi\n", self.text[guard:at], "inside the full-only block")
+        decl = [l for l in self.code if "DECLS+=(" in l and "relay-cert-system-trust" in l]
+        self.assertEqual(len(decl), 1)
+        self.assertIn("lab-managed trust store", decl[0])
+        self.assertIn("not a public CA", decl[0])
+
 if __name__ == "__main__":
     unittest.main()
