@@ -17,7 +17,9 @@ sha256 of that package, until a date, signed by the party itself. This step:
      (GB-285);
   2. uploads our CA certificate to <directory>/v1/parties/<us>/ca: the
      certificate in FED_CA_CERT, else in the profile's ca-roots.pem, whose
-     SHA-256 is our package's identity.ca_fingerprint;
+     SHA-256 is our package's identity.ca_fingerprint; and when our package (v2)
+     announces a next CA, its certificate beside it, current first, from the same
+     file or --next-ca (FED_NEXT_CA_CERT); a set missing it uploads nothing;
   3. looks up the counterparty's pointer, fetches their package from the address
      it gives, checks the digest, checks both signatures against the key bound
      on the call when the keyring has it, and places the package where phase 6
@@ -655,8 +657,9 @@ def mark_single_slot(work: str | None, raw: bytes):
 
 def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None, work: str | None,
             timeout: float, ca_path: str | None = None, their_id: str | None = None,
-            per_counterparty: bool = False, previous_key: str | None = None) -> list:
-    """Publish our pointer, and with no package_url our package; then our CA.
+            per_counterparty: bool = False, previous_key: str | None = None,
+            next_ca_path: str | None = None) -> list:
+    """Publish our pointer, and with no package_url our package; then our CA set.
     With per_counterparty and their_id, also our package for that counterparty, and the
     pointer and single package only when they are free or already this peering's.
     When the directory binds another key to us, the pointer is the hand-over: its write is
@@ -782,7 +785,7 @@ def publish(url, ours_raw: bytes, package_url: str | None, key_path: str | None,
         print(f"    the directory binds {key_groups(key_b64)} to `{sid}` in place of "
               f"{key_groups(b64(public_key(authorised_by)))}, authorised by the key it replaces")
     print(f"    our verifying key, to read aloud: {key_groups(key_b64)}")
-    warnings += publish_ca(url, sid, pkg, seed, ca_path, timeout)
+    warnings += publish_ca(url, sid, pkg, seed, ca_path, timeout, next_ca_path)
     warnings += publish_bundle(url, sid, seed, work, timeout)
     return warnings
 
@@ -836,9 +839,15 @@ def publish_bundle(url, sid: str, seed: bytes, work: str | None, timeout: float)
     return []
 
 
-def publish_ca(url, sid: str, pkg: dict, seed: bytes, ca_path: str | None, timeout: float) -> list:
-    """Upload the CA certificate whose SHA-256 is our identity.ca_fingerprint."""
-    fp = (pkg.get("identity") or {}).get("ca_fingerprint", "")
+def publish_ca(url, sid: str, pkg: dict, seed: bytes, ca_path: str | None, timeout: float,
+               next_ca_path: str | None = None) -> list:
+    """Upload our CA set: the certificate whose SHA-256 is our identity.ca_fingerprint
+    and, when our package (v2) announces one, the one whose SHA-256 is its
+    identity.ca_fingerprint_next (ADR 1242), current first and nothing else of the
+    files they are read from. The next CA's certificate is found in FED_CA_CERT (a
+    bundle holding both) or in --next-ca. A set with a certificate missing uploads
+    nothing: a partner would place a set without its next CA."""
+    fps = ca_set(pkg)
     source = ca_path or profile_ca_roots()
     try:
         pem = read_bytes(source)
@@ -846,18 +855,33 @@ def publish_ca(url, sid: str, pkg: dict, seed: bytes, ca_path: str | None, timeo
         how = "FED_CA_CERT" if ca_path else "FED_CA_CERT is not set and the profile's ca-roots.pem"
         return [f"{how} ({source}) is not readable; our CA certificate was not uploaded. "
                 "Set FED_CA_CERT to our CA certificate (PEM)"]
-    anchor = anchor_for(pem, fp)
-    if anchor is None:
-        return [f"no certificate in {source} has our package's identity.ca_fingerprint {fp}; "
+    sources = source
+    if next_ca_path and len(fps) > 1:
+        try:
+            pem += b"\n" + read_bytes(next_ca_path)
+            sources = f"{source} and {next_ca_path}"
+        except OSError:
+            return [f"--next-ca ({next_ca_path}) is not readable; our CA set was not uploaded. "
+                    "Set FED_NEXT_CA_CERT to the next CA's certificate (PEM)"]
+    anchors = [anchor_for(pem, f) for f in fps]
+    if anchors[0] is None:
+        return [f"no certificate in {source} has our package's identity.ca_fingerprint {fps[0]}; "
                 "our CA certificate was not uploaded. Set FED_CA_CERT to the CA the package names"]
+    if len(fps) > 1 and anchors[1] is None:
+        return [f"no certificate in {sources} has our package's next CA, identity.ca_fingerprint_next "
+                f"{fps[1]}; our CA set was not uploaded, so a partner does not place a set without it. "
+                "Set FED_NEXT_CA_CERT to the next CA's certificate, or give FED_CA_CERT a bundle holding both"]
     try:
-        status, _, resp = signed_put(url, sid, "ca", anchor, seed, "application/pem-certificate-chain", timeout)
+        status, _, resp = signed_put(url, sid, "ca", b"".join(anchors), seed, "application/pem-certificate-chain",
+                                     timeout)
     except (OSError, urllib.error.URLError, RuntimeError) as e:
         return [f"CA upload failed: {e}"]
     if status not in (200, 201):
         return [f"CA upload refused, HTTP {status}: {resp.decode(errors='replace').strip()[:300]}"]
-    print(f"    uploaded our CA certificate to the directory: {entry_url(url, sid)}/ca")
-    print(f"    our CA fingerprint, to read aloud: {fingerprint_groups(fp)}")
+    print(f"    uploaded our CA {'set' if len(fps) > 1 else 'certificate'} to the directory: {entry_url(url, sid)}/ca")
+    print(f"    our CA fingerprint, to read aloud: {fingerprint_groups(fps[0])}")
+    for nxt in fps[1:]:
+        print(f"    our next CA, to read aloud:       {fingerprint_groups(nxt)}")
     return []
 
 
@@ -1431,6 +1455,9 @@ def main(argv=None) -> int:
                     help="the seed of the signing key the directory binds, when --key is a new one: it "
                          "authorises the hand-over (default from FED_PREVIOUS_SIGNING_KEY)")
     ap.add_argument("--ca")
+    ap.add_argument("--next-ca", default=os.environ.get("FED_NEXT_CA_CERT") or None,
+                    help="our next CA's certificate, when our package (v2) announces one (ADR 1242); "
+                         "default from FED_NEXT_CA_CERT")
     ap.add_argument("--theirs")
     ap.add_argument("--their-id")
     ap.add_argument("--keyring")
@@ -1489,7 +1516,8 @@ def main(argv=None) -> int:
         if slot_for and not SOVEREIGN_ID_RE.match(slot_for):
             slot_for = None
     warnings += publish(a.url, ours_raw, a.package_url, a.key, a.work, a.timeout, a.ca,
-                        their_id=slot_for, per_counterparty=a.per_counterparty, previous_key=a.previous_key)
+                        their_id=slot_for, per_counterparty=a.per_counterparty, previous_key=a.previous_key,
+                        next_ca_path=a.next_ca)
 
     theirs_on_disk = None
     if a.theirs and os.path.isfile(a.theirs):
