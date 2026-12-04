@@ -99,7 +99,7 @@ expect_refusal() { # $1 label, $2 work, $3 cert dir, $4 message fragment, rest: 
     fail "$label: the play passed"; return
   fi
   if ! grep -qF -- "$want" "$LOG"; then
-    fail "$label: no message containing '$want'"; grep -E -A3 'FAILED|fatal' "$LOG" | head -8; return
+    fail "$label: no message containing '$want'"; { grep -E -A3 'FAILED|fatal' "$LOG" | head -8 || true; }; return
   fi
   if [ -e "$dir/peering-outward.pem" ] || [ -e "$dir/partner-ca.pem" ] || [ -e "$dir/peering-outward-key.pem" ]; then
     fail "$label: certificate files were written before the refusal"; return
@@ -593,7 +593,7 @@ keys_refusal() { # $1 label, $2 work, $3 edge dir, $4 message fragment, rest: ex
     fail "$1: the play passed"; return
   fi
   if ! grep -qF -- "$4" "$LOG"; then
-    fail "$1: no message containing '$4'"; grep -E -A3 'FAILED|fatal' "$LOG" | head -8; return
+    fail "$1: no message containing '$4'"; { grep -E -A3 'FAILED|fatal' "$LOG" | head -8 || true; }; return
   fi
   if [ -e "$3/peering-outward.pem" ] || [ -e "$3/partner-ca.pem" ]; then
     fail "$1: certificate files were written before the refusal"; return
@@ -675,7 +675,7 @@ first_install_refusal() { # $1 label, $2 installed file to make differ
     fail "$1: the play passed"; return
   fi
   if ! grep -qF "GB-267: " "$LOG" || ! grep -qF "is already installed" "$LOG"; then
-    fail "$1: no message 'GB-267: ... is already installed'"; grep -E -A3 'FAILED|fatal' "$LOG" | head -8; return
+    fail "$1: no message 'GB-267: ... is already installed'"; { grep -E -A3 'FAILED|fatal' "$LOG" | head -8 || true; }; return
   fi
   for f in "$s"/*.pem; do
     cmp -s "$f" "$d/$(basename "$f")" || { fail "$1: $(basename "$f") changed"; return; }
