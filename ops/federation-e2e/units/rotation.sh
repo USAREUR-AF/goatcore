@@ -268,11 +268,13 @@ PY
     rec "rot-acceptance-$k-$x" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" \
       --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" -- bash -c "accept_as '$x' '$(other "$x")' '$AVENUE'"
   done
-  # The ordinary command again, from phase 1 with nothing changed: the resume skips 3, 6
+  # The ordinary command again, phases 1 to 13 with nothing changed: the resume skips 3, 6
   # and 9 (and the stops at 5 and 10, unchanged since they passed), and nothing rotates.
+  # It stops at 13: phase 14 through drive has no acceptance surfaces, and the acceptance
+  # steps above cover 14.
   local ro="$RECORD/rot-rerun-after-$k-$s.out"
   rec "rot-rerun-after-$k-$s" -- bash -c \
-    "drive '$s' '$them' '$AVENUE' 1 14 > '$ro' 2>&1; rc=\$?; tail -40 '$ro'
+    "drive '$s' '$them' '$AVENUE' 1 13 > '$ro' 2>&1; rc=\$?; tail -40 '$ro'
      [ \$rc = 0 ] || exit \$rc
      for n in 3 6 9; do grep -q \"phase \$n unchanged since it passed\" '$ro' || { echo \"phase \$n was not skipped\"; exit 1; }; done
      ! grep -qF -- '--rotate' '$ro' || { echo 'the ordinary command rotated something'; exit 1; }"

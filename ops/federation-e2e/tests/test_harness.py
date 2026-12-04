@@ -1166,7 +1166,7 @@ def flow_reader_checks():
                          'printf \'data: {"key": "from/xaa/all/flt1100n%s"}\\n\' "$c"\n'
                          '[ "$c" -ge 3 ] || exit 0\nwhile :; do sleep 1; done\n')
         os.chmod(fake, 0o755)
-        script = ('set -u; export FAKE="$1" RECORD="$1" HERE="$2" PATH="$1/bin:$PATH"\n'
+        script = ('set -euo pipefail; export FAKE="$1" RECORD="$1" HERE="$2" PATH="$1/bin:$PATH"\n'
                   'core_ip() { echo 127.0.0.1; }; put_release() { echo 200; }; stored_at() { :; }\n'
                   'sleep() { command sleep 0.2; }\n'
                   '. "$HERE/lib/flow.sh"\n'
@@ -1174,8 +1174,8 @@ def flow_reader_checks():
                   'for _ in $(seq 1 50); do [ "$(cat "$FAKE/count" 2>/dev/null)" = 3 ] && grep -q n3 "$RECORD/flow-t1.arrived" && break; command sleep 0.2; done\n'
                   'flow_stop t1\n'
                   'command sleep 0.5\n'
-                  'kill -0 "$(cat "$RECORD/flow-t1.reader.pid")" 2>/dev/null && echo "READER LEFT"\n'
-                  'pgrep -f "$FAKE/bin/curl" >/dev/null && echo "CURL LEFT"\n'
+                  'kill -0 "$(cat "$RECORD/flow-t1.reader.pid")" 2>/dev/null && echo "READER LEFT" || true\n'
+                  'pgrep -f "$FAKE/bin/curl" >/dev/null && echo "CURL LEFT" || true\n'
                   'cut -f2 "$RECORD/flow-t1.arrived" | tr "\\n" " "; echo\n')
         p = subprocess.run(["bash", "-c", script, "x", d, ROOT], capture_output=True, text=True, timeout=60)
         out = p.stdout
