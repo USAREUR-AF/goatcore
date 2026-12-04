@@ -23,7 +23,7 @@
       - "'standby_receiver' in _pgs_state or (_pgs_state.lost_slots | int) <= (_pgs_base.lost_slots | default(0) | int)"
       - "'standby_receiver' in _pgs_state or (_pgs_state.subs_not_replicating | int) <= (_pgs_base.subs_not_replicating | default(0) | int)"
       - "'standby_receiver' in _pgs_state or (_pgs_state.copies_unfinished | int) == 0"
-      - "'standby_receiver' in _pgs_state or not (intra_site_pair | default(false) | bool) or (_pgs_state.streaming_standbys | int) > 0"
+      - "'standby_receiver' in _pgs_state or (_pgs_standbys | default([]) | length) == 0 or (_pgs_state.streaming_standbys | int) > 0"
     fail_msg: >-
       {{ inventory_hostname }} failed verification after moving to {{ postgres_spock_image }}:
       {{ _pgs_state }}. Stop the rollout here. Roll back with `ops/scripts/rollback.sh postgres-spock 1`

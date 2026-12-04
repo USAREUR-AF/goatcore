@@ -12,6 +12,7 @@
 #   2  the pair                          -> standby first, then primary; standby streams; a ledger row on each
 #   3  a pin that cannot be pulled       -> fails, env file restored, rollback command printed, no ledger row
 #   4  re-run on the pin                 -> nothing recreated
+#   5  a site with intra_site_pair but no declared standby -> the primary moves
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -120,6 +121,23 @@ if ! play "$BOGUS" && grep -q "rollback.sh postgres-spock 1" "$W/play.log" \
 started_a=$(docker inspect -f '{{.State.StartedAt}}' pgs-test-a)
 if play "$NEW" && [ "$(docker inspect -f '{{.State.StartedAt}}' pgs-test-a)" = "$started_a" ]; then
   ok "4 re-run on the pin recreates nothing"; else bad "4 (see below)"; tail -20 "$W/play.log"; fi
+
+# 5 a site that keeps intra_site_pair: true but declares no router_role B host
+#   (its standby was removed): the primary is not refused and needs no stream.
+cat > "$W/inventory-single.ini" <<EOF
+[single]
+hs ansible_connection=local router_role=A postgres_spock_container=pgs-test-a postgres_spock_compose_dir=$W/ha rollback_ledger_dir=$W/ledger-a
+[single:vars]
+site_id=s
+intra_site_pair=true
+postgres_spock_become=false
+postgres_spock_settle_seconds=5
+ansible_python_interpreter=$(command -v python3)
+EOF
+docker stop pgs-test-b >/dev/null
+if ANSIBLE_ROLES_PATH="$ANS/roles" ansible-playbook -i "$W/inventory-single.ini" "$ANS/postgres-spock-deploy.yml" -e target=single -e "postgres_spock_image=$OLD" > "$W/play.log" 2>&1 \
+   && [ "$(img pgs-test-a)" = "$OLD" ]; then
+  ok "5 single core with the pair flag and no declared standby: moved, no stream required"; else bad "5 (see below)"; tail -20 "$W/play.log"; fi
 
 echo "postgres-spock-image: $pass passed, $failn failed"
 (( failn == 0 ))

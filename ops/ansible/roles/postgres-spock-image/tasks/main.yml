@@ -54,22 +54,26 @@
   ansible.builtin.set_fact:
     _pgs_base: "{{ _pgs_state }}"
 
+# A pair is a site with a declared standby: a host in the inventory with this
+# site_id and router_role B. intra_site_pair is not read here: a site can keep
+# the flag while it has no standby host, and then there is nothing to wait for.
+- name: postgres-spock-image | find this site's declared standby hosts
+  ansible.builtin.set_fact:
+    _pgs_standbys: >-
+      {{ groups['all']
+         | map('extract', hostvars)
+         | selectattr('site_id', 'defined')
+         | selectattr('site_id', 'equalto', site_id | default(None))
+         | selectattr('router_role', 'defined')
+         | selectattr('router_role', 'equalto', 'B')
+         | map(attribute='inventory_hostname') | list }}
+
 - name: postgres-spock-image | a pair's primary waits for its standby
   when:
     - postgres_spock_standby_first | bool
     - not (_pgs_is_standby | bool)
-    - intra_site_pair | default(false) | bool
+    - _pgs_standbys | length > 0
   block:
-    - name: postgres-spock-image | find this site's standby hosts
-      ansible.builtin.set_fact:
-        _pgs_standbys: >-
-          {{ groups['all']
-             | map('extract', hostvars)
-             | selectattr('site_id', 'defined')
-             | selectattr('site_id', 'equalto', site_id)
-             | selectattr('router_role', 'defined')
-             | selectattr('router_role', 'equalto', 'B')
-             | map(attribute='inventory_hostname') | list }}
 
     - name: postgres-spock-image | read each standby's image
       ansible.builtin.command:
@@ -83,11 +87,10 @@
     - name: postgres-spock-image | refuse while a standby runs another image
       ansible.builtin.assert:
         that:
-          - _pgs_standbys | length > 0
           - _pgs_standby_images.results | map(attribute='stdout') | select('ne', postgres_spock_image) | list | length == 0
         fail_msg: >-
           {{ inventory_hostname }} is a pair's primary (site {{ site_id }}). Its standby
-          ({{ _pgs_standbys | join(', ') if _pgs_standbys else 'none declared: router_role B at this site' }})
+          ({{ _pgs_standbys | join(', ') }})
           must run {{ postgres_spock_image }} first, so it never runs lower limits than its
           primary. Deploy the standby first (a run without --limit does it in order).
 
