@@ -139,6 +139,29 @@ drift_watch() { # drift_watch <textfile dir>: one run, its exit status
     "$HELPER" bash /repo/ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh
 }
 
+cat > "$WORK/delivered.py" <<'EOF'
+import json, sys
+seen = []
+try:
+    lines = open(sys.argv[1]).read().splitlines()
+except FileNotFoundError:
+    lines = []
+for line in lines:
+    doc = json.loads(line)
+    for a in doc.get("alerts", []):
+        if a["labels"].get("alertname") != "SpockCeilingRefused":
+            continue
+        labels = {k: a["labels"][k] for k in ("severity", "component", "site", "peer", "db") if k in a["labels"]}
+        seen.append("receiver %s: status %s, labels %s" % (doc.get("receiver"), a["status"], labels))
+        if (doc.get("receiver") == "critical-fanout" and a["status"] == "firing"
+                and a["labels"].get("severity") == "critical" and a["labels"].get("peer")):
+            print("delivered to " + seen[-1])
+            print("summary: %s" % a["annotations"].get("summary"))
+            sys.exit(0)
+print("\n".join(seen) or "no SpockCeilingRefused in any body the capture received")
+sys.exit(1)
+EOF
+
 # --- the capture: an HTTP endpoint that keeps every body it is sent
 mkdir -p "$WORK/cap"
 cat > "$WORK/capture.py" <<'EOF'
@@ -268,21 +291,16 @@ EOF
     echo "FAIL $setup: SpockCeilingRefused did not fire in Prometheus"; prom /api/v1/alerts | head -c 2000; echo; overall=1; continue
   fi
   echo "     SpockCeilingRefused firing in Prometheus"
-  delivered() { grep -q '"alertname":"SpockCeilingRefused"' "$WORK/cap/bodies.jsonl"; }
+  # Delivered means: a body Alertmanager sent to the critical receiver
+  # (critical-fanout) holds SpockCeilingRefused firing at severity critical with
+  # its peer named. The warning receiver posts to the same capture, so the
+  # alert's name alone does not show which route it took.
+  delivered() { python3 "$WORK/delivered.py" "$WORK/cap/bodies.jsonl" > "$WORK/delivered.out"; }
   if ! wait_for 90 delivered; then
-    echo "FAIL $setup: Alertmanager did not deliver SpockCeilingRefused to the critical receiver"; overall=1; continue
+    echo "FAIL $setup: Alertmanager did not deliver SpockCeilingRefused, severity critical, to critical-fanout"
+    sed 's/^/     /' "$WORK/delivered.out"; overall=1; continue
   fi
-  python3 - "$WORK/cap/bodies.jsonl" <<'EOF'
-import json, sys
-for line in open(sys.argv[1]):
-    doc = json.loads(line)
-    for a in doc.get("alerts", []):
-        if a["labels"].get("alertname") == "SpockCeilingRefused":
-            print("     delivered to receiver %s: status %s, labels %s" % (doc.get("receiver"), a["status"],
-                  {k: a["labels"][k] for k in ("severity", "component", "site", "peer", "db") if k in a["labels"]}))
-            print("     summary: %s" % a["annotations"].get("summary"))
-            sys.exit(0)
-EOF
+  sed 's/^/     /' "$WORK/delivered.out"
   echo "PASS $setup: refused grant -> drift-watch -> node-exporter -> Prometheus -> Alertmanager -> critical receiver"
 done
 exit "$overall"
