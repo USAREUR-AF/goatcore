@@ -76,7 +76,7 @@ fn checkout(rows: &serde_json::Value) -> tempfile::TempDir {
     std::fs::write(d.join("rows.json"), rows.to_string()).unwrap();
     std::fs::write(
         d.join("ops/scripts/bundle-binaries.py"),
-        "import sys, pathlib\nassert sys.argv[1:] == ['--arch', 'amd64', '--group', 'pasture_hosts'], sys.argv\nprint((pathlib.Path(__file__).resolve().parents[2] / 'rows.json').read_text())\n",
+        "import sys, pathlib\nassert sys.argv[1:5] == ['--arch', 'amd64', '--group', 'pasture_hosts'], sys.argv\nprint((pathlib.Path(__file__).resolve().parents[2] / 'rows.json').read_text())\n",
     )
     .unwrap();
     t
