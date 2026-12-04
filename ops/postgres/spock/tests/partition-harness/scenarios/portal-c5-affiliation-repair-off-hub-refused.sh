@@ -1,10 +1,10 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
-# Row P13. Class 5: the grant half of a machine affiliation repair runs at the
-# hub only, and is refused elsewhere (gate row I6; design
+# Inventory row P13. Class 5: the grant half of a machine affiliation repair
+# runs at the hub only, and is refused elsewhere (gate row I6; design
 # island-mode-multi-writer.md §5.2, schema version 12). The hub is A, as the
 # installer records it at both sites (../run.sh). Before the cut A records a
-# custodian's grant under the old spelling. While cut off, B is asked to repair
-# it, and A repairs it.
+# custodian's grant under the old spelling. While cut off, B is asked to
+# repair it, and A repairs it.
 #
 # Driven by: SQL through the registry's own portal_repair_grant_affiliation,
 # the grant half of RepairAffiliations' apply

@@ -1,10 +1,10 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
-# Rows P1, P14, P16. Class 2: changes to an owned record, refused at the site
-# that does not own it (gate row I6; design island-mode-multi-writer.md §5.2,
-# schema version 12). Slots idx 0-1 are in A's range and idx 2-3 in B's; A
-# claimed idx 0 before the cut. While cut off, A sets the lifecycle class of
-# its own slot, and B is asked to claim idx 1 (A's range), to set the identity
-# of A's slot and to set its lifecycle class.
+# Inventory rows P1, P14, P16. Class 2: changes to an owned record, refused at
+# the site that does not own it (gate row I6; design
+# island-mode-multi-writer.md §5.2, schema version 12). Slots idx 0-1 are in
+# A's range and idx 2-3 in B's; A claimed idx 0 before the cut. While cut off,
+# A sets the lifecycle class of its own slot, and B is asked to claim idx 1
+# (A's range), to set the identity of A's slot and to set its lifecycle class.
 #
 # Driven by: SQL in the shape of the registry's AllocateSlot claim
 # (ops/goat-zenoh-portal/internal/registry/slots.go), StampSlotIdentity and
