@@ -1,4 +1,4 @@
--- Schema version 15: carriage rules and the opt-outs from an org rule are
+-- Schema version 16: carriage rules and the opt-outs from an org rule are
 -- written as island mode classes them (design docs/design/island-mode-multi-writer.md
 -- §5.3; inventory rows P50 to P57; gate row I2), and both tables replicate.
 --
@@ -38,6 +38,7 @@ ALTER TABLE goat_revocations DROP CONSTRAINT goat_revocations_kind_check;
 ALTER TABLE goat_revocations ADD CONSTRAINT goat_revocations_kind_check CHECK (kind IN (
     'portal.api_key',        -- a vendor_api_keys row retired (rotation, rekey, collect)
     'portal.grant',          -- a grants row revoked
+    'portal.network_admin',  -- a machine_grants custodian's network-admin entitlement removed
     'portal.carriage_rule')); -- a carriage_rules row revoked
 
 DROP INDEX carriage_rules_one_org_rule;
@@ -195,7 +196,7 @@ END $$;
 CREATE TRIGGER carriage_opt_outs_owner_refuse BEFORE INSERT OR UPDATE OR DELETE ON carriage_opt_outs
   FOR EACH ROW EXECUTE FUNCTION portal_carriage_opt_out_refuse();
 
--- value_collisions (version 15) also lists an org with more than one live
+-- value_collisions (version 16) also lists an org with more than one live
 -- org rule.
 CREATE OR REPLACE FUNCTION portal_value_collisions()
 RETURNS TABLE (kind text, table_name text, value text, detail text, remote_origin text, logged_at timestamptz)

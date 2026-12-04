@@ -260,7 +260,7 @@ var ReplicatedTables = []string{
 	"slot_collections",
 	"portal_hub_views",
 	"portal_slot_restamps",
-	// Added at schema version 15 (design §5.3): carriage rules and the
+	// Added at schema version 16 (design §5.3): carriage rules and the
 	// opt-outs from an org rule.
 	"carriage_rules",
 	"carriage_opt_outs",

@@ -11,7 +11,7 @@
 # (ops/goat-zenoh-portal/internal/registry/carriage.go), which GET
 # /api/carriage/rules and every rule change run first, and of
 # ExtendCarriageRule, behind POST /api/carriage/rules/{id}/extend. From schema
-# version 15 (portal_archive_carriage_rules) a rule past its end date reads as
+# version 16 (portal_archive_carriage_rules) a rule past its end date reads as
 # archived at every site (carriage_rules_effective), and only its owner writes
 # the archive, with updated_at = the end date, so B's archive of its older
 # copy of the second rule cannot undo A's extend. A store without it archives

@@ -217,7 +217,7 @@ type CarriageRule struct {
 	CreatedAt       int64   `db:"created_at"       json:"created_at"`
 	UpdatedAt       int64   `db:"updated_at"       json:"updated_at"`
 	// OwnerSite is the site that made the rule, where it is accepted and
-	// extended (schema version 15); empty for a rule from before it, which is
+	// extended (schema version 16); empty for a rule from before it, which is
 	// the hub's.
 	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
 }
@@ -526,7 +526,7 @@ func (r *Registry) ListCarriageRules(ctx context.Context, f CarriageRuleFilter) 
 // every active or proposed rule whose end date has passed, at any site: the
 // archive of a revoked rule writes the time and actor of its first revocation,
 // and of an expired rule its end date, so two sites that archive one rule
-// write the same row (schema version 15, portal_archive_carriage_rules). Never
+// write the same row (schema version 16, portal_archive_carriage_rules). Never
 // deletes. Returns how many it archived.
 func (r *Registry) ArchiveExpiredCarriageRules(ctx context.Context) (int64, error) {
 	var n int64
@@ -586,7 +586,7 @@ func (r *Registry) ExtendCarriageRule(ctx context.Context, id string, until int6
 }
 
 // RevokeCarriageRule revokes a rule at once, at any site: a goat_revocations
-// row of kind portal.carriage_rule (schema version 15), which every read of
+// row of kind portal.carriage_rule (schema version 16), which every read of
 // the rule takes as archived, as revoked, and the archive that follows from
 // it. A revoke made at two sites is two ledger rows and one revoked rule.
 func (r *Registry) RevokeCarriageRule(ctx context.Context, id, by string) (*CarriageRule, error) {
@@ -697,7 +697,7 @@ func (r *Registry) ReactivateCarriageRule(ctx context.Context, id string, until 
 // opting back in. Opting back in sets opted_in_at on the row instead of
 // deleting it, so an opt-out and an opt-in made at two sites resolve on one
 // row; either is made only at the site that owns the source slot (schema
-// version 15; ErrNotOwnerSite elsewhere).
+// version 16; ErrNotOwnerSite elsewhere).
 func (r *Registry) SetCarriageOptOut(ctx context.Context, sourceSlot string, optOut bool, by string) error {
 	var err error
 	if optOut {
