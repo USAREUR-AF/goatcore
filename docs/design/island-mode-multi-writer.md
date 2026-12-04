@@ -621,12 +621,12 @@ while any site is below version 15 (`spock_mesh_schema_floor`).
   (`portal-c2-vendor-edit-owner-only`, `portal-c2-budget-edit-owner-only`,
   `portal-c2-decide-off-owner-refused`), across a cut and inside the replication delay.
 - **Version 15, a carriage pod's registration and generation at the owner of its slot**
-  (inventory rows P47, P48). `carriage_pods` gets `owner_site`, set to this site when a pod
-  is registered here, which a trigger (`portal_carriage_pod_refuse`) allows only at the site
-  that owns the pod's slot (`portal_slot_owner_site`, version 12). A pod from before version
-  15 has none and is not rewritten: it belongs to the owner of its slot. At a portal with a
-  site name, a site that does not own the pod is refused (`GP001`, naming the owner) any
-  update or removal of it: a re-registration (`POST /api/carriage/pods`) and a new
+  (inventory rows P47, P48). A pod's owner is always the current owner of its slot
+  (`portal_carriage_pod_owner`, read through `portal_slot_owner_site`, version 12); the pod
+  stores none, so when the hub moves a range the pods on it move with their slots, and a pod
+  from before version 15 follows the same rule. At a portal with a site name, a trigger
+  (`portal_carriage_pod_refuse`) refuses (`GP001`, naming the owner) a registration, update
+  or removal of a pod at a site that does not own its slot: a re-registration (`POST /api/carriage/pods`) and a new
   generation number (`GET /api/carriage/pods/{pod_slot}/generation` when the content it
   renders does not have the stored hash) answer 409 `not_owner_site`. When the rendering has
   the stored hash, any site serves the stored number, which writes nothing to the pod's
@@ -652,7 +652,7 @@ and empties `TablesSince1`.
 | Table | Class | Schema and code, designed |
 |---|---|---|
 | `slot_leaves` | 1; `superseded_at` 2 | Text id made at the writing site; an existing row keeps its number as text. A trigger enabled `ALWAYS` refuses `DELETE` and every `UPDATE` except `superseded_at` from `NULL` and the hub's start fill of `issued_for_custodian` (version 7). The table replicates, so a site that later holds a slot's range sees every leaf still valid for it, and `slotReusableSQL` keeps that slot out of the free pool there too. |
-| `carriage_pods` | 2; three columns L | The owner is the site that owns the pod's slot (`portal_slot_owner`). Registration and the generation number are written only there (`GP001` elsewhere). A pod refuses a generation lower than one it holds ([pod-carriage-and-provenance.md](pod-carriage-and-provenance.md) §7.1), so numbers issued at two sites would let the site with the lower count fail to deliver a removal. At another site, `GET …/generation` serves the stored number when the content it renders has the stored hash, and otherwise answers 409 `not_owner_site`; the pod keeps its last generation and its local authority (§4 of that design). `last_pulled_at`, `last_pulled_generation` and `last_ledger_at` move to a per-site table, so pod health is what this site saw. Built in version 15 (§5.2): `owner_site` and its trigger, and `carriage_pod_visits`. |
+| `carriage_pods` | 2; three columns L | The owner is the site that owns the pod's slot (`portal_slot_owner`). Registration and the generation number are written only there (`GP001` elsewhere). A pod refuses a generation lower than one it holds ([pod-carriage-and-provenance.md](pod-carriage-and-provenance.md) §7.1), so numbers issued at two sites would let the site with the lower count fail to deliver a removal. At another site, `GET …/generation` serves the stored number when the content it renders has the stored hash, and otherwise answers 409 `not_owner_site`; the pod keeps its last generation and its local authority (§4 of that design). `last_pulled_at`, `last_pulled_generation` and `last_ledger_at` move to a per-site table, so pod health is what this site saw. Built in version 15 (§5.2): the owner-only trigger, the owner read from the slot each time, and `carriage_pod_visits`. |
 | `carriage_rules` | 1, 2, 3, 4, 5 | A new rule keeps its random `cr_` id (class 1). `owner_site` is the site that made the rule; an accept or an extend is written only there (class 2; an empty value is the hub's). A revoke is a `goat_revocations` row of kind `portal.carriage_rule`, and the effective state is read from a view, as `grants_effective` (class 3). One live org rule per org stays a partial unique index, which `value_collisions` covers (class 4). The archive of an expired rule writes `updated_at` = the rule's end date, so two sites archiving one rule write the same row (class 5). |
 | `carriage_opt_outs` | 2 | The owner is the site that owns the source slot. Opting back in sets a column instead of deleting the row, so an opt-out and an opt-in made at two sites resolve on one row. |
 | `carriage_keyless` | 1 | No change: the key is a slot claimed from this site's range, and the row is never updated. |

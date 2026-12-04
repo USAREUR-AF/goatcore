@@ -182,10 +182,6 @@ type CarriagePod struct {
 	LastPulledAt         *int64 `db:"last_pulled_at"         json:"last_pulled_at,omitempty"`
 	LastPulledGeneration *int64 `db:"last_pulled_generation" json:"last_pulled_generation,omitempty"`
 	LastLedgerAt         *int64 `db:"last_ledger_at"         json:"last_ledger_at,omitempty"`
-	// The site that owns the pod (migration 15): the owner of its slot when
-	// it was registered; empty for a pod registered before, whose owner is
-	// its slot's.
-	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
 }
 
 // PodAuthority is one local-authority entry as stored: an identity and either

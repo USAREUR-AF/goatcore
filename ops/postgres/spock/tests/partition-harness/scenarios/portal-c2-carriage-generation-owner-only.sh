@@ -13,7 +13,8 @@
 # Pass beyond the common conditions: B's re-registration is refused (409
 # not_owner_site, naming site_a); B serves the stored number for the stored
 # hash and numbers nothing for another; after heal the pod holds A's
-# generation 2 and A's hash at both sites, and its owner is site_a.
+# generation 2 and A's hash at both sites, and its owner (its slot's) is
+# site_a.
 
 V="h$(xid | cut -c1-9)"
 H="c2g-$RUN"
@@ -76,6 +77,6 @@ check() {
       "$(reg "$s" "SELECT generation || ' ' || content_hash FROM carriage_pods WHERE pod_slot = '$p';")" "2 hash-a"
     expect_eq "$s: the pod's local authority" \
       "$(reg "$s" "SELECT local_authority::jsonb->0->>'cert_cn' FROM carriage_pods WHERE pod_slot = '$p';")" pod-a.example.org
-    expect_eq "$s: the pod's owner" "$(reg "$s" "SELECT owner_site FROM carriage_pods WHERE pod_slot = '$p';")" site_a
+    expect_eq "$s: the pod's owner" "$(reg "$s" "SELECT portal_carriage_pod_owner('$p');")" site_a
   done
 }

@@ -5,8 +5,9 @@ package registry_test
 // island-mode-multi-writer.md §5.3, class 2). Only that site registers the pod
 // or changes its local authority, and only that site numbers a new
 // generation; another site serves the stored number when its rendering has the
-// stored hash, and records that the pod pulled it. One database stands for
-// both sites, its site switched with atHubSite; the hub is site_a.
+// stored hash, and records that the pod pulled it. The owner is always the
+// slot's current owner, so a pod moves with its slot's range. One database
+// stands for both sites, its site switched with atHubSite; the hub is site_a.
 
 import (
 	"errors"
@@ -40,6 +41,18 @@ func podSlots(t *testing.T, r *registry.Registry) (string, string) {
 	return a.SlotID, b.SlotID
 }
 
+func podOwner(t *testing.T, r *registry.Registry, pod string) string {
+	t.Helper()
+	var s *string
+	if err := r.DB().GetContext(t.Context(), &s, `SELECT portal_carriage_pod_owner($1)`, pod); err != nil {
+		t.Fatal(err)
+	}
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func authority(cn string) []registry.PodAuthority {
 	return []registry.PodAuthority{{Identity: "x509:operator", CertCN: cn}}
 }
@@ -52,8 +65,8 @@ func TestCarriagePodIsRegisteredAndNumberedOnlyAtItsSlotsOwner(t *testing.T) {
 	if _, _, err := r.RegisterCarriagePod(ctx, podA, "orga", authority("pod-a"), "op-a"); err != nil {
 		t.Fatalf("register A's pod at site_a: %v", err)
 	}
-	if got := ownerSiteOf(t, r, "carriage_pods", "pod_slot", podA); got != "site_a" {
-		t.Fatalf("A's pod has owner_site %q", got)
+	if got := podOwner(t, r, podA); got != "site_a" {
+		t.Fatalf("A's pod is owned by %q", got)
 	}
 	if gen, _, err := r.IssueCarriageGeneration(ctx, podA, "hash-1"); err != nil || gen != 1 {
 		t.Fatalf("first generation at site_a = %d, %v", gen, err)
@@ -73,9 +86,6 @@ func TestCarriagePodIsRegisteredAndNumberedOnlyAtItsSlotsOwner(t *testing.T) {
 	if err := r.RecordCarriageLedger(ctx, podA); err != nil {
 		t.Fatalf("the pod's ledger upload at site_b, not an owner's write: %v", err)
 	}
-	if _, err := r.DB().ExecContext(ctx, `UPDATE carriage_pods SET owner_site = 'site_b' WHERE pod_slot = $1`, podA); !refusedHere(err) {
-		t.Fatalf("site_b takes the pod's ownership: %v, want the owner-site refusal", err)
-	}
 	if _, err := r.DB().ExecContext(ctx, `DELETE FROM carriage_pods WHERE pod_slot = $1`, podA); !refusedHere(err) {
 		t.Fatalf("site_b removes A's pod: %v, want the owner-site refusal", err)
 	}
@@ -88,8 +98,8 @@ func TestCarriagePodIsRegisteredAndNumberedOnlyAtItsSlotsOwner(t *testing.T) {
 	if _, _, err := r.RegisterCarriagePod(ctx, podB, "orgb", authority("pod-b"), "op-b"); err != nil {
 		t.Fatalf("register B's pod at site_b: %v", err)
 	}
-	if got := ownerSiteOf(t, r, "carriage_pods", "pod_slot", podB); got != "site_b" {
-		t.Fatalf("B's pod has owner_site %q", got)
+	if got := podOwner(t, r, podB); got != "site_b" {
+		t.Fatalf("B's pod is owned by %q", got)
 	}
 	atHubSite(t, r, "site_a")
 	_, _, err = r.IssueCarriageGeneration(ctx, podB, "hash-a")
@@ -175,5 +185,42 @@ func TestCarriagePodReplicatesAndItsVisitsAreEachSitesOwn(t *testing.T) {
 	pods, err := r.CarriagePods(ctx)
 	if err != nil || len(pods) != 1 || pods[0].LastPulledGeneration == nil {
 		t.Fatalf("the pod list at site_b = %+v, %v", pods, err)
+	}
+}
+
+// The hub moves the range that holds A's pod to site_b: the pod moves with its
+// slot, so site_b re-registers it and numbers its next generation, and site_a
+// no longer can.
+func TestCarriagePodMovesWithItsSlotsRange(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	ctx := t.Context()
+	podA, _ := podSlots(t, r)
+	if _, _, err := r.RegisterCarriagePod(ctx, podA, "orga", authority("pod-a"), "op-a"); err != nil {
+		t.Fatal(err)
+	}
+	if gen, _, err := r.IssueCarriageGeneration(ctx, podA, "hash-1"); err != nil || gen != 1 {
+		t.Fatalf("first generation at site_a = %d, %v", gen, err)
+	}
+
+	// At the hub: the first step of changing the list removes A's range, and
+	// the new list gives its slots to site_b.
+	if err := r.RemoveSlotRange(ctx, mustRanges(t, "site_a:0-1")[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplySlotRanges(ctx, mustRanges(t, "site_b:0-1,site_b:2-3"), "site_a", "site_a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := podOwner(t, r, podA); got != "site_b" {
+		t.Fatalf("the pod's owner after the range moved = %q, want site_b", got)
+	}
+	_, _, err := r.IssueCarriageGeneration(ctx, podA, "hash-a")
+	wantNotOwner(t, "a generation at site_a after the move", err, "site_b")
+
+	atHubSite(t, r, "site_b")
+	if _, _, err := r.RegisterCarriagePod(ctx, podA, "orga", authority("pod-b"), "op-b"); err != nil {
+		t.Fatalf("re-registration at the slot's new owner: %v", err)
+	}
+	if gen, _, err := r.IssueCarriageGeneration(ctx, podA, "hash-b"); err != nil || gen != 2 {
+		t.Fatalf("the next generation at the slot's new owner = %d, %v, want 2", gen, err)
 	}
 }
