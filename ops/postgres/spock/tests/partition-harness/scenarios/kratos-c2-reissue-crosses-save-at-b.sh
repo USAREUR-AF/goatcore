@@ -14,7 +14,13 @@
 # and each site holds one password row.
 
 EMAIL="o4-$RUN@harness.test"
-EXPECT=""
+# B's save replaced the credential ids the owner's re-issue deletes and
+# inserts again; B drops its own rows before the owner's land, so the
+# owner's deletes find nothing there (delete_delete:skip at B).
+EXPECT="
+b kratos resolution identity_credential_identifiers delete_delete:skip 2
+b kratos resolution identity_credentials delete_delete:skip 2
+"
 
 kpub() { # kpub <site> <curl args...>  -> the body from the site's public endpoint
   local s="$1"; shift
