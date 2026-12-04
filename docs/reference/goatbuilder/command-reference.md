@@ -113,6 +113,7 @@ The model's own builder runs each step, or its directions are printed where a pe
 | `--headless` | Encrypt over SSH into the initramfs (03b), not at the console |  |
 | `--dry-run` | Print the steps, what each runs and what proves it; run and read nothing |  |
 | `--ubuntu <UBUNTU>` | The Ubuntu release to build (24.04); needed when the model's builder builds more than one |  |
+| `--authorized-key <AUTHORIZED_KEY>` | A file of OpenSSH public keys, one a line, that the image lets in as its user; repeatable, merged. Without it: the file GOATBUILDER_AUTHORIZED_KEYS names. prerequisites, flash, verify-image and boot need one (GB-515) |  |
 
 ## `goatbuilder status`
 
@@ -650,7 +651,8 @@ Replace one key of a running peering and run the command again from the first ph
 | Argument | Description |
 |---|---|
 | `<PARTNER>` | The partner whose peering's key is replaced (the peering name, as declared) |
-| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport |
+| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport; ca prints its rotation's state and checks a stage's preconditions |
+| `<STAGE>` | For `ca` only, the stage: announce, switch, retire, gap or distrust. Without it, `rotate <partner> ca` prints where the rotation stands |
 
 **Options**
 
@@ -658,6 +660,8 @@ Replace one key of a running peering and run the command again from the first ph
 |---|---|---|
 | `--partner-holds-ipsec-ca <PARTNER_HOLDS_IPSEC_CA>` | ipsec-ca only: the partner's attestation that it placed our new IPsec CA beside its current one: the sha256 fingerprint it read back from the file it placed. goatbuilder checks the fingerprint is our staged CA's; it cannot check the partner's edge |  |
 | `--retire <RETIRE>` | ipsec-leaf or ipsec-ca: run the retire step of this rotation id, which removes the set-aside key. Only once phase 14 passed here after the switch (check the partner's on the call), and only while no other rotation is under way |  |
+| `--next-ca <NEXT_CA>` | `ca announce` and `ca gap`: our next CA's certificate (PEM, the certificate alone) |  |
+| `--compromised` | `ca gap`: the CA may be compromised; never overlapped, retired at once |  |
 | `--env <ENV>` | The environment the peering is declared on |  |
 | `--as <AS_PARTY>` | Which party we are |  |
 | `--edge-group <EDGE_GROUP>` | The ansible group the edge runs in (default <partner>_edge) |  |
