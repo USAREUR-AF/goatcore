@@ -970,6 +970,29 @@ pub fn migrate(paths: &Paths, st: &mut State, run: &str) -> Option<Step> {
     })
 }
 
+/// The partner's CA set phase 5 confirmed, for the directory step to place
+/// (ADR 1242): the values given in this run, else the set the last keys
+/// confirmation recorded; empty before any. Each as `sha256:<hex>`, lower
+/// case, the way a package names it; a value that is not one is left out
+/// (phase 5 refuses it itself).
+pub fn confirmed_ca_set(values: &Values, st: Option<&State>) -> Vec<String> {
+    let norm = |v: &String| -> Option<String> {
+        let s: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+        let hex = s.strip_prefix("sha256:").unwrap_or(&s).to_ascii_lowercase();
+        (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("sha256:{hex}"))
+    };
+    if !values.partner_ca_fingerprint.is_empty() {
+        return values.partner_ca_fingerprint.iter().filter_map(norm).collect();
+    }
+    let Some(keys) = st.and_then(|st| st.confirmations.iter().rev().find(|c| c.kind == "keys" && c.phase == 5)) else {
+        return Vec::new();
+    };
+    ["partner_ca_fingerprint", "partner_ca_fingerprint_next"]
+        .iter()
+        .filter_map(|k| keys.values.get(*k).and_then(norm))
+        .collect()
+}
+
 /// Whether the last keys confirmation holds for the partner's package `bytes`:
 /// the key the keyring binds and the package's CA fingerprint are the ones it
 /// names. `None` when no keys confirmation is journaled (keys bound by hand).

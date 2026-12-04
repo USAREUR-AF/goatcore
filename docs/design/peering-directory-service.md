@@ -195,7 +195,9 @@ stops for the key check, it:
    places it where phase 6 reads it when nothing is there yet (a package signature that does
    not verify under the key in the keyring places nothing); fetches their CA, checks it
    against their `identity.ca_fingerprint`, and places it at `$FED_WORK/theirs-ca.pem` when
-   nothing is there yet;
+   nothing is there yet. On package v2 the CA set is placed: one certificate per fingerprint
+   the package names, its current CA and the next CA it announces (ADR 1242); a package
+   naming another set than the one phase 5 confirmed places nothing (GB-330);
 4. prints their verifying key and CA fingerprint in groups of four for the voice call, and a
    compatibility report from the two packages, one row per fact in §6.1, each PASS, WARN, FAIL or
    UNKNOWN with its fix.

@@ -1,6 +1,6 @@
 ---
 heading: For someone deploying
-title: "Added: admission and the peering edge carry a partner's confirmed CA set"
+title: "Added: the directory step, admission and the peering edge carry a partner's confirmed CA set"
 ---
 
 When the agreement (v2) names a partner's next CA beside its current one
@@ -16,3 +16,9 @@ CA file it installs holds one CA certificate per fingerprint the agreement names
 for the partner, so the partner-facing listener trusts both CAs during the
 overlap. A certificate the agreement does not name is refused before anything is
 written.
+
+Phase 5's directory step places the same set: one certificate per CA
+fingerprint the partner's package names, current CA first. Phase 5 tells it the
+set it confirmed, and a package that names another set (its next CA changed,
+added or dropped since the fingerprints were read aloud) is a new phase 5
+question: nothing is placed (GB-330).
