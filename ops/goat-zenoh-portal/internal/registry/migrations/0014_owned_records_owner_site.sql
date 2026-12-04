@@ -17,7 +17,11 @@
 --                   columns or the label columns. The columns other paths
 --                   write (approval, bundle, download count, the emptied key
 --                   columns) are not this rule's; nor is an org's removal
---                   (offboarding, inventory row P8, class 3, any site);
+--                   (offboarding, inventory row P8, class 3, any site); nor,
+--                   at the hub, the start fill of version 7
+--                   (portal_start_fill_labels): an empty fidelity label of a
+--                   synthetic org set to notional, nothing else changed, which
+--                   only the hub runs, for every site's org;
 --   topic_budgets:  any UPDATE or DELETE, except the end of an anchor's
 --                   allowances (portal_end_budget), which takes authority away
 --                   and runs at whichever site ends the anchor;
@@ -122,6 +126,11 @@ BEGIN
            (v_new->'display_name', v_new->'sponsor_authorized', v_new->'sponsor_max_tier', v_new->'sponsor_email',
             v_new->'label_fidelity', v_new->'label_context', v_new->'label_access', v_new->'label_justification') THEN
       RETURN NEW;  -- no owner edit of the org
+    END IF;
+    IF TG_TABLE_NAME = 'vendors' AND portal_at_hub()
+       AND v_old->>'synthetic' = '1' AND v_old->>'label_fidelity' = '' AND v_new->>'label_fidelity' = 'notional'
+       AND (v_new - 'label_fidelity') = (v_old - 'label_fidelity') THEN
+      RETURN NEW;  -- the hub's start fill (portal_start_fill_labels, version 7)
     END IF;
   END IF;
   IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'topic_budgets' AND portal_enrolment_marked() THEN

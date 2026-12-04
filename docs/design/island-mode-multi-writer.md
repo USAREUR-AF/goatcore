@@ -611,7 +611,9 @@ while any site is below version 14 (`spock_mesh_schema_floor`).
   (error catalog `X-PORTAL-002`). `owner_site` does not change on update at any site, and
   an insert naming another site as owner is refused away from the hub. The columns other
   paths write on an org row (approval, bundle, download count) and an org's removal
-  (offboarding, P8, class 3) are not refused. The end of an anchor's allowances (a slot
+  (offboarding, P8, class 3) are not refused, nor is the hub's start fill of version 7,
+  which sets an empty fidelity label of a synthetic org to notional for every site's org and
+  changes nothing else (`TestHubStartFillLabelsAnotherSitesSyntheticOrg`). The end of an anchor's allowances (a slot
   revoke, hand-over or reissue) removes the anchor's budget at any site through
   `portal_end_budget`, which holds the enrolment writers' marker for its one write: it
   only takes authority away. An access request's decision (P25) was already its owner's

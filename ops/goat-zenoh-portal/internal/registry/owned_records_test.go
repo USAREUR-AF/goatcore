@@ -251,3 +251,35 @@ func TestSlotRevokeEndsABudgetAnotherSiteSet(t *testing.T) {
 		t.Fatalf("the revoked anchor's budget is still there (%d rows)", n)
 	}
 }
+
+// The hub's start fill (schema version 7) labels every synthetic org with no
+// fidelity label as notional, another site's org included: the fill is the
+// hub's, and the org's owner never runs it. Its write passes the owner guard,
+// so the hub starts; any other label change of that org at the hub is refused.
+func TestHubStartFillLabelsAnotherSitesSyntheticOrg(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	ctx := t.Context()
+	atHubSite(t, r, "site_b")
+	if err := r.CreateVendor(ctx, &registry.Vendor{Prefix: "synb", DisplayName: "synb", Synthetic: true}); err != nil {
+		t.Fatal(err)
+	}
+	atHubSite(t, r, "site_a")
+	fills, err := r.RunStartFills(ctx)
+	if err != nil {
+		t.Fatalf("the hub's start fill with site_b's synthetic org: %v", err)
+	}
+	if fills.Labels != 1 {
+		t.Fatalf("start fill labelled %d orgs, want 1", fills.Labels)
+	}
+	v, err := r.GetVendor(ctx, "synb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.LabelFidelity != "notional" || v.OwnerSite != "site_b" {
+		t.Fatalf("site_b's synthetic org after the fill: fidelity %q, owner %q; want notional, site_b", v.LabelFidelity, v.OwnerSite)
+	}
+	wantNotOwner(t, "the hub's label edit of site_b's org", r.SetVendorLabels(ctx, "synb", registry.Labels{Fidelity: "real"}), "site_b")
+	if _, err := r.DB().ExecContext(ctx, `UPDATE vendors SET label_fidelity = '' WHERE prefix = 'synb'`); !refusedHere(err) {
+		t.Fatalf("the hub empties site_b's org's label: %v, want the owner-site refusal", err)
+	}
+}
