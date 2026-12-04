@@ -8,5 +8,3 @@ portal-c4-org-rule-both-sides	value_collisions does not cover carriage_rules_one
 portal-c2-carriage-rule-edit-owner-only	carriage_rules.owner_site and opt-out owner not built (inventory P52, P57; design §5.3)
 portal-c3-carriage-revoke-at-a-extend-at-b	ledger kind portal.carriage_rule not built (inventory P53; design §5.3)
 portal-c5-carriage-expiry-both-sides	archive with updated_at = end date not built (inventory P55; design §5.3)
-portal-c1-ledger-line-both-sides	derived local-rule ids not built (inventory P59; design §5.3)
-portal-c2-local-rule-decide-owner-only	insert-only local-rule decisions not built (inventory P60; design §5.3)
