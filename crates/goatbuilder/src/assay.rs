@@ -376,7 +376,9 @@ pub fn grade(site: &str, rows: &[Row], with_rows: bool) -> Report {
     let mut checks = Vec::new();
     if with_rows {
         for r in rows {
-            let ok = matches!(r.status.as_str(), "PASS" | "N/A" | "SKIPPED");
+            // WARN: a failing `severity: warn` row, which run-acceptance.py records and
+            // does not count against the gate.
+            let ok = matches!(r.status.as_str(), "PASS" | "N/A" | "SKIPPED" | "WARN");
             checks.push(Check {
                 name: format!("{}:{}", r.layer, r.id),
                 ok,
