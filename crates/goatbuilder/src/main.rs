@@ -2474,11 +2474,21 @@ mod deprecation_tests {
     use super::Cli;
     use clap::CommandFactory;
 
+    /// The whole command tree is built here, which in a debug build needs more
+    /// stack than a test thread's 2 MiB default (the binary's main thread has
+    /// 8 MiB); each helper runs on a thread of its own with room to spare.
+    fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(32 << 20).spawn(f).expect("spawn").join().expect("join")
+    }
+
     fn warnings_for(list: &str, argv: &[&str]) -> Vec<String> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
+        let list = list.to_string();
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        on_big_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::warnings(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     const STATUS_COMPONENT: &str = "deprecations:\n  - {command: goatbuilder status, flag: --component, replacement: --only, deprecated_in: goatbuilder/v0.7.0}\n";
@@ -2495,10 +2505,13 @@ mod deprecation_tests {
     }
 
     fn used_for(list: &str, argv: &[&str]) -> Vec<crate::deprecation::Used> {
-        let deps = crate::deprecation::parse(list).unwrap();
-        let m = Cli::command().try_get_matches_from(argv).unwrap();
+        let list = list.to_string();
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        on_big_stack(move || {
+            let deps = crate::deprecation::parse(&list).unwrap();
+            let m = Cli::command().try_get_matches_from(&argv).unwrap();
+            crate::deprecation::in_use(&deps, &Cli::command(), &m, &argv, "0.7.0")
+        })
     }
 
     /// The run's document carries the deprecated items it used, under

@@ -67,6 +67,10 @@ goatnet, and the record has to be visible from every machine that deploys.
   declares no environments. Listing and check-only runs are not gated.
   `GOAT_SKIP_ANSIBLE_PREFLIGHT` does not skip the lock; the one way past it is
   `GOAT_LOCK_SKIP_REASON`, printed with the run.
+  An islanded site's run (`GOAT_DEPLOY_OFFLINE=1`, the drivers' `--offline`)
+  cannot reach the overlay's origin; the checks then pass with a line saying the
+  lock was not checked, as the fresh-source check does for that run. Taking and
+  releasing a lock always need the origin.
 
 - **D5. Expiry and breaking.** Every lock is taken for a stated span of at most
   seven days and stops holding when it expires, so a crashed holder blocks no

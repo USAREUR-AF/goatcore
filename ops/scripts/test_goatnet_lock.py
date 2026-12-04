@@ -210,6 +210,22 @@ class LockTest(unittest.TestCase):
             r = gl.check_play(gl.Store(Path(t)), who("bob"), ["p.yml"], inventory=lambda _a: {"alpha_hosts"}, tree=Path(t))
             self.assertEqual(r.code, 0, r.text)
 
+    def test_an_offline_run_does_not_read_the_lock_and_says_so(self):
+        gl.take(store(self.a), "alpha_net", who("ann", "s1"), "p", timedelta(hours=1))
+        git(self.b, "remote", "set-url", "origin", str(Path(self.o.tmp.name) / "no-such-origin.git"))
+        os.environ["GOAT_DEPLOY_OFFLINE"] = "1"
+        try:
+            r = gl.check(store(self.b), "alpha_net", who("bob"))
+            self.assertEqual(r.code, 0, r.text)
+            self.assertIn("NOT checked", r.text)
+            r = gl.check_play(store(self.b), who("bob"), ["p.yml"], inventory=lambda _a: {"alpha_hosts"})
+            self.assertEqual(r.code, 0, r.text)
+            self.assertIn("NOT checked", r.text)
+            # Taking a lock still needs the origin.
+            self.assertEqual(gl.take(store(self.b), "beta_net", who("bob"), "p", timedelta(hours=1)).code, gl.UNREADABLE)
+        finally:
+            del os.environ["GOAT_DEPLOY_OFFLINE"]
+
     def test_durations_parse(self):
         self.assertEqual(gl.duration("90m"), timedelta(minutes=90))
         self.assertEqual(gl.duration("4h"), timedelta(hours=4))

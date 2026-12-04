@@ -40,6 +40,10 @@ where the lock names a session, the session matches too.
 
 Exit codes: 0 done or free; 1 usage; 3 held by another holder (GB-510);
 4 the lock store could not be read or written (GB-511).
+
+An islanded site's run (GOAT_DEPLOY_OFFLINE=1, the drivers' --offline) cannot
+reach the overlay's origin: the checks then pass with a line saying the lock
+was not checked. Taking and releasing a lock always need the origin.
 """
 from __future__ import annotations
 
@@ -288,7 +292,19 @@ def unreadable_text(env_name: str, err: Exception) -> str:
 # ---------------------------------------------------------------- verbs
 
 
+def offline() -> bool:
+    """An islanded site's run (GOAT_DEPLOY_OFFLINE=1, the drivers' --offline)
+    cannot reach the overlay's origin, so the checks cannot read the lock."""
+    return os.environ.get("GOAT_DEPLOY_OFFLINE", "") == "1"
+
+
+OFFLINE_TEXT = ("goatnet lock NOT checked: GOAT_DEPLOY_OFFLINE=1 (an islanded site's run cannot reach the "
+                "overlay's origin, where the lock lives)")
+
+
 def check(store: Store, env_name: str, who: Holder, now: datetime | None = None) -> Outcome:
+    if offline():
+        return Outcome(OK, OFFLINE_TEXT)
     try:
         rec = store.read(env_name)
     except StoreError as e:
@@ -365,6 +381,8 @@ def check_play(store: Store, who: Holder, play_args: list[str], inventory=None, 
     envs = environments(tree or store.repo)
     if not envs:
         return Outcome(OK, "goatbuilder.yaml declares no environments; no goatnet lock applies")
+    if offline():
+        return Outcome(OK, OFFLINE_TEXT)
     try:
         locks = store.all(store.fetch())
     except StoreError as e:
