@@ -565,11 +565,12 @@ impl Run {
             rec.handoff_carried = carried.to_string();
             rec.handoff_values.clear();
         }
-        // Phase 13's core half runs on an import of this stop's result only:
-        // an earlier stop's import, even at the same commit and carried set,
-        // is not one (the edge's address and forwards are live state).
-        if n == 13 {
-            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == 13));
+        // Phases 13 and 14 run their core half on an import of this stop's
+        // result only: an earlier stop's import, even at the same commit and
+        // carried set, is not one (13: the edge's address and forwards are
+        // live state; 14: the lines answer the probes that stop fired).
+        if matches!(n, 13 | 14) {
+            self.state.confirmations.retain(|c| !(c.kind == "operator-step" && c.phase == n));
         }
         self.save();
     }

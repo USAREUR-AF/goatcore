@@ -549,6 +549,31 @@ pub fn phase_14_core(cmd: &str, edge_file: Option<&Path>) -> String {
     }
 }
 
+/// Whether phase 14's imported file is for the stop that waits now: phase
+/// 14 is still that stop, the checkout is at its commit, the ids file is the
+/// one it carried, and the file still answers those ids. Otherwise the core
+/// half does not decide from it, and a new stop is made.
+pub fn phase_14_current(file: &str, state: &super::state::State, work: &Path, repo: &Path) -> Result<(), String> {
+    let rec = state.phases.get(&14).ok_or("no phase 14 is journaled here")?;
+    if rec.outcome != super::state::Outcome::Stopped || !rec.detail.starts_with(WAITING) {
+        return Err("phase 14 is no longer the stop it was imported for (it ran or passed since)".into());
+    }
+    if rec.handoff_commit.is_empty() || rec.handoff_carried.is_empty() {
+        return Err("phase 14's stop journaled no commit and carried ids file to hold the lines to".into());
+    }
+    let commit = clean_commit(repo).map_err(|c| c.detail)?;
+    if commit != rec.handoff_commit {
+        return Err(format!("the checkout here is at commit {commit}, and phase 14's stop names {}", rec.handoff_commit));
+    }
+    let carry = phase_14_carry(work).map_err(|c| c.detail)?;
+    let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
+    if carried_digest(&pairs) != rec.handoff_carried {
+        return Err(format!("{PHASE_14_IDS} is not the ids file phase 14's stop carried: it changed here since"));
+    }
+    let bytes = std::fs::read(work.join(file)).map_err(|e| format!("{file} cannot be read ({e})"))?;
+    phase_14_edge_result(&bytes, work, repo)
+}
+
 /// acceptance.sh's exit when its deferred half left rows pending.
 pub const PHASE_14_PENDING: i32 = 3;
 

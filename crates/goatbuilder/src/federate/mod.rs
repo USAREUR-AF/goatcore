@@ -1014,16 +1014,17 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         let mut half: Option<HalfWords> = None;
         if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
             let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
-            // Phase 13's import is used only for the stop it was imported
-            // for; otherwise a new hand-off is made below, bound to what is
-            // here now.
-            if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
-                let why = match handoff::check_imported(Path::new(&work), 13, file, bound) {
-                    Ok(doc) => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+            // Phases 13's and 14's imports are used only for the stop they
+            // were imported for; otherwise a new hand-off is made below, bound
+            // to what is here now.
+            if let (13 | 14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+                let why = match handoff::check_imported(Path::new(&work), ph.n, file, bound) {
+                    Ok(doc) if ph.n == 13 => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+                    Ok(_) => handoff::phase_14_current(file, &r.state, Path::new(&work), repo).err(),
                     Err(c) => Some(c.detail),
                 };
                 if let Some(why) = why {
-                    checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                    checks.push(row("handoff", format!("phase {}'s edge result imported at {bound} is not used: {why}; a new hand-off is made", ph.n)));
                     imported = None;
                 }
             }

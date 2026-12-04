@@ -634,7 +634,14 @@ skew phase 3 also allows. This is the filter `acceptance.sh` applies today
 when it keeps only the trace lines of the probe's own session (`CZID`).
 The controller's `--from 14`, after the import, matches each returned line to
 the probe that fired it by id, uses the window only as an outer bound, and fires
-nothing again (acceptance.sh with `FED_EDGE_TRACE_FILE`). A controller half
+nothing again (acceptance.sh with `FED_EDGE_TRACE_FILE`). An import is used only
+for the stop it was imported for: a new stop drops the earlier import, and
+`--from 14` decides from an import only while phase 14 is still that stop, the
+checkout is at its commit, `acceptance/ids.json` is the file it carried, and the
+imported file still answers those ids; otherwise it says why, fires its half again
+and makes a new stop (built: `handoff::phase_14_current`; tests
+`a_new_phase_14_stop_never_decides_from_an_earlier_stops_import` and
+`a_phase_14_import_that_is_gone_or_changed_gives_a_new_hand_off`). A controller half
 that fails is phase 14 failed, and one that writes no ids file gives no hand-off
 (GB-344); an ids file an earlier run left is removed before the half fires, so
 the stop carries only this run's. The ids file names exactly one run id and
