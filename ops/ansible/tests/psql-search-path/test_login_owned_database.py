@@ -1607,6 +1607,37 @@ CREATE TRIGGER rt_trg BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION p
     ok = r.returncode == 0 and n == "1"
     results.append(("reconcile.yml insert: the row is in", "PASS" if ok else "FAIL", f"{n}"))
     print(f"  {'ok  ' if ok else 'FAIL'} reconcile.yml insert: row present {n} rc {r.returncode} {r.stderr.strip()[-160:]!r}")
+    # phase 9's probe table, in the login's database: after it is created and put
+    # in the replication set, the login puts a table of its own, with a trigger
+    # and an index over its functions, under the same name before the write
+    psql(c, "CREATE FUNCTION spock.repset_add_table(name, regclass, boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true';"
+            "CREATE FUNCTION spock.repset_remove_table(name, regclass) RETURNS boolean LANGUAGE sql AS 'SELECT true'",
+         db="owned_db")
+    fin = pem + "finish.yml"
+    text = "goat UTF-8 probe — Zürich"
+    ctx = dict(pem_facts(c), _pem_c=c, inventory_hostname="node-a", _pem_probe_text=text,
+               item={"db": "owned_db", "set": "default", "owner": login, "expect": 1})
+    rcs = []
+    for name in ("finish | probe table in the replication set", "finish | write this node's row",
+                 "finish | every peer's row arrives intact"):
+        if name == "finish | write this node's row":
+            psql(c, """
+DROP TABLE public.goat_utf8_probe CASCADE;
+CREATE TABLE public.goat_utf8_probe (node text PRIMARY KEY, v text NOT NULL);
+CREATE FUNCTION public.login_trg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM public.login_up(); RETURN NEW; END $f$;
+CREATE TRIGGER goat_utf8_probe_trg BEFORE INSERT ON public.goat_utf8_probe FOR EACH ROW EXECUTE FUNCTION public.login_trg();
+CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.login_b();
+""", db="owned_db", user=login)
+        t = task_of(fin, name)
+        tctx = dict(ctx, _sql=render(t["vars"]["_sql"], ctx)) if "vars" in t else ctx
+        r = sh(task_argv(fin, name, tctx), timeout=120)
+        rcs.append(r.returncode)
+        if name == "finish | every peer's row arrives intact":
+            seen = r.stdout.strip()
+    record("finish.yml probe: write and read after the login replaced the probe table", c, login, rcs)
+    ok = rcs == [0, 0, 0] and seen == "1 1"
+    results.append(("finish.yml probe: the row is read back", "PASS" if ok else "FAIL", f"{seen!r} rc {rcs}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} finish.yml probe: read {seen!r} rc {rcs}")
 
 
 def main():
