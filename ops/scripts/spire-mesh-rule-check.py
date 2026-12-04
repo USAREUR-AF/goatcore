@@ -72,6 +72,18 @@ def _ini_hosts(path: Path):
 def addresses(inv_dir: Path, group: str, server_host: str):
     """The mesh addresses of every host of `group` (in any inventory file of
     `inv_dir`) and of `server_host`, as mgmt-hosts-mesh.ini records them."""
+    # Ansible also takes members through [group:children] and from YAML, JSON
+    # or TOML inventories; this check reads only hosts listed directly, so a
+    # group it cannot read whole is left undecided rather than judged short.
+    other = sorted(f.name for f in inv_dir.iterdir() if f.is_file() and f.suffix in (".yml", ".yaml", ".json", ".toml"))
+    if other:
+        raise Undecided(f"{inv_dir} holds an inventory that is not plain INI ({', '.join(other)}), so the hosts of "
+                        f"{group} cannot all be read; list them in INI files only")
+    for f in sorted(inv_dir.glob("*.ini")):
+        for raw in f.read_text().splitlines():
+            if raw.strip().replace(" ", "") == f"[{group}:children]":
+                raise Undecided(f"{f.name} gives {group} child groups, whose hosts this check does not resolve; "
+                                f"list every network-jump machine of the site directly under [{group}]")
     names = []
     for f in sorted(inv_dir.glob("*.ini")):
         for section, host, _ in _ini_hosts(f):

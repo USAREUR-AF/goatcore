@@ -2104,7 +2104,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e spire_agent_site_id=zagros -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e '{\"spire_agent_site_id\":\"zagros\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
     },
     {
       "name": "phase",
@@ -5114,7 +5114,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_b_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-b-01-a -e spire_agent_site_id=zagros-b -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-b-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_b_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-b-01-a -e '{\"spire_agent_site_id\":\"zagros-b\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-b-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
     },
     {
       "name": "phase",
@@ -8074,7 +8074,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_c_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-c-01-a -e spire_agent_site_id=zagros-c -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-c-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini spire-agent-deploy.yml -e target=zagros_c_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-c-01-a -e '{\"spire_agent_site_id\":\"zagros-c\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-c-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
     },
     {
       "name": "phase",
@@ -10552,7 +10552,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e spire_agent_site_id=zagros -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini spire-agent-deploy.yml -e target=zagros_network_jump_hosts -l node-x -e spire_agent_ca_holder=mgmt-zagros-01-a -e '{\"spire_agent_site_id\":\"zagros\"}' -e 'spire_agent_server_address={{ hostvars[\"mgmt-zagros-01-a\"].spire_server_bind_address }}' -e spire_agent_server_port=8081"
     },
     {
       "name": "phase",
