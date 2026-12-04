@@ -306,6 +306,14 @@ class Main(unittest.TestCase):
                                                "--inventory-dir", str(inv)], base=False)
         self.assertEqual(rc, 0, text)
 
+    def test_a_bind_address_other_than_the_recorded_one_is_undecided(self):
+        fetched = {"peers": PEERS, "groups": GROUPS, "policies": [policy(rule())]}
+        rc, text, calls, _ = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched, ["--server-bind-ip", "100.127.0.99"])
+        self.assertEqual((rc, calls), (2, []), text)
+        self.assertIn("100.127.0.99", text)
+        rc, text, _, _ = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched, ["--server-bind-ip", SERVER])
+        self.assertEqual(rc, 0, text)
+
     def test_an_empty_token_is_undecided_and_reads_nothing(self):
         rc, text, calls, _ = self.run_main({}, {})
         self.assertEqual(rc, 2, text)

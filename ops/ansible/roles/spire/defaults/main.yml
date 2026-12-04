@@ -280,6 +280,9 @@ spire_server_bind_on_mesh: false
 # site's server for a network-jump machine): another inventory host with this
 # host's site_id. Empty: the play's one spire_enabled host, as before.
 spire_agent_ca_holder: ""
+# The site of an agent-only node, as join-node names it: the CA holder's own
+# site_id must be it (tasks/agent-ca-holder.yml). Empty: the node's site_id.
+spire_agent_site_id: ""
 
 # Host-side port for the SPIRE server. The container always listens on 8081;
 # this is only where it lands on the host. Must move on any goatnet whose
