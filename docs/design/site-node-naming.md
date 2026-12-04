@@ -193,6 +193,40 @@ databases of an instance) replicated both ways in both databases: Spock prefixes
 (`spk_netbird_beta_sub_beta74ae5d4`, `spk_kratos_beta_sub_beta74ae5d4`) and gives a name the same node id in every
 database. A node name need not carry the database.
 
+## Moving a live site
+
+A site with no `site_place` keeps today's names. It takes its ADR 1293 names when
+`ops/naming/rename-goatnet.py` moves it, in a window for its goatnet. Every moving site of a
+goatnet moves in one run, because each subscription joins two sites.
+
+| Phase | What it does | Gate | Rollback |
+|---|---|---|---|
+| 0 preflight | each database's local node is the old or the new name; every subscription replicates | read-only | — |
+| 1 stop writers | the plan's stop command at each site | exit 0 | start them |
+| 2 converge | each subscriber waits for its provider's latest sync event | every wait returns true | — |
+| 3 capture | schema `goat_rename` at each site and database: the node's interface, its replication sets and tables, each subscription's sets, forward origins and provider interface. Nothing with a password leaves the server | counts printed | — |
+| 4 drop subscriptions | every captured subscription | — | create them again under their old names |
+| 5 rename nodes | drop the local node and the peer node records, create the node under its new name with the captured interface, recreate the sets and their tables | — | the reverse |
+| 6 restamp | the hub (table `goat_hub_site`, setting `goat.hub_site` where the server carries it) and the plan's statements over stored site names, in repair mode at every site | — | the reverse mapping |
+| 7 resubscribe | `sub_<provider>_to_<subscriber>` for each captured subscription, no data copy | — | drop them |
+| 8 converge check | every new subscription replicates and a sync event from each provider arrives | 180 s | — |
+| 9 start writers | the plan's start command | exit 0 | — |
+| 10 clean up | drop `goat_rename`, after acceptance | — | — |
+
+Without `--apply` it prints each phase's actions and runs only the read-only checks. A phase
+that has already run changes nothing when run again.
+`ops/naming/tests/test-rename-goatnet.sh` moves a two-site goatnet (one site paired, databases
+`netbird` and `kratos`, a hub, identities stamped with `owner_site`) forward, again, and back
+on two Spock instances, and checks after each run that every row is kept and that a row written
+at either site reaches the other.
+
+The overlay generates each goatnet's plan: its sites with their old node names, how to reach
+each site's Postgres, its writers, and the restamp statements for the stored site names its
+stores hold (Kratos `metadata_admin.owner_site`, the portal registry's `owner_site` columns and
+slot ranges). History is not rewritten: audit rows, directive rows, revocation ledgers and the
+change journal keep the names they were written with, and the overlay's mapping
+(old name to new, per kind) reads them.
+
 ## Who labels, and when
 
 | When | Who | What |
