@@ -1123,25 +1123,25 @@ def g_view_swap():
     record("reinit.yml databases: a postgres-owned materialized view over the login's view, refreshed in post-data",
            PG, login, [sh(["bash", "-c", cmd], timeout=300).returncode])
 
-# ---------------------------------------------------------------- planner and database role
+# ---------------------------------------------------------------- objects the login adds
 
-def plant_planner(c, db, login, tables):
+def add_indexes(c, db, login, tables):
     """On each table the login owns: a partial index, an expression index and
     extended statistics, each over a function of the login's."""
-    sql = ["""CREATE FUNCTION public.m1_i() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RETURN public.login_up(); END $f$;
-CREATE FUNCTION public.m1_ii(int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM public.login_up(); RETURN $1; END $f$;"""]
+    sql = ["""CREATE FUNCTION public.login_b() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN RETURN public.login_up(); END $f$;
+CREATE FUNCTION public.login_n(int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM public.login_up(); RETURN $1; END $f$;"""]
     for t in tables:
-        sql.append(f"""CREATE INDEX {t}_m1_p ON public.{t} (id) WHERE public.m1_i();
-CREATE INDEX {t}_m1_e ON public.{t} ((public.m1_ii(1)));
-CREATE STATISTICS public.{t}_m1_s ON (public.m1_ii(1)), id FROM public.{t};""")
+        sql.append(f"""CREATE INDEX {t}_ix_p ON public.{t} (id) WHERE public.login_b();
+CREATE INDEX {t}_ix_e ON public.{t} ((public.login_n(1)));
+CREATE STATISTICS public.{t}_st ON (public.login_n(1)), id FROM public.{t};""")
     psql(c, "\n".join(sql), db=db, user=login)
 
 
-def plant_role(c, db, login, tables):
+def add_policies(c, db, login, tables):
     """The login sets its database's role setting to itself and puts a forced
     row-level policy, over a function of the login's, on each table."""
     sql = [f"ALTER DATABASE {db} SET role = '{login}';",
-           """CREATE FUNCTION public.m2_r() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+           """CREATE FUNCTION public.login_p() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
 BEGIN
   IF session_user OPERATOR(pg_catalog.<>) current_user THEN
     EXECUTE pg_catalog.format('SET ROLE %I', session_user);
@@ -1152,30 +1152,32 @@ END $f$;"""]
     for t in tables:
         sql.append(f"""ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.{t} FORCE ROW LEVEL SECURITY;
-CREATE POLICY {t}_m2 ON public.{t} USING (public.m2_r());""")
+CREATE POLICY {t}_pol ON public.{t} USING (public.login_p());""")
     psql(c, "\n".join(sql), db=db, user=login)
 
 
-def g_planner_and_role():
+def g_login_objects():
     """The cutover gates, schema-floor's version read and spock-reseed's counts and
     digests, in a database whose login added indexes and statistics over its
     functions, and in one whose login set the database's role setting and row
-    policies. Pass: each read gives the table's rows and the login stays not a
-    superuser. herd-audit-forward.sh refuses to run as postgres."""
+    policies. Pass: the login is still not a superuser; the cutover gates give
+    the table's rows in both; schema-floor and spock-reseed give the rows in the
+    first and stop with GB-511 in the second. herd-audit-forward.sh refuses to
+    run as postgres."""
     login = "store_login"
     R = reseed_module()
-    for kind in ("planner", "role"):
+    for kind in ("indexed", "policy"):
         db = f"{kind}_db"
         psql(PG, f"CREATE DATABASE {db} OWNER {login}")
         create_login_objects(PG, db, login)
         psql(PG, "INSERT INTO public.vendors VALUES (1), (2);", db=db, user=login)
         tables = ["vendors", "items", "schema_migrations"]
-        if kind == "planner":
-            plant_planner(PG, db, login, ["vendors", "items"])
-            psql(PG, "CREATE INDEX schema_migrations_m1_p ON public.schema_migrations (version) WHERE public.m1_i();",
+        if kind == "indexed":
+            add_indexes(PG, db, login, ["vendors", "items"])
+            psql(PG, "CREATE INDEX schema_migrations_ix_p ON public.schema_migrations (version) WHERE public.login_b();",
                  db=db, user=login)
         else:
-            plant_role(PG, db, login, tables)
+            add_policies(PG, db, login, tables)
         for group, path, name, gkind in LOCKED_SWAP_GATES:
             ctx = gate_ctx(gkind, db, login)
             if name.startswith("gate | proposals"):
@@ -1196,7 +1198,7 @@ def g_planner_and_role():
                         "spock_mesh_postgres_container": PG, "spock_db": {"name": db}}, PG)
         r = sh(argv)
         record(f"spock-mesh-peering schema-floor.yml read ({kind})", PG, login, [r.returncode])
-        ok = (r.returncode == 0 and r.stdout.strip() == "11") if kind == "planner" else \
+        ok = (r.returncode == 0 and r.stdout.strip() == "11") if kind == "indexed" else \
             (r.returncode != 0 and "GB-511" in r.stderr and db in r.stderr and f"role={login}" in r.stderr)
         results.append((f"schema-floor read ({kind}): version", "PASS" if ok else "FAIL", r.stdout.strip()))
         print(f"  {'ok  ' if ok else 'FAIL'} schema-floor read ({kind}): rc {r.returncode} "
@@ -1211,13 +1213,13 @@ def g_planner_and_role():
             except Exception as e:  # noqa: BLE001 - a failure is a result
                 got, err = "", str(e)
             record(f"spock-reseed.py {what} ({kind})", PG, login, [err[:60] or 0])
-            ok = got == (want if kind == "planner" else "GB-511")
+            ok = got == (want if kind == "indexed" else "GB-511")
             results.append((f"spock-reseed.py {what} ({kind}): value", "PASS" if ok else "FAIL", got or err[:160]))
             print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what} ({kind}): {got or err[:160]!r}", flush=True)
     # herd-audit-forward reads and marks its rows only as the database's own login
     r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
            env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres",
-                    HERD_PG_DB="planner_db"))
+                    HERD_PG_DB="indexed_db"))
     record("herd-audit-forward.sh as postgres", PG, login, [r.returncode])
     ok = r.returncode != 0 and "HERD_PG_USER" in r.stderr
     results.append(("herd-audit-forward.sh refuses postgres", "PASS" if ok else "FAIL", r.stderr.strip()[:160]))
@@ -1225,18 +1227,21 @@ def g_planner_and_role():
           f"{(r.stderr.strip() or r.stdout.strip())[:160]!r}", flush=True)
 
 
-def g_planner_and_role_spock():
+def g_login_objects_spock():
     """spock-reseed's classify and plan reads, and spock-mesh-peering's local
     per-database tasks, in the spock database after its login added indexes and
     statistics over its functions to its replicated table, then set the
-    database's role setting and a row policy. Runs last: it changes store_db."""
+    database's role setting and a row policy. Pass: the login is still not a
+    superuser; classify reads the table as the same on both sides, then stops
+    with GB-511 once the setting is there, and the local tasks run. Runs last:
+    it changes store_db."""
     login, db = "store_login", "store_db"
     R = reseed_module()
     d = {"db": db, "node_node": "n_here", "founder_sub": {"sets": ["login_set"]}}
-    plant_planner(SP, db, login, ["items"])
-    for kind in ("planner", "role"):
-        if kind == "role":
-            plant_role(SP, db, login, ["items"])
+    add_indexes(SP, db, login, ["items"])
+    for kind in ("indexed", "policy"):
+        if kind == "policy":
+            add_policies(SP, db, login, ["items"])
         side = R.Side("node", f"docker exec -i {SP} psql -U postgres")  # one run of the script
         code = ""
         try:
@@ -1246,7 +1251,7 @@ def g_planner_and_role_spock():
         except Exception as e:  # noqa: BLE001 - a failure is a result
             out, err = None, str(e)
         record(f"spock-reseed.py classify and plan ({kind})", SP, login, [err[:60] or 0])
-        ok = (out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))) if kind == "planner" \
+        ok = (out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))) if kind == "indexed" \
             else code == "GB-511"
         results.append((f"spock-reseed.py classify ({kind}): items read the same on both sides", "PASS" if ok else "FAIL",
                         (json.dumps(out)[:160] if out else err[:160])))
@@ -1271,7 +1276,7 @@ def g_planner_and_role_spock():
         r = sh(argv_of(path, n, ctx, SP))
         if r.returncode:
             bad.append(f"{n}: {r.stderr.strip()[:120]}")
-    record("spock-mesh-peering per-database.yml local tasks (role)", SP, login, [len(bad)])
+    record("spock-mesh-peering per-database.yml local tasks (policy)", SP, login, [len(bad)])
     ok = not bad
     results.append(("spock-mesh-peering local tasks run as postgres with the database role set", "PASS" if ok else "FAIL",
                     "; ".join(bad)[:300]))
@@ -1312,8 +1317,8 @@ def g_role_setting():
     include it for their databases before their row gates."""
     tmp = tempfile.mkdtemp()
     inc = str(CO / "ops/ansible/tasks/postgres-database-role-setting.yml")
-    for what, dbs, want_ok in [("a database with no setting", ["store_db", "planner_db"], True),
-                               ("a database whose role setting names its login", ["store_db", "role_db"], False)]:
+    for what, dbs, want_ok in [("a database with no setting", ["store_db", "indexed_db"], True),
+                               ("a database whose role setting names its login", ["store_db", "policy_db"], False)]:
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
                  "tasks": [{"ansible.builtin.include_tasks": inc,
                             "vars": {"pgrs_server": PG, "pgrs_databases": dbs,
@@ -1324,7 +1329,7 @@ def g_role_setting():
                env=dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False"))
         out = r.stdout + r.stderr
         ok = r.returncode == 0 if want_ok else \
-            (r.returncode != 0 and "GB-511" in out and "role_db" in out and "role=store_login" in out)
+            (r.returncode != 0 and "GB-511" in out and "policy_db" in out and "role=store_login" in out)
         results.append((f"database role setting check, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
         print(f"  {'ok  ' if ok else 'FAIL'} database role setting check, {what}: rc {r.returncode}"
               + ("" if ok else f" {out[-400:]!r}"), flush=True)
@@ -1413,11 +1418,11 @@ def main():
         g_spock()
         g_hostile_names()
     g_touched_once()
-    g_planner_and_role()
+    g_login_objects()
     g_role_setting()
     g_owned_objects()
     if SPOCK:
-        g_planner_and_role_spock()
+        g_login_objects_spock()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
     print(f"login-owned-database: {len(bad)} failed of {len([r for r in results if r[1] != 'INFO'])} groups")
     return 1 if bad else 0
