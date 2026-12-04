@@ -2947,6 +2947,45 @@ mod tests {
         assert!(d.why.contains("founder-side federation state"), "{}", d.why);
     }
 
+    /// With a site bundle, its package mirror is each host's first apt source
+    /// before the first package is installed (phase 2, ahead of the site cache,
+    /// the core hosts' baseline and the obs hosts'), and the run's last step
+    /// removes it from every host it was added to (docs/design/site-bundle.md
+    /// section 5). With no bundle, neither step is in the plan.
+    #[test]
+    fn a_bundles_package_mirror_is_listed_before_phase_2_and_removed_last() {
+        let b = Path::new("/bundles/site-bundle-zagros");
+        let with = |bundle: Option<&'static Path>, obs_only: bool| Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only, dry_run: true, parallel: false, graph: GraphView::Main, bundle, check: false };
+        let src = |grp: &str| format!("standup-bundle-sources.yml -e target={grp} -e standup_bundle=/bundles/site-bundle-zagros && ");
+        let gone = |grp: &str| format!("standup-bundle-sources.yml -e target={grp} -e standup_bundle_state=absent");
+        for joiner in [true, false] {
+            let site = test_site(joiner);
+            let phases: Vec<Phase> = plan(&repo_root(), &site, &with(Some(b), false), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            let two = phases.iter().find(|p| p.n == 2 && p.label.starts_with("host baseline")).expect("phase 2");
+            let at = two.cmd.find(&src(&site.group)).unwrap_or_else(|| panic!("joiner={joiner}: no bundle source in phase 2: {}", two.cmd));
+            for later in ["tang-server.yml", "mgmt-host-baseline.yml"] {
+                assert!(two.cmd.find(later).is_some_and(|i| i > at), "joiner={joiner}: {later} before the bundle source: {}", two.cmd);
+            }
+            if let Some(cache) = two.cmd.find("site-cache-client.yml") {
+                assert!(cache > at, "joiner={joiner}: the site cache before the bundle source: {}", two.cmd);
+            }
+            let obs = phases.iter().find(|p| p.label == "[obs] observability host: baseline + LUKS").map(|p| p.cmd.clone());
+            let leg = plan(&repo_root(), &site, &with(Some(b), false), "RESUME").into_iter().find_map(|e| match e { Event::LegStart { leg: "host", cmd, .. } => Some(cmd), _ => None });
+            if let Some(cmd) = obs.or(leg) {
+                assert!(cmd.contains(&src(&site.obs_group)), "joiner={joiner}: the obs hosts' baseline runs without the bundle source: {cmd}");
+            }
+            let last = phases.last().unwrap();
+            assert_eq!(last.n, 14, "joiner={joiner}");
+            assert!(last.cmd.contains(&gone(&site.group)), "joiner={joiner}: {}", last.cmd);
+            assert_eq!(last.cmd.contains(&gone(&site.obs_group)), site.obs, "joiner={joiner}: {}", last.cmd);
+            let none: Vec<String> = plan(&repo_root(), &site, &with(None, false), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p.cmd), Event::LegStart { cmd, .. } => Some(cmd), _ => None }).filter(|c| c.contains("standup-bundle-sources.yml")).collect();
+            assert!(none.is_empty(), "joiner={joiner}: a run with no bundle lists its source: {none:?}");
+            let obs_only: Vec<Phase> = plan(&repo_root(), &site, &with(Some(b), true), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            assert!(obs_only[0].cmd.contains(&src(&site.obs_group)), "joiner={joiner}: {}", obs_only[0].cmd);
+            assert!(obs_only.last().unwrap().cmd.contains(&gone(&site.obs_group)), "joiner={joiner}");
+        }
+    }
+
     /// Phase 2 encrypts each host before the baseline installs Docker, so
     /// Docker's data-root is created on the mounted encrypted LV: apt reaches the
     /// site cache first, then Tang, LUKS, and the baseline (#1823). The label,
