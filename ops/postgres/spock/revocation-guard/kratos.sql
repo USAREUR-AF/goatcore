@@ -584,8 +584,22 @@ END $$;
 -- inserts once its own colliding identity is gone. Run at the owner site by
 -- spock-hub-directives for an identity_resave directive. Replica role keeps
 -- the capture trigger from reading the delete as a revocation; logical
--- decoding still carries every row.
+-- decoding still carries every row. Refused at any site but the identity's
+-- owner (goat_owner_assert, hub-authority/kratos.sql, ADR 1205 D6) once that
+-- file is installed.
 CREATE OR REPLACE FUNCTION goat_identity_resave(p_identity uuid) RETURNS integer
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regprocedure('public.goat_owner_assert(uuid,text)') IS NOT NULL THEN
+    PERFORM public.goat_owner_assert(p_identity, 'a resave');
+  END IF;
+  RETURN public.goat_identity_reissue(p_identity);
+END $$;
+
+-- The re-issue itself, without the owner check: goat_identity_resave above,
+-- and the owner's re-assert after heal (goat_owner_reassert,
+-- hub-authority/kratos.sql), which checks this site may re-issue first.
+CREATE OR REPLACE FUNCTION goat_identity_reissue(p_identity uuid) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE n integer;
 BEGIN
@@ -611,6 +625,7 @@ BEGIN
   SELECT count(*) INTO n FROM (SELECT 1 FROM r_c UNION ALL SELECT 1 FROM r_ci UNION ALL SELECT 1 FROM r_va UNION ALL SELECT 1 FROM r_ra) x;
   RETURN n + 1;
 END $$;
+REVOKE ALL ON FUNCTION goat_identity_reissue(uuid) FROM PUBLIC;
 
 -- Privileged management-host recovery only; the console receives no SQL
 -- credentials. Deleted identities require a separate recovery decision.

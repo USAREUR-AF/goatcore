@@ -1142,6 +1142,56 @@ phases:
   failed_because: the pull failed
   then: each image is named with its reason; fix it, then resume
 - verb: standup
+  phase: relay-renewal-proof
+  id: relay-renewal-proof
+  kind: A ∥
+  title: the relay's renewal proof, in the background from phase 7 to phase 13
+  what: >-
+    On an internet site, runs certbot renew --dry-run on the relay (a full ACME round trip against the staging
+    endpoint) in the background, from the end of phase 7's relay tier;
+    it is joined before phase 13.
+    Phase 7's relay tier then leaves the proof to it (relay_renewal_proof_later=true).
+    When the run does not reach phase 13, the relay tier runs the proof itself, as before.
+    A resume from phase 8 to 12 runs the proof again from its first step.
+    The proof runs in its own process group; a run that stops before the join kills it.
+  why: The round trip takes minutes; running it while phases 8 to 12 run takes it off the run's critical path.
+  changes: Nothing on the relay; certbot's dry run writes and removes its own DNS challenge record.
+  verify: the join before phase 13 prints the tail of its log, ending in certbot's congratulations line
+  runs: ops/ansible/relay-renewal-proof.yml
+  by_hand: >-
+    goatbuilder standup <env> --site <site> --from 7 --to 13 --dry-run prints this phase's commands exactly as the run
+    starts them;
+    run each one from the repository root with ops/scripts/standup-phase-run '<command>'
+  read: docs/operations/goatnet-standup.md#the-run
+  failed_because: the relay's certificate could not be renewed unattended
+  then: >-
+    the log names the step certbot failed at;
+    fix it (the DNS-01 token,
+    the challenge record),
+    then resume from phase 7
+- verb: standup
+  phase: join-the-relay-renewal-proof-before-phase-13
+  id: join-the-relay-renewal-proof-before-phase-13
+  kind: A ∥
+  title: join the relay's renewal proof before phase 13
+  what: >-
+    Waits for the background renewal proof,
+    prints the tail of its log,
+    and stops the run there if the proof failed (GB-500).
+  why: >-
+    Acceptance grades a site whose relay can renew its certificate;
+    a relay that cannot renew takes the mesh's relay fallback down within 90 days.
+  changes: Nothing; it waits.
+  verify: the log is <state>/standup-<site>-relay-renewal.log, and the run goes on to phase 13
+  runs: 'nothing new: it waits for ops/ansible/relay-renewal-proof.yml'
+  by_hand: >-
+    goatbuilder standup <env> --site <site> --from 7 --to 13 --dry-run prints this phase's commands exactly as the run
+    starts them;
+    run each one from the repository root with ops/scripts/standup-phase-run '<command>'
+  read: docs/operations/goatnet-standup.md#the-run
+  failed_because: the renewal proof failed
+  then: fix the cause its log names, then resume from phase 7
+- verb: standup
   phase: observability-leg-host
   id: observability-leg-host
   kind: A ∥
@@ -1225,6 +1275,53 @@ phases:
   read: docs/operations/goatnet-standup.md#the-obs-leg--built-in-parallel
   failed_because: the obs leg `stack` failed
   then: read <state>/standup-<site>-obs-stack.log, fix it, re-run with --obs-only, then resume
+- verb: join-node
+  phase: 0
+  id: ready
+  kind: GATE
+  title: the goatnet is ready to take this node
+  what: >-
+    Before anything is done on the node or any host,
+    reads what a 15-phase run would otherwise stop on partway:
+    every secret the run's Spock and front-door plays look up is set
+    (the site's own and every existing peer site's <SITE>_REPLICATOR_PASS,
+    the variable cloudflare_api_token reads,
+    the node's LUKS passphrase variable);
+    a core pair declares postgres_primary_app_name and postgres_standby_app_name;
+    once a mesh address is declared, the router leaf in the site's certificate manifest carries it and no TBD_;
+    every site the new site's Zenoh router dials declares router endpoints of its own;
+    a joining site does not take fabric-health's identity from SPIRE;
+    and, on every existing Spock site (the founder and each declared peer),
+    over the run's own transport:
+    free replication slots and origin states for the new site,
+    no lost inactive slot,
+    and no subscription that is not replicating from a provider no inventory declares.
+    It also checks this machine has 2 GiB free where the run writes.
+    Each problem is one line with its code, GB-501 to GB-509, and the exact fix.
+  why: >-
+    Each of these stops a run partway through phase 13,
+    twenty to forty minutes in,
+    and is found in seconds by reading.
+    A goatnet carries state from sites built and retired before this one,
+    and the new site's wiring needs room and clean state on every site it replicates with.
+  changes: >-
+    Nothing on any host:
+    the read is SELECTs on each existing site's Postgres (ops/ansible/join-readiness.yml),
+    never a subscription's provider DSN.
+    It writes one JSON file of what it read to the state directory.
+  verify: >-
+    the phase prints `join-readiness: the goatnet is ready to take <node>`
+  runs: ops/scripts/join-readiness.py, ops/scripts/ansible-preflight.sh (the read-only ops/ansible/join-readiness.yml)
+  by_hand: >-
+    cd ops/ansible &&
+    python3 ../scripts/join-readiness.py <site> --node <node> --converge core --state-dir <state>
+    --play "<ansible-preflight prefix> <inventories>"
+  read: docs/design/goatbuilder.md
+  failed_because: an input the run needs is missing, or an existing site has no room or holds dead replication state
+  then: >-
+    apply the fix each GB-49x line names (goatbuilder explain GB-49x),
+    then run join-node again; phase 0 runs first.
+    --from 1 skips it.
 - verb: join-node
   phase: 1
   id: reach
@@ -1710,6 +1807,14 @@ phases:
     the image substrate client (oci-substrate-deploy.yml) and the host network health publisher
     (host-net-publish-deploy.yml);
     each says in one line that its switch is off and ends where it is.
+    Then,
+    on a joiner's core node,
+    the site's key service in standby (grant-keyd-deploy.yml, limited to the node,
+    reading grant_keyd_standby: true from the site's own group_vars;
+    the plan is refused without it, GB-487),
+    running and admitted by the site's router and publishing nothing while the founder's answers (ADR 1164),
+    when the site pins a grant-keyd image ops/goatbuilder/image-features.yaml lists as knowing standby;
+    otherwise a SKIP line names the image to pin.
     Then the node's own node_exporter (node-exporter-deploy.yml),
     bound to its mesh address only,
     which an observability machine of the site scrapes.
@@ -1732,6 +1837,15 @@ phases:
     skipped on a joiner,
     whose state of record stays with the founder) and its monitoring stack.
     A breakglass or network-jump node gets its own play.
+    Before it, a network-jump machine gets an agent-only SPIRE node
+    (spire-agent-deploy.yml)
+    that attests to its site's own SPIRE server,
+    after a gate reads the live NetBird policy through the founder's management API
+    (spire-mesh-rule-check.py,
+    the two mesh addresses from inventory-hosts.py;
+    GB-491);
+    a site that declares no path to the server's attestation port is refused when the plan is made
+    (GB-490).
   why: >-
     The node is part of the site only once its class's services run and,
     for a joiner's core node,
@@ -1778,6 +1892,9 @@ phases:
     ops/scripts/spire-federation-effective-check.py,
     ops/ansible/spire-deploy.yml,
     ops/ansible/spire-server-check.yml,
+    ops/scripts/inventory-hosts.py,
+    ops/scripts/spire-mesh-rule-check.py,
+    ops/ansible/spire-agent-deploy.yml,
     ops/ansible/zenoh-deploy.yml,
     ops/ansible/lan-traefik-routes.yml,
     ops/goatbuilder/endstate/endstate.py,
@@ -1794,6 +1911,7 @@ phases:
     ops/ansible/names-collector-deploy.yml,
     ops/ansible/oci-substrate-deploy.yml,
     ops/ansible/host-net-publish-deploy.yml,
+    ops/ansible/grant-keyd-deploy.yml,
     ops/ansible/node-exporter-deploy.yml,
     ops/scripts/with-secrets,
     ops/scripts/require-secret.sh,

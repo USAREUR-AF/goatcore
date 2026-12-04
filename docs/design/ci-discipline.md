@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Both checks built, and run on every pull request by the `ops-ci-guards` job in `ci.yml`. The allowlisted guards are not built into CI; each section of the allowlist says what wiring it waits for. Rules W1 to W4 for writing a workflow are written here and no check enforces them. |
+| Status | The checks built, including the self-hosted pool check (S1 to S4), and run on every pull request by the `ops-ci-guards` job in `ci.yml`. The allowlisted guards are not built into CI; each section of the allowlist says what wiring it waits for. Rules W1 to W4 for writing a workflow are written here and no check enforces them. |
 | Related | [ci-results-follow-inputs.md](ci-results-follow-inputs.md) · [ci-redundant-rebuild-guard.md](ci-redundant-rebuild-guard.md) · [openssf-scorecard.md](openssf-scorecard.md) · [ADR 1246](../adr/1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md) |
 
 ## Workflow rules
@@ -36,6 +36,7 @@ Every required check and required workflow must report on the queue's commit, or
 | `contributor-trust` | `contributor-trust.yml` | Reads the pull request number from the queue's branch name (`gh-readonly-queue/main/pr-<N>-<sha>`) and decides again for that pull request, with the check from `main`. A `security-reviewed` label removed while the pull request is queued still stops it. |
 | `commit-identity` | `commit-identity.yml` | Sets its status on the merge group's head commit. |
 | every commit is signed and verified | `verified-commits.yml` (organization `.github`) | Passes: GitHub creates and signs the queue's commits. |
+| `island-g3-record` | `island-g3-record.yml` | Checks the island write-class G3 record on the queue's commit against `origin/main`, with its delay-run attestations: an entry that changes a path that decided an attested run holds that class, and the stale record fails the check. It reads no pull request context. Not a required check yet. |
 | CI | `ci.yml` | Runs the whole build: the `changes` job runs everything for any event but `pull_request`. The `ci-result` job is one check that fails when any `ci.yml` job failed or was cancelled. |
 
 A workflow that keys `concurrency` on `github.event.pull_request.number` adds `github.event.merge_group.head_ref` as the fallback, so the queue's runs do not share one group and cancel each other. `ci.yml` keys on `github.ref`, which is the queue's branch, and needs no change. The `merge_group` trigger takes no `paths` filter, so a path-filtered workflow that becomes required reports in the merge group only through a job that always runs, like `ci.yml`'s `changes` job.
@@ -64,7 +65,7 @@ Status of the rules on `main`:
 | Rule | Status |
 |---|---|
 | W1 | Built in every external action reference, and `.github/dependabot.yml` keeps the pins current through its `github-actions` entry. See [`.github/ACTION-PINS.md`](../../.github/ACTION-PINS.md). |
-| W2, W3 | Built in every workflow except `ory-consent-image.yml`. |
+| W2, W3 | Built in every workflow. Write scopes stay on the jobs that need them. |
 | W4 | Built in the three `pull_request_target` workflows that check out code: `leak-gate.yml`, `agent-references.yml` and `contributor-trust.yml`. `stable-guard.yml` runs no checkout under `pull_request_target`. |
 
 No check refuses a workflow that breaks W1 to W4. Before you push a workflow change, run Scorecard on your checkout:
@@ -125,6 +126,29 @@ establish a passing hosted recheck of an existing PR after merge.
 - **Fails on `main`.** Each is fixed before it is wired.
 
 The list is shrink-only. Wiring a listed file makes its line stale, and the check refuses until the line is removed. A new script that nothing runs fails on its own pull request.
+
+## Ephemeral self-hosted runners
+
+The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted runners. The pool gives each job a fresh machine that is created for that job, takes it with a single-use runner registration, and is deleted when the job ends. Nothing is left on a machine between jobs, and a runner holds no credential beyond that registration.
+
+| Part | Where |
+|---|---|
+| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml`, the one job measured faster on the pool than on a GitHub-hosted runner. `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
+| Which machine | The pool, labels `self-hosted` and the value of the repository variable `GOAT_CI_POOL`, for push, merge group, manual and scheduled runs and for pull requests whose branch is in this repository. A pull request from a fork always runs on `ubuntu-24.04`, and fork pull requests also wait for a maintainer's approval (repository setting: approval for all outside contributors) |
+| Kill switch | Delete the repository variable `GOAT_CI_POOL` (or set it empty): every opted-in job goes back to `ubuntu-24.04` on its next run. No workflow edit |
+| Runner group | An organization runner group that admits this repository only |
+| Who provides machines | The pool's operator, outside this repository. This repository holds no address, account or credential of it |
+
+`ops/ci/check-self-hosted-jobs.py` refuses, for any job whose `runs-on` mentions `self-hosted` or `GOAT_CI_POOL`:
+
+| Rule | What it requires | Why |
+|---|---|---|
+| S1 | `runs-on` is exactly the canonical expression. | Any other form could send a fork's pull request to the pool. |
+| S2 | The workflow is triggered only by `push`, `pull_request`, `merge_group`, `workflow_dispatch` or `schedule`. | `pull_request_target`, `workflow_run`, `workflow_call` and comment triggers can run a fork's code with this repository's privileges. |
+| S3 | The job and its workflow reference no secret but `secrets.GITHUB_TOKEN`. | A pool machine runs code from any branch a maintainer pushed; it is given nothing it could leak. |
+| S4 | Neither the workflow nor the job grants a write permission. | The job's token stays read-only on the pool. |
+
+To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks. A pool job that uses `actions/setup-python` first makes `/opt/hostedtoolcache` its tool cache (`AGENT_TOOLSDIRECTORY`): the Python builds setup-python installs find their `libpython` by that path, and installed anywhere else, a subprocess started without `LD_LIBRARY_PATH` loads the system's `libpython` and loses the job's packages, or does not start. Built: the step "tool cache at the path setup-python's builds are made for" in `python-tests`.
 
 ## Where they run
 

@@ -44,6 +44,7 @@ use std::path::Path;
 
 pub mod backout;
 pub mod rotation;
+pub mod ca_rotation;
 
 use anyhow::Result;
 
@@ -169,7 +170,7 @@ fn shell_safe(s: &str) -> bool {
 
 /// The directory step (ops/federation/standup/directory.py), run inside
 /// phase 5 before it stops. `None` when FED_DIRECTORY_URL is unset, or when it,
-/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds anything but plain URL
+/// FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or FED_NEXT_CA_CERT holds anything but plain URL
 /// characters: the values are printed into the plan and passed to the helper.
 fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let url = env_or("FED_DIRECTORY_URL", String::new());
@@ -179,8 +180,9 @@ fn directory_step() -> Option<(String, Option<String>, Option<String>)> {
     let pkg = env_or("FED_PACKAGE_URL", String::new());
     let id = env_or("FED_COUNTERPARTY_ID", String::new());
     let ca = env_or("FED_CA_CERT", String::new());
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
     let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/?=&%~+@-".contains(c));
-    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca)) {
+    if !(plain(&url) && plain(&pkg) && plain(&id) && plain(&ca) && plain(&next)) {
         return None;
     }
     Some((url, Some(pkg).filter(|v| !v.is_empty()), Some(id).filter(|v| !v.is_empty())))
@@ -228,7 +230,7 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
             ),
             None if !env_or("FED_DIRECTORY_URL", String::new()).is_empty() => (
                 directory_label,
-                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID or FED_CA_CERT holds\n     characters outside a plain URL; phase 1 refuses this run.".to_string(),
+                "FED_DIRECTORY_URL, FED_PACKAGE_URL, FED_COUNTERPARTY_ID, FED_CA_CERT or\n     FED_NEXT_CA_CERT holds characters outside a plain URL; phase 1 refuses this run.".to_string(),
             ),
             None => (
                 directory_label,
@@ -243,8 +245,10 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
 }
 
 /// The directory step's arguments, for a real run of phase 5. No shell: each
-/// value is one argument.
-fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
+/// value is one argument. `confirmed` is the partner's CA set phase 5
+/// confirmed (`confirm::confirmed_ca_set`), passed as `--confirmed-ca` once
+/// for each, so the step places that set and no other (ADR 1242).
+fn directory_args(repo: &Path, work: &str, confirmed: &[String]) -> Option<Vec<String>> {
     let (url, pkg, id) = directory_step()?;
     let mut a = vec![repo.join("ops/federation/standup/directory.py").display().to_string(), "--url".into(), url, "--ours".into(), format!("{work}/ours.canonical.json")];
     if let Some(p) = pkg {
@@ -258,6 +262,11 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
     if !ca.is_empty() {
         a.extend(["--ca".into(), ca]);
     }
+    // Our next CA's certificate, when our package announces one (ADR 1242).
+    let next = env_or("FED_NEXT_CA_CERT", String::new());
+    if !next.is_empty() {
+        a.extend(["--next-ca".into(), next]);
+    }
     a.extend(["--theirs".into(), env_or("FED_COUNTERPARTY", format!("{work}/theirs.canonical.json"))]);
     if let Some(i) = id {
         a.extend(["--their-id".into(), i]);
@@ -265,6 +274,9 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
     a.extend(["--keyring".into(), env_or("FED_KEYRING", format!("{work}/keys.txt")), "--work".into(), work.to_string()]);
     if per_counterparty_by_default() {
         a.push("--per-counterparty".into());
+    }
+    for fp in confirmed {
+        a.extend(["--confirmed-ca".into(), fp.clone()]);
     }
     Some(a)
 }
@@ -695,6 +707,23 @@ pub fn federate(repo: &Path, o: &Options) -> Result<Report> {
 
 /// The configuration file a run reads: `--mock <dir>`'s flat
 /// `<dir>/goatbuilder.yaml`, else the repository's own.
+/// The refusal of a rotation of a two-driver peering's key (GB-267).
+pub(super) fn rotation_not_built(with: &str) -> anyhow::Error {
+    goat_errors::coded(handoff::NOT_BUILT, format!("rotating a key of a two-driver peering (drivers: two) is not built: its run reaches the edge after phase 11, where a leaf the edge made needs a new request from the edge driver, or it carries the rotation into phase 11's play on the edge, which the hand-off's command does not (docs/design/federation-two-drivers.md). Refused before this run acted: nothing ran and no rotation was recorded. Run the rotation with one driver for now: remove drivers: two from {with}'s peerings: entry, from a machine that reaches both the edge host and the core host")).into()
+}
+
+/// Whether `o.with`'s declared peering has two drivers, read from the config
+/// the run reads; false when the config or the peering cannot be read (the run
+/// refuses those itself).
+pub(super) fn declares_two_drivers(repo: &Path, o: &Options) -> bool {
+    config::load(&config_path(repo, o)).is_ok_and(|cfg| {
+        cfg.peerings
+            .iter()
+            .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
+            .is_some_and(|p| handoff::two(p.drivers.as_deref()))
+    })
+}
+
 fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
     match o.mock {
         Some(m) => m.join("goatbuilder.yaml"),
@@ -779,16 +808,17 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // refused here, before a deploy's lock, live recheck or admission acts.
     refuse_two_drivers(&cfg, o, |n| s.runs(n, o.from, o.to))?;
     // A rotation of a two-driver peering: its runs reach the edge after phase
-    // 11 (the leaves, made on the edge, need new requests from it), which is
-    // not built. Refused before it acts, as before phase 11's hand-off was.
-    if s.rotate_leaves || s.rotate_carrier.is_some() || s.rotate_transport.is_some() {
+    // 11 (the leaves, made on the edge, need new requests from it), or carry
+    // the rotation into phase 11's play on the edge (ipsec-leaf, ipsec-ca),
+    // which the hand-off's command does not: not built. Refused before it acts.
+    if s.rotate_leaves || s.rotate_carrier.is_some() || s.rotate_transport.is_some() || s.rotate_ipsec.is_some() {
         let two = cfg
             .peerings
             .iter()
             .find(|p| p.with == o.with && o.env.map(|e| p.environment == e).unwrap_or(true))
             .is_some_and(|p| handoff::two(p.drivers.as_deref()));
         if two {
-            return Err(goat_errors::coded(handoff::NOT_BUILT, format!("rotating a key of a two-driver peering (drivers: two) is not built: its run reaches the edge after phase 11, and a leaf the edge made needs a new request from the edge driver (docs/design/federation-two-drivers.md). Refused before this run acted: nothing ran. Run the rotation with one driver for now: remove drivers: two from {}'s peerings: entry, from a machine that reaches both the edge host and the core host", o.with)).into());
+            return Err(rotation_not_built(o.with));
         }
     }
     // THE PROFILE DIRECTORY, resolved once for this run, so preflight and every
@@ -919,6 +949,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // Phase 5 confirmed in this run writes the keyring phase 6 reads: the
     // phases after it are planned again from what is there now.
     let mut replanned: Option<Vec<Phase>> = None;
+    let mut incoming_named = false;
+    let mut at_end: Option<Check> = None;
     for planned in &phases {
         if migration_stopped {
             break;
@@ -930,6 +962,15 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // Before each phase after 5 this run reaches, run or skipped: the
         // partner's package on disk is the one the last confirmation names. A
         // phase in between (compose, a play) could have replaced it.
+        // A package of the partner's waiting unconfirmed is named once, by the
+        // first phase from 5 this run reaches, when nothing in the run asks
+        // about it (phase 5 with values asks, confirm::incoming).
+        if ph.n >= 5 && !incoming_named && !s.values.active() {
+            if let Some(d) = run.as_ref().and_then(|r| confirm::incoming_waiting(&r.paths, &r.state)) {
+                checks.push(Check { name: "warn".into(), ok: true, detail: format!("WARN: {d}"), fix: None });
+            }
+            incoming_named = true;
+        }
         if ph.n > 5 {
             if let Some(r) = run.as_mut() {
                 if let Some(step) = confirm::compose_guard(&r.paths, &r.state, ph.n) {
@@ -943,7 +984,10 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             }
         }
         if let Some(r) = run.as_mut().filter(|r| r.skips(ph)) {
-            checks.push(r.skipped(ph));
+            let skipped = r.skipped(ph);
+            crate::runner::phase(&ph.n.to_string(), &ph.label, purpose(ph.n));
+            crate::runner::skipped(&skipped.detail);
+            checks.push(skipped);
             continue;
         }
         checks.push(row("phase", format!("=== Phase {} [{}] {} ===", ph.n, ph.kind, ph.label)));
@@ -1260,8 +1304,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 exit = EXIT_REFUSED;
                 break;
             }
-            // Phase 11 carries what its play reads from <work>, and is built
-            // for the wireguard play only. Phase 13 carries what the SPIRE
+            // Phase 11 carries what its transport play reads from <work>, and is
+            // built for each transport's one play. Phase 13 carries what the SPIRE
             // play's edge half reads, and is built for that one play.
             let mut carry = Vec::new();
             if ph.n == 13 {
@@ -1365,7 +1409,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // advisory: its exit status is never read.
             let phase_started = std::time::SystemTime::now();
             if ph.n == 5 {
-                let directory_ran = if let Some(args) = directory_args(repo, &work) {
+                let ca_set = confirm::confirmed_ca_set(&s.values, run.as_ref().map(|r| &r.state));
+                let directory_ran = if let Some(args) = directory_args(repo, &work, &ca_set) {
                     let _ = runenv::command("python3").args(&args).current_dir(repo).status();
                     checks.push(row("directory", "the directory step ran; it is advisory and its result changes no phase".into()));
                     true
@@ -1404,7 +1449,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
                 // The directory step again, its report on stderr (stdout
                 // carries -o json); success is judged by what it placed.
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 if let Some(step) = confirm::pointer(&r.paths, s, &mut r.state, &r.id.clone(), Some(phase_started), &rerun) {
                     checks.extend(step.rows);
                     match step.verdict {
@@ -1434,7 +1480,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         // confirmation 1 is not asked again: phase 5 is done, and
                         // the phases after it are planned again from the new package.
                         confirm::Verdict::Continue if s.values.partner_key.is_none()
-                            && s.values.partner_ca_fingerprint.is_none()
+                            && s.values.partner_ca_fingerprint.is_empty()
                             && confirm::keys_unchanged(&r.paths, &r.state) =>
                         {
                             checks.push(row("confirm", "the keys confirmed before are unchanged for the new package: confirmation 1 is not asked again".into()));
@@ -1464,7 +1510,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // Confirmation 1, when asked for: the command binds the keys
             // and carries on instead of stopping.
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 let step = confirm::exchange(&r.paths, s, &mut r.state, &r.id.clone(), &rerun);
                 checks.extend(step.rows);
                 match step.verdict {
@@ -1541,6 +1588,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let Some(r) = run.as_mut() {
                 r.end(ph, state::Outcome::Stopped, "waiting for the operator step");
             }
+            crate::runner::stopped(&ph.n.to_string(), &ph.label, &format!("an operator step: do it as the run's table shows, then re-run with --from {}", ph.n + 1));
             stopped = true;
             break;
         }
@@ -1688,12 +1736,20 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     break;
                 }
             }
-            r.end(ph, state::Outcome::Passed, "");
+            // Phase 14's summary names a package still waiting unconfirmed, in
+            // its journaled detail and as the run's last row (below), so a run
+            // that reaches the end does not leave it in a row before the phase.
+            let waiting = (ph.n == 14).then(|| confirm::incoming_waiting(&r.paths, &r.state)).flatten();
+            r.end(ph, state::Outcome::Passed, &waiting.as_ref().map(|d| format!("WARN: {d}")).unwrap_or_default());
+            if let Some(d) = waiting {
+                at_end = Some(Check { name: "warn".into(), ok: true, detail: format!("WARN at phase 14: {d}"), fix: None });
+            }
             for w in rotation::after_phase(s, ph.n, Path::new(&work)) {
                 checks.push(row("warning", w));
             }
         }
     }
+    checks.extend(at_end);
     if let Some(r) = run.as_mut() {
         checks.extend(r.finish(if exit != EXIT_OK { "failed" } else if stopped { "stopped" } else { "passed" }));
     }

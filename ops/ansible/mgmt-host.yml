@@ -61,6 +61,10 @@
 
   vars:
     compose_dir: /opt/mgmt-host
+    # The registry errors the image pull tries again: the network, or the
+    # registry or its token endpoint not answering. Never a refusal.
+    mgmt_host_pull_network_errors: >-
+      timeout awaiting response headers|i/o timeout|TLS handshake timeout|context deadline exceeded|connection reset by peer|connection refused|temporary failure in name resolution|no such host|unexpected EOF|toomanyrequests|429 Too Many Requests|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out
     secrets_dir: /opt/secrets
     site_name: "{{ inventory_hostname | regex_replace('^mgmt-host-', '') }}"
     phase2: false
@@ -693,11 +697,26 @@
                 mode: "0644"
               register: _fedproxy_cfg_render
 
+        # A registry's network errors (mgmt_host_pull_network_errors) are tried
+        # again, a few times; any other error (an unknown manifest, a refused
+        # login, a compose file it cannot read) stops at the first try. The
+        # last error is docker compose's own, which names the image.
+        # files/pull-needed.py asks the registry only about images the host
+        # does not already hold by digest.
         - name: Pull images
-          ansible.builtin.command:
-            cmd: docker compose pull
+          ansible.builtin.script:
+            cmd: pull-needed.py compose
             chdir: "{{ compose_dir }}"
-          changed_when: true
+            executable: python3
+          register: _pull
+          retries: "{{ mgmt_host_pull_retries | default(4) }}"
+          delay: "{{ mgmt_host_pull_delay | default(15) }}"
+          until: >-
+            _pull.rc == 0 or not
+            (((_pull.stderr | default('')) ~ (_pull.stdout | default('')))
+             is search(mgmt_host_pull_network_errors, ignorecase=true))
+          failed_when: _pull.rc != 0
+          changed_when: "'pulled: 0' not in (_pull.stdout | default(''))"
 
         # F-312 / F-471: this one legitimately brings up
         # the WHOLE stack, so it cannot be service-scoped. Every compose file the

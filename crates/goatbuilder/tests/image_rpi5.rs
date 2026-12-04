@@ -151,6 +151,22 @@ fn a_model_this_builder_does_not_build_and_a_step_it_does_not_have_are_refused()
 }
 
 #[test]
+fn a_release_the_model_does_not_build_is_refused_before_anything_runs_and_the_built_one_plans_as_before() {
+    let w = World::new();
+    let (code, out) = w.run(&["--dry-run", "--ubuntu", "26.04"], &[]);
+    assert!(code == 1 && out.contains("GB-536") && out.contains("26.04 is not built") && out.contains("it builds: 24.04"), "{out}");
+    let (code, out) = w.run(&["--step", "prerequisites", "--ubuntu", "26.04"], &[]);
+    assert!(code == 1 && out.contains("GB-536"), "{out}");
+    let (_, plain) = w.run(&["--dry-run"], &[]);
+    let (code, named) = w.run(&["--dry-run", "--ubuntu", "24.04"], &[]);
+    assert_eq!(code, 0, "{named}");
+    let strip = |rs: Vec<Row>| rs.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(strip(rows(&named)), strip(rows(&plain)));
+    assert!(row(&rows(&named), "step 00 prerequisites").2.contains("IMAGE_FILE=ubuntu-24.04.4-preinstalled-server-arm64+raspi.img.xz"), "{named}");
+    assert_eq!(w.calls(), "", "a refusal and a plan reach nothing");
+}
+
+#[test]
 fn a_step_without_what_it_needs_is_refused_before_anything_runs() {
     let w = World::new();
     let (code, out) = w.run(&["--step", "flash"], &[]);
@@ -183,7 +199,7 @@ fn the_golden_image_is_held_to_its_pin_and_user_data_to_a_key() {
     std::fs::write(&ud, std::fs::read_to_string(&ud).unwrap().replace("REPLACE_WITH_YOUR_PUBLIC_KEY", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5TestKeyOnly test")).unwrap();
     let (code, out) = w.run(&["--step", "prerequisites", "--check", "--image", img.to_str().unwrap()], &[]);
     let r = row(&rows(&out), "step 00 prerequisites").clone();
-    assert!(code == 0 && r.1 && r.2.starts_with("holds:"), "{out}");
+    assert!(code == 0 && r.1 && r.2.starts_with("holds:") && r.2.contains("(Ubuntu 24.04, sha256 "), "{out}");
 }
 
 #[test]
@@ -308,6 +324,25 @@ fn the_card_is_read_back_by_the_builders_own_script_and_a_changed_byte_is_named(
     assert!(code == 1 && out.contains("GB-413") && out.contains("root partition"), "{out}");
 }
 
+/// A flash asks for root once, for its write and its own read-back together:
+/// goatbuilder does not read the card before it (that read would ask for root)
+/// nor after it (again, and macOS has ejected the card). Here 01-flash.sh and
+/// 01b-verify-image.sh are stand-ins that record each run.
+#[test]
+fn a_flash_is_proven_by_its_own_read_back_and_the_card_is_not_read_around_it() {
+    let w = World::new();
+    let Some((card, img)) = card(&w) else { return };
+    let b = w.root.path().join("ops/rpi-base-image");
+    std::fs::write(b.join("01-flash.sh"), "echo \"flash $*\" >> \"$GB_CALLS\"\n").unwrap();
+    std::fs::write(b.join("01b-verify-image.sh"), "echo \"verify $*\" >> \"$GB_CALLS\"\n").unwrap();
+    let (d, i) = (card.to_str().unwrap(), img.to_str().unwrap());
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[]);
+    assert_eq!(code, 0, "{out}");
+    let r = row(&rows(&out), "step 01 flash").clone();
+    assert!(r.1 && r.2.starts_with("holds:") && r.2.contains("01-flash.sh read it back after writing it"), "{r:?}");
+    assert_eq!(w.calls(), format!("flash {d} {i}\n"), "01b-verify-image.sh is run by 01-flash.sh alone");
+}
+
 #[test]
 fn a_host_or_device_that_reads_as_an_option_is_refused() {
     let w = World::new();
@@ -375,4 +410,91 @@ fn a_persons_step_prints_its_directions_only_once_the_step_before_holds() {
     std::fs::remove_file(m.join("root/var/lib/cloud/instance/boot-finished")).unwrap();
     let (code, out) = w.run(&["--step", "boot", "--host", "pi@zagros-bg-1"], &[]);
     assert!(code == 1 && out.contains("verify-image") && out.contains("--device"), "{out}");
+}
+
+/// Every run record under the run's HOME (`~/.goat/state/runs/<id>/run.json`).
+fn run_records(w: &World) -> Vec<String> {
+    let runs = w.root.path().join("home/.goat/state/runs");
+    let Ok(dirs) = std::fs::read_dir(&runs) else { return Vec::new() };
+    dirs.filter_map(|d| std::fs::read_to_string(d.ok()?.path().join("run.json")).ok()).collect()
+}
+
+/// A step that runs is a step the runner frames (goatbuilder-output-levels.md):
+/// its heading prints, and its script, which prompts, keeps the terminal
+/// (tests/legibility-interactive.txt), so the record says it was not captured.
+#[test]
+fn a_step_that_runs_prints_its_heading_and_its_script_keeps_the_terminal() {
+    let w = World::new();
+    let Some(m) = w.machine() else { return };
+    // A Pi on its first boot, from the card: the root is plain, on the SD card.
+    std::fs::write(m.join("bin/lsblk"), "#!/bin/sh\necho '{\"blockdevices\": [{\"name\": \"/dev/mmcblk0p2\", \"type\": \"part\", \"fstype\": \"ext4\", \"children\": [{\"name\": \"/dev/mmcblk0\", \"type\": \"disk\", \"fstype\": null}]}]}'\n").unwrap();
+    let (code, out) = w.run(&["--step", "clone", "--host", "pi@zagros-bg-1"], &[]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("Phase 02 \u{b7} clone"), "{out}");
+    let records = run_records(&w).join("\n");
+    assert!(records.contains("02-clone-to-nvme.sh") && records.contains("not captured (interactive)"), "{records}");
+}
+
+/// A step whose own proof holds has nothing to do: it says so, as a skipped step.
+#[test]
+fn a_step_whose_proof_already_holds_is_skipped() {
+    let w = World::new();
+    let Some(_) = w.machine() else { return };
+    let (_, out) = w.run(&["--step", "clone", "--host", "pi@zagros-bg-1"], &[]);
+    assert!(out.contains("Phase 02 \u{b7} clone"), "{out}");
+    assert!(out.contains("  skipped: its proof already holds"), "{out}");
+    assert!(!w.calls().contains("sudo bash"), "{}", w.calls());
+}
+
+/// A person's step ends the run on purpose: it says so, as a stopped step, with
+/// what the person does.
+#[test]
+fn a_persons_step_stops_the_run_and_says_what_to_do() {
+    let w = World::new();
+    let Some(m) = w.machine() else { return };
+    // Prepared for encryption (03 changed the next boot), not yet encrypted: the
+    // root is a plain partition on the NVMe drive.
+    std::fs::write(m.join("bin/findmnt"), "#!/bin/sh\necho /dev/nvme0n1p2\n").unwrap();
+    std::fs::write(m.join("bin/lsblk"), "#!/bin/sh\necho '{\"blockdevices\": [{\"name\": \"/dev/nvme0n1p2\", \"type\": \"part\", \"fstype\": \"ext4\", \"children\": [{\"name\": \"/dev/nvme0n1\", \"type\": \"disk\", \"fstype\": null}]}]}'\n").unwrap();
+    let (code, out) = w.run(&["--step", "encrypt", "--host", "pi@zagros-bg-1", "--unlock", "passphrase"], &[]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("Phase 03 \u{b7} encrypt"), "{out}");
+    assert!(out.contains("  stopped: a person, now: sudo reboot"), "{out}");
+}
+
+/// sudo asks once per card: a flash whose own read-back held needs no
+/// verify-image after it, so the step it names next is boot; and a read of
+/// every proof reads the card once, though two steps are proven by it.
+#[test]
+fn a_flash_that_held_names_boot_next_and_a_status_read_reads_the_card_once() {
+    let w = World::new();
+    let Some((card, img)) = card(&w) else { return };
+    let b = w.root.path().join("ops/rpi-base-image");
+    std::fs::write(b.join("01-flash.sh"), "echo \"flash $*\" >> \"$GB_CALLS\"\n").unwrap();
+    std::fs::write(b.join("01b-verify-image.sh"), "echo \"verify $*\" >> \"$GB_CALLS\"\n").unwrap();
+    let (d, i) = (card.to_str().unwrap(), img.to_str().unwrap());
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(row(&rows(&out), "next").2.contains("--step boot"), "the next step after a flash that held is boot: {out}");
+    let (_, out) = w.run(&["--device", d, "--image", i], &[]);
+    let rs = rows(&out);
+    assert!(row(&rs, "step 01 flash").2.starts_with("holds:") && row(&rs, "step 01b verify-image").2.starts_with("holds:"), "{rs:#?}");
+    assert_eq!(w.calls().matches("verify ").count(), 1, "one read of the card for both rows: {}", w.calls());
+}
+
+/// verify-image enters root once a run: the card is read at most once, even
+/// when its proof does not hold.
+#[test]
+fn verify_image_reads_the_card_once_a_run_and_a_failed_flash_proves_nothing() {
+    let w = World::new();
+    let Some((card, img)) = card(&w) else { return };
+    let b = w.root.path().join("ops/rpi-base-image");
+    std::fs::write(b.join("01-flash.sh"), "echo \"flash $*\" >> \"$GB_CALLS\"\nexit 1\n").unwrap();
+    std::fs::write(b.join("01b-verify-image.sh"), "echo \"verify $*\" >> \"$GB_CALLS\"\necho '[FAIL] root partition: not the image' >&2\nexit 1\n").unwrap();
+    let (d, i) = (card.to_str().unwrap(), img.to_str().unwrap());
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[]);
+    assert!(code != 0 && out.contains("GB-413"), "{out}");
+    let (code, out) = w.run(&["--step", "verify-image", "--device", d, "--image", i], &[]);
+    assert!(code == 1 && out.contains("root partition"), "a failed flash proves nothing: {out}");
+    assert_eq!(w.calls().matches("verify ").count(), 1, "one read of the card in the run: {}", w.calls());
 }

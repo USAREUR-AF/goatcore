@@ -925,9 +925,10 @@ def self_test() -> int:
         (repo / DATABASES_FILE).write_text("clusters:\n  a:\n    default: true\n    databases:\n      netbird: ''\n")
         try:
             check(repo)
-            failures.append("a listed database with no reason: accepted")
         except ValueError:
-            pass
+            pass  # refused, as it must be
+        else:
+            failures.append("a listed database with no reason: accepted")
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp)
         (repo / "ops/ci").mkdir(parents=True)
