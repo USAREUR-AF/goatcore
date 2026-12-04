@@ -27,6 +27,12 @@
 #   HUB_DIRECTIVES_POSTGRES   the local Postgres container (postgres-a); psql runs
 #                             inside it as postgres, as spock-mesh-peering does,
 #                             so no database password is needed
+#   HUB_DIRECTIVES_OWNER_REASSERT  true to re-issue the identities this site
+#                             queued after a partition heals (goat_owner_reassert,
+#                             hub-authority/kratos.sql); off unless "true"
+#
+# The re-issue step logs, per identity, only its id, the queue reason, the
+# result, the attempt number and the count of rows re-issued: never a row.
 #
 # Exit: 0 when every pending directive was recorded, 1 on config error,
 # 2 when a directive failed (recorded as failed; retried by hand, see README).
@@ -146,6 +152,23 @@ while IFS=$'\t' read -r id kind subject body origin; do
 done < <(psqlc -At -F $'\t' -d netbird \
            -c "SELECT id, kind, subject, body::text, coalesce(origin, '') FROM goat_hub_directives_pending;")
 
+# The owner's re-assert after heal: identities this site queued when it
+# rejected another site's row as the owner (or holding a higher owner_epoch),
+# re-issued one transaction each. A success removes the queue entry in the
+# same transaction; a failure counts an attempt and is retried next run.
+reasserted=0 reassert_failed=0
+if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+  while IFS=$'\t' read -r rid reason attempts; do
+    [[ -n "$rid" ]] || continue
+    result=$(sql kratos "SELECT goat_owner_reassert($(lit "$rid")::uuid);" 2>/dev/null) || result=failed
+    case "$result" in
+      resaved) reasserted=$((reasserted+1)) ;;
+      failed)  reassert_failed=$((reassert_failed+1)) ;;
+    esac
+    echo "spock-hub-directives: reassert $rid $reason $result attempt $((attempts+1))"
+  done < <(sql kratos "SELECT identity_id, reason, attempts FROM goat_owner_reassert_due ORDER BY first_seen;" | tr '|' '\t')
+fi
+
 if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
   tmp=$(mktemp)
   {
@@ -158,6 +181,14 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
     echo "# HELP goat_hub_directives_pending Directives this site has not yet decided on."
     echo "# TYPE goat_hub_directives_pending gauge"
     echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;")"
+    if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+      echo "# HELP goat_owner_reassert_pending Identities this site has queued to re-issue after a partition healed."
+      echo "# TYPE goat_owner_reassert_pending gauge"
+      echo "goat_owner_reassert_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql kratos "SELECT count(*) FROM goat_owner_reassert_due;")"
+      echo "# HELP goat_owner_reassert_capped Queued identities re-issued 3 times in the last hour; a person looks at these."
+      echo "# TYPE goat_owner_reassert_capped gauge"
+      echo "goat_owner_reassert_capped{site=\"$HUB_DIRECTIVES_SITE\"} $(sql kratos "SELECT goat_owner_reassert_capped();")"
+    fi
     echo "# HELP goat_hub_directives_last_run_seconds Unix time of the last completed run."
     echo "# TYPE goat_hub_directives_last_run_seconds gauge"
     echo "goat_hub_directives_last_run_seconds{site=\"$HUB_DIRECTIVES_SITE\"} $(date +%s)"
@@ -165,5 +196,5 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
   install -m 0644 "$tmp" "$HUB_DIRECTIVES_TEXTFILE"; rm -f "$tmp"
 fi
 
-echo "spock-hub-directives: $applied applied, $refused refused, $failed failed, $unknown left pending"
+echo "spock-hub-directives: $applied applied, $refused refused, $failed failed, $unknown left pending; $reasserted re-issued, $reassert_failed re-issue(s) failed"
 [[ "$failed" == 0 ]] || exit 2

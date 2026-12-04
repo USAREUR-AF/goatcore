@@ -33,6 +33,18 @@ Issue a directive at the hub only:
 INSERT INTO goat_hub_directives (kind, subject, actor) VALUES ('sever_site', 'zagros_b', '<your handle>');
 ```
 
+With `spock_hub_directives_owner_reassert: true` each run also re-issues the identities
+this site queued in `goat_owner_reassert_due` (Kratos database, not replicated) after a
+partition healed: an identity this site owns, or holds a higher `owner_epoch` of, for
+which it rejected another site's row (`goat_owner_reassert`, in
+`ops/postgres/spock/hub-authority/kratos.sql`). Each re-issue is its own transaction and
+removes the identity's queue entry; a failure counts an attempt and is retried on the
+next run, and an identity re-issued 3 times in one hour waits and is counted in
+`goat_owner_reassert_capped` for a person to look at. Pending entries are counted in
+`goat_owner_reassert_pending`. The log line names the identity id, the queue reason, the
+result and the attempt number only. The flag is off by default: turn it on once every
+site runs the receiving triggers in that file.
+
 `site-bootstrap.yml` applies the role at every site that replicates with Spock and names
 its hub; run it alone with `--tags hub-directives`. The role refuses to run without `goatnet_hub_site`. psql runs inside the local Postgres
 container as `postgres`, so the env file holds no password. The partition harness
