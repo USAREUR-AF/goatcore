@@ -32,10 +32,12 @@ The route is taken when any argument names one-role.yml. On it:
     or an exclusion.
 
 Exit 0 with nothing on stdout when the play is not one-role.yml; exit 0 printing
-`one-role` when the route's checks pass (ansible-preflight.sh then asks
+`one-role`, then NAME=VALUE lines that pin Ansible's module and plugin paths to
+this tree (ansible-preflight.sh exports them), when the route's checks pass (ansible-preflight.sh then asks
 fresh-source.sh for a reviewed source); exit 1 with a GB-537 refusal on stderr
 otherwise; exit 2 on a usage error. Standard library only.
 """
+import configparser
 import os
 import re
 import subprocess
@@ -59,9 +61,18 @@ FLAG_OPTS = {"-b", "--become", "-C", "--check", "-D", "--diff", "-K", "--ask-bec
 VERBOSE = re.compile(r"-v+")
 # Environment that points Ansible at a config, inventory, roles, collections,
 # modules or plugins: each path in it must be inside this tree.
-PATH_ENV = {"ANSIBLE_CONFIG", "ANSIBLE_INVENTORY", "ANSIBLE_ROLES_PATH", "ANSIBLE_COLLECTIONS_PATH",
+PATH_ENV = {"ANSIBLE_HOME", "ANSIBLE_CONFIG", "ANSIBLE_INVENTORY", "ANSIBLE_ROLES_PATH", "ANSIBLE_COLLECTIONS_PATH",
             "ANSIBLE_COLLECTIONS_PATHS", "ANSIBLE_LIBRARY", "ANSIBLE_MODULE_UTILS", "ANSIBLE_PLAYBOOK_DIR"}
 PLUGIN_ENV = re.compile(r"ANSIBLE_[A-Z_]*PLUGINS")
+# Where Ansible looks for modules and plugins by default includes the operator's
+# home (~/.ansible/plugins/...), where a file could replace a module a listed role
+# calls by its short name. On the route each of these is pinned to this tree: the
+# value the environment (checked above) or ansible.cfg gives it, else
+# ops/ansible/<the ansible.cfg key>.
+PINNED = {"ANSIBLE_LIBRARY": "library", "ANSIBLE_MODULE_UTILS": "module_utils"}
+PINNED.update({f"ANSIBLE_{t.upper()}_PLUGINS": f"{t}_plugins" for t in (
+    "action", "become", "cache", "callback", "cliconf", "connection", "doc_fragment", "filter", "httpapi",
+    "inventory", "lookup", "netconf", "strategy", "terminal", "test", "vars")})
 # Environment that selects or skips tasks: the role would run half-done.
 TAG_ENV = ("ANSIBLE_RUN_TAGS", "ANSIBLE_SKIP_TAGS")
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -183,6 +194,19 @@ def same_tree(repo, books, invs, usage):
                "read a config from outside it", ["run from ops/ansible: cd ops/ansible && ../scripts/ansible-preflight.sh …", usage])
 
 
+def pinned_paths(here):
+    """NAME=VALUE lines pinning Ansible's module and plugin paths to this tree (PINNED)."""
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)
+    cfg.read(os.path.join(here, "ansible.cfg"))
+    out = []
+    for name, key in sorted(PINNED.items()):
+        value = os.environ.get(name) or cfg.get("defaults", key, fallback="") or key
+        parts = [os.path.realpath(os.path.join(here, os.path.expanduser(p.strip())))
+                 for p in re.split(r"[:,]", value) if p.strip()]
+        out.append(f"{name}={os.pathsep.join(parts)}")
+    return out
+
+
 def check(repo, args):
     if not on_route(args):
         return
@@ -220,6 +244,8 @@ def check(repo, args):
         refuse(f"goat_one_role_hosts={hosts} is not a plain list of group or host names; {PLAY} runs on the groups or hosts it is "
                "given by name, never all, a pattern, a range or an exclusion", [usage])
     print("one-role")
+    for line in pinned_paths(os.path.realpath(os.path.join(repo, "ops/ansible"))):
+        print(line)
 
 
 def main(argv):

@@ -437,7 +437,14 @@ goat_ladder_gate "$@"
 # trunk, in what it deploys from.
 ONE_ROLE=""
 if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
-  ONE_ROLE="$(python3 "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
+  ONE_ROLE_OUT="$(python3 "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
+  ONE_ROLE="$(printf '%s\n' "$ONE_ROLE_OUT" | sed -n 1p)"
+  # On the route: Ansible's module and plugin paths, pinned to this tree.
+  if [ "$ONE_ROLE" = one-role ]; then
+    while IFS= read -r line; do
+      case "$line" in ANSIBLE_*=*) export "$line" ;; esac
+    done <<< "$ONE_ROLE_OUT"
+  fi
 else
   for a in "$@"; do
     case "$a" in -*) ;; *one-role.yml)
