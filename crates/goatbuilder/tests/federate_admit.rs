@@ -1212,3 +1212,62 @@ fn a_confirmed_next_ca_set_is_admitted_with_one_certificate_per_fingerprint() {
         "their CA set is placed for the edge as confirmed"
     );
 }
+
+/// A partner package still waiting unconfirmed when the run reaches phase 14
+/// is named again in phase 14's summary: the last row of the run after the
+/// phase, and phase 14's journaled detail, so a run that reaches the end does
+/// not leave it buried in a middle row.
+#[test]
+fn a_package_still_waiting_at_phase_14_is_named_in_its_summary() {
+    let w = world();
+    let plan = ready(&w, true);
+    let digest = reviewed_digest(&w, &plan);
+    let (out, v) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan,
+        "--approve-admission",
+        &digest,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(phases_run(&v), [10, 11, 12, 13], "{}", says(&out));
+    let fp = sha256_hex(b"fake-ca-der");
+    let new = federate_world::resigned_with_transport(
+        "xab",
+        &fp,
+        Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+    );
+    std::fs::write(w.work.join("theirs.incoming.json"), &new).unwrap();
+    let waiting = sha256_hex(&new);
+    let (out, v) = w.run(&["test", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(phases_run(&v), [14], "{}", says(&out));
+    let checks = v["checks"].as_array().unwrap();
+    let banner = checks
+        .iter()
+        .position(|c| c["name"] == "phase" && c["detail"].as_str().unwrap_or("").starts_with("=== Phase 14 "))
+        .expect("phase 14 ran");
+    let last_warn = checks
+        .iter()
+        .rposition(|c| c["name"] == "warn")
+        .expect("a warning row");
+    assert!(last_warn > banner, "the warning comes after phase 14: {}", says(&out));
+    let d = checks[last_warn]["detail"].as_str().unwrap();
+    assert!(
+        d.contains("phase 14") && d.contains(&waiting) && d.contains("--accept-partner-package"),
+        "{d}"
+    );
+    assert!(
+        checks[last_warn + 1..].iter().all(|c| c["name"] == "journal"),
+        "it is the run's last row: {}",
+        says(&out)
+    );
+    let st = w.state();
+    let detail = st["phases"]["14"]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("waiting and not confirmed") && detail.contains(&waiting),
+        "phase 14's journaled summary names it: {}",
+        st["phases"]["14"]
+    );
+}
