@@ -255,9 +255,10 @@ def route_env(here, pycache):
     return pinned_paths(here) + ["ANSIBLE_CACHE_PLUGIN=memory", f"PYTHONPYCACHEPREFIX={pycache}", "PYTHONDONTWRITEBYTECODE=1"]
 
 
-def known_hosts(invs, here, usage):
-    """Every group and host name the named inventories have, read by ansible-inventory --list
-    with the route's own environment."""
+def inventory_hosts(invs, here, usage):
+    """{group or host name: the hosts it reaches} for the named inventories, read by
+    ansible-inventory --list with the route's own environment. A group reaches the hosts of
+    its child groups; --list names an empty group only among its parent's children."""
     cmd = ["ansible-inventory"]
     for inv in invs:
         cmd += ["-i", inv]
@@ -276,12 +277,26 @@ def known_hosts(invs, here, usage):
     if not isinstance(data, dict):
         refuse(f"the hosts could not be checked against the inventory: {' '.join(cmd)} exited {r.returncode}",
                [(r.stderr.strip().splitlines() or [""])[-1], usage])
-    names = {g for g in data if g != "_meta"}
-    names |= set(((data.get("_meta") or {}).get("hostvars") or {}))
-    for spec in data.values():
-        if isinstance(spec, dict):
-            names |= set(spec.get("hosts") or [])
-    return names
+    groups = {g: spec for g, spec in data.items() if g != "_meta" and isinstance(spec, dict)}
+    for spec in list(groups.values()):
+        for child in spec.get("children") or []:
+            groups.setdefault(child, {})
+    hosts = set(((data.get("_meta") or {}).get("hostvars") or {}))
+    for spec in groups.values():
+        hosts |= set(spec.get("hosts") or [])
+
+    def reach(g, seen):
+        if g in seen:
+            return set()
+        seen.add(g)
+        out = set(groups[g].get("hosts") or [])
+        for child in groups[g].get("children") or []:
+            out |= reach(child, seen)
+        return out
+
+    out = {h: {h} for h in hosts}
+    out.update({g: reach(g, set()) for g in groups})
+    return out
 
 
 def check(repo, args):
@@ -325,11 +340,14 @@ def check(repo, args):
     if local:
         refuse(f"goat_one_role_hosts names {', '.join(local)}: {PLAY} does not run on the controller", [usage])
     here = os.path.realpath(os.path.join(repo, "ops/ansible"))
-    known = known_hosts(invs, here, usage)
+    known = inventory_hosts(invs, here, usage)
     unknown = [h for h in named if h not in known]
     if unknown:
         refuse(f"goat_one_role_hosts names {', '.join(unknown)}, which the named inventories ({', '.join(invs)}) do not have, "
                "so the run would do nothing or not what was meant", ["check the name against ansible-inventory --graph", usage])
+    if not set().union(*(known[h] for h in named)):
+        refuse(f"goat_one_role_hosts={hosts} reaches no host in the named inventories ({', '.join(invs)}), so the run would do nothing",
+               ["name a group with hosts in it, or a host, as ansible-inventory --graph shows them", usage])
     print("one-role")
     for line in route_env(here, tempfile.mkdtemp(prefix="goat-one-role-pyc.")):
         print(line)
