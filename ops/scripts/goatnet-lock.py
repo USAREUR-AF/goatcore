@@ -137,8 +137,6 @@ def overlay_repo(tree: Path) -> Path:
 
 def environments(tree: Path) -> dict[str, set[str]]:
     """environment name -> its inventory groups, from goatbuilder.yaml."""
-    import yaml  # PyYAML, as the other ops/scripts use
-
     candidates = [tree / "ops/goatbuilder/goatbuilder.yaml"]
     try:
         candidates.append(overlay_repo(tree) / "ops/goatbuilder/goatbuilder.yaml")
@@ -146,6 +144,8 @@ def environments(tree: Path) -> dict[str, set[str]]:
         pass
     for p in candidates:
         if p.is_file():
+            import yaml  # PyYAML, as the other ops/scripts use; needed only when there is a file to read
+
             data = yaml.safe_load(p.read_text()) or {}
             return {e["name"]: set(e.get("groups") or []) for e in data.get("environments") or [] if isinstance(e, dict) and e.get("name")}
     return {}
