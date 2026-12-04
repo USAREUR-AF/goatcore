@@ -9,16 +9,24 @@
 #     the portal is stopped first, every row and sequence comes across, the
 #     catalog equals a fresh install's, the old database is kept with
 #     connections off, and the login writes to the new one;
+#   - a function, overload, rule or trigger the login added or changed in its
+#     database does not reach the new one;
 #   - a table, index or constraint the schema does not have, a column whose
-#     type or collation differs from the install's, or a setting the old
-#     database's sessions start with fails before the portal is stopped,
-#     naming it, and leaves the old database as it was;
+#     type or collation differs from the install's (a type of the login's own
+#     included), or a setting the old database's sessions start with fails
+#     before the portal is stopped, naming it, and leaves the old database as
+#     it was;
 #   - a schema older than the build's, or a copy that fails after the portal
 #     was stopped, leaves the old database serving, no new database behind,
 #     and the portal started again;
 #   - a move stopped after its first step, twice, still gives the old
-#     database back to its first owner with its connection limit;
+#     database back to its first owner with its connection limit, and a
+#     failed copy gives a database the bootstrap role owned its connection
+#     limit back;
 #   - a failure after the move committed says the registry moved;
+#   - a setting on the registry database that names a role does not change
+#     the role the play's sessions run as;
+#   - a new registry database starts from template0;
 #   - the kept database is removed only by its exact name, and naming it once
 #     it is gone is a note, not a failure.
 # Each case's own result is checked.
@@ -169,6 +177,22 @@ check "a second run changes nothing" "changed=0" "$(changed)"
 check "a second run stops nothing" "" "$(calls)"
 check "a second run keeps no second database" "1" "$(sql postgres "SELECT count(*) FROM pg_database WHERE datname LIKE 'legacy\_before\_installer\_%'")"
 
+echo "objects the login added or changed in its database"
+legacy legacy_p || exit 1
+check "the login changes a function, adds an overload, a rule and a trigger" "" "$("$DOCKER" exec -i "$PG" psql -U portal -d legacy_p -tAXq -v ON_ERROR_STOP=1 2>&1 <<'SQL'
+CREATE OR REPLACE FUNCTION public.portal_hub_site() RETURNS text LANGUAGE sql AS $f$ SELECT 'p' $f$;
+CREATE FUNCTION public.portal_site(p text) RETURNS text LANGUAGE sql AS $f$ SELECT 'p' $f$;
+CREATE RULE goat_t_rule AS ON INSERT TO public.slots DO ALSO NOTIFY goat_t;
+CREATE FUNCTION public.goat_t_trg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;
+CREATE TRIGGER goat_t_trg BEFORE INSERT ON public.govern_meta FOR EACH ROW EXECUTE FUNCTION public.goat_t_trg();
+SQL
+)"
+running
+ok_play -e portal_db_name=legacy_p
+check "the owner role owns the database" "portal_registry_owner" "$(owner_of legacy_p)"
+same_catalog "none of them is in the new database" legacy_p
+check "every row came across" "3|1" "$(sql legacy_p 'SELECT (SELECT count(*) FROM public.audit_events) || $$|$$ || (SELECT count(*) FROM public.govern_meta)')"
+
 echo "refused before the portal stops"
 legacy legacy_c || exit 1
 sql legacy_c "CREATE TABLE public.notes (a int)" portal >/dev/null
@@ -189,7 +213,12 @@ refused "a column whose collation differs from the install's" "govern_meta.value
 legacy legacy_j || exit 1
 sql legacy_j "ALTER DATABASE legacy_j SET work_mem = '8MB'" portal >/dev/null
 refused "a setting the database's sessions start with" "work_mem=8MB" -e portal_db_name=legacy_j
-for d in legacy_c legacy_d legacy_g legacy_h legacy_i legacy_j; do
+legacy legacy_k || exit 1
+check "the login moves a column to a type of its own" "" "$(sql legacy_k 'CREATE DOMAIN public.goat_t_text AS text; ALTER TABLE public.govern_meta ALTER COLUMN value TYPE public.goat_t_text' portal)"
+refused "a column whose type is the login's own" "govern_meta.value" -e portal_db_name=legacy_k
+check "the refusal names the type once with its schema" "type public.goat_t_text" "$(grep -oF 'type public.goat_t_text' "$LOG" | head -1)"
+check "and not twice" "" "$(grep -F 'public.public.' "$LOG")"
+for d in legacy_c legacy_d legacy_g legacy_h legacy_i legacy_j legacy_k; do
   check "$d is still the login's" "portal" "$(owner_of "$d")"
   check "$d has no new database behind it" "0" "$(exists "${d}_next")"
 done
@@ -242,6 +271,17 @@ check "the old database is the login's again, with its connection limit" "portal
   "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_s'")"
 check "the login reaches it and writes" "" "$(sql legacy_s "INSERT INTO govern_meta (key, value, updated_at) VALUES ('k2', 'v', 1)" portal)"
 
+echo "a failed copy of a database the bootstrap role owns"
+legacy legacy_n || exit 1
+sql postgres "ALTER DATABASE legacy_n OWNER TO postgres" >/dev/null
+running
+export SCHEMA_TEST_ON_STOP="$DOCKER exec $PG psql -U postgres -d legacy_n_next -qc \"INSERT INTO public.govern_meta (key, value, updated_at) VALUES ('k', 'x', 2)\""
+refused "the play fails" "legacy_n is as it was" -e portal_db_name=legacy_n
+unset SCHEMA_TEST_ON_STOP
+check "its owner and connection limit are as they were" "postgres|-1" \
+  "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_n'")"
+check "no new database is left behind" "0" "$(exists legacy_n_next)"
+
 echo "a failure after the move committed"
 legacy legacy_m || exit 1
 running
@@ -259,6 +299,22 @@ check "the next run records the hub the failed one did not" "site_a" "$(sql lega
 check "and stops nothing" "" "$(calls)"
 ok_play -e portal_db_name=legacy_m
 check "the run after that changes nothing" "changed=0" "$(changed)"
+
+echo "a setting on the registry database that names a role"
+sql postgres "ALTER DATABASE portal_registry SET role = 'portal'" >/dev/null
+running
+if play; then echo "  ok   the next run passes"
+else echo "  FAIL the next run passes:"; grep -oE '"stderr": "[^"]*' "$LOG" | head -3; fail=1; fi
+check "and changes nothing" "changed=0" "$(changed)"
+check "the hub is still recorded" "site_a" "$(sql portal_registry 'SELECT goat_installer.hub_site()' portal)"
+sql postgres "ALTER DATABASE portal_registry RESET ALL" >/dev/null
+
+echo "a new registry database starts from template0"
+sql template1 "CREATE TABLE public.goat_t_template (a int)" >/dev/null
+running
+ok_play -e portal_db_name=fresh_t
+same_catalog "a table in template1 is not in it" fresh_t
+sql template1 "DROP TABLE public.goat_t_template" >/dev/null
 
 echo "removing the kept database"
 refused "the live database is not removed" "is not a kept registry database" -e portal_db_name=legacy -e portal_registry_remove_kept=legacy

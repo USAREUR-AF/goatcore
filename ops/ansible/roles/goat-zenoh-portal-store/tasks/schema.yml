@@ -77,7 +77,7 @@
       - exec
       - -i
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp
+      - PGOPTIONS=-c role=none -c search_path=pg_catalog,pg_temp
       - "{{ portal_db_container }}"
       - psql
       - -X

@@ -11,8 +11,9 @@
 # call the two readers; it can neither read nor write the table. hub.sql
 # refuses to install over objects another role made, and the task fails
 # unless the postgres role owns the schema, the table and both readers. Its
-# session starts with search_path pg_catalog, pg_temp (PGOPTIONS, which wins
-# over the database's own setting), no non-system view or foreign table and
+# session runs as the postgres role whatever role a setting names (role none)
+# and starts with search_path pg_catalog, pg_temp (PGOPTIONS, which wins over
+# the database's own settings), no non-system view or foreign table and
 # standard_conforming_strings on, reads no psqlrc, and names every object
 # outside pg_catalog with its schema, never resolving a name through the
 # public schema the portal's login owns.
@@ -23,7 +24,7 @@
       - exec
       - -i
       - -e
-      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
+      - PGOPTIONS=-c role=none -c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - "{{ portal_db_container }}"
       - psql
       - -X
