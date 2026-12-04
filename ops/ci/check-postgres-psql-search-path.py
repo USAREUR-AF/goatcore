@@ -9,9 +9,15 @@ a database that another login owns, or in a database named by a variable, starts
 session with
 
     PGOPTIONS=-c search_path=pg_catalog,pg_temp
+              -c restrict_nonsystem_relation_kind=view,foreign-table
+              -c standard_conforming_strings=on
+              -c role=none
 
-(a startup option, which wins over the database's own setting) and names every object
-outside pg_catalog with its schema (public.accounts, spock.subscription).
+(startup options, which win over the database's own settings; one line in practice) and
+names every object outside pg_catalog with its schema (public.accounts,
+spock.subscription). The session reads no view or foreign table outside the system
+catalogs, reads a backslash in a string literal as itself, and runs as the user it
+connected as, whatever role setting the database carries.
 
 This check reads every file under ops/ansible, ops/postgres, ops/scripts, ops/relay,
 ops/e2e and ops/goat-id-console/scripts (not tests/ directories, test_*.py or *.md) and refuses a
@@ -21,9 +27,14 @@ psql command run as postgres that:
     for its cluster, or names one through a variable, or
   - is a wrapper that names no database because its callers add one: a shell function
     or bash array, a command ending in "$@", or a YAML list kept in a variable,
-and does not carry the option in the same command: a PGOPTIONS=... assignment or
+and does not carry all four options in the same command: a PGOPTIONS=... assignment or
 docker exec -e argument (text inside the SQL does not count), or a docker exec --env-file
 whose file the same source writes with that line (a comment does not count).
+
+A session that must read an extension's own view (spock.tables, which the
+restrict option refuses) may leave restrict_nonsystem_relation_kind out only where
+`view_listings` in the database list names its file with a reason, and only when the
+command's own text reads such a view.
 
 It also refuses, whatever the option:
   - a psql run as postgres that reads a pg_restore or pg_dump stream: a restore
@@ -61,9 +72,26 @@ SCOPE = ("ops/ansible", "ops/postgres", "ops/scripts", "ops/relay", "ops/e2e", "
 DATABASES_FILE = "ops/ci/postgres-search-path-databases.yaml"
 ALWAYS_ALLOWED = {"postgres", "template1"}
 OPTION_VALUE = "search_path=pg_catalog,pg_temp"
-OPTION_RE = re.compile(r"PGOPTIONS=.*" + re.escape(OPTION_VALUE))
+RESTRICT_VALUE = "restrict_nonsystem_relation_kind=view,foreign-table"
+OPTION_PARTS = (OPTION_VALUE, RESTRICT_VALUE, "standard_conforming_strings=on", "role=none")
+OPTIONS_TEXT = " ".join("-c " + o for o in OPTION_PARTS)
 # The option as a line of an env file: a line of its own, in the source's text.
-ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=-c " + re.escape(OPTION_VALUE) + r"(?:\\n|[\"']|$)")
+ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=(-c " + re.escape(OPTION_VALUE) + r"[^\"'\n\\]*)(?:\\n|[\"']|$)")
+# Views an extension installs; a non-system view, so the restrict option refuses them.
+EXTENSION_VIEWS = re.compile(r"\bspock\.(?:tables|lag_tracker|channel_summary_stats|channel_table_stats)\b")
+
+
+def missing_options(values) -> list[str] | None:
+    """The options a PGOPTIONS value lacks, for the best of `values`; None when none
+    of them carries the search_path option at all."""
+    best = None
+    for v in values:
+        if OPTION_VALUE not in v:
+            continue
+        m = [o for o in OPTION_PARTS if not re.search(re.escape(o) + r"(?![\w,=-])", v)]
+        if best is None or len(m) < len(best):
+            best = m
+    return best
 ENV_FILE_USER = re.compile(r"(?:^|\\n|[\s\"'])PGUSER=postgres(?:\\n|[\"']|$)")
 RESTORE_WORDS = ("pg_restore", "pg_dump", "pg_dumpall")
 VAR = "\x00V\x00"  # stands for any templated or shell-expanded value
@@ -360,9 +388,12 @@ def judge(prefix: list[str], args: list[str], wrapper: bool, source_text: str,
         return False, "", ""
     # the option counts only where it reaches the session: an environment
     # assignment or docker exec -e, never text inside the SQL argument
-    carries = any(OPTION_RE.search(e) for e in env)
-    if not carries and dx["env_file"] and ENV_FILE_LINE.search(code):
-        carries = True
+    values = [e.split("=", 1)[1] for e in env if e.startswith("PGOPTIONS=")]
+    if dx["env_file"]:
+        values += ENV_FILE_LINE.findall(code)
+    missing = missing_options(values)
+    LAST["missing"] = missing
+    carries = missing == []
     db = p["db"]
     if any(Path(w).name in RESTORE_WORDS for w in piped or []):
         return True, "a restore stream", "(restore)"
@@ -375,6 +406,9 @@ def judge(prefix: list[str], args: list[str], wrapper: bool, source_text: str,
     if not is_var(db) and (db in ALWAYS_ALLOWED or db in cluster_dbs):
         return True, "", shown
     return True, "" if carries else f"database {shown}", shown
+
+
+LAST: dict = {"missing": None}
 
 
 _CLUSTERS: list[tuple[str, list[str], set[str], bool]] = []
@@ -409,6 +443,11 @@ def load_databases(repo: Path) -> dict[str, set[str]]:
         if not isinstance(why, str) or not why.strip():
             raise ValueError(f"{DATABASES_FILE}: restores.{path} has no reason")
         RESTORES[path] = why.strip()
+    VIEW_LISTINGS.clear()
+    for path, why in (doc.get("view_listings") or {}).items():
+        if not isinstance(why, str) or not why.strip():
+            raise ValueError(f"{DATABASES_FILE}: view_listings.{path} has no reason")
+        VIEW_LISTINGS[path] = why.strip()
     return out
 
 
@@ -533,13 +572,18 @@ def judge_module(extra: dict, allowed: dict[str, set[str]]) -> tuple[bool, str, 
     shown = "(variable)" if is_var(db) else db
     if not is_var(db) and (db in ALWAYS_ALLOWED or db in allowed.get(cluster_of(""), set())):
         return True, "", shown
-    carries = bool(re.search(r"PGOPTIONS['\"]?\s*[:=].*" + re.escape(OPTION_VALUE), extra.get("env", "")))
-    return True, "" if carries else f"{extra['module']} in database {shown}", shown
+    # the serialized environment folds a long value onto indented lines
+    env = re.sub(r"\n[ \t]+", " ", extra.get("env", ""))
+    values = re.findall(r"PGOPTIONS['\"]?\s*[:=]\s*['\"]?([^\n]*)", env)
+    missing = missing_options(values)
+    LAST["missing"] = missing
+    return True, "" if missing == [] else f"{extra['module']} in database {shown}", shown
 
 
 def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
     allowed = load_databases(repo)
     restores = RESTORES.copy()
+    listings = VIEW_LISTINGS.copy()
     problems, seen = [], 0
     for f in files_in_scope(repo):
         try:
@@ -557,6 +601,7 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
             cmds = scan_text(text)
         lines = text.splitlines()
         for line, prefix, args, wrapper, extra in cmds:
+            LAST["missing"] = None
             if "module" in extra:
                 applies, verdict, db = judge_module(extra, allowed)
                 prefix = []
@@ -567,6 +612,10 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
                 continue
             seen += 1
             state = "FAIL" if verdict else "ok"
+            missing = LAST["missing"]
+            if verdict and missing == [RESTRICT_VALUE] and str(rel) in listings \
+                    and EXTENSION_VIEWS.search(" ".join(args or [])):
+                verdict, state = "", "ok (view_listings: " + listings[str(rel)] + ")"
             if verdict and db == "(restore)":
                 if str(rel) in restores:
                     verdict, state = "", "ok (restores: " + restores[str(rel)] + ")"
@@ -589,18 +638,21 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
             if report:
                 print(f"  {rel}:{line}: {db}: {state}")
             if verdict and db == "(restore)":
-                problems.append(f"{rel}:{line}: psql as postgres reading a pg_restore or pg_dump stream: "
-                                f"it loads each database's data as postgres; the file is not under "
-                                f"`restores` in {DATABASES_FILE}")
+                problems.append(f"{rel}:{line}: psql as postgres reading a pg_restore or pg_dump stream; "
+                                f"the file is not under `restores` in {DATABASES_FILE}")
+            elif verdict and missing:
+                problems.append(f"{rel}:{line}: psql as postgres, {verdict}, with PGOPTIONS that lacks "
+                                + " ".join("-c " + o for o in missing))
             elif verdict:
                 problems.append(f"{rel}:{line}: psql as postgres, {verdict}, without "
-                                f"PGOPTIONS=-c {OPTION_VALUE} in the same command")
+                                f"PGOPTIONS={OPTIONS_TEXT} in the same command")
     return problems, seen
 
 
 MARKER = re.compile(r"psql-search-path:\s*only\s+([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)?")
 NOT_POSTGRES = re.compile(r"psql-search-path:\s*not postgres\b\s*\S")
 RESTORES: dict[str, str] = {}
+VIEW_LISTINGS: dict[str, str] = {}
 
 
 def literal_postgres(prefix: list[str], args: list[str], extra: dict) -> bool:
@@ -663,7 +715,7 @@ DB_LIST = """clusters:
 
 
 def self_test() -> int:
-    opt = "PGOPTIONS=-c search_path=pg_catalog,pg_temp"
+    opt = "PGOPTIONS=" + OPTIONS_TEXT
     cases = [
         # (what, file name, content, findings wanted)
         ("argv list, login-owned database", "r/tasks/a.yml",
@@ -705,7 +757,7 @@ def self_test() -> int:
         ("shell function with \"$@\" and the option", "r/files/a.sh",
          f"#!/bin/bash\nq() {{ docker exec -e \"{opt}\" -u postgres \"$C\" psql -U postgres -X \"$@\"; }}\n", 0),
         ("PGOPTIONS assignment before psql", "r/files/a.sh",
-         f"#!/bin/bash\nout=$(PGPASSWORD=\"$pw\" {opt.split('=')[0]}='-c {OPTION_VALUE}' psql -h h -U \"$user\" -d \"$db\" -c 'SELECT 1')\n", 0),
+         f"#!/bin/bash\nout=$(PGPASSWORD=\"$pw\" {opt.split('=')[0]}='{OPTIONS_TEXT}' psql -h h -U \"$user\" -d \"$db\" -c 'SELECT 1')\n", 0),
         ("variable user, variable database", "r/files/a.sh",
          "#!/bin/bash\nout=$(PGPASSWORD=\"$pw\" psql -h h -U \"$user\" -d \"$db\" -c 'SELECT 1')\n", 1),
         ("PGUSER=postgres", "r/files/a.sh",
@@ -739,7 +791,9 @@ def self_test() -> int:
         ("community.postgresql module, no login_user (postgres)", "r/tasks/a.yml",
          "- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n", 1),
         ("community.postgresql module with the option in its environment", "r/tasks/a.yml",
-         f"- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n  environment:\n    PGOPTIONS: '-c {OPTION_VALUE}'\n", 0),
+         f"- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n  environment:\n    PGOPTIONS: '{OPTIONS_TEXT}'\n", 0),
+        ("community.postgresql module with the search_path option alone", "r/tasks/a.yml",
+         f"- community.postgresql.postgresql_query:\n    db: portal_registry\n    query: SELECT 1\n  environment:\n    PGOPTIONS: '-c {OPTION_VALUE}'\n", 1),
         ("community.postgresql module as another login", "r/tasks/a.yml",
          "- community.postgresql.postgresql_query:\n    login_user: portal\n    db: portal_registry\n    query: SELECT 1\n", 0),
         ("become_user postgres", "r/tasks/a.yml",
@@ -760,6 +814,22 @@ def self_test() -> int:
          "#!/bin/bash\n# psql-search-path: not postgres — wrong\ndocker exec c psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 1),
         ("under tests/ is not read", "r/tests/a.sh",
          "#!/bin/bash\ndocker exec c psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 0),
+        ("the search_path option alone", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE}', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("without standard_conforming_strings", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE}', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("without role=none", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("role set to a login in place of none", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on -c role=portal', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("bash array without role=none", "r/files/a.sh",
+         f"#!/bin/bash\nP=(docker exec -e 'PGOPTIONS=-c {OPTION_VALUE} -c {RESTRICT_VALUE} -c standard_conforming_strings=on' -u postgres \"$C\" psql -X -U postgres -tA)\n", 1),
+        ("restrict option naming views only", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c restrict_nonsystem_relation_kind=view -c standard_conforming_strings=on', c, psql, -U, postgres, -d, portal_registry, -c, 'SELECT 1']\n", 1),
+        ("env file with the search_path option alone", "r/tasks/a.yml",
+         f"- ansible.builtin.copy:\n    dest: /x\n    content: \"PGPASSWORD=x\\nPGOPTIONS=-c {OPTION_VALUE}\\n\"\n- ansible.builtin.command:\n    argv: [docker, exec, --env-file, /x, postgres-a, psql, -U, postgres, -d, '{{{{ db }}}}', -c, 'SELECT 1']\n", 1),
+        ("an extension view listing, file not under view_listings", "r/tasks/a.yml",
+         f"- ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on', c, psql, -U, postgres, -d, '{{{{ db }}}}', -c, 'SELECT relid FROM spock.tables']\n", 1),
         ("a .md file is not read", "r/README.md",
          "docker exec c psql -U postgres -d \"$db\" -c 'SELECT 1'\n", 0),
     ]
@@ -794,12 +864,31 @@ def self_test() -> int:
         problems, _ = check(repo)
         if problems:
             failures.append(f"a restore stream in a file under restores: {problems}")
+    listing = f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on -c role=none"
+    for what, sql, cmd_opt, want in [
+        ("an extension view listing in a file under view_listings", "SELECT relid FROM spock.tables", listing, 0),
+        ("a file under view_listings, a read that names no extension view", "SELECT count(*) FROM public.t", listing, 1),
+        ("a file under view_listings, without standard_conforming_strings", "SELECT relid FROM spock.tables",
+         f"PGOPTIONS=-c {OPTION_VALUE}", 1),
+        ("a file under view_listings, without role=none", "SELECT relid FROM spock.tables",
+         f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on", 1),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "ops/ci").mkdir(parents=True)
+            (repo / DATABASES_FILE).write_text(DB_LIST + "view_listings:\n  ops/ansible/roles/r/tasks/a.yml: listed\n")
+            f = repo / "ops/ansible/roles/r/tasks/a.yml"
+            f.parent.mkdir(parents=True)
+            f.write_text(f"- ansible.builtin.command:\n    argv: [docker, exec, -e, '{cmd_opt}', c, psql, -U, postgres, -d, '{{{{ db }}}}', -c, '{sql}']\n")
+            problems, _ = check(repo)
+            if len(problems) != want:
+                failures.append(f"{what}: {len(problems)} finding(s), want {want}: {problems}")
     for f in failures:
         print(f"  FAIL {f}")
     if failures:
         print(f"check-postgres-psql-search-path: self-test FAILED ({len(failures)})")
         return 1
-    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 2} cases)")
+    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 6} cases)")
     return 0
 
 
@@ -825,10 +914,10 @@ def main(argv: list[str]) -> int:
         print(p)
     if problems:
         print(f"check-postgres-psql-search-path: {len(problems)} of {seen} psql command(s) run as postgres "
-              f"need PGOPTIONS=-c {OPTION_VALUE} (and schema-qualified SQL); see {DATABASES_FILE}")
+              f"need PGOPTIONS={OPTIONS_TEXT} (and schema-qualified SQL); see {DATABASES_FILE}")
         return 1
     print(f"check-postgres-psql-search-path: PASS, {seen} psql command(s) run as postgres: each names postgres, "
-          f"template1 or a listed database, or starts with search_path pg_catalog, pg_temp")
+          f"template1 or a listed database, or starts with {OPTIONS_TEXT}")
     return 0
 
 
