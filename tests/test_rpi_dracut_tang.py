@@ -139,6 +139,100 @@ class Rebuild(unittest.TestCase):
         self.assertIn("initrd.img has no", r.stderr)
 
 
+class PibootLayout(unittest.TestCase):
+    """26.04's flash-kernel on the Pi 5 is piboot-try's pi-try method.
+
+    It moves the boot files under current/, points config.txt at them with
+    os_prefix (current/ for [all], new/ for [tryboot]), writes the rebuilt image
+    to new/initrd.img and copies current/cmdline.txt to new/cmdline.txt. The
+    firmware reads the prefixed files, so the step reads the image in new/ and
+    changes both prefixed command lines; the top-level copies are stale.
+    """
+
+    HAS = Rebuild.HAS
+    LACKS = "'-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/curl'"
+
+    def fw(self, d, piboot):
+        fw = Path(d) / "fw"
+        fw.mkdir()
+        (fw / "cmdline.txt").write_text(CMDLINE + "\n")
+        if piboot:
+            for sub in ("current", "new"):
+                (fw / sub).mkdir()
+                (fw / sub / "cmdline.txt").write_text(CMDLINE + "\n")
+            (fw / "current" / "state").write_text("good\n")
+            (fw / "config.txt").write_text("[all]\nos_prefix=current/\n[tryboot]\nos_prefix=new/\n")
+        return fw
+
+    def rebuild(self, piboot, top, new):
+        with tempfile.TemporaryDirectory() as d:
+            fw = self.fw(d, piboot)
+            b = Path(d) / "bin"
+            b.mkdir()
+            copy = f'printf "%s\\n" {new} > {fw}/new/initrd.img' if piboot else f'printf "%s\\n" {top} > {fw}/initrd.img'
+            stubs = {"dracut": "true", "flash-kernel": copy, "lsinitrd": 'cat "$1"'}
+            for name, body in stubs.items():
+                (b / name).write_text("#!/bin/sh\n" + body + "\n")
+                (b / name).chmod(0o755)
+            if piboot:  # a stale top-level image from before the migration
+                (fw / "initrd.img").write_text(top.replace("'", "").replace(" -", "\n-") + "\n")
+            env = {"PATH": f"{b}:{os.environ['PATH']}"}
+            return run('. "$1"\ntang_rebuild "$2"', STEP, fw, env=env)
+
+    def test_on_the_piboot_layout_the_image_read_is_the_one_in_new(self):
+        r = self.rebuild(True, top=self.LACKS, new=self.HAS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.rebuild(True, top=self.HAS, new=self.LACKS)
+        self.assertNotEqual(r.returncode, 0, "a stale top-level image with clevis must not pass")
+        self.assertIn("new/initrd.img", r.stderr)
+
+    def test_the_prefixes_are_read_from_config_txt(self):
+        # Whatever directories config.txt's [all] and [tryboot] sections name.
+        with tempfile.TemporaryDirectory() as d:
+            fw = Path(d) / "fw"
+            for sub in ("stable", "trial"):
+                (fw / sub).mkdir(parents=True)
+                (fw / sub / "cmdline.txt").write_text(CMDLINE + "\n")
+            (fw / "cmdline.txt").write_text(CMDLINE + "\n")
+            (fw / "config.txt").write_text("# comment os_prefix=nope/\n[pi5]\narm_64bit=1\n[all]\nos_prefix=stable/\n[tryboot]\nos_prefix=trial/\n")
+            b = Path(d) / "bin"
+            b.mkdir()
+            stubs = {"dracut": "true", "lsinitrd": 'cat "$1"',
+                     "flash-kernel": f'printf "%s\\n" {self.HAS} > {fw}/trial/initrd.img'}
+            for name, body in stubs.items():
+                (b / name).write_text("#!/bin/sh\n" + body + "\n")
+                (b / name).chmod(0o755)
+            env = {"PATH": f"{b}:{os.environ['PATH']}"}
+            r = run('. "$1"\ntang_rebuild "$2" && tang_cmdlines "$2" "$3"', STEP, fw, UUID, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for sub in ("stable", "trial"):
+                self.assertIn("rd.neednet=1", (fw / sub / "cmdline.txt").read_text().split(), sub)
+            self.assertNotIn("rd.neednet=1", (fw / "cmdline.txt").read_text().split(), "the top-level copy is not read")
+
+    def test_on_the_old_layout_the_top_level_image_is_read(self):
+        r = self.rebuild(False, top=self.HAS, new=self.LACKS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def cmdlines(self, piboot):
+        with tempfile.TemporaryDirectory() as d:
+            fw = self.fw(d, piboot)
+            r = run('. "$1"\ntang_cmdlines "$2" "$3"', STEP, fw, UUID)
+            files = {str(p.relative_to(fw)): p.read_text().split() for p in sorted(fw.rglob("cmdline.txt"))}
+            return r, files
+
+    def test_on_the_piboot_layout_both_prefixed_command_lines_change(self):
+        r, files = self.cmdlines(True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for f in ("current/cmdline.txt", "new/cmdline.txt"):
+            self.assertIn("rd.neednet=1", files[f], f)
+            self.assertIn("ip=dhcp", files[f], f)
+
+    def test_on_the_old_layout_the_top_level_command_line_changes(self):
+        r, files = self.cmdlines(False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rd.neednet=1", files["cmdline.txt"])
+
+
 class Refusals(unittest.TestCase):
     """The values are checked before anything else, root included."""
 
