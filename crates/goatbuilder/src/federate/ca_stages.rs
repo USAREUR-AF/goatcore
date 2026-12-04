@@ -319,9 +319,14 @@ fn next_ca(f: &Facts, w: &str) -> Result<String> {
     if !is_ca {
         return Err(not_yet(p, w, "--next-ca is not a CA certificate (basicConstraints CA:TRUE); our next CA issues our leaves. Nothing ran".to_string()));
     }
+    let term = match &f.term_seconds {
+        Ok(t) => *t,
+        Err(why) => return Err(not_yet(p, w, format!("--next-ca must stay valid for the agreement's term and a leaf's lifetime, and the agreement's term cannot be read: {why}. Nothing ran"))),
+    };
+    let need = term.max(0) + f.min_valid_seconds;
     let left = cert.validity().not_after.timestamp() - chrono::Utc::now().timestamp();
-    if left < f.min_valid_seconds {
-        return Err(not_yet(p, w, format!("--next-ca is valid for {left} more seconds; it must be valid for at least {} (the agreement's term and a leaf's lifetime). Nothing ran", f.min_valid_seconds)));
+    if left < need {
+        return Err(not_yet(p, w, format!("--next-ca is valid for {left} more seconds; it must be valid for at least {need}: the agreement's term ({term} seconds left) and a leaf's lifetime ({} seconds). Nothing ran", f.min_valid_seconds)));
     }
     use sha2::{Digest, Sha256};
     let fp = format!("sha256:{}", Sha256::digest(der).iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -436,8 +441,15 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
 
 /// Seconds from now to the end of the agreement's term, the day its
 /// `expires` names (UTC); 0 when that is past.
-pub(crate) fn term_left(_agreement: &Path) -> std::result::Result<i64, String> {
-    Err("not read".into())
+pub(crate) fn term_left(agreement: &Path) -> std::result::Result<i64, String> {
+    let bytes = std::fs::read(agreement).map_err(|e| format!("no agreement at {} ({e})", agreement.display()))?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("the agreement at {} is not JSON ({e})", agreement.display()))?;
+    let Some(expires) = v["expires"].as_str() else {
+        return Err(format!("the agreement at {} carries no expires", agreement.display()));
+    };
+    let day = chrono::NaiveDate::parse_from_str(expires, "%Y-%m-%d").map_err(|_| format!("the agreement's expires '{expires}' is not a YYYY-MM-DD date"))?;
+    let end = day.succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).ok_or_else(|| format!("the agreement's expires '{expires}' has no next day"))?.and_utc();
+    Ok((end - chrono::Utc::now()).num_seconds().max(0))
 }
 
 /// The CA rotation record's place: FED_CA_ROTATION_RECORD, else the edge
@@ -505,7 +517,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         // The read-back of the leaves our hosts present is not built.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
-        term_seconds: Ok(0),
+        term_seconds: term_left(&work.join("agreement.json")),
         leaf_faults: Vec::new(),
         profile_ca: super::verbs::resolve_site(&super::verbs::SiteArgs::default())
             .map_err(|e| e.to_string())
