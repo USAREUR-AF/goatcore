@@ -3,8 +3,10 @@
 # docs/design/federation-key-rotation.md §6: each key rotated in turn on a running peering,
 # the command run again on both sides, and a continuous flow of samples throughout.
 #
-# The peering is units/forwarder.sh's ({A} behind NAT, listening through its forwarder, so
-# the carrier key is covered). Then a flow of one numbered sample a second runs each way
+# The peering is units/forwarder-gb.sh's ({B} behind NAT, listening through the forwarder
+# goatbuilder.yaml declares and goatbuilder applies, so the carrier key is covered: a carrier
+# rotation's phase 2 gives the forwarder the edge's new key itself). {A} then {B} rotate each
+# key, the catalog's first and second. Then a flow of one numbered sample a second runs each way
 # (lib/flow.sh), with a reader on each receiving core that records each number's arrival
 # time (lib/samples.py), for the whole scenario. For each key in turn (leaves, carrier,
 # transport, signing), {A} rotates it and then {B}: the material is read before and after,
@@ -18,7 +20,9 @@
 # A key the goatbuilder under test refuses to rotate (GB-189, designed and not built,
 # GB-282, the CA rotation, decided in ADR 1242 and not built yet,
 # GB-312, a carrier whose forwarder is declared by hand,
-# GB-317, a carrier on a side with no forwarder,
+# GB-317, a carrier on a side with no forwarder (on the side the unit gives no forwarder,
+# {A}, that is the design: the carrier is the forwarder's, so that side's own carrier checks
+# are NOT APPLICABLE and the key's checks read the other side's rotation),
 # or one of the IPsec rotation's refusals, GB-298, GB-303, GB-309 and GB-328; a
 # build before GB-317 refused that with GB-189) is not a failure of the run: its checks are marked
 # BLOCKED with the refusal's own words, and the unit goes on to the next key. A rotation that
@@ -28,7 +32,7 @@
 # shellcheck source=/dev/null
 . "$HERE/units/pair.sh"
 # shellcheck source=/dev/null
-. "$HERE/units/forwarder.sh"
+. "$HERE/units/forwarder-gb.sh"
 eval "$(declare -f unit_main | sed '1s/^unit_main /rot_peering_up /')"
 # shellcheck source=/dev/null
 . "$HERE/lib/flow.sh"
@@ -133,9 +137,14 @@ rot_snap() { # $1 key, $2 whose material, $3 the rotating side, $4 before|after
   else echo "$RECORD/rot-$1-$3-partner-$2-$4.txt"; fi
 }
 
+# First or second: the catalog's {A} and {B}, whichever side is behind the NAT.
+rot_ord() { # $1 side
+  if [ "$1" = "$A" ]; then echo first; else echo second; fi
+}
+
 rot_one() { # $1 key, $2 side
   local k="$1" s="$2" them h out rc ord c o why; them="$(other "$s")"; h="$(drv_host "$s")"
-  ord="$([ "$s" = "$NATED" ] && echo first || echo second)"
+  ord="$(rot_ord "$s")"
   # A side runs its own rotate even after the other side's refusal: a refusal changes
   # nothing, and each side's own answer is the evidence (GB-312 on one side, GB-317 on the other).
   local sb sa pb pa
@@ -157,12 +166,20 @@ rot_one() { # $1 key, $2 side
       "cat '$out' | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'GB-[0-9]+' | head -3
        diff '$sb' '$RECORD/rot-$k-$s-after-refusal.txt' && diff '$pb' '$RECORD/rot-$k-$them-after-refusal.txt' || exit 1
        docker exec $HP-$s-edge sh -c 'wg show wg-carry0 2>/dev/null | grep -E \"public key|peer:|latest handshake\"; ls -d /etc/goat-peering-wg/.previous-carrier-* 2>/dev/null && exit 1; exit 0'"
+    if [ "$k" = leaves ]; then rot_drop_old_leaf "$s"; fi
+    local c kind
+    # The side the unit gives no forwarder has no carrier (GB-317): its own carrier checks
+    # are NOT APPLICABLE, and the key's checks read the forwarder side's rotation.
+    if [ "$k" = carrier ] && [ "$s" != "$NATED" ] && case "$why" in GB-317*) true ;; *) false ;; esac; then
+      for c in $(rot_checks "$k" "$ord"); do
+        case "$c" in *-"$ord"|*-"$ord"-ran) mark "key-rotation.$c" "NOT APPLICABLE" "$s has no peering forwarder, so no carrier: \`rotate $them carrier\` answered $why" ;; esac
+      done
+      say "rotation: $s has no carrier ($why); its carrier checks are NOT APPLICABLE"
+      return 0
+    fi
     # Refused, by this build's own word: the refused side's checks and the key's wait for a
     # build that rotates it; the other side runs its own rotate and records its own result.
     ROT_REFUSED="$ROT_REFUSED $k"
-    if [ "$k" = leaves ]; then rot_drop_old_leaf "$s"; fi
-    local ord c kind
-    ord="$([ "$s" = "$NATED" ] && echo first || echo second)"
     while IFS="$(printf '\t')" read -r c kind; do
       case "$kind" in
         refused) mark "key-rotation.$c" BLOCKED "\`rotate $them $k\` is refused by the goatbuilder under test: $why" ;;
@@ -380,7 +397,7 @@ unit_main() {
     printf '%s\tstart\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
     # Each side's window, from its rotation to the end of its partner's step and the
     # acceptance after it: the samples check takes a lossy gap only inside one.
-    for s in "$NATED" "$PARTNER"; do
+    for s in "$A" "$B"; do
       printf '%s\tside-start\t%s\n' "$(date +%s.%N)" "$s" >> "$RECORD/rot-$k.window"
       rot_one "$k" "$s"
       printf '%s\tside-end\t%s\n' "$(date +%s.%N)" "$s" >> "$RECORD/rot-$k.window"
@@ -419,8 +436,10 @@ sys.exit(1 if bad else 0)
 PY
   # Per key, at both readers: no number missing across the step, and for transport and
   # carrier, whose step has a gap by design (§3), every number re-delivered after it.
+  local f0="$FAILS" judged=0
   for k in $ROT_KEYS; do
     case " $ROT_REFUSED " in *" $k "*) continue ;; esac
+    judged=$((judged + 1))
     local rots
     rots="$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf "--rotation %s %s ", a[$3], $1 }' "$RECORD/rot-$k.window")"
     rec "rot-samples-$k" -- bash -c \
@@ -428,7 +447,10 @@ PY
        python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in transport|carrier) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
-  # Not decidable yet: how much may be lost across a rotation (the same question as B4's).
-  mark "key-rotation.samples-loss" BLOCKED "loss tolerance across a rotation awaits the operator's decision (as B4); the flow's figures are in rot-samples.json"
+  # How much a flow may lose across a rotation, the operator's criterion (4 Dec, rows B3 and
+  # B4): each rotating side may have one gap in delivery of 5 to 60 s, and nothing is lost
+  # outside it; samples.py check --gap judges exactly that in each rot-samples-<key> row.
+  rec "rot-samples-loss" -- bash -c \
+    "echo 'one gap of 5 to 60 s per rotating side, nothing lost outside it: $judged keys judged, $((FAILS - f0)) failed (rot-samples-<key>)'; [ $judged -gt 0 ] && [ $((FAILS - f0)) = 0 ]"
   rec "rot-no-pending" -- bash -c "for s in $NATED $PARTNER; do o=\$(docker exec \$(drv_host \$s) find /var/lib/goat-federation -name .rotation-pending) || { echo \"could not search \$s\"; exit 1; }; [ -z \"\$o\" ] || { echo \"\$o\"; exit 1; }; done; echo none"
 }
