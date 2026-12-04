@@ -8,8 +8,10 @@
     seconds: "{{ postgres_spock_settle_seconds }}"
   when: _pgs_old_image != postgres_spock_image
 
-- name: postgres-spock-image | read the state after the move
-  ansible.builtin.import_tasks: state.yml
+- name: postgres-spock-image | read the state after the move, until the checks hold
+  ansible.builtin.include_tasks: state.yml
+  vars:
+    _pgs_wait: true
 
 - name: postgres-spock-image | report
   ansible.builtin.debug:

@@ -60,6 +60,7 @@ services:
       retries: 20
     volumes:
       - pgdata:/var/lib/pgsql/16/data
+      - $W/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     networks: [pgs]
 volumes:
   pgdata:
@@ -78,17 +79,17 @@ img() { docker inspect -f '{{.Config.Image}}' "$1"; }
 deployed() { sudo cat "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; ref=sys.argv[1]; sys.exit(0 if any(json.loads(l).get("ref")==ref and json.loads(l).get("action")=="deploy" for l in sys.stdin if l.strip()) else 1)' "$2"; }
 
 docker network create "$NET" >/dev/null
+# The hosts' hba, mounted from here: the image's file is in its layer, so an
+# appended line would not survive the recreate this test is about.
+printf '%s\n' 'local all all trust' 'host all all 0.0.0.0/0 trust' 'host replication all 0.0.0.0/0 trust' > "$W/pg_hba.conf"
+chmod 644 "$W/pg_hba.conf"
 docker pull -q "$OLD" >/dev/null; docker pull -q "$NEW" >/dev/null
 
 # primary a
 mkhost a
 (cd "$W/ha" && docker compose up -d)
 waithealthy pgs-test-a
-# Admit replication from the test network in whichever hba file the image's config names.
-HBA=$(psql_in pgs-test-a -c 'show hba_file')
-echo "primary hba_file: $HBA"
-docker exec --user root pgs-test-a sh -c "echo 'host replication all all trust' >> '$HBA'"
-psql_in pgs-test-a -c 'select pg_reload_conf()'
+[ "$(psql_in pgs-test-a -c 'show hba_file')" = /etc/postgresql/pg_hba.conf ] || { echo "setup: the image's hba_file moved"; exit 1; }
 
 # standby b: a base backup of a into b's volume, then b started on it
 mkhost b
@@ -109,6 +110,7 @@ site_id=t
 intra_site_pair=true
 postgres_spock_become=false
 postgres_spock_settle_seconds=5
+postgres_spock_verify_timeout=90
 ansible_python_interpreter=$(command -v python3)
 EOF
 

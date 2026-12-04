@@ -28,6 +28,24 @@
   register: _pgs_raw
   changed_when: false
   become: "{{ postgres_spock_become }}"
+  # After the move, replication comes back on its own schedule (a standby
+  # reconnects, Spock workers restart): read again until the checks hold, up to
+  # postgres_spock_verify_timeout. The baseline read (before the move) reads once.
+  until: >-
+    not (_pgs_wait | default(false) | bool)
+    or (_pgs_raw.rc == 0 and (_pgs_raw.stdout | from_json).image == postgres_spock_image
+             and (('standby_receiver' in (_pgs_raw.stdout | from_json) and (_pgs_raw.stdout | from_json).standby_receiver == 'streaming')
+                  or ('standby_receiver' not in (_pgs_raw.stdout | from_json)
+                      and ((_pgs_raw.stdout | from_json).lost_slots | int) <= (_pgs_base.lost_slots | default(0) | int)
+                      and ((_pgs_raw.stdout | from_json).subs_not_replicating | int) <= (_pgs_base.subs_not_replicating | default(0) | int)
+                      and ((_pgs_raw.stdout | from_json).copies_unfinished | int) == 0
+                      and ((_pgs_standbys | default([]) | length) == 0 or ((_pgs_raw.stdout | from_json).streaming_standbys | int) > 0))))
+  retries: "{{ ((postgres_spock_verify_timeout | int) / 5) | int if (_pgs_wait | default(false) | bool) else 0 }}"
+  delay: 5
+  failed_when: _pgs_raw.rc != 0
+  # When the checks never hold, the assert in verify.yml fails the host with the
+  # last state and the rollback command; this read does not end the host first.
+  ignore_errors: "{{ _pgs_wait | default(false) | bool }}"
 
 - name: postgres-spock-image | parse the state
   ansible.builtin.set_fact:
