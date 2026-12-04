@@ -43,6 +43,24 @@ pub struct CaArgs {
     pub stage: Option<String>,
     pub next_ca: Option<std::path::PathBuf>,
     pub compromised: bool,
+    /// `switch --back`: put back the pairs the switch replaced.
+    pub back: bool,
+}
+
+/// Where phase 8 keeps the pairs a switch replaced, in `<work>/pki`, until
+/// phase 14 passes (the leaf helper's KEPT_PAIRS).
+pub const KEPT_PAIRS: &str = ".switch-previous";
+
+/// After phase 14 passed: a switch's kept old pairs are removed, only while
+/// the record says switched. Nothing else is touched.
+pub fn after_phase_14(paths: &super::run::Paths) {
+    let Some(p) = paths.ca_rotation.as_ref() else { return };
+    let switched = ca_rotation::read(p).ok().flatten().is_some_and(|r| r.stage == "switched");
+    let kept = paths.pki.join(KEPT_PAIRS);
+    let is_dir = std::fs::symlink_metadata(&kept).is_ok_and(|m| m.is_dir());
+    if switched && is_dir {
+        let _ = std::fs::remove_dir_all(&kept);
+    }
 }
 
 /// What a stage's preconditions are decided on.
@@ -121,7 +139,8 @@ pub fn status(f: &Facts) -> String {
             let next = r.next.clone().unwrap_or_else(|| "none".into());
             let then = match r.stage.as_str() {
                 "announced" => format!("next: goatbuilder federate rotate {p} ca switch, once the agreement both sides confirmed names {next} as our next CA and the announce run's phase 14 has passed"),
-                "switched" => format!("next: goatbuilder federate rotate {p} ca retire, once every leaf our hosts present is read back as issued by {next}"),
+                "switched" => format!("next: goatbuilder federate rotate {p} ca retire, once every leaf our hosts present is read back as issued by {next}; until phase 14 passes, rotate {p} ca switch --back puts the old leaves back"),
+                "switched-back" => format!("our leaves are issued by the current CA again; next: goatbuilder federate rotate {p} ca switch, once the fault is fixed"),
                 "gap" => format!("next: the gap rotation completes when the partner has confirmed the agreement naming {next}"),
                 other => format!("the record's stage '{other}' is not one this goatbuilder runs"),
             };
@@ -202,7 +221,7 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 ca_rotation::require(Path::new("<the CA rotation record>"), "switch")?;
                 unreachable!("switch never runs without a record");
             };
-            if r.stage != "announced" {
+            if r.stage != "announced" && r.stage != "switched-back" {
                 return Err(not_yet(p, w, format!("switch follows announce, and the CA rotation record of {p} is at stage '{}'; start with goatbuilder federate rotate {p} ca announce --next-ca <pem>. Nothing ran", r.stage)));
             }
             let next = r.next.clone().unwrap_or_default();
@@ -318,6 +337,9 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];
         return Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED));
     };
+    if stage == Stage::Switch && ca.back {
+        return switch_back(repo, o, &f, &place, &work);
+    }
     let to = check(stage, &f)?;
     match stage {
         Stage::Announce => return announce(repo, o, &f, &place, to.unwrap_or_default()),
@@ -403,6 +425,42 @@ fn switch(repo: &Path, o: &super::Options, f: &Facts, place: &Path) -> Result<cr
         resume: false,
         ..Default::default()
     };
+    super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
+}
+
+/// `switch --back`: before phase 14 has passed after a switch, put back the
+/// pairs it replaced, by rename from `<work>/pki/.switch-previous`; the record
+/// first (stage switched-back), then the pairs, then phases 8 to 14, whose
+/// phase 8 validates our leaves under the current CA again (no
+/// FED_CA_SIGNING). They still verify: the partner holds both of our CAs.
+fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path) -> Result<crate::Report> {
+    let p = &f.partner;
+    let Some(mut r) = f.record.clone() else {
+        ca_rotation::require(place, "switch")?;
+        unreachable!("switch never runs without a record");
+    };
+    if r.stage != "switched" {
+        return Err(not_yet(p, "switch", format!("--back undoes a switch, and the CA rotation record of {p} is at stage '{}'. Nothing ran", r.stage)));
+    }
+    let kept = work.join("pki").join(KEPT_PAIRS);
+    let files: Vec<std::path::PathBuf> = match std::fs::symlink_metadata(&kept) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(&kept)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect(),
+        _ => Vec::new(),
+    };
+    if files.is_empty() {
+        return Err(not_yet(p, "switch", format!("--back puts back the old leaves kept at {}, and none are kept there (phase 14 passed after the switch, or they were never kept). Nothing ran", kept.display())));
+    }
+    r.stage = "switched-back".into();
+    r.id = format!("ca-back-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    r.since = super::state::now();
+    ca_rotation::write(place, &r)?;
+    for f in &files {
+        let name = f.file_name().expect("a file in the kept pairs");
+        std::fs::rename(f, work.join("pki").join(name))?;
+    }
+    std::fs::remove_dir(&kept)?;
+    let from = o.from.max(8);
+    let mut s = super::run::Surface { stage: "rotate", resume: false, ..Default::default() };
     super::federate_with(repo, &super::Options { from, to: 14, ..*o }, &mut s)
 }
 

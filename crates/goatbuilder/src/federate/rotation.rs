@@ -97,6 +97,9 @@ pub struct RotateArgs {
     /// `ca gap`: the CA may be compromised; never overlapped, retired at once.
     #[arg(long)]
     pub compromised: bool,
+    /// `ca switch --back`: before phase 14 passes, put back the leaves the switch replaced.
+    #[arg(long)]
+    pub back: bool,
     /// The environment the peering is declared on.
     #[arg(long)]
     pub env: Option<String>,
@@ -125,6 +128,7 @@ impl RotateArgs {
             stage: self.stage.clone(),
             next_ca: self.next_ca.clone(),
             compromised: self.compromised,
+            back: self.back,
         }
     }
 

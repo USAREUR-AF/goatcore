@@ -419,6 +419,25 @@ def restore_previous(out, pending, leaves):
                 target.unlink()
 
 
+KEPT_PAIRS = '.switch-previous'
+
+
+def keep_previous(out, pending):
+    """A switch to our next CA (ADR 1242) keeps the pairs it replaced at
+    <out>/.switch-previous (0700, each file 0600) until phase 14 passes, so
+    `rotate <partner> ca switch --back` can put them back by rename."""
+    kept = out / KEPT_PAIRS
+    if kept.is_symlink() or (kept.exists() and not kept.is_dir()):
+        raise ValueError(KEPT_PAIRS + ': expected a directory; inspect it before switching')
+    if kept.is_dir():
+        shutil.rmtree(kept)
+    os.replace(pending / 'previous', kept)
+    os.chmod(kept, 0o700)
+    for p in kept.iterdir():
+        os.chmod(p, LEAF_MODE)
+    fsync_dir(out)
+
+
 def finish_rotation(out, ca, min_valid_seconds, trust_options):
     """Finish the committed rotation in <out>/.rotation-pending: move each new file
     still there into place, validate every rotated pair, and remove the directory
@@ -429,6 +448,7 @@ def finish_rotation(out, ca, min_valid_seconds, trust_options):
     try:
         record = json.loads((pending / JOURNAL).read_text())
         leaves = [(str(n), str(c), str(a)) for n, c, a in record['leaves']]
+        keep = bool(record.get('keep_previous'))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(ROTATION + ' holds no readable journal; inspect it and its previous/ '
                          'pairs before recovery') from exc
@@ -448,6 +468,8 @@ def finish_rotation(out, ca, min_valid_seconds, trust_options):
             raise
         raise ValueError('the rotation could not be finished (' + str(exc) + '); the previous '
                          'pairs are restored and nothing new was minted; rotate again') from exc
+    if keep and (pending / 'previous').is_dir():
+        keep_previous(out, pending)
     shutil.rmtree(pending)
     fsync_dir(out)
     return [name for name, _, _ in leaves]
@@ -647,7 +669,8 @@ def main():
                     shutil.copy2(path, kept)
                     os.chmod(kept, LEAF_MODE)
                 with (stage / JOURNAL).open('x') as record:
-                    json.dump({'leaves': [list(leaf) for leaf in pending]}, record)
+                    json.dump({'leaves': [list(leaf) for leaf in pending],
+                               'keep_previous': bool(args.sign_with_next)}, record)
                     record.flush()
                     os.fsync(record.fileno())
                 fsync_dir(previous)

@@ -663,6 +663,7 @@ Replace one key of a running peering and run the command again from the first ph
 | `--retire <RETIRE>` | ipsec-leaf or ipsec-ca: run the retire step of this rotation id, which removes the set-aside key. Only once phase 14 passed here after the switch (check the partner's on the call), and only while no other rotation is under way |  |
 | `--next-ca <NEXT_CA>` | `ca announce` and `ca gap`: our next CA's certificate (PEM, the certificate alone) |  |
 | `--compromised` | `ca gap`: the CA may be compromised; never overlapped, retired at once |  |
+| `--back` | `ca switch --back`: before phase 14 passes, put back the leaves the switch replaced |  |
 | `--env <ENV>` | The environment the peering is declared on |  |
 | `--as <AS_PARTY>` | Which party we are |  |
 | `--edge-group <EDGE_GROUP>` | The ansible group the edge runs in (default <partner>_edge) |  |

@@ -1775,6 +1775,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             for w in rotation::after_phase(s, ph.n, Path::new(&work)) {
                 checks.push(row("warning", w));
             }
+            if ph.n == 14 {
+                ca_stages::after_phase_14(&r.paths);
+            }
         }
     }
     checks.extend(at_end);
