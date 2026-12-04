@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The roles one-role.yml may run, each with its own play: <role> <its own play>.
+#
+# A role is listed only when its own play is that role and nothing more: one
+# play with become: true, facts gathered, no pre_tasks, tasks, post_tasks, vars,
+# serial or any_errors_fatal, and the role entry carries nothing but its name.
+# Running the role through one-role.yml is then running its own play on the
+# hosts named. tests/one-role-route.bats checks every line against its play, so
+# a role whose play does more setup cannot be run half-done. A role whose own
+# play only a driver runs with inputs it verified (release-file) is not listed.
+audit-fifo-evict            audit-fifo-evict.yml
+consistency-health          consistency-health-deploy.yml
+crypto-posture              crypto-posture-deploy.yml
+deadman-watch               deadman-watch-deploy.yml
+disk-spool-cap              disk-spool-cap.yml
+door-credential-audit       door-credential-audit.yml
+e2e-canary                  e2e-canary-deploy.yml
+e2e-canary-secret           e2e-canary-secret.yml
+egress-shaping              egress-shaping.yml
+enrolment-watch             enrolment-watch.yml
+goat-docs                   goat-docs-deploy.yml
+goat-get                    goat-get-deploy.yml
+goat-logship                goat-logship-deploy.yml
+goat-peering-forwarder      peering-forwarder.yml
+host-net-publish            host-net-publish-deploy.yml
+machine-provenance-guard    machine-provenance-guard.yml
+mesh-membership-reconcile   mesh-membership-reconcile.yml
+minio                       minio-bootstrap.yml
+names-collector             names-collector-deploy.yml
+netbird-boot-selfheal       netbird-boot-selfheal-deploy.yml
+netbird-client-pin          netbird-client-pin-deploy.yml
+network-tap-machine         network-tap-machine.yml
+node-net-health             node-net-health-deploy.yml
+ntp-health-agent            ntp-health-agent-deploy.yml
+ntp-health-pub              ntp-health-pub-deploy.yml
+topic-decode-health-guard   topic-decode-health-guard.yml

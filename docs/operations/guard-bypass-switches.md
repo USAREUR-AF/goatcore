@@ -20,4 +20,13 @@ Every environment sentinel that disarms a guard or preflight in this repository,
 
 Not overridable by design: `.claude/hooks/pretooluse-agent-reference-guard.sh`.
 
+To put one role's fix onto a goatnet, run the role through `ops/ansible/one-role.yml` instead of writing a play file into the tree and setting `GOAT_SKIP_ANSIBLE_PREFLIGHT=1`. The route needs no switch:
+
+```bash
+ops/scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini one-role.yml \
+  -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>
+```
+
+Only a role listed in `ops/ansible/one-role-roles.txt` runs this way, and only on hosts named on the command line, never `all`. The route needs a reviewed source: no uncommitted or untracked file in `ops/ansible` or `ops/pins`, no commit off the trunk that changes them, and, in an assembled tree, an overlay commit on the overlay's main. Anything else is refused with GB-537. Every other preflight check runs as for any play.
+
 Known hardcoded uses, which the switch's own rule says should not exist: `ops/federation-partnerenv/drill/lib/tunnel.sh:80` and `fabric.sh:119` set `GOAT_SKIP_ANSIBLE_PREFLIGHT=1` for the drill's generated plays, so those runs never see the stale-tree check. Open item in the guard-cull review.

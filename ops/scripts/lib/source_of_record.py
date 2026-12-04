@@ -65,12 +65,16 @@ patch deletes it, goatcore's file stays and the goatstuff change is not looked
 for in the tree; any other difference is refused (GB-064, naming the path).
 
     source_of_record.py kind     --repo DIR   prints "assembled" or "clone"
-    source_of_record.py check    --repo DIR [--offline] [--quiet]
+    source_of_record.py check    --repo DIR [--offline] [--quiet] [--reviewed]
         contract C3 for an assembled tree. Exit 0 (current or ahead), 1 (refused:
         GB-064 behind or not what the marker says, GB-065 cannot be judged),
         2 (usage). Prints the goatcore commit on stdout, the value the drivers
         pin in GOAT_FRESH_SOURCE_TRUNK. With GOAT_FRESH_SOURCE_TRUNK set it
         fetches nothing and re-checks the tree against the pinned commit.
+        --reviewed (the one-role route, ops/ansible/one-role.yml): the overlay
+        commit must also be on the overlay's main in what a deploy reads, judged
+        against the cached main when the trunk is pinned or the run is offline;
+        an overlay ahead of it, or one that cannot be judged, is refused (GB-537).
     source_of_record.py patched-paths --repo DIR
         the goatcore paths the recorded pre-disclosure patches change, one per line,
         each only when the tree holds it as goatcore_ref plus those patches (a
@@ -494,7 +498,7 @@ def overlay_tree(od, commit):
     return set(p for p in out.split("\0") if p) if rc == 0 else set()
 
 
-def check(repo, offline, quiet):
+def check(repo, offline, quiet, reviewed=False):
     m = marker(repo)
     if m is None:
         say(f"{repo} has no {MARKER}: not an assembled tree"); sys.exit(2)
@@ -525,6 +529,9 @@ def check(repo, offline, quiet):
                ["fix: commit the overlay change, then re-assemble."])
     od = overlay_dir(m)
     if not od or not os.path.isdir(od):
+        if offline and reviewed:
+            refuse("GB-537", "OFFLINE, and no overlay checkout to judge this tree's overlay against, so it cannot be shown to be a reviewed source",
+                   ["fix: set GOAT_OVERLAY_DIR=<overlay checkout> (or write overlay_dir= into .goat-assembled), and re-run."])
         if offline:
             say(f"OFFLINE — no overlay checkout to judge overlay {oc[:12]} against; proceeding as an offline run.")
             print(ref); return
@@ -583,16 +590,20 @@ def check(repo, offline, quiet):
         refuse("GB-064", f"{len(stray)} goatcore file(s) this tree deploys from were changed in the tree and come from neither goatcore {ref[:12]}" + ("".join(f" nor {n}" for n, _, _ in public)) + " nor the overlay",
                ["changed:\n    " + shown,
                 "A change to goatcore lands in goatcore and reaches the tree by moving goatcore.ref; an environment's change lands in the overlay.", reassemble])
-    if pinned:
+    if pinned and not reviewed:
         print(ref); return  # judged once by the driver; no fetch, same commits for every play
     remote = os.environ.get("GOAT_OVERLAY_TRUNK_REMOTE") or os.environ.get("GOAT_OVERLAY_REMOTE") or "origin"
     trunk = f"{remote}/main"
-    if offline:
+    if offline or pinned:
         rc, tsha, _ = git(od, "rev-parse", "--verify", "--quiet", trunk + "^{commit}")
         if rc != 0:
+            if reviewed:
+                refuse("GB-537", f"no cached {trunk} in the overlay checkout, so overlay {oc[:12]} cannot be shown to be a reviewed source",
+                       [f"fix: git -C {od} fetch {remote} main while connected, then re-run."])
             say(f"OFFLINE — no cached {trunk} in the overlay checkout; proceeding as an offline run.")
             print(ref); return
-        say(f"OFFLINE — not fetching the overlay; judging overlay {oc[:12]} against the cached {trunk} at {tsha[:12]}. The run is recorded as offline.")
+        if offline:
+            say(f"OFFLINE — not fetching the overlay; judging overlay {oc[:12]} against the cached {trunk} at {tsha[:12]}. The run is recorded as offline.")
     else:
         env = dict(os.environ)
         env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
@@ -613,6 +624,16 @@ def check(repo, offline, quiet):
                 f"{len(lines)} commit(s) on {trunk} not in this tree change those paths (newest first):\n    " + shown,
                 "A role, play or group_vars file rendered from this tree would remove on the host what those commits added, and the play would report success.",
                 f"fix: git -C {od} pull --ff-only {remote} main, then re-assemble and deploy from the new tree."])
+    if reviewed:
+        rc, unreviewed, _ = git(od, "log", "--format=%h %s", f"{tsha}..{ocsha}", "--", ".", *NOT_DEPLOYED)
+        if rc != 0 or unreviewed:
+            lines = (unreviewed or "").splitlines()
+            shown = "\n    ".join(lines[:10]) + (f"\n    … and {len(lines) - 10} more" if len(lines) > 10 else "")
+            refuse("GB-537", f"this tree's overlay {oc[:12]} carries {len(lines)} commit(s) not on the overlay's {trunk} in what a deploy reads, and this run needs a reviewed source",
+                   ["not on " + trunk + ":\n    " + (shown or "(could not be read)"),
+                    f"fix: land them on the overlay's {trunk} through review, then re-assemble from it and deploy from the new tree."])
+    if pinned:
+        print(ref); return  # judged once by the driver: the reviewed check above, no fetch
     if not quiet:
         rc, ahead, _ = git(od, "log", "--format=%h %s", f"{tsha}..{ocsha}")
         if ahead:
@@ -657,6 +678,7 @@ def main():
     ap.add_argument("--repo", required=True)
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--reviewed", action="store_true")
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
     if a.cmd == "kind":
@@ -665,7 +687,7 @@ def main():
         for p in patched_paths(repo):
             print(p)
     elif a.cmd == "check":
-        check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet)
+        check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet, a.reviewed)
     else:
         print(json.dumps(describe(repo), sort_keys=True, separators=(",", ":")))
 

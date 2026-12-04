@@ -1,0 +1,45 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run one role on the hosts the command names: the route for putting one role's
+# fix onto a goatnet without writing a play file into the tree.
+#
+#   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
+#     ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini one-role.yml \
+#       -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>
+#
+# Only a role listed in one-role-roles.txt runs here. A role is listed when its
+# own play is that role and nothing more, so this play does what the role's own
+# play does, on the hosts named. ansible-preflight.sh refuses (GB-537) a role
+# not on the list, hosts that are missing or `all`, and a source that is not
+# reviewed: uncommitted or untracked files in what a deploy reads, or commits not
+# on the trunk (ops/scripts/lib/one_role.py, fresh-source.sh --reviewed). Every
+# other preflight check runs as for any play, the release ladder included, which
+# judges this play as the role's own play.
+
+- name: One listed role on the named hosts
+  hosts: "{{ goat_one_role_hosts }}"
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: The role is listed in one-role-roles.txt and the hosts are named
+      ansible.builtin.assert:
+        that:
+          - goat_one_role is defined
+          - goat_one_role in _listed
+          - goat_one_role_hosts is defined
+          - goat_one_role_hosts | trim not in ['', 'all', '*']
+        fail_msg: >-
+          GB-537: one-role.yml runs only a role listed in one-role-roles.txt, on the
+          hosts given in goat_one_role_hosts (never all). Run it through
+          ops/scripts/ansible-preflight.sh.
+      vars:
+        _listed: >-
+          {{ lookup('ansible.builtin.file', playbook_dir ~ '/one-role-roles.txt').splitlines()
+             | map('regex_replace', '#.*$', '') | map('trim') | select
+             | map('split') | map('first') | list }}
+      run_once: true
+  tasks:
+    - name: The role
+      ansible.builtin.import_role:
+        name: "{{ goat_one_role }}"

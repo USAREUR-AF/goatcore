@@ -427,6 +427,17 @@ goat_arg_guards "$@"
 goat_unresolved_reference_guard
 goat_ladder_gate "$@"
 
+# The one-role route (ops/ansible/one-role.yml, ops/scripts/lib/one_role.py): a
+# role listed in ops/ansible/one-role-roles.txt, on hosts named on the command
+# line and never all, else GB-537. Checked before the bypass, which is not a
+# claim that the command is right. A run that takes the route also asks the
+# fresh-source check below for a reviewed source (--reviewed): nothing
+# uncommitted or untracked, and nothing outside the trunk, in what it deploys.
+ONE_ROLE=""
+if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
+  ONE_ROLE="$(python3 "$SCRIPT_DIR/lib/one_role.py" check --repo "$REPO_ROOT" -- "$@")" || exit 1
+fi
+
 # The source of record this play renders from, for the deploy ledger row
 # (rollback-ledger records it as `source_tree`): {"commit": HEAD} from a clone,
 # {"goatcore", "goatcore_ref", "overlay"} from an assembled tree. Set here, the
@@ -513,6 +524,7 @@ fi
 FS_ARGS=(--repo "$REPO_ROOT")
 [ "$ASSEMBLED" = 1 ] || FS_ARGS+=(--remote "$TRUNK_REMOTE")
 [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && FS_ARGS+=(--quiet)
+if [ "$ONE_ROLE" = one-role ]; then FS_ARGS+=(--reviewed); fi
 if ! trunk_sha="$("$SCRIPT_DIR/fresh-source.sh" "${FS_ARGS[@]}")"; then
   echo "ansible-preflight: REFUSE — see fresh-source above. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>" >&2
   exit 1
