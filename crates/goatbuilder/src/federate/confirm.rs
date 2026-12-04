@@ -277,6 +277,17 @@ fn replacement_record(paths: &Paths) -> std::result::Result<Option<(PathBuf, sup
     }
 }
 
+/// The first CA of `set` the peering's CA rotation record names as
+/// distrusted (a CA this peering distrusted is never trusted again), read on
+/// every path that trusts their CA set. No place for the record, or no record
+/// there: none. A message without its code when the record cannot be read.
+pub(super) fn distrusted_in(paths: &Paths, set: &[String]) -> std::result::Result<Option<String>, String> {
+    if paths.ca_rotation.is_none() {
+        return Ok(None);
+    }
+    Ok(replacement_record(paths)?.and_then(|(_, r)| set.iter().find(|f| r.is_partner_retired(f)).cloned()))
+}
+
 /// Replace their CA file with the set phase 5 checked (`set`, the held
 /// file's bytes as read for the check): the record first (a run killed after
 /// it names what it was doing), then a copy of the old file kept aside
@@ -457,6 +468,17 @@ pub fn exchange(
         want.sort();
         got == want
     };
+    match distrusted_in(paths, &their_set) {
+        Ok(None) => {}
+        Ok(Some(f)) => {
+            return fail(
+                "GB-319",
+                format!("their package names {f}, a CA this peering distrusted; it is never trusted again, and nothing was confirmed"),
+                "ask the partner for a set without it, read it aloud, and run phase 5 again",
+            )
+        }
+        Err(e) => return fail("GB-319", format!("{e}; nothing was confirmed"), "make the CA rotation record readable (FED_CA_ROTATION_RECORD), then run phase 5 again"),
+    }
     let mut replacing: Option<(Vec<String>, Vec<u8>)> = None;
     match std::fs::read(&ca_file) {
         Ok(pem) if !ca_unconfirmed && !same_set(&pem) && held_path.exists() => {

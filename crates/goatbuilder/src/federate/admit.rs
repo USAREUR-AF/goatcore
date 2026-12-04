@@ -834,6 +834,17 @@ pub fn admit(
             "run phase 6 again",
         );
     }
+    match super::confirm::distrusted_in(paths, &set) {
+        Ok(None) => {}
+        Ok(Some(f)) => {
+            return fail(
+                "GB-319",
+                format!("{} names {f} for {them}, a CA this peering distrusted; it is never trusted again, and nothing was placed", paths.agreement.display()),
+                "do not admit the edge; ask the partner for a set without it, and run from phase 5 again",
+            )
+        }
+        Err(e) => return fail("GB-319", format!("{e}; nothing was placed"), "make the CA rotation record readable (FED_CA_ROTATION_RECORD), then deploy again"),
+    }
     if let Err(e) = check_their_ca(&their_ca, &set) {
         return fail(
             "GB-194",
