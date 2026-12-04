@@ -7,7 +7,9 @@ runs it. A host container of the same Ubuntu release then runs with no network, 
 ops/ansible/standup-bundle-sources.yml, the play standup and join-node run with --bundle,
 lists the mirror as its first source. The host's own apt checks the copied InRelease
 against the archive key the OS ships and installs the package with no network. The same
-play with standup_bundle_state=absent then removes the source and the copy.
+play with standup_bundle_state=absent then removes the source and the copy. With
+GOAT_DEPLOY_OFFLINE=1 (goatbuilder --offline) the bundle is the host's only source for
+the run, and the removal puts the host's own sources back.
 
 It needs docker, Ubuntu's archive (to build the mirror and the host image) and the
 community.docker collection, so it runs where GOAT_BUNDLE_APT_TEST=1 is set, and is
@@ -59,8 +61,9 @@ class BundleSources(unittest.TestCase):
                 inv = Path(d) / "inventory.ini"
                 inv.write_text(f"[zagros_hosts]\n{host} ansible_connection=community.docker.docker ansible_python_interpreter=/usr/bin/python3 ansible_become=false\n")
 
-                def play(*extra):
-                    return run(["ansible-playbook", "-i", str(inv), str(PLAY), "-e", "target=zagros_hosts", *extra], cwd=ROOT / "ops/ansible")
+                def play(*extra, offline=False):
+                    env = dict(os.environ, GOAT_DEPLOY_OFFLINE="1" if offline else "0")
+                    return run(["ansible-playbook", "-i", str(inv), str(PLAY), "-e", "target=zagros_hosts", *extra], cwd=ROOT / "ops/ansible", env=env)
 
                 # Without the bundle's source the host cannot install: it has no network.
                 r = run(["docker", "exec", host, "bash", "-c", "apt-get update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y jq"])
@@ -80,6 +83,21 @@ class BundleSources(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
                 for path in (SOURCE, "/var/lib/goat-site-bundle"):
                     self.assertNotEqual(run(["docker", "exec", host, "test", "-e", path]).returncode, 0, f"{path} is still on the host")
+
+                # Offline (GOAT_DEPLOY_OFFLINE=1, as goatbuilder --offline sets it): the
+                # bundle is the only source; the host's own sources are set aside for the
+                # run and put back by the removal.
+                own = "/etc/apt/sources.list.d/ubuntu.sources"
+                self.assertEqual(run(["docker", "exec", host, "test", "-f", own]).returncode, 0, f"the image has no {own}")
+                r = play("-e", f"standup_bundle={out}", offline=True)
+                self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
+                listed = run(["docker", "exec", host, "bash", "-c", "cat /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list /etc/apt/sources.list 2>/dev/null"]).stdout
+                self.assertIn("file:/var/lib/goat-site-bundle/apt", listed)
+                self.assertNotIn("http", listed, "an internet source is still listed offline")
+                r = play("-e", "standup_bundle_state=absent")
+                self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
+                self.assertEqual(run(["docker", "exec", host, "test", "-f", own]).returncode, 0, f"{own} was not put back")
+                self.assertEqual(run(["docker", "exec", host, "bash", "-c", "ls /etc/apt/sources.list.d/ /etc/apt/ | grep -c goat-bundle-off"]).stdout.strip(), "0")
             finally:
                 run(["docker", "rm", "-fv", host])
                 run(["docker", "rmi", tag])
