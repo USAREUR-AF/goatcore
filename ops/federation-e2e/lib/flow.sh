@@ -32,9 +32,9 @@ flow_start() { # $1 sender, $2 receiver, $3 label, $4 "reader" for an arrival-re
   if [ "${4:-}" = reader ]; then
     # The reader first, so the first sample has someone to arrive at. It opens the
     # subscription again whenever its stream ends (the receiving core restarting), until
-    # flow_stop, and one recorder reads every stream in turn. The subscription delivers
-    # live samples only, so what was released while the reader was away never arrives and
-    # counts as lost.
+    # flow_stop, and one recorder reads every stream in turn. A number that does not
+    # arrive counts as lost, and a number is judged by its first arrival and its time, so
+    # the time the reader was away shows as a gap.
     (
       while [ ! -e "$RECORD/flow-$l.stop" ]; do
         curl -sN -H 'Accept: text/event-stream' "http://$(core_ip "$them"):8000/from/$s/all/**" < /dev/null &
