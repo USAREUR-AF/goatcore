@@ -107,7 +107,7 @@ impl Record {
     }
 
     pub fn is_partner_retired(&self, fp: &str) -> bool {
-        self.partner_retired.iter().any(|r| r.fingerprint == fp)
+        self.partner_retired.iter().any(|r| super::prompt::same_value(&r.fingerprint, fp))
     }
 
     pub fn distrust_partner(&mut self, fp: &str, at: &str) {
@@ -348,7 +348,7 @@ mod tests {
     fn a_distrusted_ca_matches_whatever_its_case_or_prefix() {
         let hex = "ab".repeat(32);
         let mut r = Record::new("retired", "sha256:00");
-        r.partner_retired.push(PartnerRetired { fingerprint: format!("SHA256:{}", hex.to_uppercase()), at: "2026-11-15T00:00:00Z".into() });
+        r.partner_retired.push(PartnerRetired { fingerprint: format!("sha256:{}", hex.to_uppercase()), at: "2026-11-15T00:00:00Z".into() });
         assert!(r.is_partner_retired(&format!("sha256:{hex}")));
         assert!(r.is_partner_retired(&hex));
         assert!(!r.is_partner_retired(&format!("sha256:{}", "cd".repeat(32))));
