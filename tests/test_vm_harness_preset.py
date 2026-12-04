@@ -91,5 +91,16 @@ class Preset(unittest.TestCase):
         self.assertIn("lab-managed trust store", decl[0])
         self.assertIn("not a public CA", decl[0])
 
+    def test_the_owner_comment_sits_on_its_own_line(self):
+        c = "  # standup reads the bootstrap owner from $OWNER_EMAIL under full (goatlite.yaml is gone):\n"
+        at = self.text.index(c)
+        nxt = self.text[at + len(c):].splitlines()[1]
+        self.assertIn("export OWNER_EMAIL", nxt, "the comment is followed by the line it explains")
+
+    def test_the_joining_sites_oauth2_name_resolves_on_the_laptop(self):
+        # Phase 15's oidc-dashboard-login-flow on the joining site asks oauth2.<site>.<zone>,
+        # served by the site's own node, not the founder's box.
+        self.assertIn("echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts", self.text)
+
 if __name__ == "__main__":
     unittest.main()
