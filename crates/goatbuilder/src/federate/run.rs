@@ -131,6 +131,9 @@ pub struct Paths {
     /// (docs/design/federation-key-rotation.md §5). Read by phase 3 when it
     /// exists, so a new key is measured into a new package.
     pub rotation: PathBuf,
+    /// The peering's CA rotation record (FED_CA_ROTATION_RECORD; ADR 1242),
+    /// beside our CA state and outside `work`. `None` when it is not set.
+    pub ca_rotation: Option<PathBuf>,
 }
 
 /// After phase 6 passes: keep a copy of the package the agreement was
@@ -168,6 +171,10 @@ impl Paths {
             rotation: w.join("rotation.json"),
             pki: w.join("pki"),
             signing: crate::federate::runenv::var("FED_SIGNING_KEY")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            ca_rotation: crate::federate::runenv::var("FED_CA_ROTATION_RECORD")
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
