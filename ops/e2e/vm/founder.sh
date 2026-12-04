@@ -823,6 +823,12 @@ if [ "$PRESET" = full ]; then
   on_laptop "bash -lc 'cd ~/goatcore && python3 ops/scripts/goatlite-render.py --site $NET --config goatlite.yaml && goatbuilder grow --yes && goatbuilder secrets init --env $NET && echo export GOAT_SECRET_STORE=env-file >> ~/.profile'" > "$RECORD/full-preset.log" 2>&1 || die "the full preset: render, grow or secrets init failed ($RECORD/full-preset.log)"
   # standup reads the bootstrap owner from $OWNER_EMAIL under full (goatlite.yaml is gone):
   # the address grow wrote as deploy.owner, in the profile each step's bash -lc reads.
+  # Phase 13's vantage is this laptop, and relay-cert-system-trust (ops/validation/
+  # acceptance-tests.yaml) asks its system store. A lab goatnet has no public CA, so the
+  # laptop trusts the goatnet's own root, as a managed machine would; the row still
+  # checks the chain, the name and the dates.
+  on_laptop "cd ~/goatcore && sudo -n cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/goat-$NET-root.crt && sudo -n update-ca-certificates" >> "$RECORD/full-preset.log" 2>&1 || die "the goatnet's root CA did not go into the laptop's system trust store ($RECORD/full-preset.log)"
+  DECLS+=("the laptop's system trust store holds the goatnet's own root (ops/enrollment/ca/$NET/root-cert.pem): relay-cert-system-trust passes under a lab-managed trust store, not a public CA, so this run does not show F-188 is avoided")
   on_laptop "cd ~/goatcore && o=\$(sed -n 's/^  owner: //p' ops/goatbuilder/goatbuilder.yaml) && [ -n \"\$o\" ] && echo \"export OWNER_EMAIL=\$o\" >> ~/.profile" >> "$RECORD/full-preset.log" 2>&1 || die "no deploy.owner in the goatbuilder.yaml grow wrote"
   DECLS+=("the full preset: goatlite.yaml with the checkout's repo and components, rendered (ops/scripts/goatlite-render.py), handed over by goatbuilder grow --yes to ops/goatbuilder/goatbuilder.yaml (preset: full), the goatnet's secrets by goatbuilder secrets init --env $NET, GOAT_SECRET_STORE=env-file; every standup names --site $NET")
 fi
