@@ -68,6 +68,15 @@ record. The checkout's `main` and `origin/main` both name the commit under test.
 `LAB_GOATBUILDER_FLAGS=` (empty) runs the default path instead, and the record then
 shows the fetch.
 
+**The site's packages.** A site with no route out brings its packages with it
+([site-bundle.md](../../../docs/design/site-bundle.md)). `prepare-laptop`, which has the
+network, runs `goatbuilder bundle zsaas --site zsaas --ubuntu 24.04 --out ~/site-bundle` on
+the laptop; the provisioning installs `docker.io` and `crane` for it, and docker is
+stopped and disabled before the laptop image is saved. Both standup calls on the clock
+pass `--bundle ~/site-bundle`, and with `--offline` the bundle's `apt/` is the box's only
+apt source for the run. The bundle does not yet carry the binaries (`bin/`), so a
+download a role makes outside apt is still in the record.
+
 ## Run it
 
 It needs Linux, `qemu-system-x86_64` (KVM if it can, emulation is very slow), `qemu-img`,
