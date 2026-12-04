@@ -17,14 +17,13 @@
 --
 -- Recorded per subject: a revoke for one client is recorded as the subject's
 -- and ends the subject's consents for every client at the other sites, where
--- the person consents again at the next login. Recorded when a statement
--- whose text names hydra_oauth2_flow and does not select rows by requested_at
+-- the person consents again at the next login; at the site that revoked, only
+-- what Hydra deleted ends. Recorded when the statement Hydra's consent revoke
+-- sends, DELETE FROM hydra_oauth2_flow WHERE ... consent_challenge_id IN (...),
 -- deletes a flow that held a granted consent (state 5 or 6, no consent
--- error); the text read is the client's whole statement (current_query()),
--- the form Hydra sends. Hydra's janitor, which flushes unfinished and denied
--- requests by requested_at, and a client's delete, whose cascade removes its
--- flows, record nothing; a flow delete run inside a function whose caller's
--- text does not name the table is not recorded either.
+-- error); the text read is the client's whole statement (current_query()).
+-- Hydra's janitor, which deletes flows by login_challenge, a client's delete,
+-- whose cascade removes its flows, and any other statement record nothing.
 --
 -- Same ledger contract as kratos.sql and netbird.sql (ADR 1193): insert-only,
 -- reinstatement by cancel set (goat_reinstate), staged kinds made live by
@@ -224,14 +223,16 @@ BEGIN
    WHERE subject = p_subject AND consent_challenge_id IS NOT NULL
      AND (p_upto IS NULL OR requested_at <= p_upto);
   IF cardinality(ids) = 0 THEN RETURN 0; END IF;
+  -- The flow first: a token Hydra inserts under it afterwards fails its
+  -- foreign-key check instead of staying behind.
+  DELETE FROM public.hydra_oauth2_flow WHERE consent_challenge_id = ANY (ids);
+  GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
   FOREACH t IN ARRAY ARRAY['hydra_oauth2_access', 'hydra_oauth2_refresh', 'hydra_oauth2_code',
                            'hydra_oauth2_oidc', 'hydra_oauth2_pkce'] LOOP
     CONTINUE WHEN to_regclass('public.' || t) IS NULL;
     EXECUTE format('DELETE FROM public.%I WHERE challenge_id = ANY ($1) OR request_id = ANY ($1)', t) USING ids;
     GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
   END LOOP;
-  DELETE FROM public.hydra_oauth2_flow WHERE consent_challenge_id = ANY (ids);
-  GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
   RETURN n;
 END $$;
 
@@ -242,6 +243,9 @@ BEGIN
   IF NOT goat_revoked(p_kind, p_subject) THEN RETURN 0; END IF;
   CASE p_kind
     WHEN 'hydra.consent' THEN
+      IF current_setting('goat.revocation_capturing', true) IS NOT DISTINCT FROM 'on' THEN
+        RETURN 0;
+      END IF;
       -- Part of this revocation, not a new one: capture skips it.
       PERFORM set_config('goat.revocation_applying', 'on', true);
       IF current_setting('goat.revocation_arrival', true) IS NOT DISTINCT FROM 'on' THEN
@@ -300,17 +304,20 @@ BEGIN
   DECLARE s text;
   BEGIN
     IF current_setting('goat.revocation_applying', true) IS NOT DISTINCT FROM 'on'
-       OR current_query() !~* 'hydra_oauth2_flow'
-       OR current_query() ~* 'requested_at'
+       OR current_query() !~* 'delete\s+from\s+"?hydra_oauth2_flow"?\s+where\s.*consent_challenge_id\s+in\s*\('
        OR NOT goat_revocation_kind_live('hydra.consent') THEN
       RETURN NULL;
     END IF;
+    -- Hydra has already ended here what the revoke named; the ledger row ends
+    -- the subject's consents at the other sites only.
+    PERFORM set_config('goat.revocation_capturing', 'on', true);
     FOR s IN SELECT DISTINCT g.subject FROM goat_flows_gone g
               WHERE g.consent_challenge_id IS NOT NULL AND g.state IN (5, 6)
                 AND (g.consent_error IS NULL OR g.consent_error IN ('', '{}', 'null'))
               ORDER BY 1 LOOP
       PERFORM goat_revoke('hydra.consent', s, 'hydra');
     END LOOP;
+    PERFORM set_config('goat.revocation_capturing', 'off', true);
     RETURN NULL;
   END $f$;
   DROP TRIGGER IF EXISTS goat_capture_consent ON public.hydra_oauth2_flow;
