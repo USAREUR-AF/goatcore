@@ -30,8 +30,8 @@ type TopicSchema struct {
 	// version 5): the id is derived from (topic, version) and says nothing
 	// about when a schema arrived.
 	UploadedOrder int64 `db:"uploaded_order" json:"-"`
-	// Content is the schema's bytes (schema version 14), so every site that
-	// holds the row can read them. Nil on a row uploaded before version 14:
+	// Content is the schema's bytes (schema version 15), so every site that
+	// holds the row can read them. Nil on a row uploaded before version 15:
 	// that row's bytes are only in the file at FilePath.
 	Content []byte `db:"content" json:"-"`
 }
