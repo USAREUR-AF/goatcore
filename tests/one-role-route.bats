@@ -459,12 +459,12 @@ PY
 
 @test "on the route, ansible-playbook runs with only the environment the tree names" {
   route_repo
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" LC_ALL=C TERM=xterm SSH_AUTH_SOCK=/tmp/agent https_proxy=http://192.0.2.1:3128 \
+  E="$BATS_TEST_TMPDIR/env.out"
+  env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" LC_ALL=C TERM=xterm SSH_AUTH_SOCK=/tmp/agent https_proxy=http://192.0.2.1:3128 \
     APP_TOKEN=t APP_SECRET_FROM_CFG=s GOAT_DEPLOY_SOURCE_TREE=x ANSIBLE_CACHE_PLUGIN=memory PYTHONPYCACHEPREFIX=/tmp/p \
     FOO=1 OPENSSL_CONF=/tmp/evil.cnf SSL_CERT_FILE=/tmp/ca.pem GCONV_PATH=/tmp/g \
-    python3 -I "$R/ops/scripts/lib/one_role.py" env --repo "$R"
-  [ "$status" -eq 0 ]
-  kept="$(printf '%s' "$output" | tr '\0' '\n' | sed 's/=.*//' | sort | tr '\n' ' ')"
+    python3 -I "$R/ops/scripts/lib/one_role.py" env --repo "$R" > "$E"
+  kept=" $(tr '\0' '\n' < "$E" | sed 's/=.*//' | sort | tr '\n' ' ')"
   echo "kept: $kept"
   for n in PATH HOME LC_ALL TERM SSH_AUTH_SOCK https_proxy APP_TOKEN APP_SECRET_FROM_CFG GOAT_DEPLOY_SOURCE_TREE ANSIBLE_CACHE_PLUGIN PYTHONPYCACHEPREFIX; do
     [[ " $kept" == *" $n "* ]] || { echo "dropped: $n"; false; }
@@ -473,9 +473,9 @@ PY
     [[ " $kept" != *" $n "* ]] || { echo "kept: $n"; false; }
   done
   # The real tree: the secrets its listed roles read are kept.
-  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" DEADMAN_WATCH_TOKEN=t GH_TOKEN=t PAGERDUTY_INTEGRATION_KEY=k FOO=1 \
-    python3 -I "$ROOT/ops/scripts/lib/one_role.py" env --repo "$ROOT"
-  kept="$(printf '%s' "$output" | tr '\0' '\n' | sed 's/=.*//' | sort | tr '\n' ' ')"
+  env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" DEADMAN_WATCH_TOKEN=t GH_TOKEN=t PAGERDUTY_INTEGRATION_KEY=k FOO=1 \
+    python3 -I "$ROOT/ops/scripts/lib/one_role.py" env --repo "$ROOT" > "$E"
+  kept=" $(tr '\0' '\n' < "$E" | sed 's/=.*//' | sort | tr '\n' ' ')"
   [[ " $kept" == *" DEADMAN_WATCH_TOKEN "* && " $kept" == *" GH_TOKEN "* && " $kept" == *" PAGERDUTY_INTEGRATION_KEY "* ]]
   [[ " $kept" != *" FOO "* ]]
   # Every ansible-playbook start in the preflight goes through that environment on the route.
@@ -567,6 +567,7 @@ clone_fixture() {
   mkdir -p "$W/ops/ansible/roles/app/tasks" "$W/ops/ansible/group_vars/zagros_hosts" "$W/ops/ansible/inventory" \
     "$W/ops/pins" "$W/ops/scripts/lib" "$W/ops/netbird" "$W/docs"
   cp "$ROOT/ops/scripts/fresh-source.sh" "$W/ops/scripts/"
+  cp "$ROOT/ops/scripts/lib/source_of_record.py" "$W/ops/scripts/lib/"
   echo 'echo selfheal' > "$W/ops/netbird/selfheal.sh"
   printf 'ops/ansible/inventory/hosts.ini\nops/ansible/group_vars/*/local.yml\n' > "$W/.gitignore"
   echo '- debug: msg=app' > "$W/ops/ansible/roles/app/tasks/main.yml"
@@ -660,7 +661,7 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
 @test "clone: a bare .pyc among the roles is refused; a __pycache__ folder is not" {
   clone_fixture
   printf '__pycache__/\n*.pyc\n' >> "$C/.git/info/exclude"
-  mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"; : > "$C/ops/ansible/filter_plugins/__pycache__/f.cpython-312.pyc"
+  mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"; : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.pyc"
   fresh --reviewed
   [ "$status" -eq 0 ]
   : > "$C/ops/ansible/filter_plugins/goatf.pyc"
@@ -675,6 +676,7 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   printf '__pycache__/\n' >> "$C/.git/info/exclude"
   mkdir -p "$C/ops/ansible/filter_plugins/__pycache__"
   : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.pyc"; : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-312.opt-1.pyc"
+  : > "$C/ops/ansible/filter_plugins/__pycache__/goatf.cpython-314-pytest-9.0.2.pyc"
   fresh --reviewed
   echo "$output"
   [ "$status" -eq 0 ]

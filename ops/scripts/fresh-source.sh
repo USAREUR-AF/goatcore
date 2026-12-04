@@ -86,10 +86,10 @@ while [ $# -gt 0 ]; do
 done
 [ "$OFFLINE" = 1 ] || OFFLINE=0
 PATHS=(ops/ansible ops/pins)
-# Under --reviewed: what a role deploys from (roles copy files from all of ops/),
-# and the local files ignored there that are not part of a deploy's source.
+# Under --reviewed: what a role deploys from (roles copy files from all of ops/).
+# Which ignored files there pass is source_of_record.py's rule (ignored_ok), the
+# same for a clone and an assembled tree.
 REVIEWED_PATHS=(ops)
-IGNORED_OK='^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/'
 
 # --- an assembled tree: goatcore at goatcore.ref with an overlay copied over it ---
 # Its source of record is the pair (goatcore commit, overlay commit), not a trunk
@@ -124,13 +124,14 @@ fi
 # --- reviewed: nothing uncommitted, untracked or ignored in what a deploy reads ---
 if [ "$REVIEWED" = 1 ]; then
   DIRTY="$(git -C "$REPO" status --porcelain --untracked-files=all -- "${REVIEWED_PATHS[@]}" 2>/dev/null || echo "?? (git status failed)")"
-  IGNORED="$(git -C "$REPO" status --porcelain --untracked-files=all --ignored=matching -- "${REVIEWED_PATHS[@]}" 2>/dev/null \
-    | sed -n 's/^!! //p' | grep -Ev "$IGNORED_OK" | sed 's/^/!! /' || true)"
+  IGNORED="$(python3 -I "$HERE/lib/source_of_record.py" reviewed-ignored --repo "$REPO" 2>/dev/null)" \
+    || IGNORED="?? (the ignored-file check did not run: ops/scripts/lib/source_of_record.py reviewed-ignored)"
+  IGNORED="$(printf '%s\n' "$IGNORED" | grep . | sed 's/^\([^?]\)/!! \1/' || true)"
   DIRTY="$(printf '%s\n%s\n' "$DIRTY" "$IGNORED" | grep . || true)"
   if [ -n "$DIRTY" ]; then
     N="$(printf '%s\n' "$DIRTY" | grep -c .)"
     {
-      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; of ignored files, all but the local inventory and test or editor caches), and this run needs a reviewed source; refusing before any host is touched."
+      echo "fresh-source: GB-537 REFUSE — this checkout has $N uncommitted, untracked or ignored file(s) in what a deploy reads (${REVIEWED_PATHS[*]}; of ignored files, all but those neither Ansible nor a role reads), and this run needs a reviewed source; refusing before any host is touched."
       printf '%s\n' "$DIRTY" | sed -n '1,10s/^/    /p'
       if [ "$N" -gt 10 ]; then echo "    … and $((N - 10)) more"; fi
       echo "  fix: land the change on $TRUNK through review, bring this checkout onto it, and re-run; a run renders only what a reviewed commit records."

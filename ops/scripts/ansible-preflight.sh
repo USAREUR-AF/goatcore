@@ -29,7 +29,7 @@
 # the whole tree must also equal the trunk; a feature branch is SUPPOSED
 # to carry its own commits, so it is judged only on what a deploy reads.
 #
-# - HEAD == origin/<branch>      → exec ansible-playbook with args.
+# - HEAD == origin/<branch>      → run ansible-playbook with args.
 # - HEAD ancestor of origin      → REFUSE; print the fast-forward
 #                                  command operator must run first.
 # - Diverged (local commits ahead OR forked) → REFUSE; list local-only
@@ -456,6 +456,23 @@ else
   done
 fi
 
+# Every ansible-playbook start goes through here. On the one-role route it starts
+# with only the environment the tree names (one_role.py env: a fixed base, LC_*,
+# GOAT_*, the route's own settings and the names the tree's files read), so no
+# other variable of the operator's environment reaches the run.
+goat_exec_ansible() {
+  if [ "${ONE_ROLE:-}" = one-role ]; then
+    local keep=() kv
+    while IFS= read -r -d '' kv; do keep+=("$kv"); done < <(python3 -I "$SCRIPT_DIR/lib/one_role.py" env --repo "$REPO_ROOT")
+    if [ "${#keep[@]}" -eq 0 ]; then
+      echo "ansible-preflight: GB-537 REFUSE — the one-role route could not build its environment (ops/scripts/lib/one_role.py env); nothing was run." >&2
+      exit 1
+    fi
+    exec env -i "${keep[@]}" ansible-playbook "$@"
+  fi
+  exec ansible-playbook "$@"
+}
+
 # The source of record this play renders from, for the deploy ledger row
 # (rollback-ledger records it as `source_tree`): {"commit": HEAD} from a clone,
 # {"goatcore", "goatcore_ref", "overlay"} from an assembled tree. Set here, the
@@ -470,7 +487,7 @@ fi
 # The override bypasses staleness checks, not credential loading or argument guards.
 if [ "${GOAT_SKIP_ANSIBLE_PREFLIGHT:-}" = "1" ]; then
   echo "ansible-preflight: BYPASS (GOAT_SKIP_ANSIBLE_PREFLIGHT=1) — running ansible-playbook from possibly-stale tree." >&2
-  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
+  { goat_startup_mark ansible; goat_exec_ansible "$@"; }
 fi
 
 # Current branch on the cwd's worktree. (cwd determines what
@@ -764,10 +781,10 @@ goat_ghcr_parity_check
 # above is what covers them.
 # An assembled tree has no trunk branch of its own: fresh-source.sh above judged
 # it against goatcore.ref and the overlay's main, which is the whole-tree check.
-[ "$ASSEMBLED" = 1 ] && { goat_startup_mark ansible; exec ansible-playbook "$@"; }
+[ "$ASSEMBLED" = 1 ] && { goat_startup_mark ansible; goat_exec_ansible "$@"; }
 case "$BRANCH" in
   main|master) ;;
-  *) { goat_startup_mark ansible; exec ansible-playbook "$@"; } ;;
+  *) { goat_startup_mark ansible; goat_exec_ansible "$@"; } ;;
 esac
 
 # Fetch <trunk-remote>/<branch>. Soft-fail: airgap / network blip shouldn't
@@ -791,12 +808,12 @@ if [ "$BRANCH" = main ] && [ -n "$trunk_sha" ]; then
   ORIGIN_SHA="$trunk_sha"; ORIGIN_REF="$trunk_sha"
 elif ! ORIGIN_SHA="$(git -C "$REPO_ROOT" rev-parse "$ORIGIN_REF" 2>/dev/null)"; then
   echo "ansible-preflight: WARN — no $ORIGIN_REF ref locally (never fetched?). Proceeding without check." >&2
-  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
+  { goat_startup_mark ansible; goat_exec_ansible "$@"; }
 fi
 
 # Happy path.
 if [ "$HEAD_SHA" = "$ORIGIN_SHA" ]; then
-  { goat_startup_mark ansible; exec ansible-playbook "$@"; }
+  { goat_startup_mark ansible; goat_exec_ansible "$@"; }
 fi
 
 # HEAD is ancestor of the trunk remote → cleanly behind, can fast-forward.

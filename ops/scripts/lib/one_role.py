@@ -27,10 +27,10 @@ The route is taken when any argument names one-role.yml. On it:
   - extra vars only as -e key=value with plain values (no quotes, spaces,
     braces or backslashes, which Ansible decodes after this check), and only
     the route's two and the keys listed for the role;
-  - in the environment, only the Ansible and Python settings named here
-    (ANSIBLE_OK, PYTHON_OK, the path variables inside this tree) and none that
-    loads code into the process (CODE_ENV); other variables, such as the
-    secrets listed roles read with lookup('env'), pass;
+  - in the environment, nothing that loads code, steers git or picks the trunk
+    (EARLY_ENV, refused before any other check), no Ansible path setting (they
+    come from this tree's ansible.cfg), and only the Ansible and Python settings
+    named here (ANSIBLE_OK, PYTHON_OK);
   - this tree's ops/ansible/one-role.yml as the only playbook, inventories that
     are files of this tree, an ansible.cfg of this tree in force (run from
     ops/ansible), and every path in Ansible's config, inventory, roles,
@@ -42,6 +42,19 @@ The route is taken when any argument names one-role.yml. On it:
 The play name is matched without regard to case, since macOS file systems
 open One-Role.yml as one-role.yml; any spelling but one-role.yml is then refused.
 
+    one_role.py env --repo DIR
+
+prints, NUL-separated, the NAME=VALUE pairs of this environment that
+ansible-playbook runs with on the route (env -i): a fixed base (KEEP_BASE,
+LC_*), GOAT_*, the route's own settings, and every name the tree reads
+(tree_env_names). Nothing else of the operator's environment reaches the run.
+
+What the route trusts, unchanged by these checks: the Python and Ansible on PATH
+and the collections installed for them (~/.ansible/collections), the operator's
+SSH configuration and agent (~/.ssh/config, SSH_AUTH_SOCK, ControlMaster
+sockets), HOME, and, on an offline run (GOAT_DEPLOY_OFFLINE=1), the clone's own
+trunk ref.
+
 Exit 0 with nothing on stdout when the play is not one-role.yml; exit 0 printing
 `one-role`, then NAME=VALUE lines for ansible-preflight.sh to export (route_env:
 Ansible's module and plugin paths pinned to this tree, facts cached in memory
@@ -51,6 +64,7 @@ source); exit 1 with a GB-537 refusal on stderr
 otherwise; exit 2 on a usage error. Standard library only.
 """
 import configparser
+import glob
 import json
 import os
 import re
@@ -68,7 +82,8 @@ ROUTE_VARS = ("goat_one_role", "goat_one_role_hosts")
 # loads modules, plugins or a connection from elsewhere. Not the SSH argument
 # options (a ProxyCommand runs on the controller; -o HostName connects to a host
 # other than the one named) nor a vault password file or id (an executable one
-# runs): per-host SSH settings belong in the tracked inventory.
+# runs). The operator's own SSH configuration (~/.ssh/config) still applies: it
+# is trusted transport, as for every play.
 VALUE_OPTS = {"-i", "--inventory", "-e", "--extra-vars", "-l", "--limit", "-u", "--user", "-f", "--forks",
               "-T", "--timeout", "--private-key", "--key-file", "--become-user"}
 # Option values passed on to SSH or become: plain, so they stay one argument.
@@ -80,7 +95,8 @@ FLAG_OPTS = {"-b", "--become", "-C", "--check", "-D", "--diff", "-K", "--ask-bec
              "--syntax-check", "--verbose", "--flush-cache", "--force-handlers"}
 VERBOSE = re.compile(r"-v+")
 # Environment that points Ansible at a config, inventory, roles, collections,
-# modules or plugins: each path in it must be inside this tree.
+# modules or plugins: refused on the route, which takes them from this tree's
+# ansible.cfg (a path inside the tree could still be a git-ignored folder).
 PATH_ENV = {"ANSIBLE_HOME", "ANSIBLE_CONFIG", "ANSIBLE_INVENTORY", "ANSIBLE_ROLES_PATH", "ANSIBLE_COLLECTIONS_PATH",
             "ANSIBLE_COLLECTIONS_PATHS", "ANSIBLE_LIBRARY", "ANSIBLE_MODULE_UTILS", "ANSIBLE_PLAYBOOK_DIR"}
 PLUGIN_ENV = re.compile(r"ANSIBLE_[A-Z_]*PLUGINS")
@@ -101,8 +117,19 @@ TAG_ENV = ("ANSIBLE_RUN_TAGS", "ANSIBLE_SKIP_TAGS")
 # cache, and every other Python one can load code into ansible-playbook.
 ANSIBLE_OK = {"ANSIBLE_NOCOLOR", "ANSIBLE_FORCE_COLOR"}
 PYTHON_OK = {"PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}
-# Environment that loads code into every program the route starts.
-CODE_ENV = {"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"}
+# Environment refused before any other check: the dynamic loader's (loads code into
+# every program the route starts), git's (could point the reviewed-source check
+# at another tree), and the switches that pick the trunk the source is judged by.
+EARLY_ENV = re.compile(r"(LD_|DYLD_|GIT_).*|GOAT_ANSIBLE_TRUNK_REMOTE|GOAT_FRESH_SOURCE_TRUNK")
+# ansible-playbook's environment on the route (env -i): these, LC_*, GOAT_*, the
+# route's own settings, and the names the tree reads (tree_env_names).
+KEEP_BASE = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "COLORTERM", "COLUMNS", "LINES",
+             "TZ", "TMPDIR", "SSH_AUTH_SOCK", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY",
+             "http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
+ENV_LOOKUP = re.compile(r"""lookup\(\s*['"](?:ansible\.builtin\.)?env['"]\s*,\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
+ENV_CONFIGURED = re.compile(r"""^\s*-?\s*[a-z0-9_]*envvar[a-z0-9_]*\s*:\s*['"]?([A-Z_][A-Z0-9_]*)['"]?\s*(?:#.*)?$""", re.M)
+ENV_ENVIRON = re.compile(r"""environ(?:\.get)?\s*[\[(]\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
+PYCACHE_DIR = "goat-one-role-pyc."
 # Hosts the route never runs on: Ansible's implicit controller host.
 LOCAL = {"localhost", "localhost.localdomain", "127.0.0.1"}
 ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -218,12 +245,10 @@ def same_tree(repo, books, invs, usage):
             refuse(f"{name} is set, which would run only part of the role", [f"unset {name} and re-run"])
     for name, value in sorted(os.environ.items()):
         if name in PATH_ENV or PLUGIN_ENV.fullmatch(name):
-            for part in re.split(r"[:,]", value):
-                if "$" in part or (part and not inside(repo, part)):
-                    refuse(f"{name} points Ansible at {part}, outside this tree or through a variable, so what runs would not be this tree's",
-                           [f"unset {name}, or point it inside this tree by a plain path, and re-run"])
-        elif name in CODE_ENV or (name.startswith("PYTHON") and name not in PYTHON_OK) or \
-                (name.startswith("ANSIBLE_") and name not in ANSIBLE_OK):
+            refuse(f"{name} is set; on {PLAY} Ansible's config, inventory, roles, collections, module and plugin paths come "
+                   "from this tree's ansible.cfg only, so nothing outside review is read",
+                   [f"unset {name} and re-run from ops/ansible"])
+        elif (name.startswith("PYTHON") and name not in PYTHON_OK) or (name.startswith("ANSIBLE_") and name not in ANSIBLE_OK):
             refuse(f"{name} is set; on {PLAY} the environment carries no Ansible or Python setting but the display "
                    "ones and this tree's paths, so nothing outside the tree changes what runs, where or how",
                    [f"unset {name} and re-run; settings the role needs are in this tree's ansible.cfg, inventory and group_vars"])
@@ -239,7 +264,7 @@ def pinned_paths(here):
     cfg.read(os.path.join(here, "ansible.cfg"))
     out = []
     for name, key in sorted(PINNED.items()):
-        value = os.environ.get(name) or cfg.get("defaults", key, fallback="") or key
+        value = cfg.get("defaults", key, fallback="") or key
         parts = [os.path.realpath(os.path.join(here, os.path.expanduser(p.strip())))
                  for p in re.split(r"[:,]", value) if p.strip()]
         out.append(f"{name}={os.pathsep.join(parts)}")
@@ -263,7 +288,7 @@ def inventory_hosts(invs, here, usage):
     for inv in invs:
         cmd += ["-i", inv]
     cmd.append("--list")
-    with tempfile.TemporaryDirectory(prefix="goat-one-role-pyc.") as pycache:
+    with tempfile.TemporaryDirectory(prefix=PYCACHE_DIR) as pycache:
         env = dict(os.environ)
         env.update(line.split("=", 1) for line in route_env(here, pycache))
         try:
@@ -299,9 +324,52 @@ def inventory_hosts(invs, here, usage):
     return out
 
 
+def tree_env_names(repo):
+    """Environment names this tree's Ansible files read: lookup('env', 'NAME'), a configured
+    *_envvar: NAME (a role reads that name with lookup('env', <var>)), and os.environ in its plugins."""
+    names = set()
+    top = os.path.join(repo, "ops/ansible")
+    for root, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+        for f in files:
+            if not f.endswith((".yml", ".yaml", ".j2", ".py", ".ini", ".json")):
+                continue
+            try:
+                with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            for rx in (ENV_LOOKUP, ENV_CONFIGURED, ENV_ENVIRON):
+                names.update(rx.findall(text))
+    return {n for n in names if not EARLY_ENV.fullmatch(n) and not n.startswith(("PYTHON", "ANSIBLE_"))}
+
+
+def kept_env(repo):
+    """The NAME=VALUE pairs ansible-playbook runs with on the route."""
+    tree = tree_env_names(os.path.realpath(repo))
+    route = set(PINNED) | {"ANSIBLE_CACHE_PLUGIN"} | ANSIBLE_OK | PYTHON_OK
+    return [f"{k}={v}" for k, v in sorted(os.environ.items())
+            if k in KEEP_BASE or k in route or k in tree or k.startswith(("LC_", "GOAT_"))]
+
+
+def fresh_pycache():
+    """A fresh empty bytecode folder; empty ones left by earlier route runs are removed."""
+    for d in glob.glob(os.path.join(tempfile.gettempdir(), PYCACHE_DIR + "*")):
+        try:
+            if not os.path.islink(d) and os.path.isdir(d) and os.stat(d).st_uid == os.getuid():
+                os.rmdir(d)
+        except OSError:
+            pass
+    return tempfile.mkdtemp(prefix=PYCACHE_DIR)
+
+
 def check(repo, args):
     if not on_route(args):
         return
+    for name in sorted(os.environ):
+        if EARLY_ENV.fullmatch(name):
+            refuse(f"{name} is set; on {PLAY} nothing in the environment may load code into the run, point git at another "
+                   "tree, or pick the trunk the source is judged by", [f"unset {name} and re-run"])
     repo = os.path.realpath(repo)
     usage = f"run from ops/ansible: ../scripts/ansible-preflight.sh -i <inventory> {PLAY} -e goat_one_role=<role> -e goat_one_role_hosts=<group or host>"
     if os.environ.get("GOAT_SKIP_ANSIBLE_PREFLIGHT") == "1":
@@ -349,13 +417,16 @@ def check(repo, args):
         refuse(f"goat_one_role_hosts={hosts} reaches no host in the named inventories ({', '.join(invs)}), so the run would do nothing",
                ["name a group with hosts in it, or a host, as ansible-inventory --graph shows them", usage])
     print("one-role")
-    for line in route_env(here, tempfile.mkdtemp(prefix="goat-one-role-pyc.")):
+    for line in route_env(here, fresh_pycache()):
         print(line)
 
 
 def main(argv):
+    if len(argv) == 3 and argv[0] == "env" and argv[1] == "--repo":
+        sys.stdout.write("".join(kv + "\0" for kv in kept_env(argv[2])))
+        return 0
     if len(argv) < 4 or argv[0] != "check" or argv[1] != "--repo" or (len(argv) > 3 and argv[3] != "--"):
-        print("usage: one_role.py check --repo DIR -- <ansible-playbook arguments>", file=sys.stderr)
+        print("usage: one_role.py check --repo DIR -- <ansible-playbook arguments> | one_role.py env --repo DIR", file=sys.stderr)
         return 2
     check(argv[2], argv[4:])
     return 0

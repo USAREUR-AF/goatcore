@@ -304,19 +304,49 @@ def stray_core_edits(repo, overlay_paths):
 
 
 # Under --reviewed: ignored files in these paths that no layer supplied are refused,
-# except the local inventory, test and editor caches, and the controller's own
-# build output (ops/scripts/controller-builds.sh, Go and Rust builds), none of
-# which a listed role ships.
+# except those neither Ansible nor a listed role reads: the local inventory, the
+# play folder's retry files and .cache, editor files, the controller's own build
+# output (ops/scripts/controller-builds.sh), and a plugin's own bytecode.
+# Build output and test caches pass only outside ops/ansible (or under a tests/
+# folder): Ansible searches plugin folders two levels deep, so library/target/ping.py
+# would be the ping module. Ansible reads any .py or YAML file in a __pycache__
+# folder (vars folders, plugin paths) as its own, so in __pycache__ only
+# <stem>.cpython-NNN[-pytest-V][.opt-N].pyc beside a <stem>.py passes; the route has Python
+# read bytecode only from a fresh empty folder, so those are never read.
 REVIEWED_IGNORED = ["ops"]
-IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/)|(^|/)(__pycache__|\.pytest_cache)/|(^|/)\.DS_Store$|\.retry$|\.sw[po]$|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)target/")
+IGNORED_OK = re.compile(r"^ops/ansible/(inventory\.ini|inventory/[^/]*\.ini|\.cache/|[^/]*\.retry$)|(^|/)\.DS_Store$|(^|/)\.[^/]*\.sw[po]$"
+                        r"|^ops/(enrollment/bin|time-hygiene/bin)/|^ops/onboard-runner/onboard-runner$|(^|/)tests/(.*/)?\.pytest_cache/")
+IGNORED_OK_OUTSIDE_ANSIBLE = re.compile(r"(^|/)(target|\.pytest_cache)/|\.retry$")
+PLUGIN_BYTECODE = re.compile(r"(?P<dir>(?:.*/)?)__pycache__/(?P<stem>[^/]+)\.cpython-[0-9]+(?:-pytest-[0-9.]+)?(?:\.opt-[12])?\.pyc")
+
+
+def ignored_ok(repo, path):
+    """Whether an ignored path passes --reviewed (see IGNORED_OK)."""
+    if "/__pycache__/" in "/" + path:
+        m = PLUGIN_BYTECODE.fullmatch(path)
+        return bool(m) and os.path.isfile(os.path.join(repo, m.group("dir"), m.group("stem") + ".py"))
+    return bool(IGNORED_OK.search(path)) or (not path.startswith("ops/ansible/") and bool(IGNORED_OK_OUTSIDE_ANSIBLE.search(path)))
 
 
 def ignored_files(repo, supplied):
-    """Ignored files under REVIEWED_IGNORED that no layer supplied and IGNORED_OK does not cover."""
+    """Ignored files under REVIEWED_IGNORED that no layer supplied and that do not pass ignored_ok.
+    git lists an ignored __pycache__ folder as the folder: its files are judged one by one."""
     rc, out, err = git(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--", *REVIEWED_IGNORED, raw=True)
     if rc != 0:
         return None, err
-    return [r[3:] for r in out.split("\0") if r.startswith("!! ") and r[3:] not in supplied and not IGNORED_OK.search(r[3:])], ""
+    refused = []
+    for r in out.split("\0"):
+        if not r.startswith("!! ") or r[3:] in supplied:
+            continue
+        path = r[3:]
+        files = [path]
+        if path.endswith("/") and "/__pycache__/" in "/" + path:
+            rc, out2, err = git(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", path, raw=True)
+            if rc != 0:
+                return None, err
+            files = [f for f in out2.split("\0") if f]  # an empty folder holds nothing to read
+        refused += [f for f in files if f not in supplied and not ignored_ok(repo, f)]
+    return refused, ""
 
 
 def embargo_entries(m):
@@ -701,7 +731,7 @@ def describe(repo):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["kind", "check", "describe", "patched-paths"])
+    ap.add_argument("cmd", choices=["kind", "check", "describe", "patched-paths", "reviewed-ignored"])
     ap.add_argument("--repo", required=True)
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--quiet", action="store_true")
@@ -712,6 +742,14 @@ def main():
         print("assembled" if marker(repo) is not None else "clone")
     elif a.cmd == "patched-paths":
         for p in patched_paths(repo):
+            print(p)
+    elif a.cmd == "reviewed-ignored":
+        # For fresh-source.sh --reviewed on a clone: the ignored files under ops/ it refuses.
+        ign, err = ignored_files(repo, set())
+        if ign is None:
+            print(f"source_of_record: git status failed: {err}", file=sys.stderr)
+            sys.exit(1)
+        for p in ign:
             print(p)
     elif a.cmd == "check":
         check(repo, a.offline or os.environ.get("GOAT_DEPLOY_OFFLINE") == "1", a.quiet, a.reviewed)
