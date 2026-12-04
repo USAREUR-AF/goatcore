@@ -18,6 +18,7 @@ mod assay;
 mod awake;
 mod billie_machine;
 mod bundle;
+mod bundle_coverage;
 mod complete;
 mod config;
 mod controller;
