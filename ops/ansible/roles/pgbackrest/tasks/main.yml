@@ -622,6 +622,7 @@
     owner: root
     group: root
     mode: "0644"
+  diff: false
   when: wal_retention_governor_enabled | bool
 
 - name: Install wal-retention-governor systemd units

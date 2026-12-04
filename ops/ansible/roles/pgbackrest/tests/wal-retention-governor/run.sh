@@ -62,13 +62,11 @@ lsn_back3=$(psqlp "SELECT pg_current_wal_lsn() - 3*pg_size_bytes(current_setting
 psqlp "SELECT pg_replication_slot_advance('wrg_peer', '$lsn_back3'::pg_lsn)" >/dev/null
 gov; check "3 slot 3 segments behind -> kept degraded" "3 got $(timeout_s)s" is "$(timeout_s)" 900
 
-# 4  advance to current: caught up -> 1min
-# A logical slot's restart_lsn (what holds WAL) moves only past a running-
-# transactions record; write one, then advance past it, twice to be sure.
-for _ in 1 2; do
-  psqlp "SELECT pg_log_standby_snapshot()" >/dev/null
-  psqlp "SELECT pg_replication_slot_advance('wrg_peer', pg_current_wal_lsn())" >/dev/null
-done
+# 4  caught up: a slot whose restart point is the current WAL position. A new
+#    slot starts there, which is the caught-up state, without depending on when
+#    a running-transactions record lets an advanced slot's restart_lsn move.
+psqlp "SELECT pg_drop_replication_slot('wrg_peer')" >/dev/null
+psqlp "SELECT pg_create_logical_replication_slot('wrg_peer','test_decoding')" >/dev/null
 gov; check "4 slot caught up -> connected" "4 got $(timeout_s)s" is "$(timeout_s)" 60
 
 # 5  invalidate the slot past max_slot_wal_keep_size (64MB = 4 segments); a lost slot holds no WAL

@@ -52,13 +52,11 @@ for v in "$CONNECTED" "$DEGRADED"; do
 done
 
 # One query, one value. -q drops command tags. Every session carries the same
-# hardening options (search_path, no non-system relation kinds a login could
-# own, standard strings, no role), even for catalog-only reads: one form
-# everywhere.
-SESSION_OPTIONS="-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none"
+# options, even for catalog-only reads: one form everywhere.
 q() {
-  timeout "$QUERY_TIMEOUT" "$DOCKER" exec -u postgres -e PGOPTIONS="$SESSION_OPTIONS" "$CONTAINER" \
-    psql -X -q -U postgres -At -v ON_ERROR_STOP=1 -c "$1"
+  timeout "$QUERY_TIMEOUT" "$DOCKER" exec -u postgres \
+    -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' \
+    "$CONTAINER" psql -X -q -U postgres -At -v ON_ERROR_STOP=1 -c "$1"
 }
 
 recovery=$(q "SELECT pg_is_in_recovery()") || fail "cannot reach postgres in $CONTAINER"
