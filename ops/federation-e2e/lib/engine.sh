@@ -186,7 +186,16 @@ teardown() {
     fi
   done
 }
-final() { [ "$KEEP" = 1 ] || teardown; }
+# The REST relays are the lab's, for this run only (core_rest_relay). They are stopped on
+# every end of the run (a die, the watchdog, a signal), before the teardown, so a lab kept
+# after a failed run (KEEP=1) holds no listener the deployment never had.
+final() {
+  local s
+  for s in $(partner_list); do
+    docker exec "$HP-$s-core" sh -c '[ -e /run/fe2e-rest-relay.pid ] && kill "$(cat /run/fe2e-rest-relay.pid)"; rm -f /run/fe2e-rest-relay.pid' >/dev/null 2>&1 || true
+  done
+  [ "$KEEP" = 1 ] || teardown
+}
 
 host_exec() { local h="$1"; shift; docker exec -i "$h" "$@"; }
 
@@ -544,14 +553,65 @@ YAML
 }
 
 # zenoh-deploy.yml from the sovereign's clone on its edge host, through the same wrapper
-# phases 11-12 use, against the core host over ssh. REST is published on the core host's
-# address because this is a drill whose checks read it from outside (the play pins it to
-# loopback; an extra var is the documented override).
+# phases 11-12 use, against the core host over ssh. REST keeps the play's loopback bind, as
+# goatbuilder's runs of the play do, so every run renders the same docker-compose; the
+# drill's checks read REST from outside through core_rest_relay.
 core_deploy() { # $1 sovereign, [ansible-playbook arguments]
   local s="$1"; shift
   docker exec -e GOAT_AWS_MODE=none -e GOAT_ANSIBLE_TRUNK_REMOTE=origin -e HOME=/root -w /opt/goat/ops/ansible "$(drv_host "$s")" \
     ../scripts/with-aws none -- ../scripts/ansible-preflight.sh -i inventory/core-router.ini \
-    -e target=core_router -e "site_id=$s" -e goat_zenoh_rest_host=0.0.0.0 "$@" zenoh-deploy.yml
+    -e target=core_router -e "site_id=$s" "$@" zenoh-deploy.yml
+}
+
+# The lab reads each role core's REST surface from the docker host, at <core>:8000. Every
+# run of zenoh-deploy.yml, the harness's and goatbuilder's alike, renders the play's REST
+# bind (127.0.0.1; play vars outrank any deployment value) and so the same docker-compose:
+# admission's dry run refuses a run that would also change the compose file. A relay on the
+# core host, lab-side and outside the deployment, carries <core>:8000 to 127.0.0.1:8000 for
+# the whole run; it survives the role's re-runs. LAB ONLY: it exposes the core's admin REST
+# surface on the lab's own network solely for the harness's readers; no deployment does this.
+core_rest_relay() { # $1 sovereign
+  local h="$HP-$1-core" ip; ip="$(core_ip "$1")"
+  host_exec "$h" sh -c 'cat > /usr/local/bin/fe2e-rest-relay.py' <<'PY'
+import socket, sys, threading
+listen, target = sys.argv[1], ("127.0.0.1", int(sys.argv[2]))
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(65536)
+            if not d:
+                break
+            b.sendall(d)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+import time
+# The bind is retried until the address is free.
+while True:
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind((listen, target[1])); break
+    except OSError:
+        srv.close(); time.sleep(1)
+srv.listen(64)
+while True:
+    c, _ = srv.accept()
+    try:
+        u = socket.create_connection(target, timeout=10)
+    except OSError:
+        c.close(); continue
+    u.settimeout(None)
+    threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+    threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+PY
+  # One relay per core host, however often the core is deployed; final stops it by its pid.
+  host_exec "$h" sh -c '[ -e /run/fe2e-rest-relay.pid ]' && return 0
+  docker exec -d "$h" sh -c "echo \$\$ > /run/fe2e-rest-relay.pid; exec python3 /usr/local/bin/fe2e-rest-relay.py '$ip' 8000"
 }
 
 # The slot fragment a goat-zenoh portal with an empty registry writes at boot
@@ -605,6 +665,7 @@ start_core_role() { # $1 sovereign: the CA root and the bootstrap leaf where the
   fi
   host_exec "$HP-$s-core" docker inspect -f '{{.State.Running}}' "$s-zenoh-router" 2>/dev/null | grep -qx true \
     || die "the goat-zenoh role ran, but no running container $s-zenoh-router is on $HP-$s-core"
+  core_rest_relay "$s"
 }
 
 # A reviewed change to the core's declarations, merged into this sovereign's trunk (its
