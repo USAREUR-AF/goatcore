@@ -18,6 +18,8 @@
 # older than ONBOARD_CLAIM_REQUEUE_AFTER (10 minutes by default; the harness
 # does not set it) back to approved and logs "stale claim re-queued" with the
 # proposal's id. That log line says which site's sweep acted.
+# Each sweep also logs "stale-claim requeue sweep pass", so B is read only
+# after a sweep of its own on the stale copy.
 
 WHO="x10-reaper-$RUN"
 EXPECT=""
@@ -30,6 +32,11 @@ status_at() { cdb "$1" "SELECT status FROM onboard_proposals WHERE id = '$(cat "
 requeues_at() {
   { docker logs "$PFX-console-$1" 2>&1 | grep -F '"stale claim re-queued"' \
       | grep -cF "\"proposal_id\":\"$(cat "$SCRATCH/id")\""; } || true
+}
+
+# sweeps_at <site>: the stale-claim sweep passes that site's console has logged.
+sweeps_at() {
+  { docker logs "$PFX-console-$1" 2>&1 | grep -cF '"stale-claim requeue sweep pass"'; } || true
 }
 
 seed() {
@@ -51,8 +58,14 @@ write_a() { # wait for A's sweep (it runs each minute) once the claim is stale
   status_at a > "$SCRATCH/a"
 }
 write_b() { # B's sweep has run at least once since the claim went stale
-  local left=$(( $(cat "$SCRATCH/stale_at") + 65 - $(now_s) ))
+  local i n0 left=$(( $(cat "$SCRATCH/stale_at") + 1 - $(now_s) ))
   if (( left > 0 )); then sleep "$left"; fi
+  n0=$(sweeps_at b)
+  for i in $(seq 1 75); do
+    (( $(sweeps_at b) > n0 )) && break
+    sleep 1
+  done
+  echo $(( $(sweeps_at b) - n0 )) > "$SCRATCH/b_sweeps"
   status_at b > "$SCRATCH/b"
 }
 
@@ -67,6 +80,11 @@ check() {
   expect_eq "a: the proposal while cut off" "$(cat "$SCRATCH/a")" approved
   expect_eq "b: the proposal while cut off" "$(cat "$SCRATCH/b")" onboarding
   expect_eq "a: stale-claim requeues A's console logged" "$(requeues_at a)" 1
+  if (( $(cat "$SCRATCH/b_sweeps") > 0 )); then
+    ok "b: B's console swept after the claim went stale"
+  else
+    fail "b: B's console logged no stale-claim sweep within 75 s after the claim went stale"
+  fi
   expect_eq "b: stale-claim requeues B's console logged" "$(requeues_at b)" 0
   for s in a b; do
     expect_eq "$s: the proposal after heal" "$(status_at "$s")" approved
