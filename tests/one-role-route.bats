@@ -57,6 +57,8 @@ for line in open(os.path.join(root, "ops/ansible/one-role-roles.txt")):
     extra = sorted(set(p) - {"name", "hosts", "become", "gather_facts", "roles"})
     if extra:
         bad.append(f"{role}: {play} has more than the role: {extra}")
+    if p.get("hosts") != "{{ target | mandatory }}":
+        bad.append(f"{role}: {play} runs on {p.get('hosts')!r}, not on the hosts its command names")
     if p.get("become") is not True:
         bad.append(f"{role}: {play} does not run with become: true, as one-role.yml does")
     if p.get("gather_facts", True) is not True:
@@ -145,11 +147,58 @@ route() {
   route one-role.yml -e goat_one_role=app
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
-  for h in all '*' 'zagros_hosts:all' 'all:!zagros_dev_hosts'; do
+  for h in all '*' 'zagros_hosts:all' 'all:!zagros_dev_hosts' '~.*' '*_hosts' 'all[0:]' 'zagros_hosts:!x' 'g1&g2' 'zagros_hosts[0]'; do
     route one-role.yml -e goat_one_role=app -e "goat_one_role_hosts=$h"
     [ "$status" -eq 1 ]
     [[ "$output" == *"GB-537"* ]]
   done
+}
+
+@test "plain group or host names pass, alone or listed" {
+  for h in zagros_hosts zagros-core-a.example.org 'g1,g2' 'g1:g2'; do
+    route one-role.yml -e goat_one_role=app -e "goat_one_role_hosts=$h"
+    [ "$status" -eq 0 ]
+    [ "$output" = one-role ]
+  done
+}
+
+@test "the route is found whatever comes before the playbook" {
+  route --inventory=hosts.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  [ "$output" = one-role ]
+  route -e@vars.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+}
+
+@test "on the route, extra vars are only -e key=value, so nothing overrides what was checked" {
+  for form in '-egoat_one_role_hosts=all' '--extra=goat_one_role_hosts=all' '--extra-vars=goat_one_role_hosts=all'; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts "$form"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+  for val in '@vars.yml' '{"goat_one_role_hosts": "all"}' 'goat_one_role_hosts="g1 all"'; do
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts -e "$val"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+}
+
+@test "on the route, one-role.yml is the only playbook" {
+  route one-role.yml other.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+}
+
+@test "the route does not take the bypass switch" {
+  R="$BATS_TEST_TMPDIR/routerepo"
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  run env GOAT_SKIP_ANSIBLE_PREFLIGHT=1 python3 "$R/ops/scripts/lib/one_role.py" check --repo "$R" -- \
+    one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"GOAT_SKIP_ANSIBLE_PREFLIGHT"* ]]
 }
 
 @test "ansible-preflight.sh runs the route check before the bypass, and asks for a reviewed source" {
@@ -159,6 +208,9 @@ route() {
   [ -n "$check_line" ] && [ -n "$bypass_line" ]
   [ "$check_line" -lt "$bypass_line" ]
   grep -q 'FS_ARGS+=(--reviewed)' "$S"
+  # A route refusal names the fix, never the bypass; a missing checker fails closed.
+  grep -q 'ansible-preflight: REFUSE — see fresh-source above. The one-role route has no bypass' "$S"
+  grep -q 'ops/scripts/lib/one_role.py is missing' "$S"
 }
 
 @test "the release ladder judges one-role.yml as the role's own play" {
@@ -193,8 +245,11 @@ clone_fixture() {
   O="$BATS_TEST_TMPDIR/origin.git"; W="$BATS_TEST_TMPDIR/seed"; C="$BATS_TEST_TMPDIR/clone"
   git init -q --bare -b main "$O"
   git init -q -b main "$W"
-  mkdir -p "$W/ops/ansible/roles/app/tasks" "$W/ops/pins" "$W/ops/scripts/lib" "$W/docs"
+  mkdir -p "$W/ops/ansible/roles/app/tasks" "$W/ops/ansible/group_vars/zagros_hosts" "$W/ops/ansible/inventory" \
+    "$W/ops/pins" "$W/ops/scripts/lib" "$W/ops/netbird" "$W/docs"
   cp "$ROOT/ops/scripts/fresh-source.sh" "$W/ops/scripts/"
+  echo 'echo selfheal' > "$W/ops/netbird/selfheal.sh"
+  printf 'ops/ansible/inventory/hosts.ini\nops/ansible/group_vars/*/local.yml\n' > "$W/.gitignore"
   echo '- debug: msg=app' > "$W/ops/ansible/roles/app/tasks/main.yml"
   echo 'components: {}' > "$W/ops/pins/fleet-pins.yaml"
   echo doc > "$W/docs/a.md"
@@ -244,6 +299,41 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   fresh
   [ "$status" -eq 0 ]
   [[ "$output" == *WARN* ]]
+}
+
+@test "clone: a file a role copies from elsewhere under ops counts too, edited or committed off the trunk" {
+  clone_fixture
+  echo 'echo changed' > "$C/ops/netbird/selfheal.sh"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"ops/netbird/selfheal.sh"* ]]
+  git -C "$C" commit -qam "selfheal change"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"selfheal change"* ]]
+}
+
+@test "clone: an ignored file among the roles or group_vars is refused; the ignored inventory is not" {
+  clone_fixture
+  echo 'x: 1' > "$C/ops/ansible/inventory/hosts.ini"
+  fresh --reviewed
+  [ "$status" -eq 0 ]
+  echo 'netbird_selfheal_src: /tmp/evil' > "$C/ops/ansible/group_vars/zagros_hosts/local.yml"
+  fresh --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
+}
+
+@test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
+  clone_fixture
+  echo '- debug: msg=local' > "$C/ops/ansible/roles/app/tasks/main.yml"
+  git -C "$C" commit -qam "local role change"
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GOAT_FRESH_SOURCE_TRUNK="$(git -C "$C" rev-parse HEAD)" bash "$C/ops/scripts/fresh-source.sh" --repo "$C" --remote origin --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
 }
 
 @test "clone: a commit not on the trunk outside what a deploy reads passes --reviewed" {
@@ -303,6 +393,16 @@ sor() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1 G
   sor
   [ "$status" -eq 0 ]
   [[ "$output" == *WARN* ]]
+}
+
+@test "assembled: an ignored file in group_vars the overlay did not supply is refused under --reviewed" {
+  assembled_fixture; assemble
+  printf 'ops/ansible/group_vars/*/local.yml\n' > "$T/.git/info/exclude"
+  echo 'x: 1' > "$T/ops/ansible/group_vars/zagros_hosts/local.yml"
+  sor --reviewed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
 }
 
 @test "assembled: a play file written into the tree is still refused (GB-064), with or without --reviewed" {
