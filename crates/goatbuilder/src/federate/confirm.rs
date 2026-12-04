@@ -179,7 +179,10 @@ pub struct Values {
     /// `--confirm`: ask at a terminal for what no flag gives.
     pub ask: bool,
     pub partner_key: Option<String>,
-    pub partner_ca_fingerprint: Option<String>,
+    /// `--partner-ca-fingerprint`, once per CA fingerprint the partner's
+    /// package names: its current CA and, on package v2 during a planned
+    /// rotation, its announced next CA (ADR 1242). Order does not matter.
+    pub partner_ca_fingerprint: Vec<String>,
     pub agreement_digest: Option<String>,
     /// `--place-pointer-package <digest>`: place the package their single
     /// pointer named, the one with this digest (see `pointer`).
@@ -195,7 +198,7 @@ impl Values {
     pub fn active(&self) -> bool {
         self.ask
             || self.partner_key.is_some()
-            || self.partner_ca_fingerprint.is_some()
+            || !self.partner_ca_fingerprint.is_empty()
             || self.agreement_digest.is_some()
             || self.pointer_package.is_some()
             || self.partner_package.is_some()
@@ -324,16 +327,24 @@ pub fn exchange(
     } else {
         (unconfirmed_ca.clone(), true)
     };
+    // Their CA set: the current CA, and on package v2 the next CA they announce
+    // (ADR 1242). Each is a certificate in their CA file and each is read aloud.
+    let their_next = next_ca(&theirs);
+    let their_set: Vec<String> = std::iter::once(their_fp.clone()).chain(their_next.clone()).collect();
     match std::fs::read(&ca_file) {
-        Ok(pem) if pem_fingerprints(&pem).contains(&their_fp) => {}
-        Ok(_) => return fail(
-            "GB-191",
-            format!(
-                "no certificate in {} has their package's CA fingerprint {their_fp}",
-                ca_file.display()
-            ),
-            "do not use it; ask the partner which CA is current and place that certificate there",
-        ),
+        Ok(pem) if their_set.iter().all(|f| pem_fingerprints(&pem).contains(f)) => {}
+        Ok(pem) => {
+            let missing: Vec<String> = their_set
+                .iter()
+                .filter(|f| !pem_fingerprints(&pem).contains(f))
+                .map(|f| if Some(f) == their_next.as_ref() { format!("{f} (the next CA it announces)") } else { f.clone() })
+                .collect();
+            return fail(
+                "GB-191",
+                format!("no certificate in {} has their package's CA fingerprint {}", ca_file.display(), missing.join(" or ")),
+                "do not use it; ask the partner which CAs their package names and place each certificate there",
+            );
+        }
         Err(_) => {
             return stop(
                 format!(
@@ -348,39 +359,53 @@ pub fn exchange(
     let mut rows = Vec::new();
     if interactive {
         s.asker().say(&format!(
-            "\nPhase 5: read the keys aloud\n  On one call with {them}, read yours and listen to theirs. Each side reads\n  the other's back. A key that arrives inside their package proves nothing.\n\n  Yours ({us}):\n    verifying key:   {}\n    CA fingerprint:  {}\n  Theirs ({them}), from their package and the CA certificate that arrived:\n    CA fingerprint:  {}\n",
+            "\nPhase 5: read the keys aloud\n  On one call with {them}, read yours and listen to theirs. Each side reads\n  the other's back. A key that arrives inside their package proves nothing.\n\n  Yours ({us}):\n    verifying key:   {}\n    CA fingerprint:  {}\n{}  Theirs ({them}), from their package and the CA certificate that arrived:\n    CA fingerprint:  {}\n{}",
             groups(&our_key),
             groups(&our_fp),
-            groups(&their_fp)
+            next_ca(&ours).map(|n| format!("    next CA:         {}\n", groups(&n))).unwrap_or_default(),
+            groups(&their_fp),
+            their_next.as_ref().map(|n| format!("    next CA:         {}\n", groups(n))).unwrap_or_default()
         ));
     } else {
         rows.push(ok(
             "read-aloud",
             format!(
-                "read these to {them}: our verifying key {our_key}, our CA fingerprint {our_fp}"
+                "read these to {them}: our verifying key {our_key}, our CA fingerprint {our_fp}{}",
+                next_ca(&ours).map(|n| format!(", our next CA {n}")).unwrap_or_default()
             ),
         ));
     }
 
     // Their CA fingerprint: a flag's value must be theirs; at a terminal the
     // person says it is the one they heard.
-    let fp_how = match s.values.partner_ca_fingerprint.clone() {
-        Some(v) if prompt::same_value(&v, &their_fp) => "flag",
-        Some(v) => {
-            return fail(
-                "GB-191",
-                format!("--partner-ca-fingerprint {v} is not their package's CA fingerprint {their_fp}"),
-                "check the value read aloud with the partner; do not carry on with a fingerprint that differs",
-            )
+    let given = &s.values.partner_ca_fingerprint;
+    let fp_how = match given.is_empty() {
+        false => {
+            if let Some(v) = given.iter().find(|v| !their_set.iter().any(|f| prompt::same_value(v, f))) {
+                return fail(
+                    "GB-191",
+                    format!("--partner-ca-fingerprint {v} is not one of their package's CA fingerprints ({})", their_set.join(", ")),
+                    "check the value read aloud with the partner; do not carry on with a fingerprint that differs",
+                );
+            }
+            if let Some(f) = their_set.iter().find(|f| !given.iter().any(|v| prompt::same_value(v, f))) {
+                return fail(
+                    "GB-191",
+                    format!("their package also names {f} as its next CA, and no --partner-ca-fingerprint gave it; each CA fingerprint is read aloud and given once"),
+                    "read their next CA's fingerprint aloud with the partner, then pass --partner-ca-fingerprint once for each",
+                );
+            }
+            "flag"
         }
-        None if interactive => {
-            let a = s.asker().ask(&format!("Did {them} read this CA fingerprint aloud? Type yes, or press Enter to stop:"));
+        true if interactive => {
+            let what = if their_next.is_some() { "both CA fingerprints" } else { "this CA fingerprint" };
+            let a = s.asker().ask(&format!("Did {them} read {what} aloud? Type yes, or press Enter to stop:"));
             if !prompt::is_yes(&a) {
                 return stop("their CA fingerprint was not confirmed; nothing was written", "run the same command again when you are ready");
             }
             "terminal"
         }
-        None => "",
+        true => "",
     };
 
     // Their verifying key: given by flag, or typed as it is read aloud. It is
@@ -488,6 +513,8 @@ pub fn exchange(
         ])
         .into_iter()
         .chain(issued(&theirs_bytes).map(|d| ("partner_package_issued".to_string(), d)))
+        .chain(their_next.clone().map(|n| ("partner_ca_fingerprint_next".to_string(), n)))
+        .chain(next_ca(&ours).map(|n| ("our_ca_fingerprint_next".to_string(), n)))
         .collect(),
     );
     rows.push(ok("confirm", format!("keys confirmed ({how}): {them}'s verifying key verifies their half, and their CA fingerprint is the one read aloud; both keys written to {}", paths.keyring.display())));
@@ -946,6 +973,25 @@ pub fn migrate(paths: &Paths, st: &mut State, run: &str) -> Option<Step> {
 /// Whether the last keys confirmation holds for the partner's package `bytes`:
 /// the key the keyring binds and the package's CA fingerprint are the ones it
 /// names. `None` when no keys confirmation is journaled (keys bound by hand).
+/// The CA a package announces as its next, read only from a v2 package
+/// (`identity.ca_fingerprint_next`; ADR 1242). A v1 package's grammar has no
+/// such member, so a v1 package carrying one names no next CA.
+fn next_ca(pkg: &serde_json::Value) -> Option<String> {
+    (field(pkg, &["spec"]).as_deref() == Some("federation-package/v2"))
+        .then(|| field(pkg, &["identity", "ca_fingerprint_next"]))
+        .flatten()
+}
+
+/// Whether a recorded next-CA fingerprint and a package's agree: both absent,
+/// or the same value.
+fn same_next(recorded: Option<&String>, package: Option<&String>) -> bool {
+    match (recorded.filter(|v| !v.is_empty()), package) {
+        (None, None) => true,
+        (Some(a), Some(b)) => prompt::same_value(a, b),
+        _ => false,
+    }
+}
+
 fn partner_keys_hold(paths: &Paths, st: &State, bytes: &[u8]) -> Option<bool> {
     let keys = st.confirmations.iter().rev().find(|c| c.kind == "keys" && c.phase == 5)?;
     // With a keys confirmation journaled, a package that cannot be read for its
@@ -960,7 +1006,8 @@ fn partner_keys_hold(paths: &Paths, st: &State, bytes: &[u8]) -> Option<bool> {
     let got = |k: &str| keys.values.get(k).filter(|v| !v.is_empty());
     // The key exactly (base64); the fingerprint as hex (same_value).
     let key_same = matches!((got("partner_key"), keyring_key(&paths.keyring, &them)), (Some(a), Some(b)) if a.trim() == b.trim());
-    let fp_same = matches!((got("partner_ca_fingerprint"), field(&theirs, &["identity", "ca_fingerprint"])), (Some(a), Some(b)) if prompt::same_value(a, &b));
+    let fp_same = matches!((got("partner_ca_fingerprint"), field(&theirs, &["identity", "ca_fingerprint"])), (Some(a), Some(b)) if prompt::same_value(a, &b))
+        && same_next(keys.values.get("partner_ca_fingerprint_next"), next_ca(&theirs).as_ref());
     Some(key_same && fp_same)
 }
 
@@ -1074,13 +1121,17 @@ pub fn keys_unchanged(paths: &Paths, st: &State) -> bool {
         ("our_ca_fingerprint", field(&ours, &["identity", "ca_fingerprint"])),
     ];
     let keys_same = exact.iter().all(|(k, v)| matches!((got(k), v), (Some(a), Some(b)) if a.trim() == b.trim()));
-    let fps_same = hex.iter().all(|(k, v)| matches!((got(k), v), (Some(a), Some(b)) if prompt::same_value(a, b)));
-    // And their CA certificate on disk carries exactly the fingerprint confirmed,
-    // as the normal path checks it: one certificate, that one.
+    let fps_same = hex.iter().all(|(k, v)| matches!((got(k), v), (Some(a), Some(b)) if prompt::same_value(a, b)))
+        && same_next(keys.values.get("partner_ca_fingerprint_next"), next_ca(&theirs).as_ref())
+        && same_next(keys.values.get("our_ca_fingerprint_next"), next_ca(&ours).as_ref());
+    // And their CA certificate file carries exactly the set confirmed, as the
+    // normal path checks it: one certificate per fingerprint, those ones.
     let ca_same = match (got("partner_ca_fingerprint"), std::fs::read(&paths.their_ca)) {
         (Some(fp), Ok(pem)) => {
             let fps = pem_fingerprints(&pem);
-            fps.len() == 1 && prompt::same_value(&fps[0], fp)
+            let mut want: Vec<&String> = vec![fp];
+            want.extend(got("partner_ca_fingerprint_next"));
+            fps.len() == want.len() && want.iter().all(|w| fps.iter().any(|f| prompt::same_value(f, w)))
         }
         _ => false,
     };
@@ -1628,7 +1679,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -1652,7 +1703,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some("sha256:00".into()),
+                partner_ca_fingerprint: vec!["sha256:00".into()],
                 ..Default::default()
             },
             &[],
@@ -1682,7 +1733,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some("not-a-key".into()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -1702,7 +1753,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some(wrong),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -1726,7 +1777,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -1878,7 +1929,7 @@ mod tests {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -2636,6 +2687,116 @@ mod tests {
         )
     }
 
+    // ---- ADR 1242 P4: a partner on package v2 that announces a next CA is
+    // ---- confirmed with both fingerprints, each read aloud.
+
+    /// `party`'s package as v2, announcing `next` as its next CA, signed by
+    /// `party`'s test seed.
+    fn package_v2_next(party: &str, fp: &str, next: &str) -> Vec<u8> {
+        use goat_federation::json::{canonical, parse_document, JVal};
+        let b = package(party, fp, None, party);
+        let JVal::Obj(mut top) = parse_document(&b).unwrap().without_member("signature") else { panic!() };
+        for (k, v) in top.iter_mut() {
+            if k == "spec" {
+                *v = JVal::Str("federation-package/v2".into());
+            }
+            if k == "identity" {
+                if let JVal::Obj(id) = v {
+                    id.push(("ca_fingerprint_next".into(), JVal::Str(next.into())));
+                }
+            }
+        }
+        let hex = seed_hex(party);
+        let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>().try_into().unwrap();
+        let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let sig = ed25519_dalek::Signer::sign(&sk, canonical(&JVal::Obj(top.clone())).as_bytes());
+        top.push(("signature".into(), JVal::Str(base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()))));
+        canonical(&JVal::Obj(top)).into_bytes()
+    }
+
+    fn pems_of(ders: &[&[u8]]) -> String {
+        ders.iter().map(|d| format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", base64::engine::general_purpose::STANDARD.encode(d))).collect()
+    }
+
+    /// The world with xab on v2 announcing a next CA; their CA file holds
+    /// `ders`. Returns the world and the next CA's fingerprint.
+    fn world_v2_next(ders: &[&[u8]]) -> (World, String) {
+        let w = world();
+        let next = sha256(b"fake-next-ca-der");
+        std::fs::write(&w.paths.counterparty, package_v2_next("xab", &w.their_fp, &next)).unwrap();
+        std::fs::write(&w.paths.their_ca, pems_of(ders)).unwrap();
+        (w, next)
+    }
+
+    fn with_fps(w: &World, fps: &[&str]) -> Surface {
+        surface(
+            Values {
+                partner_key: Some(w.their_key.clone()),
+                partner_ca_fingerprint: fps.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            },
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_partner_announcing_a_next_ca_is_confirmed_with_both_fingerprints_in_any_order() {
+        for reversed in [false, true] {
+            let (w, next) = world_v2_next(&[b"fake-ca-der", b"fake-next-ca-der"]);
+            let mut st = State::new("xab");
+            let fps: Vec<&str> = if reversed { vec![&next, &w.their_fp] } else { vec![&w.their_fp, &next] };
+            let step = exchange(&w.paths, &mut with_fps(&w, &fps), &mut st, "r1", &|| true);
+            assert_eq!(code(&step), "continue", "{:?}", step.rows);
+            let c = st.confirmations.iter().rev().find(|c| c.kind == "keys").unwrap();
+            assert_eq!(c.values.get("partner_ca_fingerprint_next").map(String::as_str), Some(next.as_str()));
+            assert!(keys_unchanged(&w.paths, &st), "the set confirmed holds while nothing changes");
+        }
+    }
+
+    #[test]
+    fn a_partner_announcing_a_next_ca_is_refused_with_one_fingerprint() {
+        let (w, next) = world_v2_next(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true);
+        assert_eq!(code(&step), "GB-191");
+        let text: String = step.rows.iter().map(|r| r.detail.clone()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains(&next), "names the next CA it was not given: {text}");
+        assert!(st.confirmations.is_empty());
+    }
+
+    #[test]
+    fn a_next_ca_whose_certificate_has_not_arrived_is_refused() {
+        let (w, next) = world_v2_next(&[b"fake-ca-der"]);
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true);
+        assert_eq!(code(&step), "GB-191");
+        let text: String = step.rows.iter().map(|r| r.detail.clone()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains(&next) && text.contains("no certificate"), "{text}");
+    }
+
+    /// A v1 partner has one CA: a second fingerprint given is refused, and a v1
+    /// package carrying the v2 member is read by v1's grammar (one CA).
+    #[test]
+    fn a_v1_partner_is_confirmed_with_its_one_fingerprint_only() {
+        let w = world();
+        let mut st = State::new("xab");
+        let other = sha256(b"fake-next-ca-der");
+        assert_eq!(code(&exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &other]), &mut st, "r1", &|| true)), "GB-191");
+        let mut st = State::new("xab");
+        assert_eq!(code(&exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true)), "continue");
+    }
+
+    /// The set confirmed is what compose checks: with the next CA's certificate
+    /// gone from their CA file, the keys no longer hold.
+    #[test]
+    fn keys_unchanged_holds_only_while_their_ca_file_carries_the_confirmed_set() {
+        let (w, next) = world_v2_next(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        let mut st = State::new("xab");
+        assert_eq!(code(&exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp, &next]), &mut st, "r1", &|| true)), "continue");
+        std::fs::write(&w.paths.their_ca, pems_of(&[b"fake-ca-der"])).unwrap();
+        assert!(!keys_unchanged(&w.paths, &st));
+    }
+
     /// backout 1: the skip path vouches for what the normal path checks: their CA
     /// certificate on disk carries exactly the fingerprint confirmed.
     #[test]
@@ -2725,7 +2886,7 @@ xac=x"}"#[..]] {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -2738,7 +2899,7 @@ xac=x"}"#[..]] {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],
@@ -2761,7 +2922,7 @@ xac=x"}"#[..]] {
         let mut s = surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
-                partner_ca_fingerprint: Some(w.their_fp.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
                 ..Default::default()
             },
             &[],

@@ -458,7 +458,7 @@ impl Run {
                 // Key values given on the command line are a new answer to
                 // phase 5: it runs, and so does everything that reads its keyring.
                 if p.n == 5
-                    && (s.values.partner_key.is_some() || s.values.partner_ca_fingerprint.is_some())
+                    && (s.values.partner_key.is_some() || !s.values.partner_ca_fingerprint.is_empty())
                 {
                     break;
                 }

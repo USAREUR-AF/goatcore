@@ -15,10 +15,13 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
 - Built in `goatbuilder federate`: a peering selects v2 with `peerings[].package: v2`
   (FED_PACKAGE_VERSION reaches the phases); phase 3 then emits v2 and phase 6 composes it. A v1
   peering's phases are unchanged.
+- Built in phase 5 (`crates/goatbuilder/src/federate/confirm.rs`): a partner whose v2 package
+  announces a next CA is confirmed with both fingerprints, `--partner-ca-fingerprint` given once
+  for each (any order), each read aloud and each certificate present in their CA file; the keys
+  confirmation records the set, and the checks before each later phase hold the set.
 - Not built:
   - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
-  - carrying the CA set through phase 5, admission and the edge role, which read the current CA
-    only;
+  - carrying the CA set through admission and the edge role, which read the current CA only;
   - the `rotate … ca` stage;
   - v2 in the Go reference implementation;
   - v2 in the partner bundle.

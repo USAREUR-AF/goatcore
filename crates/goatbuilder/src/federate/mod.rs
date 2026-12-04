@@ -1452,7 +1452,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         // confirmation 1 is not asked again: phase 5 is done, and
                         // the phases after it are planned again from the new package.
                         confirm::Verdict::Continue if s.values.partner_key.is_none()
-                            && s.values.partner_ca_fingerprint.is_none()
+                            && s.values.partner_ca_fingerprint.is_empty()
                             && confirm::keys_unchanged(&r.paths, &r.state) =>
                         {
                             checks.push(row("confirm", "the keys confirmed before are unchanged for the new package: confirmation 1 is not asked again".into()));
