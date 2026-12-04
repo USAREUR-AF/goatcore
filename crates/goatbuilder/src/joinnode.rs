@@ -4608,7 +4608,7 @@ mod tests {
         let agent = &ph[at(&ph, " spire-agent-deploy.yml ")];
         assert_eq!((agent.n, agent.kind), (13, "A"));
         let a = &agent.cmd;
-        assert!(a.contains("-l node-x") && a.contains("-e spire_agent_ca_holder=core-b") && a.contains("-e spire_agent_site_id=zagros-b"), "{a}");
+        assert!(a.contains("-l node-x") && a.contains("-e spire_agent_ca_holder=core-b") && a.contains(r#"-e '{"spire_agent_site_id":"zagros-b"}'"#), "{a}");
         assert!(!a.contains(" -e site_id="), "an extra site_id would make the holder's site match any: {a}");
         assert!(a.contains("spire_agent_server_address={{ hostvars[\"core-b\"].spire_server_bind_address }}") && a.contains("-e spire_agent_server_port=8081"), "{a}");
         assert!(at(&ph, "spire-mesh-rule-check.py") < at(&ph, " spire-agent-deploy.yml ") && at(&ph, " spire-agent-deploy.yml ") < at(&ph, "herd-connector-deploy.yml"));

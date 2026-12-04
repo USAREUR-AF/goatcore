@@ -202,6 +202,24 @@ class Addresses(unittest.TestCase):
                 check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
             self.assertIn("core-b", str(e.exception))
 
+    def test_a_group_with_children_or_an_inventory_not_plain_ini_is_undecided(self):
+        # Ansible resolves members through [group:children] and reads YAML
+        # inventories; this check reads neither, so it does not decide.
+        mesh = (f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
+                f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
+        for extra in (("zagros-b-network-jump.ini", "[zagros_b_network_jump_hosts]\nnj-1\n"
+                                                    "[zagros_b_network_jump_hosts:children]\nnj_extra\n[nj_extra]\nnj-3\n"),
+                      ("more.yml", "all:\n  children:\n    zagros_b_network_jump_hosts:\n      hosts:\n        nj-3:\n"),
+                      ("more.yaml", "all: {}\n"),
+                      ("more.json", "{}\n")):
+            with self.subTest(extra[0]), tempfile.TemporaryDirectory() as d:
+                inv = Path(d)
+                self.write(inv, mesh)
+                (inv / extra[0]).write_text(extra[1])
+                with self.assertRaises(check.Undecided) as e:
+                    check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+                self.assertIn("zagros_b_network_jump_hosts", str(e.exception))
+
 
 class Absent(unittest.TestCase):
     """(c): with the switch off, the rule is gone from the live policy."""
