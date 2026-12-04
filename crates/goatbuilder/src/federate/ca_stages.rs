@@ -92,6 +92,9 @@ pub struct Facts {
     pub agreement_our_next: Option<String>,
     /// Phase 14 passed after the record entered its stage.
     pub phase_14_since_stage: bool,
+    /// Phase 8 passed after the record's `since`: a switch's leaves are
+    /// re-issued.
+    pub phase_8_since_stage: bool,
     /// The leaves our hosts present for this peering, read back: (which, the
     /// fingerprint of the CA that issued it). `None`: not read back.
     pub leaves: Option<Vec<(String, String)>>,
@@ -396,14 +399,19 @@ fn preconditions(stage: Stage, f: &Facts) -> Result<Option<String>> {
                 ca_rotation::require(Path::new("<the CA rotation record>"), "switch")?;
                 unreachable!("switch never runs without a record");
             };
-            if r.stage != "announced" && r.stage != "switched-back" {
+            // A switch whose phase 8 has not passed since it was recorded resumes.
+            let resumes = r.stage == "switched" && !f.phase_8_since_stage;
+            if r.stage == "switched" && !resumes {
+                return Err(not_yet(p, w, format!("the switch recorded at {} has re-issued our leaves (phase 8 passed since); carry on with goatbuilder federate {p} --from 9, and retire once phase 14 has passed. Nothing ran", r.since)));
+            }
+            if r.stage != "announced" && r.stage != "switched-back" && !resumes {
                 return Err(not_yet(p, w, format!("switch follows announce, and the CA rotation record of {p} is at stage '{}'; start with goatbuilder federate rotate {p} ca announce --next-ca <pem>. Nothing ran", r.stage)));
             }
             let next = r.next.clone().unwrap_or_default();
             if f.agreement_our_next.as_deref() != Some(next.as_str()) {
                 return Err(not_yet(p, w, format!("switch is refused until the agreement both sides confirmed names our next CA {next} as ca_fingerprint_next; the agreement on disk names {}. Nothing ran", f.agreement_our_next.as_deref().unwrap_or("none"))));
             }
-            if !f.phase_14_since_stage {
+            if !resumes && !f.phase_14_since_stage {
                 return Err(not_yet(p, w, format!("the announce run has not passed phase 14 since our next CA was announced; run goatbuilder federate {p} --from 5 until phase 14 passes, then switch. Nothing ran")));
             }
             Ok(Some(next))
@@ -478,8 +486,11 @@ fn plan(stage: Stage, o: &super::Options, f: &Facts, place: &Path, work: &Path, 
             o.from.max(3)
         ),
         Stage::Switch => format!(
-            "write the CA rotation record {} (stage switched); run phases {} to 14, phase 8 re-issuing our leaves under our next CA {next}",
-            place.display(),
+            "{}; run phases {} to 14, phase 8 re-issuing our leaves under our next CA {next}",
+            match f.record.as_ref().filter(|r| r.stage == "switched") {
+                Some(r) => format!("resume the switch {} recorded at {} (the record is kept)", r.id, r.since),
+                None => format!("write the CA rotation record {} (stage switched)", place.display()),
+            },
             o.from.max(8)
         ),
         Stage::Retire => format!(
@@ -564,13 +575,12 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
             .as_str()
             .map(String::from)
     });
-    let phase_14_since_stage = match (super::state::State::load(&work, o.with), record.as_ref()) {
-        (Ok(st), Some(r)) => st
-            .phases
-            .get(&14)
-            .is_some_and(|ph| ph.outcome == super::state::Outcome::Passed && ph.at > r.since),
+    let state = super::state::State::load(&work, o.with).ok();
+    let passed_since = |n: u32| match (state.as_ref(), record.as_ref()) {
+        (Some(st), Some(r)) => st.phases.get(&n).is_some_and(|ph| ph.outcome == super::state::Outcome::Passed && ph.at > r.since),
         _ => false,
     };
+    let (phase_8_since_stage, phase_14_since_stage) = (passed_since(8), passed_since(14));
     let next_ca = match ca.next_ca.as_ref() {
         Some(path) => Some(std::fs::read(path).map_err(|e| not_yet(o.with, ca.stage.as_deref().unwrap_or("?"), format!("--next-ca {} cannot be read ({e}); nothing ran", path.display())))?),
         None => None,
@@ -585,6 +595,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         compromised: ca.compromised,
         agreement_our_next,
         phase_14_since_stage,
+        phase_8_since_stage,
         // Read back below, for retire only, once the record and the profile allow it.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
@@ -798,16 +809,21 @@ fn gap(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path, ne
 /// next CA's.
 fn switch(repo: &Path, o: &super::Options, f: &Facts, place: &Path) -> Result<crate::Report> {
     let mut r = f.record.clone().expect("switch's preconditions require a record");
-    r.stage = "switched".into();
-    r.id = format!("ca-switch-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
-    r.since = super::state::now();
-    ca_rotation::write(place, &r)?;
+    // A resumed switch (stage switched, phase 8 not passed since) keeps its
+    // record: the same id and time.
+    if r.stage != "switched" {
+        r.stage = "switched".into();
+        r.id = format!("ca-switch-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+        r.since = super::state::now();
+        ca_rotation::write(place, &r)?;
+    }
     let from = o.from.max(8);
     let mut s = super::run::Surface {
         stage: "rotate",
-        // Once phase 8 has re-issued the leaves, the plain resume carries on
+        // Until phase 8 has re-issued our leaves, the command that carries on
+        // is the same switch (a resume); after it, the plain run
         // (rotation::after_phase), so following a stop never mints another set.
-        again: (from <= 8).then(|| format!("goatbuilder federate {} --from 9", o.with)),
+        again: (from <= 8).then(|| format!("goatbuilder federate {} {} ca switch", super::rotation::VERB, o.with)),
         rotate_leaves: from <= 8,
         resume: false,
         ..Default::default()
@@ -901,6 +917,7 @@ mod tests {
             compromised: false,
             agreement_our_next: None,
             phase_14_since_stage: false,
+            phase_8_since_stage: false,
             leaves: None,
             min_valid_seconds: 86_400,
             term_seconds: Ok(0),
@@ -1072,6 +1089,20 @@ mod tests {
         assert!(e.to_string().contains("phase 14"), "{e}");
         f.phase_14_since_stage = true;
         assert_eq!(check(Stage::Switch, &f).unwrap(), Some(next.to_string()));
+    }
+
+    /// A switch whose phase 8 has not passed since it was recorded resumes,
+    /// before phase 14 passes since; once phase 8 has passed, switch is refused.
+    #[test]
+    fn switch_resumes_until_its_phase_8_passes() {
+        let next = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let mut f = facts(true, Some(record("switched", Some(next))));
+        f.agreement_our_next = Some(next.into());
+        assert_eq!(check(Stage::Switch, &f).unwrap(), Some(next.to_string()));
+        f.phase_8_since_stage = true;
+        let e = check(Stage::Switch, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("--from 9"), "{e}");
     }
 
     /// After --back the rotation is announced again in effect: switch may run again.
