@@ -942,6 +942,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
     // Phase 5 confirmed in this run writes the keyring phase 6 reads: the
     // phases after it are planned again from what is there now.
     let mut replanned: Option<Vec<Phase>> = None;
+    let mut incoming_named = false;
     for planned in &phases {
         if migration_stopped {
             break;
@@ -953,6 +954,15 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // Before each phase after 5 this run reaches, run or skipped: the
         // partner's package on disk is the one the last confirmation names. A
         // phase in between (compose, a play) could have replaced it.
+        // A package of the partner's waiting unconfirmed is named once, by the
+        // first phase from 5 this run reaches, when nothing in the run asks
+        // about it (phase 5 with values asks, confirm::incoming).
+        if ph.n >= 5 && !incoming_named && !s.values.active() {
+            if let Some(d) = run.as_ref().and_then(|r| confirm::incoming_waiting(&r.paths, &r.state)) {
+                checks.push(Check { name: "warn".into(), ok: true, detail: format!("WARN: {d}"), fix: None });
+            }
+            incoming_named = true;
+        }
         if ph.n > 5 {
             if let Some(r) = run.as_mut() {
                 if let Some(step) = confirm::compose_guard(&r.paths, &r.state, ph.n) {
