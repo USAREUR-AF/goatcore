@@ -1458,3 +1458,51 @@ fn announcing_measures_the_next_ca_against_the_declared_term_too() {
     assert!(!a.record.exists(), "a record was written");
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
+
+/// A fresh switch starts with no kept pairs: a kept set left at
+/// `<work>/pki/.switch-previous` is removed before phase 8, so the pairs phase
+/// 8 keeps (here a stand-in that keeps the pairs in place when none are kept,
+/// as the leaf helper does) are the ones that switch replaced, which `--back`
+/// puts back. A kept set that cannot be removed refuses the switch (GB-254)
+/// naming it, and the record is unchanged.
+#[test]
+fn a_fresh_switch_removes_a_kept_set_left_behind_first() {
+    let a = announced_world();
+    let pki = a.w.work.join("pki");
+    let kept = pki.join(".switch-previous");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("peering-outward.pem"), "STALE CERT").unwrap();
+    std::fs::write(pki.join("peering-outward.pem"), "REPLACED CERT").unwrap();
+    let snapshot = a.w.root.path().join("kept-at-phase-8");
+    exe(
+        &a.w.repo.join("ops/federation/standup/mint-peering-leaves.sh"),
+        &format!(
+            "#!/bin/sh\nif [ \"$FED_CA_SIGNING\" = next ] && [ ! -d '{k}' ]; then mkdir '{k}' && cp '{p}/peering-outward.pem' '{k}/' && cp -R '{k}' '{s}'; echo NEW > '{p}/peering-outward.pem'; fi\n",
+            k = kept.display(),
+            p = pki.display(),
+            s = snapshot.display()
+        ),
+    );
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-254"), "{t}");
+    assert_eq!(
+        std::fs::read_to_string(snapshot.join("peering-outward.pem")).unwrap_or_default(),
+        "REPLACED CERT",
+        "the pairs kept at phase 8 are the ones the switch replaced: {t}"
+    );
+
+    use std::os::unix::fs::PermissionsExt;
+    let a = announced_world();
+    let pki = a.w.work.join("pki");
+    let kept = pki.join(".switch-previous");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("peering-outward.pem"), "STALE CERT").unwrap();
+    std::fs::set_permissions(&pki, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "switch"]);
+    std::fs::set_permissions(&pki, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-254") && t.contains(".switch-previous"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+}

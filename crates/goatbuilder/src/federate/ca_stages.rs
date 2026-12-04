@@ -1458,6 +1458,22 @@ mod tests {
         assert_eq!(crate::federate::ca_rotation::read(&place).unwrap().unwrap().stage, "announced");
     }
 
+    /// Phase 14 passing after a gap clears the pairs a switch kept.
+    #[test]
+    fn phase_14_passing_after_a_gap_clears_the_kept_pairs() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        let mut paths = crate::federate::run::Paths::new(&work.display().to_string());
+        let place = d.path().join("state/xab-ca-rotation.json");
+        paths.ca_rotation = Some(place.clone());
+        let kept = paths.pki.join(KEPT_PAIRS);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("peering-outward.pem"), "a kept pair").unwrap();
+        crate::federate::ca_rotation::write(&place, &record("gap", Some("sha256:22"))).unwrap();
+        after_phase_14(&paths);
+        assert!(!kept.exists(), "the kept pairs are cleared");
+    }
+
     // --- --next-ca outlives the agreement's term and a leaf -------------------------
 
     /// --next-ca must be valid for the agreement's term plus a leaf's lifetime:
