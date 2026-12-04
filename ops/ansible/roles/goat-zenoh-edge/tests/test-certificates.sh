@@ -150,6 +150,20 @@ else
   fail "intermediate CA: the play failed"; grep -E 'refused' "$LOG" | head -4
 fi
 
+# A hand-placed file holds our set and only the issuers in its own chain: an
+# unrelated CA beside them could issue leaves taken as ours, so it is refused.
+cat "$T/mid-ca.pem" "$T/root-ca.pem" "$T/rogue-ca.pem" > "$T/edge/mid-bundle-rogue.pem"
+expect_refusal "a hand-placed bundle holding a CA outside our set's chain" "$W" "$T/edge/mid-rogue/tls" \
+  "$(fp "$T/rogue-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle-rogue.pem"
+if grep -qF "is not an issuer in our CA set's chain" "$LOG"; then
+  pass "the refusal says the unrelated CA is not an issuer in our set's chain"
+else
+  fail "the unrelated CA's refusal does not say why"; grep -E 'refused' "$LOG" | head -4 || true
+fi
+cat "$T/ours-ca.pem" "$T/rogue-ca.pem" > "$T/edge/ours-rogue.pem"
+expect_refusal "a hand-placed file holding our CA and an unrelated CA" "$(case_work ours-rogue)" "$T/edge/ours-rogue/tls" \
+  "$(fp "$T/rogue-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/ours-rogue.pem"
+
 # --- our CA, from the working directory -------------------------------------------
 # When goat_zenoh_edge_our_ca_path is the role's own <cert_dir>/our-ca.pem (its
 # default with the switch on), the role installs our CA itself, from
