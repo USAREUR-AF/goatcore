@@ -1503,6 +1503,23 @@ mod tests {
         assert!(check_their_ca(&open, &set).is_err(), "an unterminated block is refused");
     }
 
+    #[test]
+    fn their_ca_file_holds_only_certificate_blocks_in_the_standard_form() {
+        let set = vec![sha256(b"cur"), sha256(b"next")];
+        let one = String::from_utf8(pem(&[b"cur"])).unwrap();
+        let two = String::from_utf8(pem(&[b"next"])).unwrap();
+        for (what, bad) in [
+            ("text between blocks", format!("{one}subject=CN=next\n{two}")),
+            ("a block that is not a certificate", format!("{one}{two}-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n")),
+            ("an undecodable block", format!("{one}-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n{two}")),
+        ] {
+            let e = check_their_ca(bad.as_bytes(), &set).unwrap_err();
+            assert!(e.contains("a CA file holds only CERTIFICATE blocks in the standard form"), "{what}: {e}");
+        }
+        let crlf = format!("{one}{two}").replace('\n', "\r\n");
+        assert_eq!(check_their_ca(crlf.as_bytes(), &set), Ok(()), "CRLF line ends are the standard form too");
+    }
+
     // ---- ADR 1242 decision 4: the summary names every
     // ---- certificate the placed file holds, in the file's order.
 

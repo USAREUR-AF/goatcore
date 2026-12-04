@@ -3150,6 +3150,21 @@ mod tests {
         assert!(!held.exists(), "the held file is removed once the set is placed");
     }
 
+    /// Their CA file is written from the certificates the check read, in
+    /// standard form, never as the bytes were given.
+    #[test]
+    fn their_ca_file_is_written_from_the_certificates_the_check_read() {
+        let (w, _state) = world_replacing(&[b"fake-ca-der"], &[b"fake-ca-der", b"fake-next-ca-der"], b"fake-ca-der", Some(b"fake-next-ca-der"));
+        let held = w.paths.their_ca.with_file_name("theirs-ca.pem.replacement");
+        let standard = pems_of(&[b"fake-ca-der", b"fake-next-ca-der"]);
+        let given = format!("\r\n{}", standard.replace('\n', "\r\n"));
+        std::fs::write(&held, &given).unwrap();
+        let from = vec![w.their_fp.clone()];
+        let to = vec![w.their_fp.clone(), sha256(b"fake-next-ca-der")];
+        replace_their_ca(&w.paths, &from, &to, given.as_bytes(), &held, &sha256(b"our-ca-der")).unwrap();
+        assert_eq!(std::fs::read_to_string(&w.paths.their_ca).unwrap(), standard);
+    }
+
     /// Their CA file is replaced in one rename: a replacement that fails
     /// leaves the old file where it was, whole.
     #[test]
