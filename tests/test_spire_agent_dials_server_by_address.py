@@ -124,7 +124,7 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
         picked = [named(main, n) for n in self.TASK_NAMES]
         (self.tmp / "tasks.yml").write_text(yaml.safe_dump(picked, sort_keys=False))
 
-    def run_role(self, agent_exists, healthy, recorded=None):
+    def run_role(self, agent_exists, healthy, recorded=None, check=False):
         log = self.tmp / "docker.log"
         log.write_text("")
         play = self.tmp / "play.yml"
@@ -144,7 +144,7 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
                    FAKE_LOG=str(log), AGENT_INSPECT_RC="0" if agent_exists else "1",
                    HEALTH_RC="0" if healthy else "1",
                    RECORDED_HEALTH=recorded or ("healthy" if healthy else "unhealthy"))
-        r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)],
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)] + (["--check"] if check else []),
                            env=env, capture_output=True, text=True)
         ups = [l.split(" up -d ", 1)[1] for l in log.read_text().splitlines()
                if l.startswith("compose ") and " up -d " in l]
@@ -175,6 +175,14 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
         r, _ = self.run_role(agent_exists=True, healthy=False)
         self.assertIn("in 3 checks", " ".join((r.stdout + r.stderr).split()))
 
+    def test_check_mode_neither_waits_nor_refuses(self):
+        # Under --check the command tasks do not run, so the wait has no
+        # status to read; a check run must not report a refusal.
+        r, ups = self.run_role(agent_exists=True, healthy=False, check=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("X-ANSIBLE-007", r.stdout + r.stderr)
+        self.assertEqual(ups, [])
+
     def test_no_agent_yet_brings_up_the_server_only(self):
         r, ups = self.run_role(agent_exists=False, healthy=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -182,7 +190,10 @@ class RoleBringsTheAgentUpWithAHealthyServer(unittest.TestCase):
 
     def test_the_wait_is_bounded_by_role_defaults(self):
         defaults = yaml.safe_load((ROOT / "ops/ansible/roles/spire/defaults/main.yml").read_text())
-        self.assertEqual(defaults["spire_server_health_retries"], 10)
+        # Covers the server's 20 s start period and two 30 s healthcheck
+        # intervals: (retries) x delay >= 80 s.
+        self.assertGreaterEqual(defaults["spire_server_health_retries"] * defaults["spire_server_health_delay_s"], 80)
+        self.assertEqual(defaults["spire_server_health_retries"], 15)
         self.assertEqual(defaults["spire_server_health_delay_s"], 6)
 
 

@@ -438,6 +438,9 @@
   until: spire_srv_health.rc == 0 and (spire_srv_health.stdout | trim) == 'healthy'
   failed_when: false
   changed_when: false
+  # --check runs no command, so there is no status to wait for; the up
+  # tasks around it do not run either.
+  when: not ansible_check_mode
 
 - name: spire | refuse when spire-server never reports healthy
   ansible.builtin.fail:
@@ -447,7 +450,9 @@
       {{ spire_server_health_delay_s | int }} s apart (last answer:
       {{ (spire_srv_health.stdout | default('') or spire_srv_health.stderr | default('') or ('exit ' ~ (spire_srv_health.rc | default('unknown')))) | trim }}).
       spire-agent was left as it was. Read: docker logs --tail 50 spire-server
-  when: spire_srv_health.rc != 0 or (spire_srv_health.stdout | trim) != 'healthy'
+  when:
+    - not ansible_check_mode
+    - spire_srv_health.rc != 0 or (spire_srv_health.stdout | trim) != 'healthy'
 
 - name: spire | up spire-agent with the healthy spire-server
   ansible.builtin.command:
