@@ -188,7 +188,8 @@ teardown() {
 }
 # The REST relays are the lab's, for this run only (core_rest_relay). They are stopped on
 # every end of the run (a die, the watchdog, a signal), before the teardown, on every core
-# host of this run, so a lab kept after a failed run (KEEP=1) holds no listener the
+# host of this run (its own HOSTS, never a name match, so a lab beside it under another
+# FE2E_HOST_PREFIX keeps its relays), so a lab kept after a failed run (KEEP=1) holds no listener the
 # deployment never had.
 # RELAY_RUNNING, run inside a core host: true when /run/fe2e-rest-relay.pid names a live
 # process running the relay script (its first argument), with its pid in $p. A pid file left by a
@@ -197,7 +198,8 @@ teardown() {
 RELAY_RUNNING='p=$(cat /run/fe2e-rest-relay.pid 2>/dev/null) && [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] && [ "$(tr "\000" "\n" < "/proc/$p/cmdline" | sed -n 2p)" = /usr/local/bin/fe2e-rest-relay.py ]'
 final() {
   local h
-  for h in $(docker ps --format '{{.Names}}' --filter "name=^$HP-" 2>/dev/null | grep -- '-core$'); do
+  for h in "${HOSTS[@]}"; do
+    case "$h" in *-core) ;; *) continue ;; esac
     docker exec "$h" sh -c "if $RELAY_RUNNING; then kill \"\$p\"; fi; rm -f /run/fe2e-rest-relay.pid" >/dev/null 2>&1 || true
   done
   [ "$KEEP" = 1 ] || teardown

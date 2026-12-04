@@ -1336,9 +1336,23 @@ def rest_relay_checks():
     m = re.search(r"^RELAY_RUNNING='(.*)'$", e, re.M)
     check(m is not None, "relay: engine.sh defines no one-line RELAY_RUNNING")
     fin = re.search(r"^final\(\) \{\n(.*?)\n\}", e, re.M | re.S)
-    check(fin is not None and "partner_list" not in fin.group(1) and "-core$" in fin.group(1)
+    check(fin is not None and "partner_list" not in fin.group(1) and "docker ps" not in fin.group(1)
+          and '"${HOSTS[@]}"' in fin.group(1) and "*-core)" in fin.group(1)
           and "$RELAY_RUNNING" in fin.group(1),
-          "relay: final() does not stop the relay on every core host through RELAY_RUNNING")
+          "relay: final() does not stop the relay on each of this run's own core hosts (HOSTS) through RELAY_RUNNING")
+    # The loop itself, run with docker standing in: a lab beside this one under another
+    # prefix (fed-nh beside fed) is never touched.
+    if fin is not None:
+        with tempfile.TemporaryDirectory() as d:
+            write_text(os.path.join(d, "docker"), "#!/bin/sh\n[ \"$1\" = exec ] && echo \"$2\" >> \"%s/touched\"\n[ \"$1\" = ps ] && printf 'fed-xaa-core\\nfed-nh-xaa-core\\nfed-xaa-edge\\n'\nexit 0\n" % d)
+            os.chmod(os.path.join(d, "docker"), 0o755)
+            script = ("HP=fed; HOSTS=(fed-xaa-core fed-xaa-edge fed-xaa-ops fed-xab-core); KEEP=1; RELAY_RUNNING=true\n"
+                      "teardown() { :; }\nfinal() {\n" + fin.group(1) + "\n}\nfinal\n")
+            p = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]),
+                               capture_output=True, text=True)
+            got = read_text(os.path.join(d, "touched")).split() if os.path.exists(os.path.join(d, "touched")) else []
+            check(p.returncode == 0 and got == ["fed-xaa-core", "fed-xab-core"],
+                  f"relay: final() stopped relays on {got} (rc {p.returncode}), not on this run's own cores fed-xaa-core fed-xab-core")
     start = re.search(r"^core_rest_relay\(\) \{.*?^\}", e, re.M | re.S)
     check(start is not None and 'sh -c "$RELAY_RUNNING" && return 0' in start.group(0),
           "relay: core_rest_relay does not check the pid file names a running relay")
