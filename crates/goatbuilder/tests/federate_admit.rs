@@ -2331,10 +2331,11 @@ fn an_inventory_whose_host_variables_cannot_be_read_is_refused() {
     assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
 }
 
-/// Compose cleans mount paths and keeps the last mount for a target, and a
-/// mount inside another's target replaces what the router reads there, and
-/// a `$` written as a YAML escape is interpolated at the restart: each is
-/// refused before anything is placed.
+/// Compose cleans mount paths and keeps the last mount for a target, a
+/// mount inside another's target replaces what the router reads there, a
+/// `$` written as a YAML escape or inside `!!binary` is interpolated at the
+/// restart, and a volume with a fourth field is not what the parser reads:
+/// each is refused before anything is placed.
 #[test]
 fn a_compose_file_that_mounts_other_files_than_it_shows_is_refused() {
     let tls = "      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
@@ -2343,6 +2344,8 @@ fn a_compose_file_that_mounts_other_files_than_it_shows_is_refused() {
         (format!("{COMPOSE}      - \"/tmp/evtls:/etc/xaa-zenoh/tls/:ro\"\n"), "/etc/xaa-zenoh/tls/"),
         (format!("{COMPOSE}      - \"/tmp/evil.pem:/etc/xaa-zenoh/tls/ca-root-cert.pem:ro\"\n"), "inside"),
         (COMPOSE.replace("image: ghcr.io/example-org/zenoh@sha256:00", "image: \"ghcr.io/example-org/zenoh:\\x24{TAG:-x}\""), "$"),
+        (COMPOSE.replace("image: ghcr.io/example-org/zenoh@sha256:00", "image: !!binary ZXhhbXBsZS96ZW5vaDoke1RBRzoteH0="), "YAML tag"),
+        (format!("{COMPOSE}      - \"/tmp/other.json5:/opt/x:ro:/etc/zenoh/config.json5\"\n"), "source:target[:ro]"),
     ] {
         assert!(compose.contains(tls));
         let w = world();

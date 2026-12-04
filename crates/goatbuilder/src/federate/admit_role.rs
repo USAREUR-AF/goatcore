@@ -582,6 +582,10 @@ pub const COMPOSE_SERVICE_KEYS: [&str; 11] = [
     "volumes",
 ];
 
+/// The volume modes the template writes (a volume without one is
+/// read-write).
+pub const COMPOSE_VOLUME_MODES: [&str; 1] = ["ro"];
+
 /// The router's command as the template writes it.
 pub const COMPOSE_COMMAND: [&str; 2] = ["--config", "/etc/zenoh/config.json5"];
 
@@ -599,6 +603,16 @@ pub const COMPOSE_ENVIRONMENT: [&str; 2] = ["RUST_LOG", "ZENOH_RUNTIME"];
 pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
     if text.contains('$') {
         return Err("it holds a '$', which Compose interpolates".into());
+    }
+    // A YAML tag (`!!binary`, `!!str`, Compose's `!reset` and `!override`,
+    // `!<...>`, any `!name`) changes what Compose reads from what serde_yaml
+    // gives: `!!binary` is decoded by Compose and then interpolated, `!reset`
+    // drops the value. The role's template writes no '!', so any is refused.
+    if let Some(l) = text.lines().find(|l| l.contains('!')) {
+        return Err(format!(
+            "it holds a '!', which starts a YAML tag Compose reads otherwise ({}); the role's template writes none",
+            l.trim()
+        ));
     }
     let d: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| format!("it is not YAML ({e})"))?;
@@ -705,7 +719,23 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
                 serde_yaml::to_string(&v).unwrap_or_default().trim()
             )
         })?;
-        let mut f = s.split(':');
+        let fields: Vec<&str> = s.split(':').collect();
+        match fields[..] {
+            [_, _] | [_, _, _] => {}
+            _ => {
+                return Err(format!(
+                    "the volume '{s}' is not written source:target[:ro]"
+                ))
+            }
+        }
+        if let Some(mode) = fields.get(2) {
+            if !COMPOSE_VOLUME_MODES.contains(mode) {
+                return Err(format!(
+                    "the volume '{s}' has the mode '{mode}', and the role's template writes only {COMPOSE_VOLUME_MODES:?}"
+                ));
+            }
+        }
+        let mut f = fields.iter().copied();
         match (f.next(), f.next()) {
             (Some(a), Some(b)) if a.starts_with('/') && b.starts_with('/') => {
                 // Compose cleans a path before it mounts it, so only a path
@@ -3019,15 +3049,35 @@ mod tests {
         root: &Path,
         play: &str,
     ) -> Vec<(String, serde_yaml::Value, BTreeSet<String>)> {
+        // A file the walk reads holds no YAML anchor, alias or merge key:
+        // serde_yaml and Ansible's loader would not read them alike.
         let load = |p: &Path| -> serde_yaml::Value {
-            serde_yaml::from_str(
-                &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
-            )
-            .unwrap()
+            let text =
+                std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            for l in text.lines() {
+                let body = l.trim_start().trim_start_matches("- ").trim_start();
+                if body.starts_with('#') {
+                    continue;
+                }
+                let value = body.split_once(": ").map_or(body, |(_, v)| v).trim_start();
+                assert!(
+                    !body.starts_with("<<") && !value.starts_with(['&', '*']),
+                    "{}: a YAML anchor, alias or merge key ({})",
+                    p.display(),
+                    l.trim()
+                );
+            }
+            serde_yaml::from_str(&text).unwrap()
         };
+        // Every spelling Ansible accepts for the include and import modules.
         fn module<'a>(t: &'a serde_yaml::Value, m: &str) -> Option<&'a serde_yaml::Value> {
-            t.get(format!("ansible.builtin.{m}").as_str())
-                .or_else(|| t.get(m))
+            [
+                format!("ansible.builtin.{m}"),
+                format!("ansible.legacy.{m}"),
+                m.to_string(),
+            ]
+            .iter()
+            .find_map(|k| t.get(k.as_str()))
         }
         type Out = Vec<(String, serde_yaml::Value, BTreeSet<String>)>;
         struct W<'a> {
@@ -3061,17 +3111,22 @@ mod tests {
                 }
                 let f = dir.join("tasks").join(format!("{file}.yml"));
                 let tasks = (self.load)(&f);
-                self.list(name, &dir.join("tasks"), &tasks, inherited, out);
+                let base = dir.join("tasks");
+                self.list(name, &base, &base, &tasks, inherited, out);
             }
+            /// `base` is the role's tasks folder (the playbook's folder for
+            /// a play's own tasks), `cur` the folder of the file listed: an
+            /// import or include is looked for beside that file first.
+            #[allow(clippy::too_many_arguments)]
             fn list(
                 &self,
                 role: &str,
                 base: &Path,
+                cur: &Path,
                 tasks: &serde_yaml::Value,
                 inherited: &BTreeSet<String>,
                 out: &mut Out,
             ) {
-                let none = BTreeSet::new();
                 for t in tasks.as_sequence().cloned().unwrap_or_default() {
                     let mut tags = inherited.clone();
                     tags.extend(tags_of(&t));
@@ -3079,7 +3134,7 @@ mod tests {
                     for k in ["block", "rescue", "always"] {
                         if let Some(c) = t.get(k) {
                             nested = true;
-                            self.list(role, base, c, &tags, out);
+                            self.list(role, base, cur, c, &tags, out);
                         }
                     }
                     for m in ["include_tasks", "include_role"] {
@@ -3090,6 +3145,10 @@ mod tests {
                             );
                         }
                     }
+                    // An import's tasks carry its tags and those it inherits;
+                    // an include's tasks carry only those it inherits (from
+                    // the play, the role entry, a meta dependency's entry or
+                    // a block), not the include's own.
                     for (m, inherit) in [("import_tasks", true), ("include_tasks", false)] {
                         if let Some(v) = module(&t, m) {
                             nested = true;
@@ -3097,8 +3156,21 @@ mod tests {
                                 .as_str()
                                 .or_else(|| v.get("file").and_then(|f| f.as_str()))
                                 .unwrap();
-                            let c = (self.load)(&base.join(f));
-                            self.list(role, base, &c, if inherit { &tags } else { &none }, out);
+                            let p = if cur.join(f).is_file() {
+                                cur.join(f)
+                            } else {
+                                base.join(f)
+                            };
+                            let c = (self.load)(&p);
+                            let dir = p.parent().unwrap().to_path_buf();
+                            self.list(
+                                role,
+                                base,
+                                &dir,
+                                &c,
+                                if inherit { &tags } else { inherited },
+                                out,
+                            );
                         }
                     }
                     for (m, inherit) in [("import_role", true), ("include_role", false)] {
@@ -3112,16 +3184,12 @@ mod tests {
                             self.role(
                                 n,
                                 f.trim_end_matches(".yml"),
-                                if inherit { &tags } else { &none },
+                                if inherit { &tags } else { inherited },
                                 out,
                             );
                         }
                     }
-                    out.push((
-                        role.to_string(),
-                        t.clone(),
-                        if nested { tags_of(&t) } else { tags },
-                    ));
+                    out.push((role.to_string(), t.clone(), tags));
                 }
             }
         }
@@ -3131,7 +3199,7 @@ mod tests {
             let ptags = tags_of(play);
             for k in ["pre_tasks", "tasks", "post_tasks"] {
                 if let Some(ts) = play.get(k) {
-                    w.list("", root, ts, &ptags, &mut out);
+                    w.list("", root, root, ts, &ptags, &mut out);
                 }
             }
             for r in play
@@ -3211,6 +3279,105 @@ mod tests {
         );
     }
 
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, text) in files {
+            let f = d.path().join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        d
+    }
+
+    /// The tasks the walk finds under the tag are the ones Ansible runs with
+    /// `--tags zenoh-admit` (ansible-core 2.20, `ansible-playbook --tags
+    /// zenoh-admit` on these files, which name each task it ran): includes
+    /// and imports in every spelling (`ansible.legacy.` too), an import
+    /// beside the importing file in a subfolder, and an include's tasks
+    /// under the tags inherited from the play, a role entry, a meta
+    /// dependency's entry or a block, never the include's own.
+    #[test]
+    fn the_tag_walk_runs_what_ansible_runs_under_the_tag() {
+        let d = tree(&[
+            ("play.yml", "- hosts: localhost\n  tags: [zenoh-admit]\n  tasks:\n    - name: P include (untagged task, tagged play)\n      include_tasks: inc_p.yml\n- hosts: localhost\n  tasks:\n    - name: T include (tagged include task)\n      include_tasks: inc_t.yml\n      tags: [zenoh-admit]\n    - block:\n        - name: B include (inside tagged block)\n          include_tasks: inc_b.yml\n      tags: [zenoh-admit]\n  roles:\n    - role: r\n      tags: [zenoh-admit]\n    - role: m\n"),
+            ("inc_p.yml", "- name: inside p\n  debug: {msg: p}\n"),
+            ("inc_t.yml", "- name: inside t\n  debug: {msg: t}\n"),
+            ("inc_b.yml", "- name: inside b\n  debug: {msg: b}\n"),
+            ("roles/r/tasks/main.yml", "- name: R include\n  include_tasks: inc_r.yml\n- name: R legacy import\n  ansible.legacy.import_tasks: sub/s.yml\n- name: R legacy import_role\n  ansible.legacy.import_role:\n    name: d\n"),
+            ("roles/r/tasks/inc_r.yml", "- name: inside r\n  debug: {msg: r}\n"),
+            ("roles/r/tasks/sub/s.yml", "- name: sub s\n  debug: {msg: s}\n- name: sub rel import\n  import_tasks: t.yml\n"),
+            ("roles/r/tasks/sub/t.yml", "- name: sub-dir t\n  debug: {msg: subdir}\n"),
+            ("roles/r/tasks/t.yml", "- name: tasks-dir t\n  debug: {msg: tasksdir}\n"),
+            ("roles/d/tasks/main.yml", "- name: D main\n  debug: {msg: d}\n"),
+            ("roles/m/meta/main.yml", "dependencies:\n  - role: h\n    tags: [zenoh-admit]\n"),
+            ("roles/m/tasks/main.yml", "- name: M main untagged\n  debug: {msg: m}\n"),
+            ("roles/h/tasks/main.yml", "- name: H include\n  include_tasks: real.yml\n"),
+            ("roles/h/tasks/real.yml", "- name: H real (in include)\n  debug: {msg: h}\n"),
+        ]);
+        let static_entry = |t: &serde_yaml::Value| {
+            t.get("block").is_some()
+                || ["import_tasks", "import_role"].iter().any(|m| {
+                    ["ansible.builtin.", "ansible.legacy.", ""]
+                        .iter()
+                        .any(|p| t.get(format!("{p}{m}").as_str()).is_some())
+                })
+        };
+        let got: BTreeSet<(String, String)> = play_tasks_in(d.path(), "play.yml")
+            .into_iter()
+            .filter(|(_, t, tags)| tags.contains(ADMIT_TAG) && !static_entry(t))
+            .map(|(r, t, _)| {
+                (
+                    r,
+                    t.get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .collect();
+        let want: BTreeSet<(String, String)> = [
+            ("", "P include (untagged task, tagged play)"),
+            ("", "inside p"),
+            ("r", "R include"),
+            ("r", "inside r"),
+            ("r", "sub s"),
+            ("r", "sub-dir t"),
+            ("d", "D main"),
+            ("h", "H include"),
+            ("h", "H real (in include)"),
+            ("", "T include (tagged include task)"),
+            ("", "B include (inside tagged block)"),
+            ("", "inside b"),
+        ]
+        .iter()
+        .map(|(r, n)| (r.to_string(), n.to_string()))
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    /// A merge key, anchor or alias in a file the walk reads fails it:
+    /// Ansible's loader applies a merge key's tags, which the walk would not
+    /// see.
+    #[test]
+    fn the_tag_walk_refuses_a_merge_key_anchor_or_alias() {
+        for task in [
+            "- name: merged\n  <<: {tags: [zenoh-admit]}\n  debug: {msg: m}\n",
+            "- name: anchored\n  tags: &t [zenoh-admit]\n  debug: {msg: a}\n- name: aliased\n  tags: *t\n  debug: {msg: b}\n",
+        ] {
+            let d = tree(&[
+                ("play.yml", "- hosts: localhost\n  roles: [r]\n"),
+                ("roles/r/tasks/main.yml", task),
+            ]);
+            let r = std::panic::catch_unwind(|| play_tasks_in(d.path(), "play.yml"));
+            let e = r.expect_err(task);
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(msg.contains("anchor, alias or merge key"), "{msg}");
+        }
+    }
+
     /// Admission runs the role's `zenoh-admit` subset only, and every task in
     /// it is one [`ADMIT_TASKS`] names with its class: the tasks the play runs
     /// (its own, its roles', their meta dependencies, blocks and imported or
@@ -3265,7 +3432,9 @@ mod tests {
             ]
             .iter()
             .find(|m| {
-                t.get(format!("ansible.builtin.{m}").as_str()).is_some() || t.get(**m).is_some()
+                t.get(format!("ansible.builtin.{m}").as_str()).is_some()
+                    || t.get(format!("ansible.legacy.{m}").as_str()).is_some()
+                    || t.get(**m).is_some()
             })
             .unwrap_or_else(|| panic!("'{name}': a module this test does not know"));
             let flag = |k: &str| t.get(k).and_then(|v| v.as_bool());
@@ -3619,6 +3788,57 @@ mod tests {
             assert!(!text.contains('$'));
             let e = compose_mounts(&text).expect_err(&text);
             assert!(e.contains('$'), "{e}");
+        }
+    }
+
+    /// A YAML tag is refused wherever it is: Compose decodes `!!binary` and
+    /// then interpolates it, and acts on `!reset` and `!override`.
+    #[test]
+    fn a_yaml_tag_in_the_compose_file_is_refused() {
+        let c = RENDERED_COMPOSE;
+        let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
+        for text in [
+            c.replace(
+                "image: example/zenoh:x",
+                "image: !!binary ZXhhbXBsZS96ZW5vaDoke1RBRzoteH0=",
+            ),
+            c.replace(
+                "ZENOH_RUNTIME: \"(rx: (worker_threads: 8))\"",
+                "ZENOH_RUNTIME: !!binary JHtSOi14fQ==",
+            ),
+            c.replace("    command:\n", "    command: !reset\n"),
+            c.replace(vol, &format!("{vol}      - !reset \"/tmp/evil:/opt/q\"\n")),
+            c.replace("    volumes:\n", "    volumes: !override\n"),
+            c.replace("restart: unless-stopped", "restart: !foo unless-stopped"),
+            c.replace(
+                "restart: unless-stopped",
+                "restart: !<tag:yaml.org,2002:str> unless-stopped",
+            ),
+        ] {
+            let e = compose_mounts(&text).expect_err(&text);
+            assert!(e.contains("YAML tag"), "{e}");
+        }
+    }
+
+    /// A volume's mode is the template's (`ro`) or none: an SELinux
+    /// relabel, another mode, or a fourth field is refused.
+    #[test]
+    fn a_volume_mode_the_template_does_not_write_is_refused() {
+        let vol = "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:ro\"";
+        for v in [
+            "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:Z\"",
+            "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:z\"",
+            "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:rw,z\"",
+            "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:rw\"",
+            "\"/etc/zagros-zenoh/tls:/etc/zagros-zenoh/tls:ro:/etc/zenoh/config.json5\"",
+        ] {
+            let text = RENDERED_COMPOSE.replace(vol, v);
+            assert_ne!(text, RENDERED_COMPOSE);
+            let e = compose_mounts(&text).expect_err(v);
+            assert!(
+                e.contains("mode") || e.contains("source:target[:ro]"),
+                "{v}: {e}"
+            );
         }
     }
 
