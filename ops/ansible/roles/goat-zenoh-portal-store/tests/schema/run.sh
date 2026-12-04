@@ -34,7 +34,8 @@
 #     still open when the deploy starts is ended and what it had not
 #     committed is not there, also when CREATE was taken from the login by
 #     hand before the deploy, while a session of the login that holds no
-#     transaction id is kept; a public schema that belongs to another role is
+#     transaction id is kept; a database with a prepared transaction is
+#     refused before any schema version, naming it; a public schema that belongs to another role is
 #     refused, naming the step; the deploy's own create statement leaves the
 #     login no CREATE on public;
 #   - the kept database is removed only by its exact name, and naming it once
@@ -55,7 +56,8 @@ export SCHEMA_TEST_DOCKER="$DOCKER" SCHEMA_TEST_PG="$PG" SCHEMA_TEST_PORTAL_BIN
 export SCHEMA_TEST_STATE="$WORK/portal-running" SCHEMA_TEST_CALLS="$WORK/calls"
 export PATH="$PWD/bin:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False
 trap '"$DOCKER" rm -f "$PG" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
-"$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=portal-schema-test "${SCHEMA_TEST_IMAGE:-postgres:16}" >/dev/null || exit 1
+"$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=portal-schema-test "${SCHEMA_TEST_IMAGE:-postgres:16}" \
+  -c max_prepared_transactions=5 >/dev/null || exit 1
 for _ in $(seq 60); do "$DOCKER" exec "$PG" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
 sql() { # sql <database> <statement> [role]
   "$DOCKER" exec -i "$PG" psql -U "${3:-postgres}" -d "$1" -tAXq -v ON_ERROR_STOP=1 -c "$2" 2>&1
@@ -393,6 +395,19 @@ sql postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datna
 wait "$open_e_session" "$idle_session"
 check "what it had not committed is not there" "" "$(sql open_e "SELECT to_regprocedure('public.goat_t_open_e()')")"
 same_catalog "the registry gets the schema" open_e
+sql postgres "CREATE DATABASE prepared_x OWNER portal_registry_owner TEMPLATE template0" >/dev/null
+sql prepared_x "GRANT CREATE ON SCHEMA public TO portal" >/dev/null
+check "the login prepares a transaction" "" "$(printf '%s\n' 'BEGIN;' 'CREATE TABLE public.goat_t_px (a int);' "PREPARE TRANSACTION 'goat_t_px';" |
+  "$DOCKER" exec -i "$PG" psql -U portal -d prepared_x -qtAX -v ON_ERROR_STOP=1 2>&1)"
+sql prepared_x "REVOKE CREATE ON SCHEMA public FROM portal" >/dev/null
+running
+refused "a database with a prepared transaction" "prepared transactions (goat_t_px)" -e portal_db_name=prepared_x
+check "that refusal carries its code" "yes" "$(grep -qF 'GB-538: prepared_x has prepared transactions' "$LOG" && echo yes)"
+check "no schema version was installed" "" "$(sql prepared_x "SELECT to_regclass('public.schema_migrations')")"
+sql prepared_x "ROLLBACK PREPARED 'goat_t_px'" >/dev/null
+running
+ok_play -e portal_db_name=prepared_x
+same_catalog "once it is rolled back the registry gets the schema" prepared_x
 sql postgres "CREATE DATABASE other_pub" >/dev/null
 sql other_pub "ALTER SCHEMA public OWNER TO postgres" >/dev/null
 refused "a public schema that belongs to another role" "ALTER SCHEMA public OWNER TO pg_database_owner" -e portal_db_name=other_pub

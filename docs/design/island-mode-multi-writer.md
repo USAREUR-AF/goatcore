@@ -484,8 +484,8 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   Before any schema version is installed, `CREATE` on `public` is taken from `PUBLIC`
   and every other session in the database that holds a transaction id is ended (every
   other session when `CREATE` was open), and the deploy
-  fails with `GB-538` when a role other than the owner role may still create there,
-  `public` belongs to another role, or it holds anything (no schema yet) or an object the
+  fails with `GB-538` when the database has a prepared transaction, a role other than the
+  owner role may still create there, `public` belongs to another role, or it holds anything (no schema yet) or an object the
   owner role does not own. The portal role includes the store role before it
   renders or starts the portal; `ops/ci/check-portal-store-before-portal.py` holds every
   play to that order.

@@ -19,7 +19,8 @@
 #                not own; either way when a role other than <owner> may create
 #                there (CREATE is taken from PUBLIC, then every other session
 #                in the database that holds a transaction id is ended, and
-#                every other session when CREATE was open); then checks that <owner>
+#                every other session when CREATE was open), or it has a
+#                prepared transaction; then checks that <owner>
 #                owns everything in the public schema and <login> can change
 #                none of it
 #   check        (install SQL on stdin) installs the schema into a new database
@@ -104,7 +105,8 @@ public_creators() {
 # schema is taken from PUBLIC. Every other session in the database that holds
 # a transaction id is then ended, and when a role other than the owner role
 # could create there, every other session, so nothing one had not committed
-# stays; a session that ended by itself in the meantime counts as ended. Then no such role may still create
+# stays; a session that ended by itself in the meantime counts as ended. A
+# database with a prepared transaction is refused. Then no such role may still create
 # there, the schema belongs to the owner role or pg_database_owner, and it
 # holds nothing (<installed> 0) or only objects the owner role owns.
 ready_public() { # ready_public <database> <installed: 0 or 1>
@@ -122,6 +124,8 @@ ready_public() { # ready_public <database> <installed: 0 or 1>
     n=$(q postgres "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = '$1' AND pid IN ($left)")
     [ "$n" = 0 ] || refuse "GB-538: $n sessions in $1 did not end; the schema is not installed while they run"
   fi
+  px=$(q postgres "SELECT pg_catalog.string_agg(gid, ', ' ORDER BY gid) FROM pg_catalog.pg_prepared_xacts WHERE database = '$1'")
+  [ -z "$px" ] || refuse "GB-538: $1 has prepared transactions ($px); commit or roll them back (COMMIT PREPARED or ROLLBACK PREPARED, in $1) before the schema is installed"
   creators=$(public_creators "$1")
   [ -z "$creators" ] || refuse "GB-538: $1's public schema lets $creators create in it; revoke that before the schema is installed"
   so=$(q "$1" "SELECT pg_catalog.pg_get_userbyid(nspowner) FROM pg_catalog.pg_namespace WHERE nspname = 'public'")
@@ -146,7 +150,7 @@ ready_public() { # ready_public <database> <installed: 0 or 1>
 
 # A database the script just created holds nothing in its public schema.
 empty_public() {
-  [ "$(public_objects "$1")" = 0 ] || refuse "$1 was created holding objects in its public schema"
+  [ "$(public_objects "$1")" = 0 ] || refuse "GB-538: $1 was created holding objects in its public schema"
 }
 
 # A database or role setting on the old database, which its sessions would
@@ -178,7 +182,7 @@ kept_newest() {
 
 not_replicated() {
   n=$(q "$db" "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock'")
-  [ "$n" = 0 ] || refuse "$db carries the spock extension; the registry schema is not installed into a replicated database"
+  [ "$n" = 0 ] || refuse "GB-538: $db carries the spock extension; the registry schema is not installed into a replicated database"
 }
 
 drop_next() {
@@ -190,7 +194,7 @@ drop_next() {
 }
 
 install_into() { # install_into <database>: the install SQL saved from stdin
-  pg -q -d "$1" -f "$work/install.sql" >/dev/null
+  pg -q -d "$1" -f "$work/install.sql" >/dev/null || refuse "GB-538: installing the schema into $1 failed (the psql error is above)"
 }
 
 # The tables and views the build's schema has, from the new database, as SQL
