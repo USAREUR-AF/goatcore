@@ -20,7 +20,7 @@ postgres_spock_container: postgres-a
 # Where the image keeps the configuration its limits come from (the same value
 # postgres-spock-plan reads): a limit Postgres reads from this file must equal
 # the image's.
-postgres_spock_image_conf: /etc/postgresql/postgresql.conf
+postgres_spock_conf_path: /etc/postgresql/postgresql.conf
 
 # The limits read and held after the move, and those a hot standby must hold at
 # or above its primary's (postgres-spock-plan carries the same two lists).

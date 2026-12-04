@@ -70,14 +70,16 @@
   loop_control:
     label: "{{ item.key }}"
   when:
-    - item.value.sourcefile == postgres_spock_image_conf
+    - item.value.sourcefile == postgres_spock_conf_path
     - item.key in (_pgs_image_limits | default({}))
     - (item.value.setting | int) != (_pgs_image_limits[item.key] | int)
 
 # A standby holds the standby-sensitive limits at or above its primary's, read
 # live from the other side now, after this host moved.
 - name: postgres-spock-image | read the other side of this host's pair
-  ansible.builtin.shell: "{{ lookup('ansible.builtin.template', role_path ~ '/../postgres-spock-plan/templates/read-host.sh.j2', template_vars={'postgres_spock_container': hostvars[item].postgres_spock_container | default(postgres_spock_container)}) }}"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    docker exec -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ (hostvars[item].postgres_spock_container | default(postgres_spock_container)) | quote }} psql -X -q -At -U postgres -c "select coalesce(json_object_agg(name, setting::bigint), '{}') from pg_settings where name in ({% for p in postgres_spock_standby_params %}'{{ p }}'{{ ', ' if not loop.last else '' }}{% endfor %})"
   args:
     executable: /bin/bash
   delegate_to: "{{ item }}"
@@ -91,7 +93,7 @@
     _pgs_below: >-
       {{ _pgs_below + [(item.1 ~ ': standby ' ~ standby ~ '=' ~ s_val ~ ' < primary ' ~ primary ~ '=' ~ p_val)] }}
   vars:
-    other: "{{ item.0.stdout | from_json }}"
+    other: "{{ {'settings': item.0.stdout | from_json} }}"
     standby: "{{ inventory_hostname if (_pgs_is_standby | bool) else item.0.item }}"
     primary: "{{ item.0.item if (_pgs_is_standby | bool) else inventory_hostname }}"
     s_val: "{{ (_pgs_state.settings[item.1].setting if (_pgs_is_standby | bool) else other.settings[item.1]) | int }}"
@@ -100,8 +102,7 @@
   loop_control:
     label: "{{ item.0.item }} {{ item.1 }}"
   when:
-    - not ((item.0.stdout | from_json).absent | default(false))
-    - item.1 in (item.0.stdout | from_json).settings
+    - item.1 in (item.0.stdout | from_json)
     - item.1 in _pgs_state.settings
     - (s_val | int) < (p_val | int)
 
@@ -114,10 +115,10 @@
     fail_msg: >-
       {{ inventory_hostname }} runs {{ postgres_spock_image }}, but
       {% if _pgs_auto | length > 0 %}{{ _pgs_auto | join(', ') }} {{ 'is' if _pgs_auto | length == 1 else 'are' }}
-      set in postgresql.auto.conf, which wins over the image's {{ postgres_spock_image_conf }}, so the image's
+      set in postgresql.auto.conf, which wins over the image's {{ postgres_spock_conf_path }}, so the image's
       limits do not apply. Remove the override (`ALTER SYSTEM RESET <name>` on a primary; on a standby, its
       line in the data directory's postgresql.auto.conf), restart postgres-a, and deploy again.
-      {% endif %}{% if _pgs_differ | length > 0 %}its limits read from {{ postgres_spock_image_conf }} are not
+      {% endif %}{% if _pgs_differ | length > 0 %}its limits read from {{ postgres_spock_conf_path }} are not
       the image's: {{ _pgs_differ | join('; ') }}.
       {% endif %}{% if _pgs_below | length > 0 %}a standby would hold less than its primary, and its replay
       pauses: {{ _pgs_below | join('; ') }}.{% endif %}

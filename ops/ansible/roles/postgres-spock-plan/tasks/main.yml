@@ -75,7 +75,7 @@
   ansible.builtin.shell: |
     set -euo pipefail
     docker pull -q {{ postgres_spock_image | quote }} >/dev/null
-    docker run --rm --entrypoint cat {{ postgres_spock_image | quote }} {{ postgres_spock_image_conf | quote }}
+    docker run --rm --entrypoint cat {{ postgres_spock_image | quote }} {{ postgres_spock_conf_path | quote }}
   args:
     executable: /bin/bash
   register: _pgp_conf
@@ -90,7 +90,7 @@
       - _pgp_conf.stdout | length > 0
     fail_msg: >-
       {{ inventory_hostname }} cannot pull {{ postgres_spock_image }} or read its
-      {{ postgres_spock_image_conf }}: {{ (_pgp_conf.stderr | default('') | trim) or ('exit ' ~ _pgp_conf.rc) }}.
+      {{ postgres_spock_conf_path }}: {{ (_pgp_conf.stderr | default('') | trim) or ('exit ' ~ _pgp_conf.rc) }}.
       Nothing moved. Check the digest is published for this host's architecture and the
       registry is reachable from it.
 

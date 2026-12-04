@@ -12,7 +12,7 @@ postgres_spock_image: ""
 postgres_spock_container: postgres-a
 
 # Where the image keeps the configuration its limits come from.
-postgres_spock_image_conf: /etc/postgresql/postgresql.conf
+postgres_spock_conf_path: /etc/postgresql/postgresql.conf
 
 # The settings a hot standby must hold at or above its primary's
 # (PostgreSQL refuses or pauses replay otherwise). The order a site moves in is
