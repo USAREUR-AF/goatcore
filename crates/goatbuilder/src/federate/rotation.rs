@@ -922,18 +922,16 @@ mod tests {
         );
     }
 
-    /// `ca` is decided (ADR 1242) and not built: GB-282 says so, and never
-    /// that the decision is still to be made.
+    /// `ca` runs in stages (ADR 1242): the key is taken, and its stage word
+    /// is read by ca_stages. Another key takes no stage word.
     #[test]
-    fn our_ca_is_refused_as_decided_and_not_built() {
-        let e = refused("xab", "ca").unwrap_err();
-        assert_eq!(code(&e), "GB-282");
-        let m = e.to_string();
-        assert!(
-            m.contains("is decided, not built") && m.contains("ADR 1242") && m.contains("§4"),
-            "{m}"
-        );
-        assert!(!m.contains("needs a decision") && !m.contains("comes before any code"), "{m}");
+    fn our_ca_is_rotated_in_stages_and_no_other_key_takes_a_stage_word() {
+        assert!(refused("xab", "ca").is_ok());
+        assert!(refused_stage("xab", "ca", Some("announce")).is_ok());
+        assert!(refused_stage("xab", "leaves", None).is_ok());
+        let e = refused_stage("xab", "leaves", Some("announce")).unwrap_err();
+        assert_eq!(code(&e), "GB-189");
+        assert!(e.to_string().contains("takes no stage word"), "{e}");
     }
 
     #[test]
@@ -1427,7 +1425,7 @@ mod tests {
     #[test]
     fn only_signing_and_ca_are_not_built_and_every_other_key_rotates() {
         let o = opts(1);
-        let e = rotate(Path::new("/nonexistent"), &o, "signing", None, None).unwrap_err();
+        let e = rotate(Path::new("/nonexistent"), &o, "signing", None, None, &CaArgs::default()).unwrap_err();
         assert_eq!(code(&e), "GB-189");
         assert!(e.to_string().contains("designed, not built"), "{e}");
         assert!(
@@ -1435,11 +1433,12 @@ mod tests {
                 .contains("This goatbuilder rotates leaves, carrier, ipsec-leaf, ipsec-ca, transport"),
             "{e}"
         );
+        let ca = CaArgs { stage: Some("annouce".into()), ..Default::default() };
         assert_eq!(
-            code(&rotate(Path::new("/nonexistent"), &o, "ca", None, None).unwrap_err()),
+            code(&rotate(Path::new("/nonexistent"), &o, "ca", None, None, &ca).unwrap_err()),
             "GB-282"
         );
-        let e = rotate(Path::new("/nonexistent"), &o, "everything", None, None).unwrap_err();
+        let e = rotate(Path::new("/nonexistent"), &o, "everything", None, None, &CaArgs::default()).unwrap_err();
         assert_eq!(code(&e), "GB-189");
         assert!(
             e.to_string()
