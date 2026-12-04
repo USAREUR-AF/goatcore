@@ -108,16 +108,7 @@ write on a row its range owner holds, not a class 1 insert.
 | P25 | `POST /api/access/requests/{id}/approve` → `data_access.go:217`; `…/decline` → `:263` | `CreateGrant` `:241`, `DecideRequest` `:245,274` (`requests.go:145`) | `grants`, `data_access_requests` | `WHERE status = 'pending'` | **2** | `owner_site` on requests; grant id derived from the request id | `portal-c2-decide-off-owner-refused` |
 | P26 | `POST /api/access/grants` → `handleCreateGrant` `data_access.go:318`; `POST /api/access/co-publish` → `:502` | `CreateGrant` `grants.go:143` | `grants` (`grant-<hex>`) | — | **1** | — | `portal-c1-grant-both-sides` |
 | P27 | `POST /api/access/grants/{id}/revoke` → `handleRevokeGrant` `data_access.go:678` | `RevokeGrant` `grants.go:309` (`goat_revoke('portal.grant', …)` `:327`) | `goat_revocations`; status read from `grants_effective` (`0005_multi_writer.sql:408`) | The `grants` row is insert-only; a revocation is a ledger row | **3** | built (schema version 5): ledger row `portal.grant` (design §3.1) | `portal-c3-grant-revoke-both-sides` |
-| P28 | `POST /api/access/multipub-topics` → `handleCreateMultipubTopic` `data_access.go:399` | `CreateMultipubTopic` `multipub_topics.go:161` → `EnsureOrgMultipubPool` `:114` | `multipub_topics`, `org_multipub_pools` (random `pool_handle`, `org UNIQUE`) | First topic of an org mints a random handle | **X8** | `pool_handle` = hash(salt, org) | `portal-c1-leaf-quarantine-after-range-move` | P43, P44 | A leaf minted at A for a slot in A's range; the hub moves the range to B; B does not hand the slot out until the leaf's `not_after` |
-| `portal-c2-carriage-generation-owner-only` | P47, P48 | Only the pod's owner site numbers a generation; the pod is never served a number lower than one it holds |
-| `portal-c1-carriage-rule-both-sides` | P50, P54, P56 | Both rules present |
-| `portal-c4-org-rule-both-sides` | P51 | The second org rule for one org is in `value_collisions` |
-| `portal-c2-carriage-rule-edit-owner-only` | P52, P57 | The non-owner accept, extend and opt-out are refused |
-| `portal-c3-carriage-revoke-at-a-extend-at-b` | P53 | Rule revoked at both sites after B's extend |
-| `portal-c5-carriage-expiry-both-sides` | P55 | Both sites archive the same rule; no row in `spock.resolutions` differs |
-| `portal-c1-ledger-line-both-sides` | P59 | One row for a line sent to both sites |
-| `portal-c2-local-rule-decide-owner-only` | P60 | The non-owner decision is refused |
-| `portal-x8-first-multipub-both-sides` |
+| P28 | `POST /api/access/multipub-topics` → `handleCreateMultipubTopic` `data_access.go:399` | `CreateMultipubTopic` `multipub_topics.go:161` → `EnsureOrgMultipubPool` `:114` | `multipub_topics`, `org_multipub_pools` (random `pool_handle`, `org UNIQUE`) | First topic of an org mints a random handle | **X8** | `pool_handle` = hash(salt, org) | `portal-x8-first-multipub-both-sides` |
 | P29 | `POST /api/access/govern-admins` → `handleNominateGovernAdmin` `data_govern_admins.go:191` | `NominateGovernAdmin` `govern.go:56` | `govern_admins` (`gadm-<hex>`) | — | **1** | — | `portal-c1-govern-nominate-both-sides` |
 | P30 | `POST /api/access/govern-admins/{id}/remove` → `handleRemoveGovernAdmin` `data_govern_admins.go:278` | `RemoveGovernAdmin` `govern.go:132` | `govern_admins` | Refuses removing an org's last active admin by a count (`govern.go:142`) | **X3** | Ledger row; zero-admin check in `value_collisions` | `portal-x3-remove-last-admins-both-sides` |
 | P31 | `POST /api/access/probation` → `handleProbationHold` `access_probation.go:50` | `HoldProbation` `probation.go:91` | `probation` (partial unique on `ref` while open, `schema.sql:546`) | — | **4** | `value_collisions` covers the partial index | `portal-c4-probation-hold-both-sides` |
@@ -471,6 +462,15 @@ issued to two subjects.
 | `portal-x5-revoke-at-a-mint-at-b` | P11 | B's key and peer cut after heal |
 | `portal-x6-network-admin-remove-at-a-edit-at-b` | P12 | `network_admin` off at both sites |
 | `portal-x7-subject-edit-either-side` | P18, P20, P21, P23 | The org's edit accepted at the non-creating site |
+| `portal-c1-leaf-quarantine-after-range-move` | P43, P44 | A leaf minted at A for a slot in A's range; the hub moves the range to B; B does not hand the slot out until the leaf's `not_after` |
+| `portal-c2-carriage-generation-owner-only` | P47, P48 | Only the pod's owner site numbers a generation; the pod is never served a number lower than one it holds |
+| `portal-c1-carriage-rule-both-sides` | P50, P54, P56 | Both rules present |
+| `portal-c4-org-rule-both-sides` | P51 | The second org rule for one org is in `value_collisions` |
+| `portal-c2-carriage-rule-edit-owner-only` | P52, P57 | The non-owner accept, extend and opt-out are refused |
+| `portal-c3-carriage-revoke-at-a-extend-at-b` | P53 | Rule revoked at both sites after B's extend |
+| `portal-c5-carriage-expiry-both-sides` | P55 | Both sites archive the same rule; no row in `spock.resolutions` differs |
+| `portal-c1-ledger-line-both-sides` | P59 | One row for a line sent to both sites |
+| `portal-c2-local-rule-decide-owner-only` | P60 | The non-owner decision is refused |
 | `portal-x8-first-multipub-both-sides` | P28 | One pool handle |
 | `portal-x8-govern-reconcile-both-sides` | P38 | One nomination row |
 | `portal-x9-runtime-write-vs-rekey` | P34, P35 | Rekey survives B's runtime writes |
