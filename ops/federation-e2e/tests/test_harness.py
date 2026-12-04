@@ -669,22 +669,22 @@ def samples_checks():
     # covers 14, and phase 14 through drive has no acceptance surfaces.
     one = re.search(r"(?ms)^rot_one\(\).*?^}\n", unit)
     body1 = one.group(0) if one else ""
-    step = body1.find("drive_x '$them' '$s' '$AVENUE' 5 14")
+    step = body1.find('drive_x "$them" "$s" "$AVENUE" 5 14')
     back = body1.find('rec "rot-tunnel-back-$k-$s"')
-    on = body1.find("drive '$them' '$s' '$AVENUE' 11 13", step if step >= 0 else 0)
+    on = body1.find('drive "$them" "$s" "$AVENUE" 11 13', step if step >= 0 else 0)
     check(step >= 0 and back > step and step < on < back,
           "rotation: the partner's step does not go on from phase 11 (drive $them $s $AVENUE 11 13) before the tunnel check")
-    # The partner's step from phase 11 runs through rec.py, which starts its command as
-    # a program: a shell function named there is not found and the step never starts.
-    # The line is run here through the real rec.py, with `drive` a stub exported the
-    # way lib/engine.sh's export_helpers exports it.
+    # The partner's step from phase 11 runs drive in the unit's own shell (rot_here), and
+    # rec.py, which starts its command as a program, records its output. The line is run
+    # here through the real rec.py, with `drive` a stub that is NOT exported.
     line = next((l.strip() for l in unit.splitlines() if 'rec "rot-partner-step-from-11-' in l), "")
     with tempfile.TemporaryDirectory() as d:
         script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
                   'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
-                  'drive() { echo "drive $*" > "$E2E_RECORD_DIR/drive.called"; }; export -f drive\n'
-                  'k=transport s=xaa them=xab AVENUE=wg\n'
-                  f'{line}\n'
+                  'drive() { echo "drive $*" > "$E2E_RECORD_DIR/drive.called"; }\n'
+                  'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }\n'
+                  'RECORD="$E2E_RECORD_DIR"; k=transport s=xaa them=xab AVENUE=wg\n'
+                  f'{line.replace("local ", "")}\n'
                   'echo "FAILS=$FAILS"\n')
         p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
         called = os.path.join(d, "drive.called")
@@ -1061,7 +1061,7 @@ def rotation_confirmed_checks():
                   '*ca_fingerprint*) echo "FP-on-$2" ;; *) echo "docker $*" ;; esac; }; '
                   'drive_x() { echo "drive_x $* :: $DRIVE_EXTRA"; }; '
                   'export -f other drv_host docker drive_x; '
-                  'eval "$(sed -n \'/^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
+                  'eval "$(sed -n \'/^rot_here()/p; /^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
                   'WORK="$1"; rot_confirmed xaa; rot_confirmed xab')
         p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
         out = (p.stdout + p.stderr).strip()
@@ -1600,11 +1600,10 @@ def rotation_goatbuilder_route_checks():
 
 
 def rotation_route_in_child_shells_checks():
-    """rec runs each step in a child shell (bash -c). The rotate, the partner's steps and the
-    rerun reach goatbuilder through drive and drive_x there, so the route's environment must
-    be made in that child: oc_env and oc_env_more and the values they read are exported, and
-    a child shell's goatbuilder call carries the route's -e words. Acceptance runs in this
-    shell (oc_accept needs its settings), recorded from its output, as units/onecmd.sh does."""
+    """rec runs a step's command as a program (bash -c), where the route's helpers (oc_env,
+    the loop's oc_env_more, oc_accept) and the values they read are not defined. So every
+    step that reaches goatbuilder (drive, drive_x, accept_as) runs in a subshell of the unit's
+    own shell, and rec records its output: there the route's -e words are made."""
     with tempfile.TemporaryDirectory() as d:
         for x in ("bin", "rec", "work"):
             os.makedirs(os.path.join(d, x))
@@ -1616,21 +1615,21 @@ def rotation_route_in_child_shells_checks():
                    GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
                    WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
         script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
-                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; export_helpers; '
-                  'NH_CORE_CN=core-from-run; '
-                  'bash -c "drive xaa xab goatbuilder 1 14"; echo ==; '
-                  'DRIVE_EXTRA="--partner-key K" bash -c "drive_x xab xaa goatbuilder 5 14"')
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; '
+                  'set_partners xaa xab; set_partners xab xaa; NH_CORE_CN=core-from-run; '
+                  'rot_here "$RECORD/one" drive xaa xab goatbuilder 1 14; cat "$RECORD/one"; echo ==; '
+                  'DRIVE_EXTRA="--partner-key K" rot_here "$RECORD/two" drive_x xab xaa goatbuilder 5 14; cat "$RECORD/two"')
         p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
     one, _, two = p.stdout.partition("==")
-    check(p.returncode == 0 and "command not found" not in p.stderr,
-          f"route in child shells: a child shell lacks the route's helpers: rc {p.returncode} {p.stderr[-400:]}")
+    check(p.returncode == 0 and "command not found" not in p.stdout + p.stderr,
+          f"route: a step lacks the route's helpers: rc {p.returncode} {(p.stdout + p.stderr)[-400:]}")
     for label, out, them in (("drive", one, "xab"), ("drive_x", two, "xaa")):
         check("GOAT_CONTEXT=" in out and "FED_SIGNING_KEY=/etc/fed-e2e/signing.key" in out and "FED_CORE_CN=core-from-run" in out
-              and f"federate {them}" in out,
-              f"route in child shells: {label} in a child shell does not carry the route's environment: {out.strip()[-400:]}")
+              and f"federate {them}" in out and (label == "drive" or "--partner-key K" in out),
+              f"route: {label} does not carry the route's environment: {out.strip()[-400:]}")
     unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
-    check('bash -c "accept_as' not in unit,
-          "route in child shells: acceptance runs in a child shell, where oc_accept and this shell's settings are missing")
+    bad = [l.strip() for l in unit.splitlines() if re.search(r'bash -c\s.*\b(drive|drive_x|accept_as)\s', l)]
+    check(not bad, f"route: a step runs drive, drive_x or accept_as under rec's bash -c: {bad}")
 
 
 def rotation_windows_checks():
