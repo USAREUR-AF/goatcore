@@ -153,33 +153,40 @@
       changed_when: false
 
     # A new host's init script (01-databases.sql) creates the database owned by
-    # postgres, before this role exists; ownership moves here. The portal runs
-    # CREATE TABLE at schema version 1, so it must own it.
-    - name: goat-zenoh-portal-store | postgres — create the database, or hand it to the portal role
+    # postgres; otherwise it is created here for the role that owns the schema
+    # (portal_db_owner, which cannot log in). tasks/schema.yml installs the
+    # schema as that role and moves a database the portal's login still owns.
+    - name: goat-zenoh-portal-store | postgres — create the database for the schema's owner role
       ansible.builtin.command:
         argv:
           - docker
           - exec
+          - -i
           - --env-file
           - "{{ portal_pg_env.path }}"
           - "{{ portal_db_container }}"
           - psql
+          - -X
           - -U
           - postgres
           - -d
           - postgres
           - -v
           - ON_ERROR_STOP=1
-          - -c
-          - >-
-            {{ ('CREATE DATABASE ' ~ portal_db_name ~ ' OWNER ' ~ portal_db_user)
-               if (gzps_pg_owner.stdout | trim | length == 0)
-               else ('ALTER DATABASE ' ~ portal_db_name ~ ' OWNER TO ' ~ portal_db_user) }}
-      when: gzps_pg_owner.stdout | trim != portal_db_user
+          - -v
+          - "owner={{ portal_db_owner }}"
+          - -qtA
+        stdin: |
+          SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'owner') AS missing \gset
+          \if :missing
+          CREATE ROLE :"owner" NOLOGIN;
+          \endif
+          CREATE DATABASE {{ portal_db_name }} OWNER :"owner";
+      when: gzps_pg_owner.stdout | trim | length == 0
       changed_when: true
 
-    # The portal login owns this database, so the query starts with
-    # search_path pg_catalog, pg_temp: names resolve only from pg_catalog,
+    # The portal login may still own this database (tasks/schema.yml moves
+    # it), so the query starts with search_path pg_catalog, pg_temp: names resolve only from pg_catalog,
     # whatever path the database sets.
     - name: goat-zenoh-portal-store | postgres — the database does not carry the spock extension
       ansible.builtin.command:
@@ -202,9 +209,6 @@
       changed_when: false
       failed_when: gzps_pg_spock.rc != 0 or (gzps_pg_spock.stdout | trim) != '0'
 
-    # This site's own record of the goatnet's hub (tasks/hub-record.yml).
-    - name: goat-zenoh-portal-store | postgres — record the hub in the registry database
-      ansible.builtin.include_tasks: hub-record.yml
   always:
     - name: goat-zenoh-portal-store | postgres — remove the postgres env file
       ansible.builtin.file:

@@ -1,0 +1,317 @@
+#!/bin/sh
+# goat-zenoh-portal-store / files/registry-schema.sh: the portal registry's
+# schema, run inside the Postgres container by tasks/schema.yml as
+#
+#   docker exec -i <container> sh <this file> <mode> <database> <owner> <login> [<arg>]
+#
+# over the container's local socket as its bootstrap role (design
+# island-mode-multi-writer.md §5.2). <owner> is the role that owns the schema
+# and cannot log in; <login> is the portal's own database login.
+#
+# Modes:
+#   state        prints state=absent|installed|empty|cutover, with the
+#                database's owner and connection limit
+#   install      (install SQL on stdin) creates the database for <owner> when
+#                it is absent and installs the schema; then checks that <owner>
+#                owns everything in the public schema and <login> can change
+#                none of it
+#   check        (install SQL on stdin) installs the schema into a new database
+#                <database>_next and compares the old database with it; fails,
+#                naming what differs, when the old one holds a relation the
+#                schema does not, a column whose name, position or type
+#                differs, or a schema version other than the build's
+#   copy         makes <database>_next the registry: the old database is taken
+#                from the login and closed to it, compared again, its rows are
+#                copied table by table (data only) with the sequences, counted
+#                on both sides, and the old database is renamed and kept with
+#                connections off
+#   abandon      (<arg> = owner:connection-limit from state) removes
+#                <database>_next and gives the old database back as it was
+#   kept         lists the kept databases
+#   remove-kept  (<arg> = a kept database's exact name) removes it
+#
+# Every session starts with search_path pg_catalog, pg_temp, no non-system view
+# or foreign table, and standard_conforming_strings on, and names every object
+# outside pg_catalog with its schema. In a database the login owns, this script
+# only reads the catalog, counts rows and dumps table data (pg_dump, which sets
+# its own search_path); it runs no migration there and calls nothing the login
+# made.
+set -eu
+[ $# -ge 4 ] || { echo "usage: registry-schema <mode> <database> <owner> <login> [<arg>]" >&2; exit 2; }
+mode=$1 db=$2 owner=$3 login=$4 arg=${5:-}
+for n in "$db" "$owner" "$login"; do
+  case $n in
+    '' | *[!a-z0-9_]* | [0-9]*) echo "registry-schema: '$n' is not a lower-case name of letters, digits and _" >&2; exit 2 ;;
+  esac
+done
+[ "$owner" != "$login" ] || { echo "registry-schema: the owner role and the login must differ" >&2; exit 2; }
+next=${db}_next
+kept_prefix=${db}_before_installer_
+PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on'
+export PGOPTIONS
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Every psql session of this script, as the bootstrap role.
+pg() { PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on' psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+q() { pg -qtA -d "$1" -c "$2"; }
+refuse() { echo "registry-schema: $*" >&2; exit 1; }
+boot=$(q postgres "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10")
+
+db_owner() { q postgres "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = '$1'"; }
+
+# Objects in the public schema: relations, functions, types that are not a
+# relation's row type.
+public_objects() {
+  q "$1" "SELECT (SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace)
+               + (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::regnamespace)
+               + (SELECT count(*) FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace AND typrelid = 0)"
+}
+
+not_replicated() {
+  n=$(q "$db" "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock'")
+  [ "$n" = 0 ] || refuse "$db carries the spock extension; the registry schema is not installed into a replicated database"
+}
+
+drop_next() {
+  o=$(db_owner "$next")
+  [ -n "$o" ] || return 0
+  [ "$o" = "$owner" ] || refuse "$next exists and belongs to $o, not $owner; it is not this step's to remove"
+  q postgres "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity WHERE datname = '$next'" >/dev/null
+  q postgres "DROP DATABASE $next"
+}
+
+install_into() { # install_into <database>: the install SQL saved from stdin
+  pg -q -d "$1" -f "$work/install.sql" >/dev/null
+}
+
+# The tables and views the build's schema has, from the new database, as SQL
+# arrays. A view is never read or copied: the new database has its own.
+reference_tables() {
+  tables=$(q "$next" "SELECT relname FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname <> 'schema_migrations' ORDER BY 1")
+  for t in $tables; do
+    case $t in '' | *[!a-z0-9_]*) refuse "the schema has a table named '$t'" ;; esac
+  done
+  list="{$(printf '%s\n%s' "$tables" schema_migrations | tr '\n' ',')}"
+  views=$(q "$next" "SELECT relname FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'v' ORDER BY 1")
+  for v in $views; do
+    case $v in '' | *[!a-z0-9_]*) refuse "the schema has a view named '$v'" ;; esac
+  done
+  vlist="{$(printf '%s' "$views" | tr '\n' ',')}"
+}
+
+columns() { # every listed table's columns: name, position, type with its schema
+  q "$1" "SELECT c.relname || '.' || a.attname || ' position ' || a.pos || ' type ' || tn.nspname || '.' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+                 || ' generated ' || a.attgenerated::text || ' identity ' || a.attidentity::text
+            FROM (SELECT *, pg_catalog.row_number() OVER (PARTITION BY attrelid ORDER BY attnum) AS pos
+                    FROM pg_catalog.pg_attribute WHERE attnum > 0 AND NOT attisdropped) a
+            JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
+            JOIN pg_catalog.pg_namespace tn ON tn.oid = ty.typnamespace
+           WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname = ANY ('$list'::text[])
+           ORDER BY 1"
+}
+
+sequences() { # every sequence a listed table's column owns: column, name, type with its schema
+  q "$1" "SELECT t.relname || '.' || a.attname || ' sequence ' || s.relname || ' type ' || tn.nspname || '.' || pg_catalog.format_type(sq.seqtypid, NULL)
+                 || ' ' || d.deptype::text
+            FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+            JOIN pg_catalog.pg_class t ON t.oid = d.refobjid
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+            JOIN pg_catalog.pg_sequence sq ON sq.seqrelid = s.oid
+            JOIN pg_catalog.pg_type ty ON ty.oid = sq.seqtypid
+            JOIN pg_catalog.pg_namespace tn ON tn.oid = ty.typnamespace
+           WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass
+             AND d.deptype IN ('a', 'i') AND t.relnamespace = 'public'::regnamespace
+             AND t.relname = ANY ('$list'::text[])
+           ORDER BY 1"
+}
+
+differ() { # differ <what> <old lines file> <new lines file>: lines on either side only
+  extra=$(grep -vxF -f "$3" "$2" || true)
+  missing=$(grep -vxF -f "$2" "$3" || true)
+  [ -z "$extra$missing" ] && return 0
+  echo "registry-schema: $db's $1 differ from the build's schema" >&2
+  [ -z "$extra" ] || printf '  only in %s: %s\n' "$db" "$extra" | sed 's/^/  /' >&2
+  [ -z "$missing" ] || printf '  only in the build: %s\n' "$missing" | sed 's/^/  /' >&2
+  return 1
+}
+
+# Compares the old database with the new one. Sets old_empty=1 when the old
+# one's public schema holds no relation (nothing to copy).
+compare() {
+  reference_tables
+  old_empty=0
+  n=$(q "$db" "SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace")
+  if [ "$n" = 0 ]; then old_empty=1; return 0; fi
+  unknown=$(q "$db" "SELECT 'public.' || c.relname || ' (relkind ' || c.relkind::text || ')'
+                       FROM pg_catalog.pg_class c
+                      WHERE c.relnamespace = 'public'::regnamespace AND NOT (
+                            (c.relkind = 'r' AND c.relname = ANY ('$list'::text[]))
+                         OR (c.relkind = 'v' AND c.relname = ANY ('$vlist'::text[]))
+                         OR (c.relkind = 'i' AND EXISTS (
+                               SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+                                WHERE i.indexrelid = c.oid AND t.relnamespace = 'public'::regnamespace
+                                  AND t.relkind = 'r' AND t.relname = ANY ('$list'::text[])))
+                         OR (c.relkind = 'S' AND EXISTS (
+                               SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class t ON t.oid = d.refobjid
+                                WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+                                  AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('a', 'i')
+                                  AND t.relnamespace = 'public'::regnamespace AND t.relkind = 'r'
+                                  AND t.relname = ANY ('$list'::text[]))))
+                      ORDER BY 1")
+  [ -z "$unknown" ] || refuse "$db holds relations the build's schema does not have: $(echo "$unknown" | tr '\n' ' ')(remove them, or keep their rows elsewhere, before the registry moves)"
+  columns "$db" > "$work/old.columns"
+  columns "$next" > "$work/new.columns"
+  grep -v ' type pg_catalog\.' "$work/new.columns" >/dev/null && refuse "the build's schema has a column type outside pg_catalog"
+  differ "table columns" "$work/old.columns" "$work/new.columns" || exit 1
+  sequences "$db" > "$work/old.sequences"
+  sequences "$next" > "$work/new.sequences"
+  differ "column sequences" "$work/old.sequences" "$work/new.sequences" || exit 1
+  # schema_migrations' columns matched the build's (int4 and int8, pg_catalog)
+  # above, so reading it calls nothing the login made.
+  old_v=$(q "$db" "SELECT coalesce(pg_catalog.string_agg(version::text, ',' ORDER BY version), '') FROM public.schema_migrations")
+  new_v=$(q "$next" "SELECT pg_catalog.string_agg(version::text, ',' ORDER BY version) FROM public.schema_migrations")
+  old_max=${old_v##*,} new_max=${new_v##*,}
+  if [ "$old_v" != "$new_v" ]; then
+    if [ -z "$old_max" ] || [ "$old_max" -lt "$new_max" ]; then
+      refuse "$db is at schema version ${old_max:-0} and this build installs version $new_max. Run the previous portal once against it (it brings its own schema to version $new_max), then deploy again"
+    fi
+    refuse "$db records schema versions [$old_v] and this build installs [$new_v]; the registry moves only from the build's own version"
+  fi
+}
+
+case $mode in
+  state)
+    o=$(db_owner "$db")
+    if [ -z "$o" ]; then echo state=absent; exit 0; fi
+    not_replicated
+    limit=$(q postgres "SELECT datconnlimit FROM pg_catalog.pg_database WHERE datname = '$db'")
+    if [ "$o" = "$owner" ]; then s=installed
+    elif [ "$o" = "$boot" ] && [ "$(public_objects "$db")" = 0 ]; then s=empty
+    else s=cutover
+    fi
+    echo "state=$s owner=$o connlimit=$limit"
+    ;;
+
+  install)
+    cat > "$work/install.sql"
+    o=$(db_owner "$db")
+    if [ -z "$o" ]; then
+      q postgres "CREATE DATABASE $db OWNER $owner"
+      echo "created $db"
+    elif [ "$o" != "$owner" ] && ! { [ "$o" = "$boot" ] && [ "$(public_objects "$db")" = 0 ]; }; then
+      refuse "$db belongs to $o, not $owner; tasks/schema.yml moves it before it installs the schema"
+    fi
+    not_replicated
+    before=$(q "$db" "SELECT CASE WHEN pg_catalog.to_regclass('public.schema_migrations') IS NULL THEN 0 ELSE 1 END")
+    [ "$before" = 0 ] || before=$(q "$db" "SELECT count(*) FROM public.schema_migrations")
+    install_into "$db"
+    after=$(q "$db" "SELECT count(*) FROM public.schema_migrations")
+    [ "$after" = "$before" ] || echo "installed $((after - before)) schema versions in $db"
+    [ "$o" = "$owner" ] || echo "$db now belongs to $owner"
+    # Afterwards: the owner role owns every object in public and the database,
+    # cannot log in and has no member and no membership; the login can create
+    # nothing in the database or the schema.
+    bad=$(q "$db" "SELECT x FROM (
+        SELECT 'relation public.' || relname AS x FROM pg_catalog.pg_class
+         WHERE relnamespace = 'public'::regnamespace AND pg_catalog.pg_get_userbyid(relowner) <> '$owner'
+        UNION ALL SELECT 'function public.' || proname FROM pg_catalog.pg_proc
+         WHERE pronamespace = 'public'::regnamespace AND pg_catalog.pg_get_userbyid(proowner) <> '$owner'
+        UNION ALL SELECT 'type public.' || typname FROM pg_catalog.pg_type
+         WHERE typnamespace = 'public'::regnamespace AND pg_catalog.pg_get_userbyid(typowner) <> '$owner'
+        UNION ALL SELECT 'database owner' FROM pg_catalog.pg_database
+         WHERE datname = '$db' AND pg_catalog.pg_get_userbyid(datdba) <> '$owner'
+        UNION ALL SELECT 'the owner role can log in' FROM pg_catalog.pg_roles WHERE rolname = '$owner' AND rolcanlogin
+        UNION ALL SELECT 'the owner role has a member or a membership' FROM pg_catalog.pg_auth_members m
+         WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner')
+            OR m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner')
+        UNION ALL SELECT 'the login may create in the database'
+         WHERE pg_catalog.has_database_privilege('$login', '$db', 'CREATE')
+            OR pg_catalog.has_database_privilege('$login', '$db', 'TEMPORARY')
+        UNION ALL SELECT 'the login may create in the public schema'
+         WHERE pg_catalog.has_schema_privilege('$login', 'public', 'CREATE')) f ORDER BY 1")
+    [ -z "$bad" ] || refuse "after the install, in $db: $(echo "$bad" | tr '\n' ';')"
+    ;;
+
+  check)
+    cat > "$work/install.sql"
+    not_replicated
+    drop_next
+    q postgres "CREATE DATABASE $next OWNER $owner"
+    install_into "$next"
+    if ! (compare); then drop_next; exit 1; fi
+    echo "ready to move $db"
+    ;;
+
+  copy)
+    o=$(db_owner "$db")
+    [ -n "$(db_owner "$next")" ] || refuse "$next is missing; run the check first"
+    # Take the old database from the login and close it to every role but the
+    # bootstrap role, which connection limits do not bind.
+    q postgres "ALTER DATABASE $db OWNER TO $boot; ALTER DATABASE $db CONNECTION LIMIT 0"
+    q postgres "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity
+                 WHERE datname IN ('$db', '$next') AND pid <> pg_catalog.pg_backend_pid()" >/dev/null
+    compare
+    if [ "$old_empty" = 0 ]; then
+      q "$next" "SELECT pg_catalog.format('ALTER TABLE %s %s TRIGGER %I;', t.tgrelid::regclass,
+                     CASE t.tgenabled WHEN 'A' THEN 'ENABLE ALWAYS' WHEN 'R' THEN 'ENABLE REPLICA'
+                                      WHEN 'D' THEN 'DISABLE' ELSE 'ENABLE' END, t.tgname)
+                   FROM pg_catalog.pg_trigger t WHERE NOT t.tgisinternal ORDER BY 1" > "$work/triggers.sql"
+      targs=""
+      for t in $tables; do targs="$targs --table=public.$t"; done
+      # Rows and the owned sequences' values only. pg_dump reads with its own
+      # search_path; the new database's triggers stay off while rows load.
+      # shellcheck disable=SC2086
+      pg_dump -U postgres --data-only --disable-triggers $targs -d "$db" > "$work/rows.sql" ||
+        refuse "pg_dump of $db failed"
+      pg -q -d "$next" -f "$work/rows.sql" >/dev/null ||
+        refuse "loading $db's rows into $next failed"
+      # The dump turns every trigger back on as an ordinary one (ENABLE TRIGGER
+      # ALL); give each trigger of the new database the state its migration set
+      # (ALWAYS, REPLICA or off), read from that database's own catalog.
+      pg -q -d "$next" -f "$work/triggers.sql" >/dev/null ||
+        refuse "restoring the trigger states in $next failed"
+      for t in $tables; do
+        a=$(q "$db" "SELECT count(*) FROM public.$t")
+        b=$(q "$next" "SELECT count(*) FROM public.$t")
+        [ "$a" = "$b" ] || refuse "public.$t holds $a rows in $db and $b in $next"
+      done
+    fi
+    kept=$kept_prefix$(date -u +%Y%m%d%H%M)
+    [ -z "$(db_owner "$kept")" ] || refuse "$kept exists already"
+    q postgres "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity
+                 WHERE datname IN ('$db', '$next') AND pid <> pg_catalog.pg_backend_pid()" >/dev/null
+    q postgres "BEGIN; ALTER DATABASE $db RENAME TO $kept; ALTER DATABASE $next RENAME TO $db; COMMIT"
+    q postgres "ALTER DATABASE $kept ALLOW_CONNECTIONS false; ALTER DATABASE $kept OWNER TO $owner; REVOKE ALL ON DATABASE $kept FROM PUBLIC"
+    echo "the portal registry now lives in a database $owner owns; the one $o owned is kept as $kept with connections off"
+    ;;
+
+  abandon)
+    prev_owner=${arg%%:*} prev_limit=${arg#*:}
+    case $prev_owner in '' | *[!a-z0-9_]* | [0-9]*) refuse "abandon takes owner:connection-limit from state" ;; esac
+    case $prev_limit in '' | *[!0-9-]*) refuse "abandon takes owner:connection-limit from state" ;; esac
+    drop_next
+    if [ "$(db_owner "$db")" = "$boot" ] && [ "$prev_owner" != "$boot" ]; then
+      q postgres "ALTER DATABASE $db OWNER TO $prev_owner; ALTER DATABASE $db CONNECTION LIMIT $prev_limit"
+      echo "$db is $prev_owner's again"
+    fi
+    ;;
+
+  kept)
+    q postgres "SELECT 'kept=' || datname FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, '$kept_prefix') ORDER BY 1"
+    ;;
+
+  remove-kept)
+    case $arg in
+      "$kept_prefix"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+      *) refuse "'$arg' is not a kept registry database (${kept_prefix}YYYYMMDDHHMM)" ;;
+    esac
+    [ -n "$(db_owner "$arg")" ] || refuse "'$arg' is not a kept registry database: there is none by that name"
+    q postgres "DROP DATABASE $arg"
+    echo "removed $arg"
+    ;;
+
+  *) echo "registry-schema: no mode '$mode'" >&2; exit 2 ;;
+esac

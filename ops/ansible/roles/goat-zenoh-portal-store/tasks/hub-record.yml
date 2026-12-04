@@ -1,8 +1,8 @@
 ---
 # goat-zenoh-portal-store / hub-record.yml: this site's own record of the
 # goatnet's hub in the registry database (design island-mode-multi-writer.md
-# §5.2). Included from postgres-db.yml with portal_pg_env, the postgres role's
-# 0600 env file.
+# §5.2). Included from schema.yml; psql reaches the server over the
+# container's local socket.
 #
 # Installs installer/hub.sql as the postgres role, then writes its one row from
 # goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
@@ -22,8 +22,6 @@
       - docker
       - exec
       - -i
-      - --env-file
-      - "{{ portal_pg_env.path }}"
       - -e
       - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on
       - "{{ portal_db_container }}"

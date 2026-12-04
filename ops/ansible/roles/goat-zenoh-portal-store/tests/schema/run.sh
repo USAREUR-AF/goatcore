@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# tasks/schema.yml against a real Postgres (a throwaway container) and the
+# portal binary built from this checkout (SCHEMA_TEST_PORTAL_BIN, or built here
+# with go). It checks that:
+#   - a new registry database belongs to the schema's owner role, which cannot
+#     log in, and the portal's login holds DML and no CREATE; a second run
+#     changes nothing;
+#   - a database the login owns moves to a new database the owner role owns:
+#     the portal is stopped first, every row and sequence comes across, the
+#     catalog equals a fresh install's, the old database is kept with
+#     connections off, and the login writes to the new one;
+#   - a table the schema does not have, a column whose type differs from the
+#     install's, or a schema older than the build's fails before the portal is
+#     stopped, naming it, and leaves the old database as it was;
+#   - a copy that fails after the portal was stopped leaves the old database
+#     serving, no new database behind, and the portal started again;
+#   - the kept database is removed only by its exact name.
+# Each case's own result is checked.
+set -u
+cd "$(dirname "$0")" || exit 1
+DOCKER="$(command -v docker)" || { echo "SKIP: no docker"; exit 0; }
+command -v ansible-playbook >/dev/null || { echo "SKIP: no ansible-playbook"; exit 0; }
+WORK="$(mktemp -d)" || exit 1
+PG="portal-schema-test-$$"
+if [[ -z "${SCHEMA_TEST_PORTAL_BIN:-}" ]]; then
+  command -v go >/dev/null || { echo "SKIP: no go and no SCHEMA_TEST_PORTAL_BIN"; exit 0; }
+  (cd ../../../../../goat-zenoh-portal && go build -o "$WORK/goat-zenoh-portal" ./cmd/portal) || exit 1
+  SCHEMA_TEST_PORTAL_BIN="$WORK/goat-zenoh-portal"
+fi
+export SCHEMA_TEST_DOCKER="$DOCKER" SCHEMA_TEST_PG="$PG" SCHEMA_TEST_PORTAL_BIN
+export SCHEMA_TEST_STATE="$WORK/portal-running" SCHEMA_TEST_CALLS="$WORK/calls"
+export PATH="$PWD/bin:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False
+trap '"$DOCKER" rm -f "$PG" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
+"$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=portal-schema-test "${SCHEMA_TEST_IMAGE:-postgres:16}" >/dev/null || exit 1
+for _ in $(seq 60); do "$DOCKER" exec "$PG" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
+sql() { # sql <database> <statement> [role]
+  "$DOCKER" exec -i "$PG" psql -U "${3:-postgres}" -d "$1" -tAXq -v ON_ERROR_STOP=1 -c "$2" 2>&1
+}
+"$DOCKER" exec "$PG" psql -U postgres -qc "CREATE ROLE portal LOGIN" -c "CREATE ROLE portal_registry_owner NOLOGIN" \
+  -c "CREATE ROLE legacy_owner NOLOGIN" >/dev/null || exit 1
+# A reference install: what a new registry database holds.
+sql postgres "CREATE DATABASE reference OWNER portal_registry_owner" >/dev/null || exit 1
+"$SCHEMA_TEST_PORTAL_BIN" install-sql --owner portal_registry_owner --login portal |
+  "$DOCKER" exec -i "$PG" psql -U postgres -d reference -X -q -v ON_ERROR_STOP=1 >/dev/null || exit 1
+WANT="$("$SCHEMA_TEST_PORTAL_BIN" install-sql --schema-version)"
+
+# A registry database as the portal left it before the installer owned the
+# schema: the portal's login owns the database and everything in it, at the
+# build's schema, with rows in two tables.
+legacy() { # legacy <database>
+  sql postgres "CREATE DATABASE $1 OWNER portal" >/dev/null || return 1
+  "$SCHEMA_TEST_PORTAL_BIN" install-sql --owner legacy_owner --login portal |
+    "$DOCKER" exec -i "$PG" psql -U postgres -d "$1" -X -q -v ON_ERROR_STOP=1 >/dev/null || return 1
+  sql "$1" "REASSIGN OWNED BY legacy_owner TO portal" >/dev/null || return 1
+  sql "$1" "ALTER DATABASE $1 OWNER TO portal; GRANT ALL ON SCHEMA public TO portal" >/dev/null || return 1
+  sql "$1" "INSERT INTO audit_events (occurred_at, actor, action, target, details)
+            SELECT n, 'a', 'b', 'c', 'd' FROM generate_series(1, 3) n;
+            INSERT INTO govern_meta (key, value, updated_at) VALUES ('k', 'v', 1)" portal >/dev/null
+}
+
+# Every object in the public schema with its owner, definition and grants, and
+# the database-wide objects a login could add.
+FINGERPRINT="$(cat <<'SQL'
+SET search_path = pg_catalog, pg_temp;
+SELECT x FROM (
+  SELECT 'rel|' || c.relname || '|' || c.relkind::text || '|' || pg_get_userbyid(c.relowner) || '|' || coalesce(c.relacl::text, '') AS x
+    FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT 'col|' || a.attrelid::regclass || '|' || a.attnum || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod)
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+   WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL SELECT 'def|' || d.adrelid::regclass || '|' || d.adnum || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d
+    JOIN pg_class c ON c.oid = d.adrelid WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT 'fn|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|' || md5(p.prosrc) || '|'
+                   || pg_get_userbyid(p.proowner) || '|' || coalesce(p.proacl::text, '') || '|' || p.prosecdef
+    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+  UNION ALL SELECT 'trg|' || t.tgrelid::regclass || '|' || t.tgname || '|' || t.tgenabled::text || '|' || md5(pg_get_triggerdef(t.oid))
+    FROM pg_trigger t WHERE NOT t.tgisinternal
+  UNION ALL SELECT 'rule|' || r.ev_class::regclass || '|' || r.rulename || '|' || md5(pg_get_ruledef(r.oid)) FROM pg_rewrite r
+    JOIN pg_class c ON c.oid = r.ev_class WHERE c.relnamespace = 'public'::regnamespace
+  UNION ALL SELECT 'pol|' || p.polrelid::regclass || '|' || p.polname FROM pg_policy p
+  UNION ALL SELECT 'rls|' || c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relrowsecurity
+  UNION ALL SELECT 'type|' || t.typname || '|' || t.typtype::text || '|' || pg_get_userbyid(t.typowner) FROM pg_type t
+   WHERE t.typnamespace = 'public'::regnamespace AND t.typrelid = 0 AND t.typelem = 0
+  UNION ALL SELECT 'cast|' || c.oid FROM pg_cast c WHERE c.oid >= 16384
+  UNION ALL SELECT 'op|' || o.oprname FROM pg_operator o WHERE o.oid >= 16384
+  UNION ALL SELECT 'defacl|' || d.defaclrole::regrole || '|' || d.defaclobjtype::text FROM pg_default_acl d
+  UNION ALL SELECT 'ns|' || n.nspname || '|' || pg_get_userbyid(n.nspowner) || '|' || coalesce(n.nspacl::text, '') FROM pg_namespace n
+   WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname NOT IN ('information_schema', 'goat_installer')
+  UNION ALL SELECT 'ext|' || e.extname FROM pg_extension e
+) f ORDER BY x;
+SQL
+)"
+fingerprint() { sql "$1" "$FINGERPRINT"; }
+same_catalog() { # same_catalog <name> <database>: its catalog against the reference install's
+  local d
+  d="$(diff <(fingerprint reference) <(fingerprint "$2"))"
+  if [[ -z "$d" ]]; then echo "  ok   $1"; else echo "  FAIL $1:"; echo "$d" | head -40; fail=1; fi
+}
+
+fail=0
+check() { # check <name> <want> <got>
+  if [[ "$3" == "$2" ]]; then echo "  ok   $1"; else echo "  FAIL $1: got [$3], want [$2]"; fail=1; fi
+}
+LOG="$WORK/play.log"
+play() { ansible-playbook -i localhost, playbook.yml "$@" > "$LOG" 2>&1; }
+ok_play() { play "$@" || { sed -n '1,200p' "$LOG"; fail=1; }; }
+changed() { grep -Eo 'changed=[0-9]+' "$LOG" | tail -1; }
+refused() { # refused <name> <text the failure names> <play args...>
+  local name="$1" text="$2"; shift 2
+  if play "$@"; then echo "  FAIL $name: the play passed"; fail=1
+  elif grep -qF -- "$text" "$LOG"; then echo "  ok   $name"
+  else echo "  FAIL $name: the play failed, but not naming [$text]"; sed -n '1,200p' "$LOG"; fail=1; fi
+}
+owner_of() { sql postgres "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$1'"; }
+exists() { sql postgres "SELECT count(*) FROM pg_database WHERE datname = '$1'"; }
+calls() { tr '\n' ' ' < "$SCHEMA_TEST_CALLS" 2>/dev/null | sed 's/ $//'; }
+running() { : > "$SCHEMA_TEST_CALLS"; echo true > "$SCHEMA_TEST_STATE"; }
+
+echo "a new registry database"
+running
+ok_play
+check "the owner role owns the database" "portal_registry_owner" "$(owner_of portal_registry)"
+check "it is at the build's schema" "$WANT" "$(sql portal_registry 'SELECT max(version) FROM public.schema_migrations')"
+same_catalog "its catalog is a fresh install's" portal_registry
+check "the login writes a row" "" "$(sql portal_registry "INSERT INTO govern_meta (key, value, updated_at) VALUES ('k', 'v', 1)" portal)"
+c="$(sql portal_registry 'CREATE TABLE public.t (a int)' portal)"
+check "the login cannot create a table" "denied" "$([[ "$c" == *"permission denied"* ]] && echo denied || echo "$c")"
+check "the hub is recorded" "site_a" "$(sql portal_registry 'SELECT goat_installer.hub_site()' portal)"
+check "the portal was not stopped" "" "$(calls)"
+ok_play
+check "a second run changes nothing" "changed=0" "$(changed)"
+
+echo "the SQLite import's version 1 database"
+running
+ok_play -e portal_db_name=imported -e portal_registry_install_upto=1
+check "it stops at version 1" "1" "$(sql imported 'SELECT max(version) FROM public.schema_migrations')"
+check "the login may set a sequence for the import" "" "$(sql imported "SELECT setval('public.audit_events_id_seq', 7)" portal | grep -v '^7$')"
+ok_play -e portal_db_name=imported
+check "the next full run installs the rest" "$WANT" "$(sql imported 'SELECT max(version) FROM public.schema_migrations')"
+s="$(sql imported "SELECT setval('public.audit_events_id_seq', 8)" portal)"
+check "and the login may no longer set it" "denied" "$([[ "$s" == *"permission denied"* ]] && echo denied || echo "$s")"
+same_catalog "its catalog is a fresh install's" imported
+check "the portal was not stopped" "" "$(calls)"
+
+echo "a database the login owns"
+legacy legacy || exit 1
+running
+ok_play -e portal_db_name=legacy
+check "the portal is stopped once, before the copy" "stop goat-zenoh-portal" "$(calls)"
+check "the owner role owns the database" "portal_registry_owner" "$(owner_of legacy)"
+same_catalog "its catalog is a fresh install's" legacy
+check "every row came across" "3|1" "$(sql legacy 'SELECT (SELECT count(*) FROM public.audit_events) || $$|$$ || (SELECT count(*) FROM public.govern_meta)')"
+check "the login writes a row after the copied ones" "4" "$(sql legacy "INSERT INTO audit_events (occurred_at, actor, action, target, details) VALUES (4, 'a', 'b', 'c', 'd') RETURNING id" portal)"
+KEPT="$(sql postgres "SELECT datname FROM pg_database WHERE datname LIKE 'legacy\_before\_installer\_%'")"
+check "the old database is kept under a dated name" "yes" "$([[ "$KEPT" =~ ^legacy_before_installer_[0-9]{12}$ ]] && echo yes)"
+check "the old database is kept, connections off, owned by the owner role" "false|portal_registry_owner" \
+  "$(sql postgres "SELECT datallowconn || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$KEPT'")"
+check "no new database is left behind" "0" "$(exists legacy_next)"
+check "the play names the kept database" "yes" "$(grep -qF "kept as $KEPT" "$LOG" && echo yes)"
+running
+ok_play -e portal_db_name=legacy
+check "a second run changes nothing" "changed=0" "$(changed)"
+check "a second run stops nothing" "" "$(calls)"
+check "a second run keeps no second database" "1" "$(sql postgres "SELECT count(*) FROM pg_database WHERE datname LIKE 'legacy\_before\_installer\_%'")"
+
+echo "refused before the portal stops"
+legacy legacy_c || exit 1
+sql legacy_c "CREATE TABLE public.notes (a int)" portal >/dev/null
+running
+refused "a table the schema does not have" "public.notes" -e portal_db_name=legacy_c
+legacy legacy_d || exit 1
+sql legacy_d "ALTER TABLE public.govern_meta ALTER COLUMN value TYPE varchar(64)" portal >/dev/null
+refused "a column whose type differs from the install's" "govern_meta.value" -e portal_db_name=legacy_d
+legacy legacy_e || exit 1
+sql legacy_e "DELETE FROM public.schema_migrations WHERE version = $WANT" >/dev/null
+refused "a schema older than the build's" "version $((WANT - 1))" -e portal_db_name=legacy_e
+check "it names the step that brings it forward" "yes" "$(grep -qF "previous portal" "$LOG" && echo yes)"
+for d in legacy_c legacy_d legacy_e; do
+  check "$d is still the login's" "portal" "$(owner_of "$d")"
+  check "$d has no new database behind it" "0" "$(exists "${d}_next")"
+done
+check "none of them stopped the portal" "" "$(calls)"
+
+echo "a copy that fails after the portal stopped"
+legacy legacy_f || exit 1
+running
+export SCHEMA_TEST_ON_STOP="$DOCKER exec $PG psql -U postgres -d legacy_f_next -qc \"INSERT INTO public.govern_meta (key, value, updated_at) VALUES ('k', 'x', 2)\""
+refused "the play fails" "legacy_f" -e portal_db_name=legacy_f
+unset SCHEMA_TEST_ON_STOP
+check "the portal is started again" "stop goat-zenoh-portal start goat-zenoh-portal" "$(calls)"
+check "the old database is still the login's" "portal" "$(owner_of legacy_f)"
+check "the login reaches it and writes" "" "$(sql legacy_f "INSERT INTO govern_meta (key, value, updated_at) VALUES ('k2', 'v', 1)" portal)"
+check "no new database is left behind" "0" "$(exists legacy_f_next)"
+check "nothing was kept" "0" "$(sql postgres "SELECT count(*) FROM pg_database WHERE datname LIKE 'legacy\_f\_before\_installer\_%'")"
+
+echo "removing the kept database"
+refused "the live database is not removed" "is not a kept registry database" -e portal_db_name=legacy -e portal_registry_remove_kept=legacy
+check "the live database is still there" "1" "$(exists legacy)"
+ok_play -e portal_db_name=legacy -e "portal_registry_remove_kept=$KEPT"
+check "the kept database is removed by its exact name" "0" "$(exists "$KEPT")"
+exit "$fail"
