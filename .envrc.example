@@ -281,7 +281,7 @@ export LOGSHIP_S3_ACCESS_KEY_ID=""  # SECRET
 # ops/ansible/roles/goat-logship/tasks/deploy.yml, ops/ansible/roles/goat-logship/templates/env.j2
 export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export LUKS_KEY_FILE=""  # SECRET
 
 # ops/ci/check-membership-reconcile.py
@@ -953,6 +953,9 @@ export FE2E_BURST_OVERFLOW=""
 
 # ops/federation-e2e/lib/engine.sh
 export FE2E_CORE=""
+
+# ops/federation-e2e/lib/engine.sh
+export FE2E_CORE_IDENTITY=""
 
 # ops/federation-e2e/lib/engine.sh
 export FE2E_DENY_MIRROR=""
@@ -2973,7 +2976,7 @@ export ROLE_MAP=""
 # ops/ci/test-rpi-flash-linux.sh
 export ROOT_DISK=""
 
-# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh …
 export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
@@ -3198,6 +3201,9 @@ export STALE_AFTER=""
 # ops/loadtest/rca-throughput-decomposition.sh
 export STAMP=""
 
+# ops/e2e/test_doc_as_test.py
+export STANDIN_FAIL_ON=""
+
 # ops/ansible/inventory/generate-relays.sh, ops/netbird/netbird-boot-selfheal.sh …
 export STATE_DIR=""
 
@@ -3237,10 +3243,10 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export TANG_THP=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
@@ -3491,6 +3497,27 @@ export WORK_DIR=""
 
 # ops/enrollment/cmd/wg-cp0/audit.go
 export WORK_TRACK=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONNECTED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONTAINER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADE_SEGMENTS=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DOCKER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_QUERY_TIMEOUT=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_RECOVER_SEGMENTS=""
 
 # ops/rpi-base-image/01-flash.sh
 export WRITE_STARTED=""

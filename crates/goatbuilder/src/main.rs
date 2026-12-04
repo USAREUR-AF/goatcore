@@ -2212,12 +2212,15 @@ fn main() {
         }
         Cmd::Federate { verb: Some(federate::plan::Stage::Rotate(r)), .. } => {
             // A key this build does not rotate is refused before anything else.
-            if let Err(e) = federate::rotation::refused(&r.partner, &r.key) {
+            if let Err(e) = federate::rotation::refused(&r.partner, &r.key)
+                .and_then(|()| federate::rotation::refused_stage(&r.partner, &r.key, r.stage.as_deref()))
+            {
                 Err(e)
-            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !(r.key == "ca" && r.stage.is_none()) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                // `rotate <partner> ca` with no stage only reads: it is not a mutation.
                 Err(goat_errors::coded("GB-008", "federate rotate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref())
+                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), &r.ca_args())
             }
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {
@@ -2413,14 +2416,22 @@ fn main() {
                         eprintln!("{done}");
                     }
                 }
-                // The human line stays on stderr; the structured document goes
-                // to stdout like every report, so a consumer parses one stream.
+                // The human line stays on stderr, with its code as in table
+                // mode, so a log of stderr alone names it; the structured
+                // document goes to stdout like every report, so a consumer
+                // parses one stream.
                 OutputFormat::Json => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_json::to_string_pretty(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
                 OutputFormat::Yaml => {
                     eprintln!("goatbuilder: {text}");
+                    if let Some(c) = &code {
+                        eprintln!("  ({c} — goatbuilder explain {c})");
+                    }
                     println!("{}", serde_yaml::to_string(&ErrorOut::new(&text, code.as_deref(), &interp)).unwrap_or_default());
                 }
             }
