@@ -73,9 +73,10 @@ class AgentOnlySite(unittest.TestCase):
         (self.tmp / "inventory.ini").write_text(
             "[zagros_b_hosts]\nzagros-b-core-1 ansible_connection=local site_id=zagros-b spire_enabled=true\n"
             "[zagros_b_jump_hosts]\nzagros-b-jump-1 ansible_connection=local site_id=zagros-b\n"
+            "zagros-b-jump-2 ansible_connection=local\n"
             "[zagros_hosts]\nmgmt-zagros-01 ansible_connection=local site_id=zagros\n")
 
-    def play(self, hosts, tasks_file, vars_, env=None, limit=None):
+    def play(self, hosts, tasks_file, vars_, env=None, limit=None, extra=None):
         p = self.tmp / "play.yml"
         p.write_text(textwrap.dedent(f"""\
             - hosts: {hosts}
@@ -89,11 +90,12 @@ class AgentOnlySite(unittest.TestCase):
                   when: "{json.dumps(tasks_file == 'agent-ca-holder.yml')} | bool"
             """))
         args = ["ansible-playbook", "-i", str(self.tmp / "inventory.ini"), str(p)] + (["-l", limit] if limit else [])
+        args += ["-e", json.dumps(extra)] if extra else []
         r = subprocess.run(args, env=dict(os.environ, ANSIBLE_NOCOLOR="1", **(env or {})), capture_output=True, text=True)
         return r
 
-    def holder(self, name, limit="zagros-b-jump-1"):
-        r = self.play("all", "agent-ca-holder.yml", {"spire_agent_ca_holder": name}, limit=limit)
+    def holder(self, name, limit="zagros-b-jump-1", extra=None):
+        r = self.play("all", "agent-ca-holder.yml", {"spire_agent_ca_holder": name}, limit=limit, extra=extra)
         out = self.tmp / "out.json"
         return r, (json.loads(out.read_text())["holder"] if r.returncode == 0 and out.exists() else None)
 
@@ -106,6 +108,21 @@ class AgentOnlySite(unittest.TestCase):
         r, _ = self.holder("mgmt-zagros-01")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("attests to its own site's SPIRE server", r.stdout)
+
+    def test_the_site_join_node_names_is_compared_with_the_holders_own_site_id(self):
+        # join-node names the node's site as spire_agent_site_id, an extra var
+        # that sets no host's site_id, so the holder's own site_id is compared.
+        r, h = self.holder("zagros-b-core-1", limit="zagros-b-jump-2", extra={"spire_agent_site_id": "zagros-b"})
+        self.assertEqual((r.returncode, h), (0, "zagros-b-core-1"), r.stdout + r.stderr)
+        for holder, site, node in (("mgmt-zagros-01", "zagros-b", "zagros-b-jump-2"),
+                                   ("zagros-b-core-1", "zagros", "zagros-b-jump-2"),
+                                   ("zagros-b-core-1", "zagros", "zagros-b-jump-1")):
+            r, _ = self.holder(holder, limit=node, extra={"spire_agent_site_id": site})
+            self.assertNotEqual(r.returncode, 0, (holder, site, node, r.stdout))
+            self.assertIn("attests to its own site's SPIRE server", r.stdout)
+        # Without it, a node with no site_id of its own names no site.
+        r, _ = self.holder("zagros-b-core-1", limit="zagros-b-jump-2")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
 
     def test_a_host_outside_the_inventory_or_the_node_itself_is_refused(self):
         for name in ("spire.elsewhere.example.org", "zagros-b-jump-1"):

@@ -25,6 +25,7 @@ import copy
 import importlib.util
 import io
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -35,6 +36,7 @@ check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
 JUMP, OTHER_JUMP, SERVER, CORE = "100.127.0.21", "100.127.0.31", "100.127.0.10", "100.127.0.11"
+JUMP2 = "100.127.0.22"
 PEERS = [
     {"id": "p-jump", "ip": JUMP, "name": "zagros-b-jump-1"},
     {"id": "p-other-jump", "ip": OTHER_JUMP, "name": "zagros-c-jump-1"},
@@ -134,8 +136,71 @@ class Judge(unittest.TestCase):
                       name="zagros-b · drop")
         self.passes([policy(rule()), drop])
 
+    def test_another_rule_giving_the_jump_peers_more_of_the_server_is_refused(self):
+        # The reach is tcp on the port alone, however it is split across rules.
+        for extra in (rule(name="rest", ports=[], port_ranges=[{"start": 1, "end": 8080}]),
+                      rule(name="udp", protocol="udp", ports=[]),
+                      rule(name="ssh", ports=["22"])):
+            self.fails([policy(rule()), policy(extra, name="zagros-b · more")], f"rule '{extra['name']}'", "more reach")
+
+    def test_a_rule_or_policy_without_enabled_counts_as_enabled(self):
+        r = rule()
+        del r["enabled"]
+        p = policy(r)
+        del p["enabled"]
+        self.passes([p])
+        self.assertTrue(check.judge_absent(PEERS, GROUPS, [p], jump_ips=[JUMP], server_ip=SERVER))
+
+    def test_a_group_the_api_does_not_list_is_undecided(self):
+        gone = policy(rule(sources=[{"id": "g-gone"}]))
+        with self.assertRaises(check.Undecided):
+            judge([gone])
+        with self.assertRaises(check.Undecided):
+            check.judge_absent(PEERS, GROUPS, [gone], jump_ips=[JUMP], server_ip=SERVER)
+
     def test_group_ids_or_objects_both_read(self):
         self.passes([policy(rule(sources=["g-jump-b"], destinations=["g-server-b"]))])
+
+
+class TwoMachines(unittest.TestCase):
+    """A site with two network-jump machines: both are this site's jump peers."""
+    peers = PEERS + [{"id": "p-jump2", "ip": JUMP2, "name": "zagros-b-jump-2"}]
+    groups = [dict(g, peers=g["peers"] + [{"id": "p-jump2"}]) if g["id"] == "g-jump-b" else g for g in GROUPS]
+
+    def test_the_groups_rule_passes(self):
+        self.assertEqual(check.judge(self.peers, self.groups, [policy(rule())], jump_ips=[JUMP, JUMP2], server_ip=SERVER), [])
+
+    def test_absent_sees_the_other_machines_rule(self):
+        left = rule(name="left", sources=[], sourceResource={"id": "p-jump2", "type": "peer"})
+        self.assertTrue(check.judge_absent(self.peers, self.groups, [policy(left)], jump_ips=[JUMP, JUMP2], server_ip=SERVER))
+
+
+class Addresses(unittest.TestCase):
+    """The site's whole network-jump group and its server, by the mesh addresses phase 12 recorded."""
+
+    def write(self, inv, mesh):
+        (inv / "mgmt-hosts.ini").write_text("[zagros_b_hosts]\ncore-b\n")
+        (inv / "zagros-b-network-jump.ini").write_text(
+            "[zagros_b_network_jump_hosts]\nnj-1 ansible_host=192.0.2.9\nnj-2 ansible_host=192.0.2.10\n")
+        (inv / "mgmt-hosts-mesh.ini").write_text(mesh)
+
+    def test_every_host_of_the_group_counts_and_one_without_a_mesh_address_is_undecided(self):
+        with tempfile.TemporaryDirectory() as d:
+            inv = Path(d)
+            self.write(inv, f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
+                            f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
+            jump, server = check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+            self.assertEqual((sorted(jump), server), ([JUMP, JUMP2], SERVER))
+            for nj2 in ("", "nj-2 ansible_host=TBD_MESH\n"):
+                self.write(inv, f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
+                                f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\n{nj2}")
+                with self.assertRaises(check.Undecided) as e:
+                    check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+                self.assertIn("nj-2", str(e.exception))
+            self.write(inv, f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
+            with self.assertRaises(check.Undecided) as e:
+                check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+            self.assertIn("core-b", str(e.exception))
 
 
 class Absent(unittest.TestCase):
@@ -172,11 +237,13 @@ class Main(unittest.TestCase):
     """The token is taken from the environment variable named, never argv, never printed."""
     TOKEN = "TOKEN-SENTINEL-7a1c"
 
-    def run_main(self, env, fetched, extra=()):
+    def run_main(self, env, fetched, extra=(), base=True):
         calls = []
+        self.ca_sites = []
 
         def fake_get(url, token, site=""):
             calls.append((url, token))
+            self.ca_sites.append(site)
             return copy.deepcopy(fetched[url.rsplit("/api/", 1)[1]])
 
         old_get, old_env = check.get, dict(check.os.environ)
@@ -185,7 +252,7 @@ class Main(unittest.TestCase):
         check.os.environ.update(env)
         out, err = io.StringIO(), io.StringIO()
         argv = ["spire-mesh-rule-check.py", "zagros-b", "--url", "https://mgmt.zagros.example.org",
-                "--token-env", "ZAGROS_NB_API_TOKEN", "--jump-ip", JUMP, "--server-ip", SERVER, *extra]
+                "--token-env", "ZAGROS_NB_API_TOKEN", *(["--jump-ip", JUMP, "--server-ip", SERVER] if base else []), *extra]
         try:
             sys.argv = argv
             with redirect_stdout(out), redirect_stderr(err):
@@ -221,6 +288,23 @@ class Main(unittest.TestCase):
         self.assertIn("GB-491", text)
         self.assertIn("rule 'attest'", text)
         self.assertNotIn(self.TOKEN, text)
+
+    def test_the_api_is_verified_against_the_named_sites_root(self):
+        fetched = {"peers": PEERS, "groups": GROUPS, "policies": [policy(rule())]}
+        rc, text, _, _ = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched, ["--ca-site", "zagros"])
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(set(self.ca_sites), {"zagros"})
+
+    def test_the_jump_group_and_server_are_read_from_the_inventory(self):
+        fetched = {"peers": PEERS, "groups": GROUPS, "policies": [policy(rule())]}
+        with tempfile.TemporaryDirectory() as d:
+            inv = Path(d)
+            (inv / "mgmt-hosts-mesh.ini").write_text(
+                f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\n")
+            rc, text, _, argv = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched,
+                                              ["--jump-group", "zagros_b_network_jump_hosts", "--server-host", "core-b",
+                                               "--inventory-dir", str(inv)], base=False)
+        self.assertEqual(rc, 0, text)
 
     def test_an_empty_token_is_undecided_and_reads_nothing(self):
         rc, text, calls, _ = self.run_main({}, {})
