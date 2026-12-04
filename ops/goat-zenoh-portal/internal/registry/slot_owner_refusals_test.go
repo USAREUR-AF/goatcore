@@ -1,10 +1,10 @@
 package registry_test
 
-// The store refuses a write to a slot at a site that does not own it (gate
-// row I6; design island-mode-write-inventory.md §3): a claim of a slot in
+// The store refuses a write for a slot whose stored owner is another site
+// (gate row I6; design island-mode-write-inventory.md §3): a claim of a slot in
 // another site's range (inventory row P1), a slot's identity (inventory row
-// P14) and its lifecycle class (inventory row P16) change only at the slot's
-// owner site, and the grant half of a machine affiliation repair runs only at
+// P14), its enrolment record (inventory row P15) and its lifecycle class
+// (inventory row P16) change only at the slot's owner site, and the grant half of a machine affiliation repair runs only at
 // the hub (inventory row P13). The site is the stored row, a slot's owner the
 // stored ranges, and the hub the installer's record: no session, database or
 // role setting changes any of them. One database stands for both sites, its
@@ -230,6 +230,11 @@ func TestSlotOwnerRefusalsTakeNoSetting(t *testing.T) {
 		atSite(t, r, "site_b")
 		if err := exec(ctx, `SELECT portal_repair_grant_affiliation('cust-two', 'unit-x', 'unit-y')`); !refusedHere(err) {
 			t.Errorf("%s: grant affiliation repair at site_b: %v, want the hub-only refusal", how, err)
+		}
+		// site_c owns no slot and is not the hub.
+		atSite(t, r, "site_c")
+		if err := exec(ctx, `UPDATE slots SET node_class = 'rogue', affiliation = 'rogue' WHERE slot_id = $1`, s.SlotID); !refusedHere(err) {
+			t.Errorf("%s: enrolment record at site_c for site_b's slot: %v, want the owner-site refusal", how, err)
 		}
 	}
 
@@ -521,4 +526,58 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 			t.Errorf("database search_path: lifecycle at site_a for site_b's slot: %v, want the owner-site refusal", err)
 		}
 	})
+}
+
+// The enrolment guard reads the slot's owner from the stored row: a write of
+// the record outside the functions that write it is refused, and a write that
+// carries the marker at a site that is not the slot's stored owner is refused
+// too; an end of custody runs at any site; once the hub has
+// re-stamped an assignment, the owner's write of that assignment's record is
+// refused.
+func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	ctx := t.Context()
+	s := ownedSlot(t, r) // at site_b, which owns s; the hub is site_a
+	enrol := `SELECT portal_enrol_slot($1, 'cust-owner', $2, 'supervised', 'unit-x', '')`
+	if _, err := r.DB().ExecContext(ctx, enrol, s.SlotID, "SERVICES"); err != nil {
+		t.Fatalf("the owner enrols: %v", err)
+	}
+	raw := `UPDATE slots SET node_class = $2 WHERE slot_id = $1`
+	if _, err := r.DB().ExecContext(ctx, raw, s.SlotID, "RAW"); !refusedHere(err) {
+		t.Fatalf("a raw write at the owner: %v, want the refusal", err)
+	}
+
+	withMarker := func(t *testing.T, q string, args ...any) error {
+		t.Helper()
+		tx, err := r.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `CREATE TEMPORARY TABLE portal_enrolment_write (held boolean) ON COMMIT DROP`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, q, args...)
+		return err
+	}
+	atSite(t, r, "site_c")
+	if err := withMarker(t, raw, s.SlotID, "ROGUE"); !refusedHere(err) {
+		t.Fatalf("site_c, holding a marker of its own, writes site_b's record: %v, want the owner-site refusal", err)
+	}
+	if _, err := r.DB().ExecContext(ctx, `SELECT portal_end_custody('cust-owner')`); err != nil {
+		t.Fatalf("an end of custody at site_c: %v", err)
+	}
+	if got := enrolledBy(t, r, s.SlotID); got != "" {
+		t.Fatalf("custody after its end = %q, want none", got)
+	}
+
+	atSite(t, r, "site_a")
+	if _, err := r.DB().ExecContext(ctx, `SELECT portal_restamp_slot($1, 'cust-hub', 'SERVICES', 'supervised', 'unit-x', '', 'operator')`, s.SlotID); err != nil {
+		t.Fatalf("the hub re-stamps: %v", err)
+	}
+	atSite(t, r, "site_b")
+	var pgErr *pgconn.PgError
+	if err := withMarker(t, raw, s.SlotID, "AFTER"); !errors.As(err, &pgErr) || pgErr.Code != "GP004" {
+		t.Fatalf("the owner writes a re-stamped assignment's record: %v, want GP004", err)
+	}
 }

@@ -463,27 +463,31 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
   the missing record and the role that writes it. Where the installer has not
   run, no hub is named: a portal with a site does not start (`ErrHubUnset`) and every
   hub-only write is refused.
-- **Version 12, a slot's claim, identity and lifecycle class at its owning site.** At a
-  portal with a site name, a trigger on `slots` refuses (`GP001`) a local write to a slot at
-  a site that does not own it: a claim (the slot gets a holder) of a slot outside this
-  site's range (`portal_slot_claimable`); a change of the slot's `assignment_id`,
-  `identity_id` or `lifecycle_class`; an inserted row that carries a holder, an assignment,
-  an identity or a lifecycle class; and a deleted row. At a portal with a site name a slot's
+- **Version 12, a slot's claim, identity, lifecycle class and enrolment record at its
+  owning site.** At a portal with a site name, a trigger on `slots` refuses (`GP001`) a
+  write for a slot whose stored owner is another site: a claim (the slot gets a holder) of
+  a slot outside this site's range (`portal_slot_claimable`); a change of the slot's
+  `assignment_id`, `identity_id` or `lifecycle_class`; an inserted row that carries a
+  holder, an assignment, an identity or a lifecycle class; and a deleted row. A slot's
   anchor and index never change, a row is not inserted at an index another slot already
   holds (inserts take one lock, so at the default isolation level two inserts at one new
-  index are decided one after the other), `slots` is not truncated, and `slot_ranges` is truncated only
-  at the hub. The portal answers 409 `not_owner_site` on `PUT /api/slots/{anchor}/identity`
-  and `PUT /api/slots/{anchor}/lifecycle`. A slot's
-  owner is the site whose range holds it, or, for a slot in no single range, the hub the
-  installer records while every site names that hub. The grant half of
-  `POST /api/machines/affiliation/repair` runs only at the hub
-  (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
-  version 10's re-stamp). The site is this site's stored row; once a name is set it is not
-  emptied, and the row is not deleted or truncated. These functions read no session,
-  database or role setting: each runs with a search_path of `pg_catalog`, the registry's
-  schema and then `pg_temp`, fixed when the migration runs. The trigger fires on this
-  site's own writes and not inside Spock's apply, so the owner's change reaches every
-  site.
+  index are decided one after the other), `slots` is not truncated, and `slot_ranges` is
+  truncated only at the hub. The portal answers 409 `not_owner_site` on
+  `PUT /api/slots/{anchor}/identity` and `PUT /api/slots/{anchor}/lifecycle`.
+  - The enrolment guard reads the slot's owner from the stored row. Version 10's enrolment
+    and re-stamp functions write the record; the guard takes their write only at the
+    slot's stored owner (refused, `GP004`, once the hub has re-stamped the assignment), at
+    the hub for a re-stamp, and at any site for an end of custody.
+  - A slot's stored owner is the site whose stored range holds it, or, for a slot in no
+    single range, the hub the installer records while every site names that hub. The site
+    is this site's stored row; once a name is set it is not emptied, and the row is not
+    deleted or truncated. A site name held by the installer is designed, not built.
+  - The grant half of `POST /api/machines/affiliation/repair` runs only at the hub
+    (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
+    version 10's re-stamp).
+  - Each new function runs with a search_path of `pg_catalog`, the registry's schema and
+    then `pg_temp`, fixed when the migration runs. The triggers fire on this site's own
+    writes and not inside Spock's apply, so the owner's change reaches every site.
 
 ---
 

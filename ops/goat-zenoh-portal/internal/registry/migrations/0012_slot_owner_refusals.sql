@@ -1,16 +1,16 @@
--- Schema version 12: the store refuses a write to a slot at a site that does
--- not own it, and the grant half of a machine affiliation repair away from the
--- hub (gate row I6; design island-mode-write-inventory.md §3, inventory rows
--- P1, P13, P14, P16).
+-- Schema version 12: the store refuses a write for a slot whose stored owner is
+-- another site, and the grant half of a machine affiliation repair away from
+-- the hub (gate row I6; design island-mode-write-inventory.md §3, inventory
+-- rows P1, P13, P14, P15, P16).
 --
--- The site is this site's stored row (portal_site()), whose name is not emptied,
--- deleted or truncated once set; a slot's owner is the site whose stored range holds it
--- (portal_slot_owner()), or, for a slot in no single range, the hub the
--- installer records (portal_hub_site(), schema version 11) while every site
--- names that hub. No session, database or role setting is read: each function
--- below runs with a search_path of pg_catalog, the registry's own schema and
--- then pg_temp, fixed when this migration runs. A portal with no site name has one writer
--- and refuses none of these.
+-- The site is this site's stored row (portal_site()), whose name is not emptied
+-- and whose row is not deleted or truncated once set. A slot's stored owner is
+-- the site whose stored range holds it (portal_slot_owner()), or, for a slot in
+-- no single range, the hub the installer records (portal_hub_site(), schema
+-- version 11) while every site names that hub. Each function below runs with a
+-- search_path of pg_catalog, the registry's own schema and then pg_temp, fixed
+-- when this migration runs. A portal with no site name has one writer and
+-- refuses none of these.
 --
 -- The triggers are ordinary: they fire on this site's own writes and not
 -- inside Spock's apply (session_replication_role = replica), so the owner's
@@ -23,7 +23,7 @@ LANGUAGE sql STABLE AS $$
                   CASE WHEN portal_hub_site() IS NOT DISTINCT FROM portal_hub() THEN portal_hub_site() END)
 $$;
 
--- Refuse (GP001) unless this site owns the slot at p_idx.
+-- Refuse (GP001) unless this site is the slot's stored owner.
 CREATE FUNCTION portal_require_slot_owner_site(p_idx bigint, p_slot text, p_what text) RETURNS void
 LANGUAGE plpgsql STABLE AS $$
 DECLARE v_owner text := portal_slot_owner_site(p_idx);
@@ -37,7 +37,7 @@ BEGIN
   END IF;
 END $$;
 
--- REFUSE at a site that does not own the slot:
+-- REFUSE for a slot whose stored owner is another site:
 --   UPDATE: a claim (the slot gets a holder: assigned_to set or changed,
 --           revoked_at cleared, or a new assignment_id) of a slot outside this
 --           site's range; a change of assignment_id, identity_id or
@@ -134,6 +134,132 @@ CREATE TRIGGER slot_ranges_truncate_refuse BEFORE TRUNCATE ON slot_ranges
 CREATE TRIGGER portal_site_truncate_refuse BEFORE TRUNCATE ON portal_site
   FOR EACH STATEMENT EXECUTE FUNCTION portal_truncate_refuse();
 
+-- The enrolment guard (version 10, inventory row P15) reads the slot's owner
+-- from the stored row. At a portal with a site name, a change of a slot's
+-- enrolment record within one assignment goes through only from the functions
+-- below that write it, each while it holds its marker (a temporary table it
+-- creates for its one write and drops), and only:
+--   at any site, an end of custody: enrolled_by cleared, the rest unchanged;
+--   at the hub: a re-stamp;
+--   at the site that owns the slot: an enrolment, unless the hub has
+--   re-stamped this assignment (GP004).
+-- Anything else is refused (GP001).
+CREATE FUNCTION portal_enrolment_write_begin() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  CREATE TEMPORARY TABLE IF NOT EXISTS portal_enrolment_write (held boolean) ON COMMIT DROP;
+END $$;
+
+CREATE FUNCTION portal_enrolment_write_end() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  DROP TABLE IF EXISTS pg_temp.portal_enrolment_write;
+END $$;
+
+CREATE OR REPLACE FUNCTION portal_slot_enrolment_refuse() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF portal_site() = '' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.assignment_id IS DISTINCT FROM OLD.assignment_id THEN
+    RETURN NEW;  -- a new assignment starts a new record
+  END IF;
+  IF (NEW.enrolled_by, NEW.node_class, NEW.autonomy, NEW.affiliation, NEW.workloads, NEW.enrolled_at)
+     IS NOT DISTINCT FROM
+     (OLD.enrolled_by, OLD.node_class, OLD.autonomy, OLD.affiliation, OLD.workloads, OLD.enrolled_at) THEN
+    RETURN NEW;
+  END IF;
+  IF to_regclass('pg_temp.portal_enrolment_write') IS NULL THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP001',
+      MESSAGE = format('slot %s: its enrolment record is written only by an enrolment at the site that owns it, or a re-stamp at the hub',
+                       OLD.slot_id);
+  END IF;
+  IF NEW.enrolled_by IS NULL
+     AND (NEW.node_class, NEW.autonomy, NEW.affiliation, NEW.workloads, NEW.enrolled_at)
+         IS NOT DISTINCT FROM (OLD.node_class, OLD.autonomy, OLD.affiliation, OLD.workloads, OLD.enrolled_at) THEN
+    RETURN NEW;  -- an end of custody only removes authority
+  END IF;
+  IF portal_at_hub() THEN
+    RETURN NEW;
+  END IF;
+  IF portal_slot_owner_site(OLD.idx) IS DISTINCT FROM portal_site() THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP001',
+      MESSAGE = format('slot %s: its enrolment record is written only by an enrolment at the site that owns it (%s), or a re-stamp at the hub; this is site %s',
+                       OLD.slot_id, coalesce(portal_slot_owner_site(OLD.idx), 'none named'), portal_site());
+  END IF;
+  IF EXISTS (SELECT 1 FROM portal_slot_restamps
+              WHERE slot_id = OLD.slot_id AND assignment_id IS NOT DISTINCT FROM OLD.assignment_id) THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP004',
+      MESSAGE = format('slot %s: the hub re-stamped this assignment''s enrolment record', OLD.slot_id),
+      HINT = 'a new enrolment of the slot needs a new assignment of it';
+  END IF;
+  RETURN NEW;
+END $$;
+
+-- The three functions that write the record, each holding the marker for its
+-- one write (bodies as in versions 10 and 11 otherwise).
+CREATE OR REPLACE FUNCTION portal_slot_enrolment_put(p_slot text, p_by text, p_class text, p_autonomy text,
+                                                     p_affiliation text, p_workloads text, p_at bigint)
+RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE
+  n integer;
+BEGIN
+  PERFORM portal_enrolment_write_begin();
+  UPDATE slots SET enrolled_by = p_by, node_class = p_class, autonomy = p_autonomy,
+                   affiliation = p_affiliation, workloads = p_workloads, enrolled_at = p_at
+   WHERE slot_id = p_slot AND assigned_to IS NOT NULL AND revoked_at IS NULL;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM portal_enrolment_write_end();
+  RETURN n;
+END $$;
+
+CREATE OR REPLACE FUNCTION portal_end_custody(p_anchor text, p_before bigint DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE
+  n integer;
+BEGIN
+  PERFORM portal_enrolment_write_begin();
+  UPDATE slots SET enrolled_by = NULL
+   WHERE enrolled_by = p_anchor
+     AND (p_before IS NULL OR enrolled_at IS NULL OR enrolled_at < p_before);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM portal_enrolment_write_end();
+  RETURN n;
+END $$;
+
+CREATE OR REPLACE FUNCTION portal_restamp_affiliation(p_slot text, p_from text, p_to text, p_actor text)
+RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE
+  s record;
+  n integer;
+BEGIN
+  SELECT enrolled_by, node_class, autonomy, affiliation, workloads, enrolled_at,
+         (assigned_to IS NOT NULL AND revoked_at IS NULL) AS live
+    INTO s FROM slots WHERE slot_id = p_slot;
+  IF NOT FOUND OR s.affiliation IS DISTINCT FROM p_from THEN
+    RETURN 0;
+  END IF;
+  IF s.live THEN
+    PERFORM portal_restamp_slot_at(p_slot, s.enrolled_by, s.node_class, s.autonomy, p_to, s.workloads, p_actor,
+                                   s.enrolled_at);
+    RETURN 1;
+  END IF;
+  IF NOT portal_at_hub() THEN
+    RAISE EXCEPTION USING ERRCODE = 'GP001',
+      MESSAGE = format('a slot''s affiliation is repaired only at the hub (%s); this portal is at %s',
+                       coalesce(portal_hub_site(), 'no hub recorded'), portal_site());
+  END IF;
+  PERFORM portal_enrolment_write_begin();
+  UPDATE slots SET affiliation = p_to WHERE slot_id = p_slot AND affiliation = p_from;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM portal_enrolment_write_end();
+  RETURN n;
+END $$;
+
 -- The grant half of a machine affiliation repair: at the hub only (inventory
 -- row P13; the slots' half is portal_restamp_affiliation). Returns the rows
 -- changed, 0 when the grant no longer holds p_from.
@@ -164,6 +290,12 @@ BEGIN
     'portal_slot_owner_refuse()',
     'portal_site_name_kept()',
     'portal_truncate_refuse()',
+    'portal_slot_enrolment_refuse()',
+    'portal_enrolment_write_begin()',
+    'portal_enrolment_write_end()',
+    'portal_slot_enrolment_put(text,text,text,text,text,text,bigint)',
+    'portal_end_custody(text,bigint)',
+    'portal_restamp_affiliation(text,text,text,text)',
     'portal_repair_grant_affiliation(text,text,text)'
   ] LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, current_schema());
