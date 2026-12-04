@@ -254,8 +254,12 @@ Phase 1 therefore refuses:
 - **foreign-key orphans**, always — per node, database, child table,
   constraint, parent table and row count. `accept_divergence` does not
   change this. Keys are compared as the text of a `COPY` of each table's key
-  columns; a foreign key whose child and parent columns differ in type, type
-  modifier or collation is counted by its own query instead, over the
+  columns only where two equal keys always have the same text: child and
+  parent columns of one type, type modifier and collation, the type one of
+  int2, int4, int8, oid, uuid, bool, date, bytea, text or varchar, and a
+  deterministic collation. Every other foreign key (numeric, interval, float,
+  a nondeterministic collation, a composite or domain type, columns that
+  differ) is counted by its own query, with the key's equality, over the
   connection of the role that owns both tables (or the child's owner when
   postgres owns the parent). With other owners the phase stops and names
   that foreign key, to be checked by hand.

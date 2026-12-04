@@ -302,7 +302,10 @@ is the way back.
    value from the lines on the controller (built); spock-reseed reads rows by key over
    the table owner's own connection (built); `postgres-encoding-migrate`'s capture rows
    and hash, key sets, foreign-key orphan check and row counts read each table with
-   `COPY <table> TO STDOUT` and count, hash or compare the lines on the host, and its
+   `COPY <table> TO STDOUT` and count, hash or compare the lines on the host (the
+   orphan check compares text only for key types whose equal values have one text,
+   and counts every other foreign key with its own query over the owner's
+   connection), and its
    reconcile reads and inserts a table's rows over the table owner's own connection,
    and its phase-9 probe table is created, written and read over the database owner's
    own connection (built); `spock-drift-watch` reads a watched table with `COPY` and hashes the lines

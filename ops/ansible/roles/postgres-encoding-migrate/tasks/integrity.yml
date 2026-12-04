@@ -118,12 +118,16 @@
       # The foreign keys come from the catalog. Each one's columns are read with
       # COPY <table> (<columns>) TO STDOUT from the child and from the parent,
       # and compared here: a child row whose key columns are all set and whose
-      # key is not among the parent's rows is an orphan. Text compares only keys
-      # of one type: where a child column and its parent column differ in type,
-      # type modifier or collation, the foreign key's own query counts the
-      # orphans instead, over the connection of the role that owns both tables,
-      # or of the child's owner when postgres owns the parent; with other owners
-      # the check stops and says so.
+      # key is not among the parent's rows is an orphan. Text is compared only
+      # where two equal keys always have the same text: each child column and its
+      # parent column have one type, type modifier and collation, the type is
+      # int2, int4, int8, oid, uuid, bool, date, bytea, text or varchar, and the
+      # collation, if any, is deterministic. Every other foreign key (numeric,
+      # interval, float, a nondeterministic collation, a composite or domain
+      # type, differing types) is counted by its own query, which compares with
+      # the key's equality, over the connection of the role that owns both
+      # tables, or of the child's owner when postgres owns the parent; with other
+      # owners the check stops and says so.
       P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       F='import json, sys
       x = json.loads(sys.argv[1])
@@ -145,7 +149,13 @@
                  NOT EXISTS (SELECT 1 FROM unnest(con.conkey, con.confkey) AS u(ck, fk)
                              JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.ck
                              JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.fk
-                             WHERE (ca.atttypid, ca.atttypmod, ca.attcollation) IS DISTINCT FROM (pa.atttypid, pa.atttypmod, pa.attcollation)),
+                             LEFT JOIN pg_collation cl ON cl.oid = ca.attcollation
+                             WHERE (ca.atttypid, ca.atttypmod, ca.attcollation) IS DISTINCT FROM (pa.atttypid, pa.atttypmod, pa.attcollation)
+                                OR ca.atttypid NOT IN ('pg_catalog.int2'::regtype, 'pg_catalog.int4'::regtype, 'pg_catalog.int8'::regtype,
+                                                       'pg_catalog.oid'::regtype, 'pg_catalog.uuid'::regtype, 'pg_catalog.bool'::regtype,
+                                                       'pg_catalog.date'::regtype, 'pg_catalog.bytea'::regtype, 'pg_catalog.text'::regtype,
+                                                       'pg_catalog.varchar'::regtype)
+                                OR NOT coalesce(cl.collisdeterministic, true)),
                  (SELECT relowner FROM pg_class WHERE oid = con.conrelid), (SELECT relowner FROM pg_class WHERE oid = con.confrelid),
                  json_build_object('db', current_database(), 'constraint', con.conname,
                                  'child', con.conrelid::regclass::text, 'parent', con.confrelid::regclass::text)
@@ -177,7 +187,7 @@
               )
               python3 -c "$G" "$meta" "$n" </dev/null
             else
-              echo "integrity: $db: foreign key $meta: its key columns differ in type, type modifier or collation between the child (owner $co) and the parent (owner $po), so they are not compared as text, and the two tables have different owners; check that foreign key's rows by hand" >&2
+              echo "integrity: $db: foreign key $meta: its keys are counted with the key's own equality, not compared as text (a type other than int2, int4, int8, oid, uuid, bool, date, bytea, text or varchar, a nondeterministic collation, or columns that differ in type, type modifier or collation), and the child (owner $co) and the parent (owner $po) have different owners; check that foreign key's rows by hand" >&2
               exit 1
             fi
             continue
