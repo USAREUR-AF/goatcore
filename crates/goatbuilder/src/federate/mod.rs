@@ -1490,6 +1490,13 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
                         }
+                        // Phase 12: the certificates the first stop hands out,
+                        // so a later stop is held to them before any import.
+                        if ph.n == 12 {
+                            if let Ok(handed) = handoff::phase_12_handed(Path::new(&work)) {
+                                r.bind_edge_handed(handed);
+                            }
+                        }
                         if let Some(v) = &stop.stop {
                             r.bind_stop(ph.n, v);
                         }

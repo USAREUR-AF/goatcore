@@ -586,6 +586,16 @@ impl Run {
 
     /// Phase 13's stop: the sha256 of this controller's own answer, after
     /// [`Self::bind_handoff`].
+    /// Phase 12's first stop: the certificates it hands out
+    /// ([`State::edge_handed`](super::state::State)), once; a later stop
+    /// never replaces them.
+    pub(super) fn bind_edge_handed(&mut self, handed: std::collections::BTreeMap<String, String>) {
+        if self.state.edge_handed.is_empty() {
+            self.state.edge_handed = handed;
+            self.save();
+        }
+    }
+
     pub(super) fn bind_values(&mut self, n: u32, digest: &str) {
         if let Some(rec) = self.state.phases.get_mut(&n) {
             rec.handoff_values = digest.to_string();

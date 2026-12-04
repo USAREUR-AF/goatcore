@@ -1619,6 +1619,12 @@ fn phase_12_here(work: &Path) -> Result<std::collections::BTreeMap<String, Strin
     Ok(m)
 }
 
+/// What phase 12's stop hands out from this `<work>`, journaled at the
+/// first stop ([`State::edge_handed`](super::state::State)).
+pub fn phase_12_handed(work: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    phase_12_here(work)
+}
+
 /// The words for each thing an edge router holds, for a refusal.
 fn phase_12_what(key: &str) -> &'static str {
     match key {
@@ -1716,19 +1722,27 @@ pub fn phase_12_current(doc: &serde_json::Value, state: &super::state::State, wo
 /// the edge keeps the trust it runs with. None when nothing is journaled, or
 /// every edge host runs with what is here.
 pub fn phase_12_changed_on_a_running_edge(state: &super::state::State, work: &Path) -> Option<Check> {
-    if state.edge_presented.is_empty() {
+    if state.edge_presented.is_empty() && state.edge_handed.is_empty() {
         return None;
     }
     let refuse = |why: String| Check {
         name: "handoff".into(),
         ok: false,
         detail: format!("{CHANGED_ON_A_RUNNING_EDGE}: {why}. A running two-driver edge router is not handed other certificates by a re-run of phase 12 (docs/design/federation-two-drivers.md); no hand-off is given, and nothing of phase 12 ran"),
-        fix: Some("put back the certificates the edge runs with (pki/peering-outward.pem, pki/peering-inward.pem, theirs-ca.pem), or change them on the edge with one driver: remove drivers: two from the peering's entry, from a machine that reaches both the edge host and the core host".into()),
+        fix: Some("put back the certificates the edge was handed (pki/peering-outward.pem, pki/peering-inward.pem, theirs-ca.pem as the first phase 12 stop carried them), then run the same command again; changing a two-driver edge's certificates is a rotation, which is refused on two drivers (GB-267)".into()),
     };
     let here = match phase_12_here(work) {
         Ok(h) => h,
         Err(why) => return Some(refuse(format!("what the edge runs with cannot be compared with this machine's certificates: {why}"))),
     };
+    if state.edge_presented.is_empty() {
+        for (key, wanted) in &here {
+            if state.edge_handed.get(key) != Some(wanted) {
+                return Some(refuse(format!("the first phase 12 stop handed the edge {} at sha256 {}, and this machine would carry {wanted}; no import has said what the edge runs with, so it may run that one already", phase_12_what(key), state.edge_handed.get(key).map(String::as_str).unwrap_or("(none)"))));
+            }
+        }
+        return None;
+    }
     for (host, held) in &state.edge_presented {
         for (key, wanted) in &here {
             if held.get(key) != Some(wanted) {

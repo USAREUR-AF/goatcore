@@ -266,6 +266,14 @@ pub struct State {
     /// outcome and no hand-off file removes it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub edge_presented: BTreeMap<String, BTreeMap<String, String>>,
+    /// Two drivers: what the first phase 12 stop handed out, the sha256 of
+    /// the outward leaf's DER (`presented`) and of the inward leaf and partner
+    /// CA files. Until an import journals what the edge runs with
+    /// ([`Self::edge_presented`]), a later stop that would carry others is
+    /// refused: the edge may run the first set already. No phase outcome and
+    /// no hand-off file removes it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edge_handed: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -305,6 +313,7 @@ impl State {
             edge_key_record_len: None,
             edge_key_record_sha256: String::new(),
             edge_presented: BTreeMap::new(),
+            edge_handed: BTreeMap::new(),
             extra: Extra::new(),
         }
     }
