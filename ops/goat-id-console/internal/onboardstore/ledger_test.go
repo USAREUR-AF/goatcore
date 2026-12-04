@@ -261,3 +261,116 @@ func TestTheLedgerTakesReplicationsCopyOfTheSameRevocation(t *testing.T) {
 		}
 	}
 }
+
+// A database that holds the ledger is read through it by every console that
+// opens it, with a site or without one: a goatnet back to one site keeps
+// what the ledger revoked, even where a later write left the row live.
+func TestALedgerRevocationHoldsForAConsoleWithNoSite(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	key := approvedOperatorKey(t, a, "ada")
+	if _, err := a.RevokeOperatorKey(ctx, key.ID, "admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	invID, tok := mintOpenInvite(t, a)
+	if err := a.RevokeInvite(ctx, invID); err != nil {
+		t.Fatal(err)
+	}
+	// The rows as another site's later write leaves them: live again, and
+	// only the ledger records the revocations.
+	setColumn(t, a, "operator_keys", "status", OperatorKeyActive, key.ID)
+	setColumn(t, a, "operator_keys", "secret", "still-here", key.ID)
+	setColumn(t, a, "onboard_invites", "status", InviteInvited, invID)
+
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("open with no site: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	k, err := s.OperatorKey(ctx, key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Status != OperatorKeyRevoked || k.Secret != "" {
+		t.Errorf("key reads status %q secret %q, want revoked and no secret", k.Status, k.Secret)
+	}
+	if hs, err := s.ActiveHandles(ctx, "zagros"); err != nil || len(hs) != 0 {
+		t.Errorf("active handles = %v (%v), want none", hs, err)
+	}
+	if ks, err := s.ListOperatorKeys(ctx, OperatorKeyActive); err != nil || len(ks) != 0 {
+		t.Errorf("keys listed active = %d (%v), want none", len(ks), err)
+	}
+	if hs, err := s.RevokedHandles(ctx, "zagros"); err != nil || len(hs) != 1 {
+		t.Errorf("revoked handles = %v (%v), want [ada]", hs, err)
+	}
+	if _, err := s.CollectOperatorKey(ctx, key.ID, "ada"); err == nil {
+		t.Error("a revoked key was collected")
+	}
+	inv, err := s.GetInviteByToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Status != InviteRevoked {
+		t.Errorf("invite reads %s, want revoked", inv.Status)
+	}
+	if err := submitInvite(s, tok); !errors.Is(err, ErrInviteConsumed) {
+		t.Errorf("submit = %v, want ErrInviteConsumed", err)
+	}
+	// A revoke made with no site is a ledger row too.
+	key2 := approvedOperatorKey(t, s, "bea")
+	if _, err := s.RevokeOperatorKey(ctx, key2.ID, "admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := ledgerRows(t, s, LedgerOperatorKey, key2.ID); n != 1 {
+		t.Errorf("ledger rows for a key revoked with no site = %d, want 1", n)
+	}
+}
+
+// No reinstatement exists for the console's kinds, so the ledger takes none:
+// a reinstate row, which would cancel a revoke before or after it is made,
+// is refused.
+func TestTheLedgerRefusesAReinstateForTheConsolesKinds(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, pgtest.DSN(t), siteHub)
+	for _, kind := range []string{LedgerInvite, LedgerOperatorKey} {
+		_, err := s.DB().ExecContext(ctx, `
+			INSERT INTO goat_revocations (kind, subject_id, action, cancels)
+			VALUES ($1, 'x', 'reinstate', ARRAY[md5($1 || ':x:revoke')::uuid])`, kind)
+		if err == nil {
+			t.Errorf("%s: a reinstate row was accepted", kind)
+		}
+	}
+}
+
+// The ledger's schema applies again over itself, and each Open gives the two
+// views every column their tables have, a column added later included.
+func TestTheLedgerSchemaReappliesAndItsViewsFollowTheirTables(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	a := openAt(t, dsn, siteHub)
+	if _, err := a.DB().ExecContext(ctx, revocationLedgerSQL); err != nil {
+		t.Fatalf("ledger schema applied a second time: %v", err)
+	}
+	for _, tbl := range []string{"onboard_invites", "operator_keys"} {
+		if _, err := a.DB().ExecContext(ctx, `ALTER TABLE `+tbl+` ADD COLUMN later_col TEXT NOT NULL DEFAULT ''`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := openAt(t, dsn, siteHub)
+	for _, tbl := range []string{"onboard_invites", "operator_keys"} {
+		var missing []string
+		if err := b.DB().SelectContext(ctx, &missing, `
+			SELECT t.attname::text FROM pg_attribute t
+			 WHERE t.attrelid = $1::regclass AND t.attnum > 0 AND NOT t.attisdropped
+			   AND NOT EXISTS (SELECT 1 FROM pg_attribute v
+			                    WHERE v.attrelid = ($1 || '_effective')::regclass AND v.attname = t.attname)
+			 ORDER BY t.attnum`, tbl); err != nil {
+			t.Fatal(err)
+		}
+		if len(missing) != 0 {
+			t.Errorf("%s_effective lacks %v", tbl, missing)
+		}
+	}
+}
