@@ -45,6 +45,7 @@ use std::path::Path;
 pub mod backout;
 pub mod rotation;
 pub mod ca_rotation;
+pub mod ca_stages;
 
 use anyhow::Result;
 
@@ -423,7 +424,7 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         None => {
             let shown = if transport.is_empty() { "unknown".to_string() } else { transport.clone() };
             let unreadable = if transport.is_empty() { "<unreadable>".to_string() } else { transport.clone() };
-            ev.push(p(11, "GATE", &format!("open the transport — REFUSED, no play for '{shown}'"), format!(
+            ev.push(p(11, "GATE", &format!("open the transport — REFUSED, no play for '{shown}' (GB-553)"), format!(
                 "echo \"    The agreement selected transport '{unreadable}' and this repository\";\n     echo \"    has no play that stands one up: wireguard is peering-wg.yml, ipsec-fips is peering-edge.yml.\";\n     echo \"\";\n     echo \"    Do NOT substitute the other transport: a tunnel the two parties did not\";\n     echo \"    agree is exactly the drift between what was agreed and what got deployed\";\n     echo \"    that this flow exists to prevent.\";\n     false")));
         }
     }
@@ -724,7 +725,7 @@ pub(super) fn declares_two_drivers(repo: &Path, o: &Options) -> bool {
     })
 }
 
-fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
+pub(super) fn config_path(repo: &Path, o: &Options) -> std::path::PathBuf {
     match o.mock {
         Some(m) => m.join("goatbuilder.yaml"),
         None => repo.join("ops/goatbuilder/goatbuilder.yaml"),
@@ -1037,16 +1038,17 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         let mut half: Option<HalfWords> = None;
         if two_drivers && s.edge.is_none() && handoff::core_half_built(ph.n) {
             let mut imported = run.as_ref().and_then(|r| handoff::imported(&r.state, ph.n));
-            // Phase 13's import is used only for the stop it was imported
-            // for; otherwise a new hand-off is made below, bound to what is
-            // here now.
-            if let (13, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
-                let why = match handoff::check_imported(Path::new(&work), 13, file, bound) {
-                    Ok(doc) => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+            // Phases 13's and 14's imports are used only for the stop they
+            // were imported for; otherwise a new hand-off is made below, bound
+            // to what is here now.
+            if let (13 | 14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
+                let why = match handoff::check_imported(Path::new(&work), ph.n, file, bound) {
+                    Ok(doc) if ph.n == 13 => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
+                    Ok(_) => handoff::phase_14_current(file, bound, &r.state, Path::new(&work), repo).err(),
                     Err(c) => Some(c.detail),
                 };
                 if let Some(why) = why {
-                    checks.push(row("handoff", format!("phase 13's edge result imported at {bound} is not used: {why}; a new hand-off is made")));
+                    checks.push(row("handoff", format!("phase {}'s edge result imported at {bound} is not used: {why}; a new hand-off is made", ph.n)));
                     imported = None;
                 }
             }
@@ -1377,13 +1379,33 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    // Phases 11 and 13: the stop's own value, which the edge's result must carry.
+                    let own = if matches!(ph.n, 11 | 13) {
+                        match handoff::new_stop_value() {
+                            Ok(v) => Some(v),
+                            Err(refusal) => {
+                                let d = refusal.detail.clone();
+                                checks.push(refusal);
+                                if let Some(r) = run.as_mut() {
+                                    r.end(ph, state::Outcome::Failed, &d);
+                                }
+                                exit = EXIT_REFUSED;
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), own.as_deref(), &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
                         if matches!(ph.n, 11 | 13) {
                             let pairs: Vec<(String, String)> = carry.iter().map(|c| (c.file.clone(), c.sha256.clone())).collect();
                             r.bind_handoff(ph.n, &commit, &handoff::carried_digest(&pairs));
+                        }
+                        if let Some(v) = &stop.stop {
+                            r.bind_stop(ph.n, v);
                         }
                         if let Some(d) = &values {
                             r.bind_values(ph.n, d);
@@ -1616,7 +1638,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     if let Some(env) = o.env {
                         scope.extend(["--env".to_string(), env.to_string()]);
                     }
-                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), &carry, &scope);
+                    let stop = handoff::stop(o.with, ph.n, &commit, us.as_deref(), None, &carry, &scope);
                     checks.extend(stop.rows);
                     if let Some(r) = run.as_mut() {
                         r.end(ph, state::Outcome::Stopped, &format!("{}: waiting on the edge driver", handoff::WAITING));
@@ -2408,7 +2430,7 @@ mod tests {
         assert!(phases[1].starts_with("=== Phase 2 [A] prepare what the package measures"));
         assert!(phases[4].starts_with("=== Phase 5 [MANUAL] exchange through the directory"));
         assert!(phases[9].starts_with("=== Phase 10 [MANUAL] review what apply rendered"));
-        assert!(phases[10].starts_with("=== Phase 11 [GATE] open the transport — REFUSED, no play for 'unknown'"), "{}", phases[10]);
+        assert!(phases[10].starts_with("=== Phase 11 [GATE] open the transport — REFUSED, no play for 'unknown' (GB-553)"), "{}", phases[10]);
         assert!(phases[12].starts_with("=== Phase 13 [A] federate the SPIRE trust domains"));
         assert!(phases[13].starts_with("=== Phase 14 [GATE] acceptance"));
         let cmds: Vec<&str> = r.checks.iter().filter(|c| c.name == "cmd").map(|c| c.detail.as_str()).collect();
@@ -2448,10 +2470,11 @@ mod tests {
     }
 
     /// F-495: a transport with no play refuses and never substitutes one that has.
+    /// Its label carries GB-553, so the failed row the run prints is coded.
     #[test]
     fn an_unknown_transport_refuses_and_substitutes_nothing() {
         let (phases, cmd) = phase_11("quic");
-        assert_eq!(phases, ["=== Phase 11 [GATE] open the transport — REFUSED, no play for 'quic' ==="]);
+        assert_eq!(phases, ["=== Phase 11 [GATE] open the transport — REFUSED, no play for 'quic' (GB-553) ==="]);
         assert!(cmd.trim_end().ends_with("false"), "{cmd}");
     }
 

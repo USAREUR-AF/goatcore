@@ -258,6 +258,7 @@ Both reports are additions to existing documents (`goatbuilder.output/v1` and
 | `command` | what to run on `run_on` now, as an argv. `null` in the edge's way-back object, where nothing more runs on the edge |
 | `commit` | the commit of the deployment's checkout on the controller. The edge's plays read the checkout: the inventory, the group_vars that `allocate` renders and that phase 10 places, and the roles. `command` carries `--expect-commit <commit>`, and the edge driver refuses to run unless its checkout's `HEAD` is that commit and its tree is clean. The controller emits a hand-off object only when its own tree is clean, so that `commit` holds every `in: checkout` file: phase 10 places rendered group_vars in the checkout and admission writes `peerings.yml`, and until they are committed the controller stops instead, naming each file to commit. A file the checkout ignores is never read from the checkout by an edge step; a file the edge reads is either committed or carried as `in: work` |
 | `carry` | every file the edge step reads that the controller produced, each `{"file": "<path>", "in": "checkout" \| "work", "sha256": "<digest>"}`. A `checkout` file is pinned by `commit` as well; a `work` file exists only under the controller's `<work>` and is copied to the same path under the edge driver's. `command` names each with `--expect <file>=<sha256>`, and the edge driver refuses a file whose digest differs. `[]` when the step reads nothing but the pinned checkout |
+| `stop` | at phases 11 and 13 only: the stop's own value, 32 lowercase hex digits from the system's random source, drawn anew at each stop and journaled with it (`handoff_stop`). `command` names it with `--stop`; the edge driver refuses its run of 11 or 13 without it (GB-278), and stamps it into its result beside `commit` and `carried`; `import` refuses a result that names another stop's value (GB-277), so a result made for an earlier stop is never imported for a new one, even at the same commit and with the same carried files (built: tests `each_stop_at_11_and_13_carries_a_value_of_its_own`, `an_earlier_stops_edge_result_is_not_imported_for_a_new_stop`) |
 | `result` | the file `command` writes, as a path under the writer's `<work>`. Each driver has its own `<work>` (`--work`, else `$FED_WORK`, else `/var/lib/goat-federation/<partner>`), so the controller cannot name the edge's absolute path; the edge's way-back object adds `result_path`, the absolute path it wrote, and `result_sha256` |
 | `import` | what the controller runs to take the result in, as an argv |
 | `then` | what the controller runs after the import, as an argv: `--from N` for a *both* phase, which runs phase N's core half against the imported result (contract step 3) |
@@ -557,9 +558,9 @@ alone, `values` changes nothing and writes what the edge half will read on each 
   the stop it was imported for: phase 13 still waiting on the edge driver, the checkout still at
   the stop's commit, and the result still held to the stop as at the import (`phase_13_current`).
   Each new stop at phase 13 drops the earlier import, so even at the same commit and carried set
-  it needs a new edge run and import (the edge's address and forwards are live state). A per-stop
-  value in the hand-off object, which the edge stamps into its result and the import compares, is
-  designed, not built. When the import is gone, changed or no longer held, `--from 13` runs no
+  it needs a new edge run and import (the edge's address and forwards are live state). The stop's own
+  value (`stop` in the hand-off object), which the edge stamps into its result, is compared at
+  the import, so a result made for an earlier stop is refused (built). When the import is gone, changed or no longer held, `--from 13` runs no
   play, says why the import is not used, and makes a new hand-off bound to what is here now.
   Otherwise it runs the play with
   `peering_spire_half=core` and `peering_spire_outbound_listen=<that address>`. The play gathers
@@ -603,6 +604,49 @@ must not be called, once for each way of setting a value that Ansible honours, a
 of its two guards alone: no facts gathered, and `ansible_connection=local`). Not measured: the
 test environment's two-driver scenario has not run phase 13.
 
+### Phase 12: the edge router on the edge, its core checks from the controller
+
+**The role's half is built; goatbuilder's half is designed, not built.** Built: goat-zenoh-edge's
+`tasks/core-checks.yml` holds both checks, `main.yml` reaches the core only through it, the
+controller's play is `ops/ansible/peering-zenoh-core-checks.yml`, and the skip and the GB-550
+refusal are tested (`tests/test_zenoh_core_checked.py`, localhost with a stand-in `docker`). Not
+built: goatbuilder running that play before phase 12's stop, journaling its record, passing the
+digest in the stop's command, and running the checks again at `--from 12` (phase 12's hand-off).
+
+Phase 12's edge play, `peering-zenoh-edge.yml`, runs two read-only
+checks against our core router before it writes anything: that the core's key storage is covered
+by the key-bundle grant (goat-zenoh-edge's `tasks/key-storage-check.yml`) and that each admitted
+ingress scope has a receive store on the core (`tasks/ingress-storage-check.yml`). Both find the
+core router through `tasks/find-core.yml`, on the edge host or on the one host of
+`<partner>_core`, and read its configuration there. The edge driver has no route to the core, so
+on two drivers these checks run on the controller, which reaches the core, and the edge run uses
+their result:
+
+1. Before it makes phase 12's stop, the controller runs the checks alone: a play against
+   `<with>_core` that loads the edge group's applied values, as phase 11's and 13's plays do
+   (`ops/ansible/tasks/peering-applied-vars.yml`), and includes goat-zenoh-edge's checks with the
+   core router found on that host. It writes nothing on the core. It writes
+   `handoff/12/core-checks.json` in `<work>`: the digest of the grant values the checks read
+   (`goat_zenoh_edge_key_bundle_key_exprs`, `goat_zenoh_edge_ingress_key_exprs` and the two
+   scope-check switches, as canonical JSON) and the sha256 of the core configuration they read
+   (the text the read returned, without its final newline). The play needs `fed_work`,
+   `fed_edge_group` and exactly one core host, and a run given `goat_zenoh_edge_core_checked`
+   refuses and writes nothing: the record comes only from a run that read the core.
+   A check that fails is phase 12 failed, and no stop is made.
+2. The stop journals that file's digest beside its commit and carried set, and its `command`
+   passes the grant digest to the edge play as `goat_zenoh_edge_core_checked`.
+3. On the edge, goat-zenoh-edge computes the same digest from the values it was given. When it
+   equals `goat_zenoh_edge_core_checked`, the role skips `find-core.yml` and both checks and says
+   so with the digest; when it differs, the role refuses before its first write. Without
+   `goat_zenoh_edge_core_checked` the role runs the checks as today.
+4. `--from 12` runs the checks on the core again before the republisher. A grant digest or core
+   configuration that differs from the stop's sets the import aside and makes a new stop, as a
+   changed commit does.
+
+The edge's skip rests on the controller's checks: the digest binds them to the values the edge
+play uses, and the stop binds them to its commit and carried files. A grant the edge driver
+changes after the stop no longer matches and is refused.
+
 ### Each hand-off, filled in
 
 For a peering `xab` seen from `xaa`, with default working directories and an
@@ -634,7 +678,14 @@ skew phase 3 also allows. This is the filter `acceptance.sh` applies today
 when it keeps only the trace lines of the probe's own session (`CZID`).
 The controller's `--from 14`, after the import, matches each returned line to
 the probe that fired it by id, uses the window only as an outer bound, and fires
-nothing again (acceptance.sh with `FED_EDGE_TRACE_FILE`). A controller half
+nothing again (acceptance.sh with `FED_EDGE_TRACE_FILE`). An import is used only
+for the stop it was imported for: a new stop drops the earlier import, and
+`--from 14` decides from an import only while phase 14 is still that stop, the
+checkout is at its commit, `acceptance/ids.json` is the file it carried, and the
+imported file still answers those ids; otherwise it says why, fires its half again
+and makes a new stop (built: `handoff::phase_14_current`; tests
+`a_new_phase_14_stop_never_decides_from_an_earlier_stops_import` and
+`a_phase_14_import_that_is_gone_or_changed_gives_a_new_hand_off`). A controller half
 that fails is phase 14 failed, and one that writes no ids file gives no hand-off
 (GB-344); an ids file an earlier run left is removed before the half fires, so
 the stop carries only this run's. The ids file names exactly one run id and
