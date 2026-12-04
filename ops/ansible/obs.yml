@@ -531,6 +531,17 @@
     # never-built minio-quota-scraper sidecar) and goat_container_info (the
     # id→name join for raw-cgroup cadvisor series) into the textfile dir
     # node-exporter already mounts. Script lives in the synced compose tree.
+    # The tree copied above carries no textfile directory (the repository holds
+    # only expected-vendors/README.md and generate.py), so it is made here,
+    # before the script below and the later textfile writers use it.
+    - name: The node-exporter textfile directory exists
+      ansible.builtin.file:
+        path: "{{ compose_dest_dir }}/expected-vendors/textfile"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: cron is installed (the entry below is a crontab entry; a minimal image has no cron)
       ansible.builtin.apt:
         name: cron
