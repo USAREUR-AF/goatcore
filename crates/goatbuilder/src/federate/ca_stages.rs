@@ -132,6 +132,17 @@ pub struct ReadBack {
     pub inside_b64: String,
     #[serde(default)]
     pub host_sha256: String,
+    /// The host leaf file's mtime, seconds since the epoch (0: not read).
+    #[serde(default)]
+    pub host_mtime: f64,
+    /// The container's State.StartedAt (RFC 3339; empty: not read).
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub started_error: String,
+    /// `<cert_dir>/.restart-pending` is present (the edge).
+    #[serde(default)]
+    pub restart_pending: bool,
 }
 
 /// The leaves our hosts present for a peering: the edge's two and the
@@ -140,7 +151,8 @@ pub const LEAVES: &[&str] = &["edge outward", "edge inward", "core republisher"]
 
 /// The leaves read back, judged: (`<which> on <host>`, the CA that issued it:
 /// `next_fp` when `next_ca_pem`'s key signed it), and the faults retire refuses
-/// on.
+/// on. retire requires each container started after its leaf file was written
+/// and no restart pending.
 pub fn judge_readback(rows: &[ReadBack], next_ca_pem: &[u8], next_fp: &str) -> (Vec<(String, String)>, Vec<String>) {
     use base64::Engine;
     let next_der = x509_parser::pem::Pem::iter_from_buffer(next_ca_pem).filter_map(|b| b.ok()).find(|b| b.label == "CERTIFICATE").map(|b| b.contents);
@@ -152,6 +164,25 @@ pub fn judge_readback(rows: &[ReadBack], next_ca_pem: &[u8], next_fp: &str) -> (
         if r.read_rc != 0 {
             faults.push(format!("{label}: the read from inside {} failed ({}); retire never falls back to the host's file", r.container, r.read_error.trim()));
             continue;
+        }
+        if r.restart_pending {
+            faults.push(format!("{label}: a restart of {} is pending (.restart-pending in its certificate directory); retire requires no pending restart", r.container));
+        }
+        match chrono::DateTime::parse_from_rfc3339(r.started_at.trim()) {
+            Err(_) => faults.push(format!(
+                "{label}: the start time of {} was not read ({}); retire requires each container started after its leaf was written",
+                r.container,
+                if r.started_error.trim().is_empty() { format!("'{}'", r.started_at) } else { r.started_error.trim().to_string() }
+            )),
+            Ok(started) => {
+                let started_s = started.timestamp() as f64 + f64::from(started.timestamp_subsec_nanos()) / 1e9;
+                if r.host_mtime <= 0.0 {
+                    faults.push(format!("{label}: the time {} was written was not read; retire requires each container started after its leaf was written", r.path));
+                } else if started_s < r.host_mtime {
+                    let written = chrono::DateTime::from_timestamp(r.host_mtime.trunc() as i64, (r.host_mtime.fract() * 1e9) as u32).map(|t| t.to_rfc3339()).unwrap_or_default();
+                    faults.push(format!("{label}: {} started at {}, before its leaf {} was written at {written}; retire requires each container started after its leaf was written", r.container, r.started_at.trim(), r.path));
+                }
+            }
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(r.inside_b64.trim()).unwrap_or_default();
         let read_digest = sha256_of(&bytes);
@@ -431,6 +462,9 @@ fn preconditions(stage: Stage, f: &Facts) -> Result<Option<String>> {
             }
             let next = r.next.clone().unwrap_or_default();
             profile_derives(f, w, &next)?;
+            if !f.phase_14_since_stage {
+                return Err(not_yet(p, w, format!("retire requires phase 14 passed since the switch recorded at {}; run goatbuilder federate {p} --from 9 until phase 14 passes, then retire. Nothing ran", r.since)));
+            }
             Ok(Some(next))
         }
         Stage::Gap => {
@@ -1144,6 +1178,7 @@ mod tests {
         assert!(e.to_string().contains("switch"), "{e}");
         let mut f = facts(true, Some(record("switched", Some(next))));
         f.profile_ca = Ok(next.into());
+        f.phase_14_since_stage = true;
         let e = check(Stage::Retire, &f).unwrap_err();
         assert_eq!(code(&e), "GB-318");
         assert!(e.to_string().contains("read back"), "{e}");
@@ -1206,6 +1241,7 @@ mod tests {
     fn retire_waits_until_the_profile_derives_our_next_ca() {
         let next = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
         let mut f = facts(true, Some(record("switched", Some(next))));
+        f.phase_14_since_stage = true;
         f.leaves = Some(vec![("edge outward".into(), next.into()), ("core republisher".into(), next.into())]);
         let e = check(Stage::Retire, &f).unwrap_err();
         assert_eq!(code(&e), "GB-318");
@@ -1266,6 +1302,10 @@ mod tests {
             inside_sha256: digest.clone(),
             inside_b64: base64::engine::general_purpose::STANDARD.encode(leaf.as_bytes()),
             host_sha256: digest,
+            host_mtime: 1_000_000_000.25,
+            started_at: "2026-01-01T00:00:00.123456789Z".into(),
+            started_error: String::new(),
+            restart_pending: false,
         }
     }
 
@@ -1322,6 +1362,7 @@ mod tests {
 
         let mut f = facts(true, Some(record("switched", Some(&next_fp))));
         f.profile_ca = Ok(next_fp.clone());
+        f.phase_14_since_stage = true;
         f.leaves = Some(LEAVES.iter().map(|w| (w.to_string(), next_fp.clone())).collect());
         f.leaf_faults = vec!["edge inward on edge-1: differs from the host's file".into()];
         let e = check(Stage::Retire, &f).unwrap_err();
@@ -1329,6 +1370,47 @@ mod tests {
         assert!(e.to_string().contains("differs from the host") && e.to_string().contains("Nothing ran"), "{e}");
         f.leaf_faults.clear();
         assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next_fp));
+    }
+
+    /// retire requires each container started after its leaf file was written
+    /// and no restart pending: a pending restart, a start before the leaf's
+    /// mtime, a start time or an mtime not read is a fault naming the leaf.
+    #[test]
+    fn a_pending_restart_or_a_container_started_before_its_leaf_refuses_retire() {
+        let (next, leaf) = ca_and_leaf("our next CA");
+        let next_fp = fp(&next);
+        let mut pending = row("edge outward", &leaf);
+        pending.restart_pending = true;
+        let mut early = row("edge inward", &leaf);
+        early.started_at = "2001-09-09T01:46:40.2Z".into();
+        let mut unread = row("core republisher", &leaf);
+        unread.started_at.clear();
+        unread.started_error = "Error: No such object: goat-fed-republisher-xab".into();
+        let (_, faults) = judge_readback(&[pending, early, unread], next.as_bytes(), &next_fp);
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert!(faults[0].contains("edge outward") && faults[0].contains("restart"), "{faults:?}");
+        assert!(faults[1].contains("edge inward") && faults[1].contains("started at 2001-09-09T01:46:40.2Z"), "{faults:?}");
+        assert!(faults[2].contains("core republisher") && faults[2].contains("No such object"), "{faults:?}");
+        let mut no_mtime = row("edge outward", &leaf);
+        no_mtime.host_mtime = 0.0;
+        let mut later = row("edge inward", &leaf);
+        later.started_at = "2001-09-09T01:46:40.3Z".into();
+        let (_, faults) = judge_readback(&[no_mtime, later, row("core republisher", &leaf)], next.as_bytes(), &next_fp);
+        assert!(faults.len() == 1 && faults[0].contains("edge outward") && faults[0].contains("was not read"), "{faults:?}");
+    }
+
+    /// retire requires phase 14 passed since the switch.
+    #[test]
+    fn retire_requires_phase_14_since_the_switch() {
+        let next = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let mut f = facts(true, Some(record("switched", Some(next))));
+        f.profile_ca = Ok(next.into());
+        f.leaves = Some(LEAVES.iter().map(|w| (w.to_string(), next.to_string())).collect());
+        let e = check(Stage::Retire, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("phase 14"), "{e}");
+        f.phase_14_since_stage = true;
+        assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next.to_string()));
     }
 
     // --- the gap run completes when phase 14 passes ---------------------------------

@@ -104,10 +104,13 @@ between, or whose restart fails, leaves it, and the next run restarts the edge.
 
 `tasks/leaf-readback.yml` (run by `peering-leaf-readback.yml`, beside the
 republisher role's own) reads the outward and inward leaves from inside the
-running edge container with `docker cp`, takes the sha256 of the host's files,
-and writes one row per leaf to `goat_zenoh_edge_leaf_readback_out` on the
-controller; it decides nothing. `goatbuilder federate rotate <partner> ca
-retire` refuses a failed read or bytes that differ from the host's file. Test:
+running edge container with `docker cp`, takes the sha256 and mtime of the
+host's files, the container's start time (`docker inspect`, `State.StartedAt`)
+and whether `.restart-pending` is in the certificate directory, and writes one
+row per leaf to `goat_zenoh_edge_leaf_readback_out` on the controller; it
+decides nothing. `goatbuilder federate rotate <partner> ca retire` refuses a
+failed read, bytes that differ from the host's file, a pending restart, and a
+container that started before its leaf file was written. Test:
 `ops/ansible/tests/leaf-readback/test-leaf-readback.sh`, with a stand-in docker.
 
 Test: `ops/ansible/roles/goat-zenoh-edge/tests/test-certificates.sh` mints

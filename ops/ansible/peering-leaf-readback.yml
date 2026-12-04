@@ -11,8 +11,10 @@
 #             these leaves, never on the controller's copy
 #
 # Each host writes one JSON file under <fed_work>/readback/ on the controller:
-# each leaf's bytes as its container reads them, and the sha256 of the host's
-# file beside them. A failed read is a row with its error, not a failed play.
+# each leaf's bytes as its container reads them, the sha256 and mtime of the
+# host's file beside them, the container's start time and, on the edge, whether
+# .restart-pending is in the certificate directory. A failed read is a row with
+# its error, not a failed play.
 #
 # Run:
 #   cd ops/ansible

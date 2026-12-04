@@ -3,11 +3,14 @@
 # (ADR 1242: goatbuilder federate rotate <partner> ca retire decides on them,
 # never on the controller's copy or phase 8's record). Each leaf is read from
 # inside the running container with `docker cp`, which needs no tool in the
-# image (its bytes in base64, with their sha256), and the sha256 of the host's
-# file is taken beside it. Nothing is
-# decided here: one row per leaf goes to goat_zenoh_edge_leaf_readback_out on the
-# controller, a failed read with its error and no bytes, and goatbuilder refuses
-# a failed read or bytes that differ from the host's file.
+# image (its bytes in base64, with their sha256), and the sha256 and mtime of
+# the host's file are taken beside it, with the container's start time (docker
+# inspect State.StartedAt) and whether <cert_dir>/.restart-pending is present.
+# Nothing is decided here: one row per leaf goes to
+# goat_zenoh_edge_leaf_readback_out on the controller, a failed read with its
+# error and no bytes. goatbuilder refuses a failed read, bytes that differ from
+# the host's file, a pending restart, and a container that started before its
+# leaf file was written or whose start time was not read.
 #
 # The container is named for this partner (goat-zenoh-edge-<partner>); a stack
 # name that does not end in -<partner> is refused rather than guessed at.
@@ -62,12 +65,27 @@
   register: _zelr_host
   when: item.path | length > 0
 
+- name: zenoh-edge | leaf read-back | the running edge router's start time
+  ansible.builtin.command:
+    argv: [docker, inspect, --type, container, "{{ goat_zenoh_edge_stack }}"]
+  register: _zelr_started
+  changed_when: false
+  failed_when: false
+
+- name: zenoh-edge | leaf read-back | a restart pending in the certificate directory
+  ansible.builtin.stat:
+    path: "{{ goat_zenoh_edge_cert_dir }}/.restart-pending"
+    get_checksum: false
+  register: _zelr_pending
+
 - name: zenoh-edge | leaf read-back | write what was read on the controller
   ansible.builtin.copy:
     dest: "{{ goat_zenoh_edge_leaf_readback_out }}"
     mode: "0600"
     content: |
       {%- set rows = [] -%}
+      {%- set started_ok = _zelr_started.rc == 0 -%}
+      {%- set started_at = ((_zelr_started.stdout | from_json)[0].State.StartedAt | default('')) if started_ok else '' -%}
       {%- for leaf in _zelr_leaves -%}
       {%-   set r = _zelr_inside.results[loop.index0] -%}
       {%-   set h = _zelr_host.results[loop.index0] -%}
@@ -81,7 +99,11 @@
               'read_error': (r.stderr | default('no path is set for this leaf (goat_zenoh_edge_install_certs is off)')) if not ok else '',
               'inside_sha256': (r.stdout.split(' ')[0]) if ok else '',
               'inside_b64': (r.stdout.split(' ')[1] | default('')) if ok else '',
-              'host_sha256': (h.stat.checksum | default('')) if (h.stat | default({})).exists | default(false) else ''}) -%}
+              'host_sha256': (h.stat.checksum | default('')) if (h.stat | default({})).exists | default(false) else '',
+              'host_mtime': (h.stat.mtime | default(0)) if (h.stat | default({})).exists | default(false) else 0,
+              'started_at': started_at,
+              'started_error': '' if started_ok else (_zelr_started.stderr | default('')),
+              'restart_pending': _zelr_pending.stat.exists}) -%}
       {%- endfor -%}
       {{ rows | to_nice_json }}
   delegate_to: localhost

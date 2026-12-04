@@ -3,11 +3,13 @@
 # (ADR 1242: goatbuilder federate rotate <partner> ca retire decides on it,
 # never on the controller's copy or phase 8's record). The leaf is read from
 # inside the running container with `docker cp`, which needs no tool in the
-# image (its bytes in base64, with their sha256), and the sha256 of the host's
-# file is taken beside it. Nothing is
-# decided here: one row goes to goat_fed_republisher_leaf_readback_out on the
-# controller, a failed read with its error and no bytes, and goatbuilder refuses
-# a failed read or bytes that differ from the host's file.
+# image (its bytes in base64, with their sha256), and the sha256 and mtime of
+# the host's file are taken beside it, with the container's start time (docker
+# inspect State.StartedAt). Nothing is decided here: one row goes to
+# goat_fed_republisher_leaf_readback_out on the controller, a failed read with
+# its error and no bytes. goatbuilder refuses a failed read, bytes that differ
+# from the host's file, and a container that started before its leaf file was
+# written or whose start time was not read.
 #
 # The container is named for this partner (goat-fed-republisher-<partner>); a
 # stack name that does not end in -<partner> is refused rather than guessed at.
@@ -48,12 +50,20 @@
     checksum_algorithm: sha256
   register: _rplr_host
 
+- name: fed-republisher | leaf read-back | the running republisher's start time
+  ansible.builtin.command:
+    argv: [docker, inspect, --type, container, "{{ goat_fed_republisher_stack }}"]
+  register: _rplr_started
+  changed_when: false
+  failed_when: false
+
 - name: fed-republisher | leaf read-back | write what was read on the controller
   ansible.builtin.copy:
     dest: "{{ goat_fed_republisher_leaf_readback_out }}"
     mode: "0600"
     content: |
       {%- set ok = _rplr_inside.rc == 0 -%}
+      {%- set started_ok = _rplr_started.rc == 0 -%}
       {{ [{
         'which': 'core republisher',
         'host': inventory_hostname,
@@ -63,6 +73,10 @@
         'read_error': _rplr_inside.stderr if not ok else '',
         'inside_sha256': _rplr_inside.stdout.split(' ')[0] if ok else '',
         'inside_b64': (_rplr_inside.stdout.split(' ')[1] | default('')) if ok else '',
-        'host_sha256': _rplr_host.stat.checksum | default('') if _rplr_host.stat.exists else ''}] | to_nice_json }}
+        'host_sha256': _rplr_host.stat.checksum | default('') if _rplr_host.stat.exists else '',
+        'host_mtime': _rplr_host.stat.mtime | default(0) if _rplr_host.stat.exists else 0,
+        'started_at': ((_rplr_started.stdout | from_json)[0].State.StartedAt | default('')) if started_ok else '',
+        'started_error': '' if started_ok else _rplr_started.stderr,
+        'restart_pending': false}] | to_nice_json }}
   delegate_to: localhost
   become: false
