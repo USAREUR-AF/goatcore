@@ -1191,7 +1191,8 @@ def g_planner_and_role():
                         "spock_mesh_postgres_container": PG, "spock_db": {"name": db}}, PG)
         r = sh(argv)
         record(f"spock-mesh-peering schema-floor.yml read ({kind})", PG, login, [r.returncode])
-        ok = r.returncode == 0 and r.stdout.strip() == "11"
+        ok = (r.returncode == 0 and r.stdout.strip() == "11") if kind == "planner" else \
+            (r.returncode != 0 and "GB-497" in r.stderr and db in r.stderr and f"role={login}" in r.stderr)
         results.append((f"schema-floor read ({kind}): version", "PASS" if ok else "FAIL", r.stdout.strip()))
         print(f"  {'ok  ' if ok else 'FAIL'} schema-floor read ({kind}): rc {r.returncode} "
               f"{(r.stdout.strip() or r.stderr.strip())[:140]!r}", flush=True)
@@ -1200,10 +1201,12 @@ def g_planner_and_role():
                                ("digest", lambda: R.digest(side, db, "public.vendors").split()[0], "2")]:
             try:
                 got, err = str(fn()), ""
+            except R.Refused as e:
+                got, err = e.code, e.line
             except Exception as e:  # noqa: BLE001 - a failure is a result
                 got, err = "", str(e)
             record(f"spock-reseed.py {what} ({kind})", PG, login, [err[:60] or 0])
-            ok = got == want
+            ok = got == (want if kind == "planner" else "GB-497")
             results.append((f"spock-reseed.py {what} ({kind}): value", "PASS" if ok else "FAIL", got or err[:160]))
             print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what} ({kind}): {got or err[:160]!r}", flush=True)
     # herd-audit-forward reads and marks its rows only as the database's own login
@@ -1230,12 +1233,16 @@ def g_planner_and_role_spock():
     for kind in ("planner", "role"):
         if kind == "role":
             plant_role(SP, db, login, ["items"])
+        code = ""
         try:
             out, err = R.classify(side, side, d), ""
+        except R.Refused as e:
+            out, err, code = None, e.line, e.code
         except Exception as e:  # noqa: BLE001 - a failure is a result
             out, err = None, str(e)
         record(f"spock-reseed.py classify and plan ({kind})", SP, login, [err[:60] or 0])
-        ok = out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))
+        ok = (out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))) if kind == "planner" \
+            else code == "GB-497"
         results.append((f"spock-reseed.py classify ({kind}): items read the same on both sides", "PASS" if ok else "FAIL",
                         (json.dumps(out)[:160] if out else err[:160])))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py classify ({kind}): "
@@ -1267,6 +1274,68 @@ def g_planner_and_role_spock():
           f"{len(bad)} failed {('; '.join(bad))[:200]!r}", flush=True)
 
 
+ROLE_SETTING_SITES = [
+    # (file, the include task's name, context, the databases it must name)
+    ("ops/ansible/portal-postgres-cutover.yml",
+     "gate | no database-wide role setting in the target database",
+     {"portal_db_container": PG, "portal_db_name": "portal_registry"}, ["portal_registry"]),
+    ("ops/ansible/portal-postgres-cutover.yml",
+     "gate | no database-wide role setting after provisioning",
+     {"portal_db_container": PG, "portal_db_name": "portal_registry"}, ["portal_registry"]),
+    ("ops/ansible/portal-postgres-cutover.yml",
+     "gate | no database-wide role setting in the registry database",
+     {"portal_db_container": PG, "portal_db_name": "portal_registry"}, ["portal_registry"]),
+    ("ops/ansible/id-console-postgres-cutover.yml",
+     "gate | no database-wide role setting in the target databases",
+     {"id_admin_console_db_container": PG, "id_admin_console_onboard_db_name": "a", "id_admin_console_org_db_name": "b"},
+     ["a", "b"]),
+    ("ops/ansible/id-console-postgres-cutover.yml",
+     "gate | no database-wide role setting after provisioning",
+     {"id_admin_console_db_container": PG, "id_admin_console_onboard_db_name": "a", "id_admin_console_org_db_name": "b"},
+     ["a", "b"]),
+    ("ops/ansible/id-console-postgres-cutover.yml",
+     "gate | no database-wide role setting in the console databases",
+     {"id_admin_console_db_container": PG, "id_admin_console_onboard_db_name": "a", "id_admin_console_org_db_name": "b"},
+     ["a", "b"]),
+]
+
+
+def g_role_setting():
+    """tasks/postgres-database-role-setting.yml stops with GB-497, naming the
+    database and its setting, when a database it is given carries a
+    database-wide role setting, and passes otherwise; both cutover playbooks
+    include it for their databases before their row gates."""
+    tmp = tempfile.mkdtemp()
+    inc = str(CO / "ops/ansible/tasks/postgres-database-role-setting.yml")
+    for what, dbs, want_ok in [("a database with no setting", ["store_db", "planner_db"], True),
+                               ("a database whose role setting names its login", ["store_db", "role_db"], False)]:
+        play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                 "tasks": [{"ansible.builtin.include_tasks": inc,
+                            "vars": {"pgrs_server": PG, "pgrs_databases": dbs,
+                                     "pgrs_psql": ["docker", "exec", PG, "psql", "-X", "-U", "postgres", "-d", "postgres"]}}]}]
+        pb = os.path.join(tmp, "rs.yml")
+        Path(pb).write_text(yaml.safe_dump(play))
+        r = sh(["ansible-playbook", "-i", "localhost,", pb],
+               env=dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False"))
+        out = r.stdout + r.stderr
+        ok = r.returncode == 0 if want_ok else \
+            (r.returncode != 0 and "GB-497" in out and "role_db" in out and "role=store_login" in out)
+        results.append((f"database role setting check, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
+        print(f"  {'ok  ' if ok else 'FAIL'} database role setting check, {what}: rc {r.returncode}"
+              + ("" if ok else f" {out[-400:]!r}"), flush=True)
+    for path, name, ctx, want in ROLE_SETTING_SITES:
+        try:
+            t = task_of(path, name)
+            inc_file = json.dumps(t["ansible.builtin.include_tasks"])
+            got = json.loads(render("{{ (" + t["vars"]["pgrs_databases"].strip("{} ") + ") | tojson }}", ctx)) \
+                if isinstance(t["vars"]["pgrs_databases"], str) else render(t["vars"]["pgrs_databases"], ctx)
+            ok = "postgres-database-role-setting.yml" in inc_file and got == want
+        except StopIteration:
+            ok, got = False, "no such task"
+        results.append((f"{path}: {name}", "PASS" if ok else "FAIL", str(got)))
+        print(f"  {'ok  ' if ok else 'FAIL'} {Path(path).name}: {name}: {got}", flush=True)
+
+
 def main():
     start(PG, "postgres:16")
     psql(PG, f"CREATE ROLE store_login LOGIN PASSWORD '{PW}'; CREATE DATABASE store_db OWNER store_login;")
@@ -1290,6 +1359,7 @@ def main():
         g_hostile_names()
     g_touched_once()
     g_planner_and_role()
+    g_role_setting()
     if SPOCK:
         g_planner_and_role_spock()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
