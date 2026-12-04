@@ -154,9 +154,9 @@ fn a_model_this_builder_does_not_build_and_a_step_it_does_not_have_are_refused()
 fn a_release_the_model_does_not_build_is_refused_before_anything_runs_and_the_built_one_plans_as_before() {
     let w = World::new();
     let (code, out) = w.run(&["--dry-run", "--ubuntu", "26.04"], &[]);
-    assert!(code == 1 && out.contains("GB-516") && out.contains("26.04 is not built") && out.contains("it builds: 24.04"), "{out}");
+    assert!(code == 1 && out.contains("GB-536") && out.contains("26.04 is not built") && out.contains("it builds: 24.04"), "{out}");
     let (code, out) = w.run(&["--step", "prerequisites", "--ubuntu", "26.04"], &[]);
-    assert!(code == 1 && out.contains("GB-516"), "{out}");
+    assert!(code == 1 && out.contains("GB-536"), "{out}");
     let (_, plain) = w.run(&["--dry-run"], &[]);
     let (code, named) = w.run(&["--dry-run", "--ubuntu", "24.04"], &[]);
     assert_eq!(code, 0, "{named}");
@@ -199,7 +199,7 @@ fn the_golden_image_is_held_to_its_pin_and_user_data_to_a_key() {
     std::fs::write(&ud, std::fs::read_to_string(&ud).unwrap().replace("REPLACE_WITH_YOUR_PUBLIC_KEY", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5TestKeyOnly test")).unwrap();
     let (code, out) = w.run(&["--step", "prerequisites", "--check", "--image", img.to_str().unwrap()], &[]);
     let r = row(&rows(&out), "step 00 prerequisites").clone();
-    assert!(code == 0 && r.1 && r.2.starts_with("holds:"), "{out}");
+    assert!(code == 0 && r.1 && r.2.starts_with("holds:") && r.2.contains("(Ubuntu 24.04, sha256 "), "{out}");
 }
 
 #[test]

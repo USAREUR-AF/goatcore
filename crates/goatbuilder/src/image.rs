@@ -138,6 +138,8 @@ pub struct Options<'a> {
     pub unlock: Unlock,
     pub headless: bool,
     pub dry_run: bool,
+    /// The Ubuntu release to build (`--ubuntu`); none: the one release the model's builder builds.
+    pub ubuntu: Option<&'a str>,
 }
 
 /// The rpi5 builder's steps, in order, for this unlock and console.
@@ -213,6 +215,8 @@ fn steps(o: &Options) -> Vec<Step> {
 /// The model's golden image, from its entry's `os.golden_image`.
 #[derive(Debug, Clone)]
 struct Golden {
+    /// The Ubuntu release it is.
+    ubuntu: String,
     file: String,
     sha256: String,
     url: String,
@@ -223,14 +227,25 @@ fn no_builder(why: String) -> anyhow::Error {
     goat_errors::coded("GB-411", format!("goatbuilder image cannot build this model: {why}")).into()
 }
 
+/// GB-536: a release the model's builder does not build, or none named where it builds two.
+fn no_release(model: &str, why: String) -> anyhow::Error {
+    goat_errors::coded("GB-536", format!("goatbuilder image {model} cannot build this Ubuntu release: {why}")).into()
+}
+
+/// A state of a release on a model that its builder builds.
+fn builds(state: &str) -> bool {
+    matches!(state, "built" | "measured")
+}
+
 /// GB-412: a step refused before it ran.
 fn refused(step: &str, why: String) -> anyhow::Error {
     goat_errors::coded("GB-412", format!("image step {step} did not run: {why}")).into()
 }
 
 /// The model's entry in its family's file: its builder must be the one
-/// wrapped here, and its golden image pinned. With the family's name.
-fn golden(repo: &Path, model: &str) -> Result<(String, Golden)> {
+/// wrapped here, build the Ubuntu release asked for (or, none asked, exactly
+/// one), and pin that release's golden image. With the family's name.
+fn golden(repo: &Path, model: &str, ubuntu: Option<&str>) -> Result<(String, Golden)> {
     let targets = crate::targets::load(repo)?;
     let mut known = Vec::new();
     let mut wrapped = Vec::new();
@@ -258,10 +273,23 @@ fn golden(repo: &Path, model: &str) -> Result<(String, Golden)> {
             wrapped.join(", ")
         )));
     }
-    let Some(g) = m.os.golden_image else {
-        return Err(no_builder(format!("ops/goatbuilder/families/{family}.yaml's {model} has no os.golden_image")));
+    let built: Vec<&str> = m.os.ubuntu.iter().filter(|(_, st)| builds(st)).map(|(r, _)| r.as_str()).collect();
+    let release = match ubuntu {
+        Some(r) => match m.os.ubuntu.get(r) {
+            Some(st) if builds(st) => r.to_string(),
+            Some(st) => return Err(no_release(model, format!("in ops/goatbuilder/families/{family}.yaml, Ubuntu {r} is {st} on the {model}; it builds: {}", built.join(", ")))),
+            None => return Err(no_release(model, format!("Ubuntu {r} is not in its entry in ops/goatbuilder/families/{family}.yaml; it builds: {}", built.join(", ")))),
+        },
+        None => match built.as_slice() {
+            [one] => one.to_string(),
+            [] => return Err(no_release(model, format!("its entry in ops/goatbuilder/families/{family}.yaml marks no Ubuntu release built"))),
+            many => return Err(no_release(model, format!("its builder builds {}: name one with --ubuntu", many.join(", ")))),
+        },
     };
-    Ok((family, Golden { file: g.file, sha256: g.sha256, url: g.url }))
+    let Some(g) = m.os.golden_image.get(&release).cloned() else {
+        return Err(no_builder(format!("ops/goatbuilder/families/{family}.yaml's {model} has no os.golden_image for Ubuntu {release}")));
+    };
+    Ok((family, Golden { ubuntu: release, file: g.file, sha256: g.sha256, url: g.url }))
 }
 
 /// Where the golden image is: `--image`, else where 00-prerequisites.sh
@@ -404,7 +432,7 @@ fn prove(repo: &Path, o: &Options, g: &Golden, model: &str, d: &small_computer::
             let ud = repo.join(BUILDER).join("cloud-init-configs/user-data");
             match std::fs::read_to_string(&ud) {
                 Ok(t) if t.contains("REPLACE_WITH_YOUR_PUBLIC_KEY") => Verdict::Fails(format!("{} still has the SSH key placeholder: 00-prerequisites.sh puts your key there", ud.display())),
-                Ok(_) => Verdict::Holds(format!("{} (sha256 {}), and user-data carries a key", p.display(), &g.sha256[..16])),
+                Ok(_) => Verdict::Holds(format!("{} (Ubuntu {}, sha256 {}), and user-data carries a key", p.display(), g.ubuntu, &g.sha256[..16])),
                 Err(e) => Verdict::Unread(format!("{}: {e}", ud.display())),
             }
         }
@@ -504,7 +532,7 @@ fn command(repo: &Path, o: &Options, g: &Golden, step: &Step) -> Option<String> 
     let host = o.host.unwrap_or("<--host>");
     let local = repo.join(BUILDER).join(script).display().to_string();
     Some(match (step.place, step.name) {
-        (Place::Workstation, "prerequisites") => local,
+        (Place::Workstation, "prerequisites") => format!("IMAGE_FILE={} IMAGE_URL={} {local}", g.file, g.url),
         (Place::Workstation, _) => format!("{local} {dev} {img}"),
         (Place::Machine, _) => format!("ssh -t {host} sudo bash /boot/firmware/{script}"),
         _ => return None,
@@ -556,6 +584,9 @@ fn the_command(o: &Options, step: &str, check: bool) -> String {
     if o.headless {
         c.push_str(" --headless");
     }
+    if let Some(u) = o.ubuntu {
+        c.push_str(&format!(" --ubuntu {}", quoted(u)));
+    }
     c
 }
 
@@ -584,7 +615,8 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let step = o.step.unwrap_or("(status)");
     checked(step, "host", o.host, |c| c.is_ascii_alphanumeric() || "@._-:[]".contains(c))?;
     checked(step, "device", o.device, |c| c.is_ascii_alphanumeric() || "/._-+".contains(c))?;
-    let (family, g) = golden(repo, o.model)?;
+    checked(step, "ubuntu", o.ubuntu, |c| c.is_ascii_digit() || c == '.')?;
+    let (family, g) = golden(repo, o.model, o.ubuntu)?;
     let (model, d) = small_computer::model(crate::targets::load(repo)?.models(&family))?;
     let all = steps(o);
     let mut read = Read::default();
@@ -722,7 +754,9 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
                     _ => {
                         let mut c = Cmd::new("bash");
                         c.arg(repo.join(BUILDER).join(step.script.unwrap_or_default()));
-                        if step.name != "prerequisites" {
+                        if step.name == "prerequisites" {
+                            c.env("IMAGE_FILE", &g.file).env("IMAGE_URL", &g.url);
+                        } else {
                             c.arg(o.device.unwrap_or_default()).arg(image_path(repo, o, &g).unwrap_or_default());
                         }
                         c
@@ -865,6 +899,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let fam = t.path().join("ops/goatbuilder/families");
         std::fs::create_dir_all(&fam).unwrap();
+        // Every family, as the types name them; the small computer's with its states set.
+        for e in std::fs::read_dir(repo().join("ops/goatbuilder/families")).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), fam.join(e.file_name())).unwrap();
+        }
         let src = std::fs::read_to_string(repo().join("ops/goatbuilder/families/small-computer.yaml")).unwrap();
         let (head, rest) = src.split_once("        \"24.04\": built\n        \"26.04\": not built\n").expect("the rpi5 entry's states");
         std::fs::write(fam.join("small-computer.yaml"), format!("{head}{states}{rest}")).unwrap();
@@ -882,7 +921,7 @@ mod tests {
         assert_eq!(g.sha256, "d59ef9c6e85b906995501f166d00726ab80b59be7b65cdeac0fa31b996053e13");
         // Two releases built: which one is the person's to say.
         let e = golden(t.path(), "rpi5", None).unwrap_err();
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-516"), "{e:#}");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-536"), "{e:#}");
         assert!(format!("{e:#}").contains("24.04, 26.04") && format!("{e:#}").contains("--ubuntu"), "{e:#}");
     }
 
@@ -890,7 +929,7 @@ mod tests {
     fn a_release_the_models_builder_does_not_build_is_refused_naming_its_state() {
         for (asked, says) in [("26.04", "26.04 is not built"), ("22.04", "22.04 is not in its entry")] {
             let e = golden(&repo(), "rpi5", Some(asked)).unwrap_err();
-            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-516"), "{e:#}");
+            assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-536"), "{e:#}");
             let m = format!("{e:#}");
             assert!(m.contains(says) && m.contains("it builds: 24.04"), "{m}");
         }
