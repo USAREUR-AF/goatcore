@@ -32,6 +32,15 @@ cleanup() {
   sudo rm -rf "$W"
 }
 trap cleanup EXIT
+# A setup step that fails says which, and shows the containers' own account.
+setup_failed() {
+  echo "SETUP FAILED at line $1"
+  for c in pgs-test-a pgs-test-b; do
+    docker ps -a --filter "name=^$c$" --format '{{.Names}} {{.Status}}'
+    docker logs --tail 40 "$c" 2>&1 | sed "s/^/  $c| /"
+  done
+}
+trap 'setup_failed $LINENO' ERR
 
 mkhost() {  # mkhost <a|b>
   mkdir -p "$W/h$1"
@@ -62,7 +71,8 @@ EOF
   printf 'OTHER_SETTING=kept\nPOSTGRES_SPOCK_IMAGE=%s\n' "$OLD" > "$W/h$1/.env"
 }
 
-waithealthy() { for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ] && return 0; sleep 2; done; return 1; }
+waithealthy() { for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ] && return 0; sleep 2; done; echo "$1 not healthy"; return 1; }
+psql_in() { local c=$1; shift; docker exec "$c" psql -X -q -At -U postgres "$@"; }
 img() { docker inspect -f '{{.Config.Image}}' "$1"; }
 # deployed <ledger dir> <ref>: the ledger has a `deploy` row for <ref>
 deployed() { sudo cat "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; ref=sys.argv[1]; sys.exit(0 if any(json.loads(l).get("ref")==ref and json.loads(l).get("action")=="deploy" for l in sys.stdin if l.strip()) else 1)' "$2"; }
@@ -72,18 +82,23 @@ docker pull -q "$OLD" >/dev/null; docker pull -q "$NEW" >/dev/null
 
 # primary a
 mkhost a
-(cd "$W/ha" && docker compose up -d >/dev/null)
+(cd "$W/ha" && docker compose up -d)
 waithealthy pgs-test-a
-docker exec -u postgres pgs-test-a bash -c 'echo "host replication all all trust" >> "$PGDATA/pg_hba.conf"; psql -q -c "select pg_reload_conf()"' >/dev/null
+# Admit replication from the test network in whichever hba file the image's config names.
+HBA=$(psql_in pgs-test-a -c 'show hba_file')
+echo "primary hba_file: $HBA"
+docker exec --user root pgs-test-a sh -c "echo 'host replication all all trust' >> '$HBA'"
+psql_in pgs-test-a -c 'select pg_reload_conf()'
 
 # standby b: a base backup of a into b's volume, then b started on it
 mkhost b
 docker volume create pgs-test-b_pgdata >/dev/null
-docker run --rm --network "$NET" -v pgs-test-b_pgdata:/var/lib/pgsql/16/data --entrypoint bash "$OLD" -c \
-  'chown -R postgres /var/lib/pgsql/16/data && su postgres -c "pg_basebackup -h pgs-test-a -U postgres -D /var/lib/pgsql/16/data -R -X stream"' >/dev/null 2>&1
-(cd "$W/hb" && docker compose up -d >/dev/null)
+docker run --rm --user root --network "$NET" -v pgs-test-b_pgdata:/var/lib/pgsql/16/data --entrypoint bash "$OLD" -c \
+  'set -e; chown -R postgres /var/lib/pgsql/16/data; chmod 700 /var/lib/pgsql/16/data; su postgres -c "pg_basebackup -h pgs-test-a -U postgres -D /var/lib/pgsql/16/data -R -X stream"'
+(cd "$W/hb" && docker compose up -d)
 waithealthy pgs-test-b
-[ "$(docker exec pgs-test-b psql -X -At -U postgres -c 'select pg_is_in_recovery()')" = t ] || { echo "setup: b is not a standby"; exit 1; }
+[ "$(psql_in pgs-test-b -c 'select pg_is_in_recovery()')" = t ] || { echo "setup: b is not a standby"; exit 1; }
+trap - ERR
 
 cat > "$W/inventory.ini" <<EOF
 [pair]
