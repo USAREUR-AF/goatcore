@@ -115,3 +115,36 @@ func InstallSite(t testing.TB, dsn, site, login string) {
 		}
 	}
 }
+
+// Execer is a database handle RecordSite writes through: a *sql.DB, a
+// *sql.Conn or a *sqlx.DB.
+type Execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// RecordSite writes site as this site's name in the installer's record, as the
+// goat-zenoh-portal-store role does from goatnet_site (no row when site is
+// ""). The handle must be the database's bootstrap role, as the tests' is. A
+// database without the installer's record is left as it is. Tests that play
+// several sites in one database call it before each SetSite.
+func RecordSite(t testing.TB, db Execer, site string) {
+	t.Helper()
+	ctx := context.Background()
+	var present bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('goat_installer.site') IS NOT NULL`).Scan(&present); err != nil {
+		t.Fatalf("look for the installer's site record: %v", err)
+	}
+	if !present {
+		return
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM goat_installer.site`); err != nil {
+		t.Fatalf("clear the installer's site record: %v", err)
+	}
+	if site == "" {
+		return
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO goat_installer.site (name) VALUES ($1)`, site); err != nil {
+		t.Fatalf("record site %s: %v", site, err)
+	}
+}

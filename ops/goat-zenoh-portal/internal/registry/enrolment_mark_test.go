@@ -9,6 +9,7 @@ package registry_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -98,8 +99,8 @@ func TestEnrolmentMarkRunsAsANoLoginRole(t *testing.T) {
 	}
 }
 
-// An install puts the mark's role back to no login and no members, whatever
-// was done to it since.
+// An install puts the mark's role back to no login, no members and no
+// memberships, whatever was done to it since.
 func TestInstallerKeepsTheMarkRoleWithoutLogin(t *testing.T) {
 	r, dsn := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
@@ -109,18 +110,19 @@ func TestInstallerKeepsTheMarkRoleWithoutLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := `"` + role + `"`
-	if _, err := r.DB().ExecContext(context.Background(), `ALTER ROLE `+q+` LOGIN; GRANT `+q+` TO pg_monitor`); err != nil {
+	t.Cleanup(func() { registrytest.InstallHub(t, dsn, "site_a", testEpoch, "") })
+	if _, err := r.DB().ExecContext(context.Background(), `ALTER ROLE `+q+` LOGIN; GRANT `+q+` TO pg_monitor; GRANT pg_read_all_stats TO `+q); err != nil {
 		t.Fatal(err)
 	}
 	registrytest.InstallHub(t, dsn, "site_a", testEpoch, "")
 	var login, members bool
 	if err := r.DB().QueryRowContext(ctx,
-		`SELECT rolcanlogin, EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = a.oid) FROM pg_roles a WHERE rolname = $1`,
+		`SELECT rolcanlogin, EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = a.oid OR m.member = a.oid) FROM pg_roles a WHERE rolname = $1`,
 		role).Scan(&login, &members); err != nil {
 		t.Fatal(err)
 	}
 	if login || members {
-		t.Fatalf("after a reinstall the mark's role has login %v, members %v; want neither", login, members)
+		t.Fatalf("after a reinstall the mark's role has login %v, members or memberships %v; want neither", login, members)
 	}
 }
 
@@ -137,5 +139,58 @@ func TestEnrolmentMarkWithNoInstallerIsTheTemporaryTable(t *testing.T) {
 	}
 	if err := inTx(t, r, check); err == nil {
 		t.Fatal("marked with no mark taken")
+	}
+}
+
+// A mark whose writers run as a role that can log in, or as a superuser, is
+// not the installer's: the guard does not read it.
+func TestEnrolmentMarkOwnedByALoginRoleIsNotRead(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	ctx := t.Context()
+	var installed bool
+	if err := r.DB().GetContext(ctx, &installed, `SELECT portal_enrolment_mark_is_installed()`); err != nil || !installed {
+		t.Fatalf("the installer's mark is installed: %v, %v", installed, err)
+	}
+	if _, err := r.DB().ExecContext(ctx, `ALTER FUNCTION goat_installer.enrolment_mark() OWNER TO CURRENT_USER`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DB().GetContext(ctx, &installed, `SELECT portal_enrolment_mark_is_installed()`); err != nil || installed {
+		t.Fatalf("with mark() owned by a superuser that can log in, installed = %v, %v; want false", installed, err)
+	}
+}
+
+// The mark's role belongs to the whole server: installs into several of its
+// databases at once all succeed.
+func TestInstallsAtOnceInSeveralDatabases(t *testing.T) {
+	dsns := make([]string, 6)
+	for i := range dsns {
+		dsns[i] = registrytest.DSN(t)
+	}
+	db, err := sql.Open("pgx", dsns[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	t.Cleanup(func() { registrytest.InstallHub(t, dsns[0], "site_a", testEpoch, "") })
+	for round := 0; round < 6; round++ {
+		if round%2 == 1 { // every other round, each install finds the role changed
+			if _, err := db.ExecContext(t.Context(), `ALTER ROLE goat_installer_mark LOGIN; GRANT goat_installer_mark TO pg_monitor`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		errs := make(chan error, len(dsns))
+		for _, dsn := range dsns {
+			go func(dsn string) { errs <- registrytest.ApplyHub(t, dsn, "site_a", testEpoch, "") }(dsn)
+		}
+		for range dsns {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		var login, members bool
+		if err := db.QueryRowContext(t.Context(), `SELECT rolcanlogin, EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = a.oid)
+			FROM pg_roles a WHERE rolname = 'goat_installer_mark'`).Scan(&login, &members); err != nil || login || members {
+			t.Fatalf("round %d: the mark's role after the installs: login %v, members %v, %v", round, login, members, err)
+		}
 	}
 }
