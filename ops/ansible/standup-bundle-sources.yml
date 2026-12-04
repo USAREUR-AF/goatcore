@@ -166,8 +166,9 @@
           when: standup_bundle_suites | length > 0
           changed_when: true
 
-    # The bundle's downloads (bin/<sha256>, listed in bin/index.json as
-    # ops/scripts/bundle-binaries.py prints them) at the dest each role's get_url names.
+    # The bundle's downloads (manifest.json items of kind binary: source bin/<hex>, and
+    # the dest ops/scripts/bundle-binaries.py renders; a dest ending in / is a directory
+    # and the file goes under it by name) at the dest each role's get_url names.
     # Each of those get_url tasks names the same checksum and does not force the
     # download (tests/test_standup_bundle_downloads.py), so it finds the file in place
     # and fetches nothing. A dest still names the host's own values, such as site_id,
@@ -176,9 +177,9 @@
     - name: the bundle's downloads in place
       when: standup_bundle_state == 'present'
       block:
-        - name: the bundle's download index (bin/index.json)
+        - name: the bundle's manifest
           ansible.builtin.stat:
-            path: "{{ standup_bundle }}/bin/index.json"
+            path: "{{ standup_bundle }}/manifest.json"
           delegate_to: localhost
           become: false
           run_once: true
@@ -188,8 +189,9 @@
           ansible.builtin.set_fact:
             standup_bundle_bins: >-
               {%- set out = [] -%}
-              {%- for row in (lookup('ansible.builtin.file', standup_bundle ~ '/bin/index.json') | from_json) -%}
-              {%-   set ns = namespace(dest=row.dest, lacks=[]) -%}
+              {%- set items = (lookup('ansible.builtin.file', standup_bundle ~ '/manifest.json') | from_json).get('items', []) -%}
+              {%- for row in items | selectattr('kind', 'equalto', 'binary') -%}
+              {%-   set ns = namespace(dest=(row.dest ~ row.name) if row.dest.endswith('/') else row.dest, lacks=[]) -%}
               {%-   for name in row.dest | regex_findall('[{][{] *([A-Za-z_][A-Za-z0-9_]*) *[}][}]') -%}
               {%-     if name in hostvars[inventory_hostname] -%}
               {%-       set ns.dest = ns.dest | regex_replace('[{][{] *' ~ name ~ ' *[}][}]', hostvars[inventory_hostname][name] | string) -%}
@@ -197,7 +199,7 @@
               {%-       set ns.lacks = ns.lacks + [name] -%}
               {%-     endif -%}
               {%-   endfor -%}
-              {%-   set _ = out.append({'sha256': row.sha256, 'dest': ns.dest, 'task': row.task, 'lacks': ns.lacks}) -%}
+              {%-   set _ = out.append({'source': row.source, 'dest': ns.dest, 'task': row.task, 'lacks': ns.lacks}) -%}
               {%- endfor -%}
               {{ out }}
           when: standup_bundle_bin_index.stat.exists
@@ -218,9 +220,9 @@
             mode: "0755"
           loop: "{{ standup_bundle_bins | default([]) | map(attribute='dest') | map('dirname') | unique | list }}"
 
-        - name: each download at its dest, the bytes bin/<sha256> holds
+        - name: each download at its dest, the bytes bin/<hex> holds
           ansible.builtin.copy:
-            src: "{{ standup_bundle }}/bin/{{ item.sha256 }}"
+            src: "{{ standup_bundle }}/{{ item.source }}"
             dest: "{{ item.dest }}"
             mode: "0644"
           loop: "{{ standup_bundle_bins | default([]) }}"

@@ -3,8 +3,8 @@
 (docs/design/site-bundle.md section 5, the binaries).
 
 `goatbuilder bundle` writes each download a role declares with a digest to
-`bin/<sha256>` and lists them in `bin/index.json`, the rows
-ops/scripts/bundle-binaries.py prints. ops/ansible/standup-bundle-sources.yml, which
+`bin/<hex>` and lists it in manifest.json as an item of kind binary, with the dest
+ops/scripts/bundle-binaries.py renders. ops/ansible/standup-bundle-sources.yml, which
 standup and join-node run with --bundle before the first package, copies each one to
 the row's `dest` on the host. Each role's get_url names the same checksum and does not
 force the download, so it finds the file in place and fetches nothing.
@@ -71,11 +71,16 @@ class ThePlayPutsEachDownloadInPlace(unittest.TestCase):
         (self.bundle / "bin").mkdir(parents=True)
         self.root = self.tmp / "host"
 
-    def put(self, data, dest):
+    def put(self, data, dest, name="x.tar.gz"):
         sha = hashlib.sha256(data).hexdigest()
         (self.bundle / "bin" / sha).write_bytes(data)
-        return {"file": "roles/example/tasks/main.yml", "task": "example | download", "check": "declared",
-                "sha256": sha, "item": None, "url": "https://downloads.example.org/x", "dest": dest, "kind": "binary"}
+        return {"kind": "binary", "name": name, "digest": f"sha256:{sha}", "source": f"bin/{sha}", "dest": dest,
+                "url": f"https://downloads.example.org/{name}", "file": "roles/example/tasks/main.yml",
+                "task": "example | download", "item": None}
+
+    def manifest(self, items):
+        image = {"kind": "image", "name": "example/a", "digest": "sha256:" + "0" * 64, "source": "example/a@sha256:" + "0" * 64}
+        (self.bundle / "manifest.json").write_text(json.dumps({"arch": "amd64", "items": [image, *items], "not_in_bundle": []}))
 
     def play(self, *extra):
         inv = self.tmp / "inventory.ini"
@@ -90,21 +95,28 @@ class ThePlayPutsEachDownloadInPlace(unittest.TestCase):
         )
 
     def test_each_download_is_at_its_dest_with_the_host_vars_its_dest_names(self):
-        rows = [self.put(b"exporter\n", "{{ lab_root }}/var/cache/ntp-hygiene/exporter.tar.gz"),
-                self.put(b"backend\n", "{{ lab_root }}/opt/{{ site_id }}-zenoh/backend.zip")]
-        (self.bundle / "bin/index.json").write_text(json.dumps(rows))
+        self.manifest([self.put(b"exporter\n", "{{ lab_root }}/var/cache/ntp-hygiene/exporter.tar.gz"),
+                       self.put(b"backend\n", "{{ lab_root }}/opt/{{ site_id }}-zenoh/backend.zip"),
+                       self.put(b"key\n", "{{ lab_root }}/etc/keys/", name="vendor.asc")])
         r = self.play("-e", "site_id=zagros")
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertEqual((self.root / "var/cache/ntp-hygiene/exporter.tar.gz").read_bytes(), b"exporter\n")
         self.assertEqual((self.root / "opt/zagros-zenoh/backend.zip").read_bytes(), b"backend\n")
+        self.assertEqual((self.root / "etc/keys/vendor.asc").read_bytes(), b"key\n", "a dest ending in / is a directory")
 
     def test_a_dest_naming_a_value_the_host_lacks_stops_the_run(self):
-        (self.bundle / "bin/index.json").write_text(json.dumps([self.put(b"x\n", "{{ lab_root }}/opt/{{ no_such_value }}/x")]))
+        self.manifest([self.put(b"x\n", "{{ lab_root }}/opt/{{ no_such_value }}/x")])
         r = self.play()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no_such_value", r.stdout)
 
-    def test_a_bundle_with_no_bin_index_places_nothing(self):
+    def test_a_bundle_with_no_binaries_places_nothing(self):
+        self.manifest([])
+        r = self.play()
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        self.assertFalse(self.root.exists())
+
+    def test_a_bundle_with_no_manifest_places_nothing(self):
         r = self.play()
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertFalse(self.root.exists())

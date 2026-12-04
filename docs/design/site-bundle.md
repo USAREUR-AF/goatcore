@@ -151,9 +151,9 @@ stand-up or a join runs:
   removed when the run ends, so the host's normal sources are unchanged
   afterwards.
 - **Binaries** are copied from `bin/` to the path the role expects (built:
-  `ops/ansible/standup-bundle-sources.yml` reads `bin/index.json`, the rows
-  `ops/scripts/bundle-binaries.py` prints, and puts each `bin/<sha256>` at its
-  `dest`, with the host's own values put into the path). The role checks the
+  `ops/ansible/standup-bundle-sources.yml` reads the manifest's items of kind
+  `binary` and puts each `bin/<hex>` at its `dest`, under it by name when `dest`
+  ends in `/`, with the host's own values put into the path). The role checks the
   checksum as it does after a download. Each declared download names its checksum
   and does not force the download, so a file in place is not fetched again
   (`tests/test_standup_bundle_downloads.py`).
