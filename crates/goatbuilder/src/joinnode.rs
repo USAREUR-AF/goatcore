@@ -4603,7 +4603,7 @@ mod tests {
         let ph = nj().unwrap();
         let g = gate(&ph);
         assert!(g.contains("with-secrets") && g.contains("--token-env ZAGROS_NB_API_TOKEN") && g.contains("--url https://netbird.zagros.example.org ") && g.contains(" --absent"), "{g}");
-        assert!(g.contains("--ca-site zagros ") && g.contains("--jump-group zagros_b_network_jump_hosts --server-host core-b --inventory-dir inventory"), "{g}");
+        assert!(g.contains("--ca-site zagros ") && g.contains("--jump-group zagros_b_network_jump_hosts --server-host core-b --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini"), "{g}");
         let at = |ph: &[Phase], what: &str| ph.iter().position(|p| p.cmd.contains(what)).unwrap_or_else(|| panic!("{what}"));
         let agent = &ph[at(&ph, " spire-agent-deploy.yml ")];
         assert_eq!((agent.n, agent.kind), (13, "A"));

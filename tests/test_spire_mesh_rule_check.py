@@ -176,7 +176,13 @@ class TwoMachines(unittest.TestCase):
 
 
 class Addresses(unittest.TestCase):
-    """The site's whole network-jump group and its server, by the mesh addresses phase 12 recorded."""
+    """The site's whole network-jump group, as the play's own inventories hold
+    it, and its server, by the mesh addresses phase 12 recorded."""
+
+    NAMED = ("mgmt-hosts.ini", "mgmt-hosts-mesh.ini", "zagros-b-network-jump.ini")
+
+    def addresses(self, inv, named=NAMED):
+        return check.addresses(inv, [inv / n for n in named], "zagros_b_network_jump_hosts", "core-b")
 
     def write(self, inv, mesh):
         (inv / "mgmt-hosts.ini").write_text("[zagros_b_hosts]\ncore-b\n")
@@ -189,22 +195,23 @@ class Addresses(unittest.TestCase):
             inv = Path(d)
             self.write(inv, f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
                             f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
-            jump, server = check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+            jump, server = self.addresses(inv)
             self.assertEqual((sorted(jump), server), ([JUMP, JUMP2], SERVER))
             for nj2 in ("", "nj-2 ansible_host=TBD_MESH\n"):
                 self.write(inv, f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
                                 f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\n{nj2}")
                 with self.assertRaises(check.Undecided) as e:
-                    check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+                    self.addresses(inv)
                 self.assertIn("nj-2", str(e.exception))
             self.write(inv, f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
             with self.assertRaises(check.Undecided) as e:
-                check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+                self.addresses(inv)
             self.assertIn("core-b", str(e.exception))
 
     def test_a_group_with_children_or_an_inventory_not_plain_ini_is_undecided(self):
         # Ansible resolves members through [group:children] and reads YAML
-        # inventories; this check reads neither, so it does not decide.
+        # inventories; this check reads neither, so where the play is given
+        # one, it does not decide.
         mesh = (f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
                 f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
         for extra in (("zagros-b-network-jump.ini", "[zagros_b_network_jump_hosts]\nnj-1\n"
@@ -217,8 +224,21 @@ class Addresses(unittest.TestCase):
                 self.write(inv, mesh)
                 (inv / extra[0]).write_text(extra[1])
                 with self.assertRaises(check.Undecided) as e:
-                    check.addresses(inv, "zagros_b_network_jump_hosts", "core-b")
+                    self.addresses(inv, (*self.NAMED, extra[0]))
                 self.assertIn("zagros_b_network_jump_hosts", str(e.exception))
+
+    def test_only_the_plays_own_inventories_are_read(self):
+        # A file beside them that the play is not given (a door registry in
+        # YAML, another site's INI with children) is not Ansible's inventory
+        # for the play, so it neither adds hosts nor leaves the check undecided.
+        with tempfile.TemporaryDirectory() as d:
+            inv = Path(d)
+            self.write(inv, f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n"
+                            f"[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\nnj-2 ansible_host={JUMP2}\n")
+            (inv / "doors.yaml").write_text("doors:\n  zagros: {}\n")
+            (inv / "other.ini").write_text("[zagros_b_network_jump_hosts]\nnj-9\n[zagros_b_network_jump_hosts:children]\nx\n")
+            jump, server = self.addresses(inv)
+            self.assertEqual((sorted(jump), server), ([JUMP, JUMP2], SERVER))
 
 
 class Absent(unittest.TestCase):
@@ -321,7 +341,8 @@ class Main(unittest.TestCase):
                 f"[zagros_b_hosts]\ncore-b ansible_host={SERVER}\n[zagros_b_network_jump_hosts]\nnj-1 ansible_host={JUMP}\n")
             rc, text, _, argv = self.run_main({"ZAGROS_NB_API_TOKEN": self.TOKEN}, fetched,
                                               ["--jump-group", "zagros_b_network_jump_hosts", "--server-host", "core-b",
-                                               "--inventory-dir", str(inv)], base=False)
+                                               "--inventory-dir", str(inv), "--inventory", str(inv / "mgmt-hosts-mesh.ini")],
+                                              base=False)
         self.assertEqual(rc, 0, text)
 
     def test_a_bind_address_other_than_the_recorded_one_is_undecided(self):
