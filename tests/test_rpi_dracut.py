@@ -136,6 +136,98 @@ class EncryptHelper(unittest.TestCase):
             self.assertEqual(c.read_text(), CMDLINE + "\n")
 
 
+# A Pi 5 card on 26.04 after flash-kernel's pi-try method: the boot files under
+# current/ (what the firmware boots) and new/ (what a tryboot boots), and the
+# top-level copies the move left behind, which the firmware never reads.
+PITRY_CONFIG = "# comment os_prefix=wrong/\n[pi5]\ndtoverlay=x\n[all]\nos_prefix=current/\n[tryboot]\nos_prefix=new/\n"
+READY = CMDLINE.replace("root=LABEL=writable", "root=/dev/mapper/rootfs").replace(" splash", "") + " rd.break=initqueue rd.shell SYSTEMD_SULOGIN_FORCE=1\n"
+LISTING = "".join(f"-rwxr-xr-x 1 root root 1 Jan 1 00:00 {t}\n" for t in ("usr/sbin/cryptsetup", "usr/sbin/e2fsck", "usr/sbin/resize2fs", "usr/bin/bash"))
+
+
+def card(d, pitry=True, new_cmdline=READY, everywhere_else=READY):
+    fw = Path(d) / "fw"
+    fw.mkdir()
+    (fw / "cmdline.txt").write_text(everywhere_else)
+    (fw / "initrd.img").write_text("stale")
+    if pitry:
+        (fw / "config.txt").write_text(PITRY_CONFIG)
+        for sub, text in (("current", everywhere_else), ("new", new_cmdline)):
+            (fw / sub).mkdir()
+            (fw / sub / "cmdline.txt").write_text(text)
+            (fw / sub / "initrd.img").write_text(sub)
+    else:
+        (fw / "config.txt").write_text("[all]\narm_64bit=1\n")
+    # lsinitrd lists the tools for new/'s image only on a pi-try card, the top-level one otherwise.
+    stub = Path(d) / "bin"
+    stub.mkdir()
+    want = str(fw / "new" / "initrd.img") if pitry else str(fw / "initrd.img")
+    (stub / "lsinitrd").write_text(f"#!/usr/bin/env bash\nif [ \"$1\" = \"{want}\" ]; then printf '%s' '{LISTING}'; else echo '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/x'; fi\n")
+    (stub / "lsinitrd").chmod(0o755)
+    return fw, stub
+
+
+class PiTry(unittest.TestCase):
+    """On 26.04 a Pi 5 boots its files under config.txt's os_prefix (piboot-try's pi-try
+    method): the next boot is a tryboot of new/, and current/ is the fallback."""
+
+    def prepare(self, body, fw, stub):
+        return run('set -euo pipefail\nsource "$1"\nPATH="$3:$PATH"\n' + body, PREPARE, fw, stub)
+
+    def test_the_next_boot_is_tryboots_new_and_a_stale_top_level_copy_does_not_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw, stub = card(d)
+            r = self.prepare('boot_next_cmdline "$2"', fw, stub)
+            self.assertEqual(r.stdout.strip(), f"{fw}/new/cmdline.txt", r.stderr)
+            r = self.prepare('next_boot_ready "$2"', fw, stub)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            # current/ is reported on its own, as the fallback that is not yet changed.
+            self.assertIn("current/", r.stdout)
+            self.assertIn("not yet", r.stdout)
+
+    def test_new_without_the_change_is_refused_even_when_current_and_the_top_level_have_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw, stub = card(d, new_cmdline=CMDLINE + "\n")
+            r = self.prepare('next_boot_ready "$2"', fw, stub)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(f"{fw}/new/cmdline.txt", r.stderr)
+
+    def test_without_os_prefix_the_top_level_files_are_the_next_boot(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw, stub = card(d, pitry=False)
+            r = self.prepare('boot_next_cmdline "$2"; next_boot_ready "$2"', fw, stub)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertEqual(r.stdout.splitlines()[0], f"{fw}/cmdline.txt")
+            self.assertNotIn("not yet", r.stdout)
+
+    def test_the_directions_name_the_tryboot_and_the_console_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw, stub = card(d)
+            r = self.prepare('next_steps "$2" /dev/nvme0n1p1', fw, stub)
+            self.assertIn("piboot-try --reboot", r.stdout)
+            self.assertIn("current/", r.stdout)
+            self.assertIn("console", r.stdout)
+
+    def test_the_helper_reboots_into_the_tryboot_partition_when_the_card_has_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw, _ = card(d)
+            dt = Path(d) / "dt"
+            dt.mkdir()
+            (dt / "partition").write_bytes((1).to_bytes(4, "big"))
+            r = run('source "$1"\ntryboot_arg "$2" "$3"', HELPER, fw, dt)
+            self.assertEqual(r.stdout.strip(), "1 tryboot", r.stderr)
+            r = run('source "$1"\nboot_next_cmdline "$2"', HELPER, fw)
+            self.assertEqual(r.stdout.strip(), f"{fw}/new/cmdline.txt", r.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            fw, _ = card(d, pitry=False)
+            r = run('source "$1"\ntryboot_arg "$2" "$3"', HELPER, fw, Path(d) / "none")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "")
+
+    def test_the_initramfs_can_read_the_boot_partition_number(self):
+        conf = run('eval "$(sed -n \'/^dracut_conf()/,/^}/p\' "$1")"; dracut_conf', PREPARE).stdout
+        self.assertIn("/usr/bin/od", re.search(r'install_items\+="([^"]*)"', conf).group(1).split())
+
+
 class TheSetIsDracuts(unittest.TestCase):
     def test_no_initramfs_tools_mechanism_is_in_the_26_04_set(self):
         scripts = sorted(SET.rglob("*.sh"))
