@@ -957,3 +957,52 @@ fn switching_back_without_kept_pairs_or_before_a_switch_is_refused() {
     let t = text(&out);
     assert!(!out.status.success() && t.contains("GB-318"), "{t}");
 }
+
+// --- `rotate <partner> ca retire`: profile-driven (ADR 1242 P6) ---------------------
+
+/// A goat profile context whose root bundle holds `ca_cert` (named `cn`, its
+/// key `ca_key`) and whose certificate that CA signed: the profile derives
+/// `ca_cert` as our CA.
+fn profile_deriving(a: &Announce, cn: &str, ca_cert: &str, ca_key: &str) {
+    // The issuer as rcgen signs with it: the same name and key as `ca_cert`.
+    let key = rcgen::KeyPair::from_pem(ca_key).unwrap();
+    let mut ip = rcgen::CertificateParams::new(vec![]).unwrap();
+    ip.distinguished_name.push(rcgen::DnType::CommonName, cn);
+    ip.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let issuer = ip.self_signed(&key).unwrap();
+    let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec!["operator.xaa.example.org".into()]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, "operator");
+    let leaf = p.signed_by(&leaf_key, &issuer, &key).unwrap().pem();
+    let ctx = a.w.profile.join("contexts/default");
+    std::fs::create_dir_all(&ctx).unwrap();
+    std::fs::write(ctx.join("ca-roots.pem"), ca_cert).unwrap();
+    std::fs::write(ctx.join("mtls.cert.pem"), leaf).unwrap();
+}
+
+/// After a switch, retire is refused (GB-318) while the goat profile derives
+/// no CA, or another CA than our next one, and nothing changes; once the
+/// profile derives our next CA, that precondition holds and retire goes on to
+/// the leaves our hosts present.
+#[test]
+fn retiring_waits_until_the_goat_profile_derives_our_next_ca() {
+    let a = switched_world();
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("profile"), "{t}");
+    let (other, other_key) = ca_pair("our current CA");
+    profile_deriving(&a, "our current CA", &other, &other_key);
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    let other_fp = federate_world::sha256_hex(&der_of(&other));
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains(&other_fp) && t.contains(&a.next_fp), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+    let next_cert = std::fs::read_to_string(&a.next).unwrap();
+    profile_deriving(&a, "our next CA", &next_cert, &a.next_key);
+    let out = a.run(&["rotate", "hello-ally", "ca", "retire"]);
+    let t = text(&out);
+    assert!(!t.contains("profile derives"), "the profile's precondition holds: {t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+}

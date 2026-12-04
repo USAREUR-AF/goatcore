@@ -86,6 +86,9 @@ pub struct Facts {
     pub leaves: Option<Vec<(String, String)>>,
     /// How long `--next-ca` must still be valid.
     pub min_valid_seconds: i64,
+    /// Our CA as the goat profile derives it (`identity.ca_fingerprint`, what
+    /// phase 3 puts in our package), or why it could not be derived.
+    pub profile_ca: std::result::Result<String, String>,
 }
 
 fn refuse(code: &str, msg: String) -> anyhow::Error {
@@ -332,6 +335,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         // The read-back of the leaves our hosts present is not built.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
+        profile_ca: Err("not read".into()),
     };
     let Some(stage) = stage else {
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];
@@ -507,6 +511,7 @@ mod tests {
             phase_14_since_stage: false,
             leaves: None,
             min_valid_seconds: 86_400,
+            profile_ca: Err("no goat profile in this test".into()),
         }
     }
 
@@ -713,6 +718,7 @@ mod tests {
         assert_eq!(code(&e), "GB-318");
         assert!(e.to_string().contains("switch"), "{e}");
         let mut f = facts(true, Some(record("switched", Some(next))));
+        f.profile_ca = Ok(next.into());
         let e = check(Stage::Retire, &f).unwrap_err();
         assert_eq!(code(&e), "GB-318");
         assert!(e.to_string().contains("read back"), "{e}");
@@ -739,15 +745,57 @@ mod tests {
         assert!(e.to_string().contains("announce"), "{e}");
         let mut f = facts(false, None);
         f.next_ca = Some(next.clone().into_bytes());
+        f.profile_ca = Ok(fp(&next));
         assert_eq!(check(Stage::Gap, &f).unwrap(), Some(fp(&next)));
         // Compromised: even during a planned rotation.
         let mut f = facts(true, Some(record("announced", Some("sha256:22"))));
         f.next_ca = Some(next.clone().into_bytes());
         f.compromised = true;
+        f.profile_ca = Ok(fp(&next));
         assert_eq!(check(Stage::Gap, &f).unwrap(), Some(fp(&next)));
         // A planned gap on v1 during another rotation is refused.
         let mut f = facts(false, Some(record("gap", Some("sha256:22"))));
         f.next_ca = Some(next.into_bytes());
         assert_eq!(code(&check(Stage::Gap, &f).unwrap_err()), "GB-318");
+    }
+
+    // --- retire and gap wait for the profile's CA (profile-driven) -------------------
+
+    /// retire is refused (GB-318) until the goat profile derives our next CA
+    /// (the site's CA has rotated), and accepted once it does: a profile that
+    /// cannot be read, or that still derives another CA, is named.
+    #[test]
+    fn retire_waits_until_the_profile_derives_our_next_ca() {
+        let next = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let mut f = facts(true, Some(record("switched", Some(next))));
+        f.leaves = Some(vec![("edge outward".into(), next.into()), ("core republisher".into(), next.into())]);
+        let e = check(Stage::Retire, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("profile") && e.to_string().contains("no goat profile in this test"), "{e}");
+        f.profile_ca = Ok(OURS.into());
+        let e = check(Stage::Retire, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains(OURS) && e.to_string().contains(next) && e.to_string().contains("Nothing ran"), "{e}");
+        f.profile_ca = Ok(next.into());
+        assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next.to_string()));
+    }
+
+    /// gap is refused (GB-318) until the goat profile derives the CA given as
+    /// --next-ca (our CA rotates first, the gap follows), and accepted once it
+    /// does.
+    #[test]
+    fn gap_waits_until_the_profile_derives_the_next_ca() {
+        let next = cert("next", false, 400);
+        let mut f = facts(false, None);
+        f.next_ca = Some(next.clone().into_bytes());
+        let e = check(Stage::Gap, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("profile"), "{e}");
+        f.profile_ca = Ok(OURS.into());
+        let e = check(Stage::Gap, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains(OURS) && e.to_string().contains(&fp(&next)), "{e}");
+        f.profile_ca = Ok(fp(&next));
+        assert_eq!(check(Stage::Gap, &f).unwrap(), Some(fp(&next)));
     }
 }
