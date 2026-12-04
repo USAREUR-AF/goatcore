@@ -94,8 +94,13 @@ class BundleSources(unittest.TestCase):
                 listed = run(["docker", "exec", host, "bash", "-c", "cat /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list /etc/apt/sources.list 2>/dev/null"]).stdout
                 self.assertIn("file:/var/lib/goat-site-bundle/apt", listed)
                 self.assertNotIn("http", listed, "an internet source is still listed offline")
-                r = play("-e", "standup_bundle_state=absent")
+                # The removal in an offline run puts the sources back without reaching
+                # them: apt-get update would ask the internet sources it just restored.
+                r = play("-e", "standup_bundle_state=absent", offline=True)
                 self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
+                update = r.stdout.split("TASK [apt reads its own sources again]", 1)
+                self.assertEqual(len(update), 2, r.stdout[-4000:])
+                self.assertTrue(update[1].lstrip().startswith("skipping"), "an offline removal ran apt-get update: " + update[1][:400])
                 self.assertEqual(run(["docker", "exec", host, "test", "-f", own]).returncode, 0, f"{own} was not put back")
                 self.assertEqual(run(["docker", "exec", host, "bash", "-c", "ls /etc/apt/sources.list.d/ /etc/apt/ | grep -c goat-bundle-off"]).stdout.strip(), "0")
             finally:
