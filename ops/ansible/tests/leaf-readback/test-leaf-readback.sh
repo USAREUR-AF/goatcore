@@ -8,8 +8,9 @@
 # docker whose `cp <container>:<path> -` streams a tar of the file the container
 # holds, kept apart from the host's copy. Each run writes one JSON file on the
 # controller; the checks read it:
-#   - each leaf's bytes as the container reads them, the sha256 of the host's
-#     file, and the container and paths, one row per leaf;
+#   - each leaf's bytes as the container reads them (base64, so a final newline
+#     is kept) and their sha256, the sha256 of the host's file, and the container
+#     and paths, one row per leaf;
 #   - a container file that differs from the host's is reported as read (the
 #     digests differ; goatbuilder refuses on that), not hidden;
 #   - a container that is not there is a row with a failed read and its error,
@@ -51,12 +52,20 @@ tar -cf - -C "$(dirname "$f")" "$(basename "$f")"
 STUB
 chmod +x "$T/bin/docker"
 
-leaf() { printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$1"; }
-sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
-put() { # $1 container, $2 path inside, $3 content
-  mkdir -p "$(dirname "$T/fs/$1$2")"
-  printf '%s' "$3" > "$T/fs/$1$2"
+# A PEM file as phase 8 writes one: ending in a newline, which a read-back
+# must keep (its digest is compared with the host's file).
+LEAF_DIR="$T/leaves"
+mkdir -p "$LEAF_DIR"
+leaf() { # $1 a name: writes $LEAF_DIR/$1 and prints its path
+  printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$1" > "$LEAF_DIR/$1"
+  printf '%s' "$LEAF_DIR/$1"
 }
+sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+put() { # $1 container, $2 path inside, $3 the file to place there
+  mkdir -p "$(dirname "$T/fs/$1$2")"
+  cp "$3" "$T/fs/$1$2"
+}
+b64() { python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1],"rb").read()).decode())' "$1"; }
 
 run() { # $1 edge|republisher, rest: extra arguments
   local which=$1
@@ -84,14 +93,15 @@ echo "leaf read-back test"
 
 # --- the edge: both leaves, as the container reads them ----------------------------
 OUT_L="$(leaf QUFB)"; IN_L="$(leaf QkJC)"
-printf '%s' "$OUT_L" > "$T/host/edge/peering-outward.pem"
-printf '%s' "$IN_L" > "$T/host/edge/peering-inward.pem"
+cp "$OUT_L" "$T/host/edge/peering-outward.pem"
+cp "$IN_L" "$T/host/edge/peering-inward.pem"
 put goat-zenoh-edge-xab "$T/host/edge/peering-outward.pem" "$OUT_L"
 put goat-zenoh-edge-xab "$T/host/edge/peering-inward.pem" "$IN_L"
 : > "$T/docker.log"
 if run edge; then
-  if [ "$(row "$T/out/edge.json" "edge outward" inside_pem)" = "$OUT_L" ] \
-     && [ "$(row "$T/out/edge.json" "edge inward" inside_pem)" = "$IN_L" ] \
+  if [ "$(row "$T/out/edge.json" "edge outward" inside_b64)" = "$(b64 "$OUT_L")" ] \
+     && [ "$(row "$T/out/edge.json" "edge inward" inside_b64)" = "$(b64 "$IN_L")" ] \
+     && [ "$(row "$T/out/edge.json" "edge outward" inside_sha256)" = "$(sha "$OUT_L")" ] \
      && [ "$(row "$T/out/edge.json" "edge outward" host_sha256)" = "$(sha "$T/host/edge/peering-outward.pem")" ] \
      && [ "$(row "$T/out/edge.json" "edge inward" read_rc)" = 0 ] \
      && [ "$(row "$T/out/edge.json" "edge outward" container)" = goat-zenoh-edge-xab ]; then
@@ -109,8 +119,9 @@ else
 fi
 
 # --- a container file that differs from the host's is reported, not hidden ----------
-put goat-zenoh-edge-xab "$T/host/edge/peering-outward.pem" "$(leaf T0xE)"
-if run edge && [ "$(row "$T/out/edge.json" "edge outward" inside_pem)" = "$(leaf T0xE)" ] \
+OLD_L="$(leaf T0xE)"
+put goat-zenoh-edge-xab "$T/host/edge/peering-outward.pem" "$OLD_L"
+if run edge && [ "$(row "$T/out/edge.json" "edge outward" inside_sha256)" = "$(sha "$OLD_L")" ] \
    && [ "$(row "$T/out/edge.json" "edge outward" host_sha256)" = "$(sha "$T/host/edge/peering-outward.pem")" ]; then
   pass "a container file that differs from the host's is reported as the container reads it"
 else
@@ -122,7 +133,7 @@ rm -rf "$T/fs/goat-zenoh-edge-xab"
 rm -f "$T/out/edge.json"
 if run edge && [ "$(row "$T/out/edge.json" "edge inward" read_rc)" != 0 ] \
    && row "$T/out/edge.json" "edge inward" read_error | grep -q "No such container" \
-   && [ -z "$(row "$T/out/edge.json" "edge inward" inside_pem)" ]; then
+   && [ -z "$(row "$T/out/edge.json" "edge inward" inside_b64)" ]; then
   pass "no container: a failed read, its error, and no bytes"
 else
   fail "no container: $(cat "$T/out/edge.json" 2>/dev/null) $(cat "$T/out.log")"
@@ -140,10 +151,10 @@ fi
 
 # --- the republisher's leaf, as its container reads it --------------------------------
 RP_L="$(leaf UlBM)"
-printf '%s' "$RP_L" > "$T/host/rp/republisher.pem"
+cp "$RP_L" "$T/host/rp/republisher.pem"
 put goat-fed-republisher-xab /etc/republisher/republisher.pem "$RP_L"
 : > "$T/docker.log"
-if run republisher && [ "$(row "$T/out/rp.json" "core republisher" inside_pem)" = "$RP_L" ] \
+if run republisher && [ "$(row "$T/out/rp.json" "core republisher" inside_b64)" = "$(b64 "$RP_L")" ] \
    && [ "$(row "$T/out/rp.json" "core republisher" host_sha256)" = "$(sha "$T/host/rp/republisher.pem")" ] \
    && grep -q "docker cp goat-fed-republisher-xab:/etc/republisher/republisher.pem -" "$T/docker.log"; then
   pass "the republisher's leaf, as its running container reads it, beside the host's digest"
