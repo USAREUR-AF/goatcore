@@ -18,6 +18,10 @@
 #   OUT/apt/packages.tsv     name, version, arch, sha256, pool path, one per file
 #   OUT/apt/not-in-archive.txt   each package of the set the release does not carry
 #
+# The release's base system (every package installed in its image) is mirrored
+# with the set, at the archive's versions, so a host can upgrade what the set's
+# newer libraries need.
+#
 # A package the release does not carry (one from a third-party apt source) is
 # listed, not fetched; the rest are still mirrored. What it writes is left
 # owned by the owner of OUT.
@@ -45,6 +49,15 @@ while IFS= read -r p; do
         printf '%s\n' "$p" >> "$out/apt/not-in-archive.txt"
     fi
 done < "$out/packages.txt"
+
+# The release's base system, every package installed in its image, joins the
+# set at the archive's versions. A host already has these, at older versions,
+# and nothing declares them: a package whose libraries are newer than the
+# host's needs its Essential packages (util-linux, bsdutils) upgraded to match,
+# and a mirror without them cannot install it.
+while IFS= read -r p; do
+    found+=("$p")
+done < <(dpkg-query -W -f '${Package}\n')
 
 : > "$out/apt/packages.tsv"
 if [ "${#found[@]}" -gt 0 ]; then

@@ -50,8 +50,8 @@ site-bundle-zagros-alpha-amd64/
 - **Images** are copied by digest from the pin table, the same list the image
   pre-pull reads today (`ops/scripts/standup-images.py --member <group>`).
   One OCI layout stores each shared layer once.
-- **Packages** are the site's declared package set plus every dependency
-  (section 4). The archive's signed `InRelease` and its `Packages` indexes are
+- **Packages** are the site's declared package set plus every dependency,
+  and the release's base system at the archive's versions (section 4). The archive's signed `InRelease` and its `Packages` indexes are
   kept as they are, so the hosts' own `apt` checks the archive's signature and
   each file's digest exactly as it does against the internet. Only the `.deb`
   files the site needs are included; `apt` installs those and has no others.
@@ -109,7 +109,11 @@ stand-up or a join runs:
    and the site's architecture (`ops/scripts/bundle-apt.sh`:
    `apt-get install --download-only` against an empty package cache and an
    empty dpkg status, so the dependencies of a package already in the image
-   are fetched too). apt checks each file against the indexes it checked
+   are fetched too). The release's base system, every package installed in
+   its image, is resolved with the set at the archive's versions: a host
+   already has those packages at older versions, nothing declares them, and a
+   package whose libraries are newer than the host's needs its Essential
+   packages (`util-linux`, `bsdutils`) upgraded to match. apt checks each file against the indexes it checked
    against `InRelease`. The files that command downloads are the bundle's
    `pool/`; each `Packages.xz` is the archive's own, checked against the
    sha256 its `InRelease` gives. A package the release does not carry is
