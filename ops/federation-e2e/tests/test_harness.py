@@ -1599,6 +1599,40 @@ def rotation_goatbuilder_route_checks():
               f"goatbuilder route: the far edge is not read from the agreement on the driver host: {parts.get('far', '')!r} {p.stderr[-300:]}")
 
 
+def rotation_route_in_child_shells_checks():
+    """rec runs each step in a child shell (bash -c). The rotate, the partner's steps and the
+    rerun reach goatbuilder through drive and drive_x there, so the route's environment must
+    be made in that child: oc_env and oc_env_more and the values they read are exported, and
+    a child shell's goatbuilder call carries the route's -e words. Acceptance runs in this
+    shell (oc_accept needs its settings), recorded from its output, as units/onecmd.sh does."""
+    with tempfile.TemporaryDirectory() as d:
+        for x in ("bin", "rec", "work"):
+            os.makedirs(os.path.join(d, x))
+        write_text(os.path.join(d, "bin", "docker"), '#!/bin/sh\necho "DOCKER $*"\nexit 0\n')
+        write_text(os.path.join(d, "bin", "gbx"), "#!/bin/sh\nexit 0\n")
+        for f in ("docker", "gbx"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], SRC=os.path.dirname(os.path.dirname(ROOT)),
+                   GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
+                   WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; export_helpers; '
+                  'NH_CORE_CN=core-from-run; '
+                  'bash -c "drive xaa xab goatbuilder 1 14"; echo ==; '
+                  'DRIVE_EXTRA="--partner-key K" bash -c "drive_x xab xaa goatbuilder 5 14"')
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+    one, _, two = p.stdout.partition("==")
+    check(p.returncode == 0 and "command not found" not in p.stderr,
+          f"route in child shells: a child shell lacks the route's helpers: rc {p.returncode} {p.stderr[-400:]}")
+    for label, out, them in (("drive", one, "xab"), ("drive_x", two, "xaa")):
+        check("GOAT_CONTEXT=" in out and "FED_SIGNING_KEY=/etc/fed-e2e/signing.key" in out and "FED_CORE_CN=core-from-run" in out
+              and f"federate {them}" in out,
+              f"route in child shells: {label} in a child shell does not carry the route's environment: {out.strip()[-400:]}")
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    check('bash -c "accept_as' not in unit,
+          "route in child shells: acceptance runs in a child shell, where oc_accept and this shell's settings are missing")
+
+
 def rotation_windows_checks():
     """samples.py --gap takes a lossy gap only inside a rotating side's window: a side whose
     rotation did not run (its carrier checks NOT APPLICABLE) writes no window, so a gap there
@@ -1751,6 +1785,7 @@ rotation_carrier_by_goatbuilder_checks()
 samples_loss_decided_checks()
 rotation_goatbuilder_route_checks()
 rotation_windows_checks()
+rotation_route_in_child_shells_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")
