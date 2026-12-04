@@ -91,5 +91,15 @@ class Preset(unittest.TestCase):
         self.assertIn("lab-managed trust store", decl[0])
         self.assertIn("not a public CA", decl[0])
 
+    def test_the_laptop_resolves_the_joiners_own_issuer_name(self):
+        # oidc-dashboard-login-flow asks https://oauth2.<site_id>.<zone>/ (acceptance-tests.yaml),
+        # which for the joining site is served at its own address. Without the name on the
+        # laptop, the joiner's phase 15 grades that row UNKNOWN, not on what it serves.
+        line = 'on_laptop "echo \'$NODE_ADDR oauth2.$JSITE.$zone\' | sudo tee -a /etc/hosts >/dev/null"'
+        self.assertEqual(self.text.count(line), 1)
+        at = self.text.index(line)
+        self.assertLess(at, self.text.index('step founder-from-12 "$FROM12"'))
+        self.assertIn('[ -z "$JSITE" ] ||', self.text[self.text.rindex("\n", 0, at):at])
+
 if __name__ == "__main__":
     unittest.main()
