@@ -1662,6 +1662,11 @@ pub fn find(repo: &Path, core_group: &str) -> Result<Option<RoleCore>, String> {
 /// in clean absolute form, the form [`compose_form`] gives paths; and any
 /// other value holding whitespace, a control character, '=', a quote or a
 /// backslash.
+/// goat_leaf.py's `_HOME_LOOKUP`: the controller's home, as the play reads it.
+fn home_lookup() -> regex::Regex {
+    regex::Regex::new(r"\{\{\s*lookup\(\s*'env'\s*,\s*'HOME'\s*\)\s*\}\}").expect("regex")
+}
+
 fn plain_value(key: &str, v: &str) -> Result<(), String> {
     if v.contains("{%") || v.contains("{#") {
         return Err("holds a Jinja statement or comment ('{%' or '{#')".into());
@@ -2080,6 +2085,15 @@ impl RoleCore {
                 None => Ok(None),
                 Some(serde_json::Value::String(s)) => {
                     let s = s.replace("{{ site_id }}", &self.site_id);
+                    // The state root's declared form, `{{ lookup('env', 'HOME') }}/...`,
+                    // is rendered by goat_leaf itself (filter_plugins/goat_leaf.py,
+                    // _HOME_LOOKUP): the same pattern becomes `~`, which it expands.
+                    let s = match k {
+                        "goat_controller_state_dir" => {
+                            home_lookup().replace_all(&s, "~").into_owned()
+                        }
+                        _ => s,
+                    };
                     if s.is_empty() || s.contains("{{") {
                         Err(not(format!(
                             "takes {k} = '{s}', which is not a plain value"
