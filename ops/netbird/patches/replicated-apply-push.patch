@@ -1,5 +1,5 @@
 diff --git a/management/internals/server/server.go b/management/internals/server/server.go
-index 9b8716da..4a32c3ac 100644
+index 9b8716da..be67b61c 100644
 --- a/management/internals/server/server.go
 +++ b/management/internals/server/server.go
 @@ -20,9 +20,11 @@ import (
@@ -14,31 +14,36 @@ index 9b8716da..4a32c3ac 100644
  	"github.com/netbirdio/netbird/util/wsproxy"
  	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
  	"github.com/netbirdio/netbird/version"
-@@ -129,6 +131,18 @@ func (s *BaseServer) Start(ctx context.Context) error {
+@@ -177,6 +179,23 @@ func (s *BaseServer) Start(ctx context.Context) error {
+ 		}
  	}
- 	s.EphemeralManager().LoadInitialPeers(srvCtx)
  
 +	// Changes that reach a Postgres store without passing through this server
 +	// (rows another site wrote, applied by replication) are pushed to peers
-+	// when the store's trigger notifies them (package applynotify).
++	// when the store's trigger notifies them (package applynotify). The
++	// account manager is resolved here, on this goroutine, after the server's
++	// modules are built: the listener goroutine never touches the module map.
 +	if s.Store().GetStoreEngine() == types.PostgresStoreEngine {
 +		if dsn := applynotify.DSNFromEnv(); dsn != "" {
++			am := s.AccountManager()
 +			reason := types.UpdateReason{Resource: "replicated_apply", Operation: types.UpdateOperationUpdate}
 +			go applynotify.Run(srvCtx, dsn, func(ctx context.Context, accountID string) {
-+				s.AccountManager().BufferUpdateAccountPeers(ctx, accountID, reason)
++				am.BufferUpdateAccountPeers(ctx, accountID, reason)
 +			})
++		} else {
++			log.WithContext(srvCtx).Warnf("applynotify: no Postgres store DSN in the environment; changes applied by replication are not pushed to peers")
 +		}
 +	}
 +
- 	var tlsConfig *tls.Config
- 	tlsEnabled := false
- 	if s.Config.HttpConfig.LetsEncryptDomain != "" {
+ 	var compatListener net.Listener
+ 	if s.mgmtPort != ManagementLegacyPort && !s.disableLegacyManagementPort {
+ 		// The Management gRPC server was running on port 33073 previously. Old agents that are already connected to it
 diff --git a/management/server/applynotify/listener.go b/management/server/applynotify/listener.go
 new file mode 100644
-index 00000000..1042349f
+index 00000000..8a4bad5a
 --- /dev/null
 +++ b/management/server/applynotify/listener.go
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,121 @@
 +// Package applynotify pushes network maps for changes that reach the store
 +// without passing through this management server, such as rows another site
 +// wrote and database replication applied here.
@@ -56,6 +61,7 @@ index 00000000..1042349f
 +
 +import (
 +	"context"
++	"errors"
 +	"os"
 +	"time"
 +
@@ -111,7 +117,8 @@ index 00000000..1042349f
 +func listen(ctx context.Context, dsn string, push func(ctx context.Context, accountID string)) error {
 +	cfg, err := pgx.ParseConfig(dsn)
 +	if err != nil {
-+		return err
++		// The parse error can quote the DSN, password included.
++		return errors.New("the Postgres store DSN does not parse")
 +	}
 +	cfg.RuntimeParams["application_name"] = applicationName
 +	conn, err := pgx.ConnectConfig(ctx, cfg)
@@ -160,15 +167,16 @@ index 00000000..1042349f
 +}
 diff --git a/management/server/applynotify/listener_test.go b/management/server/applynotify/listener_test.go
 new file mode 100644
-index 00000000..05005081
+index 00000000..10bf344a
 --- /dev/null
 +++ b/management/server/applynotify/listener_test.go
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,185 @@
 +package applynotify
 +
 +import (
 +	"context"
 +	"os"
++	"strings"
 +	"sync"
 +	"testing"
 +	"time"
@@ -336,5 +344,15 @@ index 00000000..05005081
 +	case <-done:
 +	case <-time.After(5 * time.Second):
 +		t.Fatal("Run did not return after its context ended")
++	}
++}
++
++func TestListenerErrorDoesNotQuoteTheDSN(t *testing.T) {
++	err := listen(context.Background(), "postgres://u:SECRETPW@127.0.0.1:badport/x", func(context.Context, string) {})
++	if err == nil {
++		t.Fatal("a DSN that does not parse was accepted")
++	}
++	if strings.Contains(err.Error(), "SECRETPW") {
++		t.Fatalf("the error quotes the DSN's password: %v", err)
 +	}
 +}
