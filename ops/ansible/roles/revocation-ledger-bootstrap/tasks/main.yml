@@ -20,7 +20,7 @@
   failed_when: revocation_database_owner.rc != 0 or (revocation_database_owner.stdout | trim) != 'postgres'
 
 - name: Revocation history | read provider history (guard must already be installed)
-  # psql-search-path: only netbird, kratos — the ledger resolves names through the database's own path; postgres owns it (checked above)
+  # psql-search-path: only netbird, kratos, hydra — the ledger resolves names through the database's own path; postgres owns it (checked above)
   ansible.builtin.command:
     argv: [docker, exec, -u, postgres, "{{ revocation_peer_container }}", psql, -X,
            -U, postgres, -d, "{{ revocation_database }}", -v, ON_ERROR_STOP=1, -tAXq,
@@ -31,7 +31,7 @@
   no_log: true
 
 - name: Revocation history | import provider events atomically and reject ID collisions
-  # psql-search-path: only netbird, kratos — the ledger resolves names through the database's own path; postgres owns it (checked above)
+  # psql-search-path: only netbird, kratos, hydra — the ledger resolves names through the database's own path; postgres owns it (checked above)
   ansible.builtin.command:
     argv: [docker, exec, -i, -u, postgres, "{{ revocation_local_container }}", psql, -X,
            -U, postgres, -d, "{{ revocation_database }}", -v, ON_ERROR_STOP=1, -tAXq]
@@ -43,7 +43,7 @@
   no_log: true
 
 - name: Revocation history | read local union
-  # psql-search-path: only netbird, kratos — the ledger resolves names through the database's own path; postgres owns it (checked above)
+  # psql-search-path: only netbird, kratos, hydra — the ledger resolves names through the database's own path; postgres owns it (checked above)
   ansible.builtin.command:
     argv: [docker, exec, -u, postgres, "{{ revocation_local_container }}", psql, -X,
            -U, postgres, -d, "{{ revocation_database }}", -v, ON_ERROR_STOP=1, -tAXq,
@@ -53,7 +53,7 @@
   no_log: true
 
 - name: Revocation history | import union at provider with original IDs and timestamps
-  # psql-search-path: only netbird, kratos — the ledger resolves names through the database's own path; postgres owns it (checked above)
+  # psql-search-path: only netbird, kratos, hydra — the ledger resolves names through the database's own path; postgres owns it (checked above)
   ansible.builtin.command:
     argv: [docker, exec, -i, -u, postgres, "{{ revocation_peer_container }}", psql, -X,
            -U, postgres, -d, "{{ revocation_database }}", -v, ON_ERROR_STOP=1, -tAXq]
