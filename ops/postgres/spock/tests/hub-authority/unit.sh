@@ -732,6 +732,11 @@ check "flag on: the queued identity is re-issued and logged"            "$(grep 
 check "  the log carries no credential or admin field"                  "$(grep -c "PLANTED" <<<"$out")" 0
 check "  a re-run re-issues nothing"                                    "$(runner true | grep -c "reassert ") $(q "SELECT count(*) FROM unit_reissues;")" "0 1"
 check "  failing and short counts are exported"                         "$(grep -c '^goat_owner_reassert_failing\|^goat_owner_reship_short' "$PROM")" 2
+check "  and the counts query's success"                                "$(grep -c '^goat_owner_reassert_counts_ok{site="zagros_b"} 1$' "$PROM")" 1
+q "ALTER FUNCTION goat_owner_reassert_counts() RENAME TO goat_owner_reassert_counts_away;" >/dev/null
+runner false >/dev/null
+check "a counts query that fails is exported as such, not as no series" "$(grep -c '^goat_owner_reassert_counts_ok{site="zagros_b"} 0$' "$PROM")" 1
+q "ALTER FUNCTION goat_owner_reassert_counts_away() RENAME TO goat_owner_reassert_counts;" >/dev/null
 rm -f "$RUNENV" "$PROM"; cleardue
 q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$X';" >/dev/null
 
@@ -840,6 +845,25 @@ check "the owner's re-issue: a lookup code used here stays used" \
   "$(q "SELECT string_agg(e->>'code' || '=' || CASE WHEN e ? 'used_at' THEN 'used' ELSE 'free' END, ',')
           FROM identity_credentials c, jsonb_array_elements(c.config::jsonb -> 'recovery_codes') e WHERE c.id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4';")" \
   "c1=used,c2=free"
+codes() { q "SELECT string_agg(e->>'code' || '=' || CASE WHEN e ? 'used_at' THEN 'used' ELSE 'free' END, ',')
+               FROM identity_credentials c, jsonb_array_elements(c.config::jsonb -> 'recovery_codes') e WHERE c.id = '$1';"; }
+# The owner writes the identity again before this site's use of the code has
+# reached it: its rows still carry the code unused.
+from_owner "DELETE FROM identity_credential_identifiers WHERE identity_credential_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+  DELETE FROM identity_credentials WHERE id IN ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4');
+  DELETE FROM identities WHERE id = '$X';
+  INSERT INTO identities (id, traits, metadata_public, metadata_admin)
+    VALUES ('$X', '{\"name\":\"owner\"}', '{\"groups\":[\"g1\"],\"k\":1}', '{\"owner_site\":\"zagros_a\"}');
+  INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+    ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '$X', 1, '{}'),
+    ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');
+  INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'person');" >/dev/null
+check "  a second re-issue from the owner: the code stays used"         "$(codes bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4)" "c1=used,c2=free"
+from_owner "DELETE FROM identity_credentials WHERE id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4';
+  INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+    ('dddddddd-dddd-4ddd-8ddd-ddddddddddd4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');
+  UPDATE identities SET traits = '{\"name\":\"owner2\"}' WHERE id = '$X';" >/dev/null
+check "  an ordinary save from the owner: the code stays used"          "$(codes dddddddd-dddd-4ddd-8ddd-ddddddddddd4)" "c1=used,c2=free"
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
 q "SET session_replication_role = replica; DELETE FROM identity_verifiable_addresses WHERE identity_id = '$X';
    INSERT INTO identity_verifiable_addresses (identity_id, value) VALUES ('$X', 'person@example.org');" >/dev/null
